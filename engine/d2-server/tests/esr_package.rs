@@ -388,6 +388,43 @@ fn every_esr_class_joins_walks_saves_and_rejoins() {
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
+/// A block as the server writes it: no demons, these summons, no Consume.
+fn saved_summons(skills: &[u16]) -> Vec<u8> {
+    let mut block = b"EPET\x01\0".to_vec();
+    block.push(skills.len() as u8);
+    block.extend(skills.iter().flat_map(|skill| skill.to_le_bytes()));
+    block.push(0);
+    block
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_summons_return_with_their_owner() {
+    const VALKYRIE: u16 = 440;
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (_host, address) = Host::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    // This player keeps the game open between the visits.
+    let watcher_save = native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap();
+    let mut watcher = Wire::connect(address);
+    watcher.join("Watcher", 1, &watcher_save, true);
+    let created = native_starter::create(&mut source, "Summoner", 0, false, false, 5, 1_700_000_000).unwrap();
+    let mut save = D2rSave::parse_extended(&created, tables.save_tables()).unwrap();
+    save.items.trailing = saved_summons(&[VALKYRIE]);
+    // Without the skill nothing comes back, and the save forgets it. With it, the living summon is written again.
+    for (rank, kept) in [(5, true), (0, false)] {
+        save.skills.ranks.fill(rank);
+        let mut wire = Wire::connect(address);
+        wire.join("Summoner", 0, &save.encode_extended(tables.save_tables()).unwrap(), false);
+        wire.settle(Duration::from_millis(1500));
+        let returned = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
+        assert_eq!(returned.items.trailing, if kept { saved_summons(&[VALKYRIE]) } else { Vec::new() }, "rank {rank}");
+        save.items.trailing = returned.items.trailing;
+    }
+}
+
 /// `serve-control` with its debug operations: warps, monster spawns and reads of a unit's life.
 struct Control {
     host: Host,

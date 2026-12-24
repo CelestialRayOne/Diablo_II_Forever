@@ -14,17 +14,20 @@ fn path(name: &str) -> PathBuf {
     PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")))
 }
 
-fn source() -> crate::data_source::DataSource {
+/// ESR's package over the installed game.
+pub(crate) fn source() -> crate::data_source::DataSource {
+    LazyLock::force(&MODS);
     crate::data_source::DataRoot::native_d2r(path("D2_SERVER_TEST_DATA_D2R"))
         .with_data_profile(DataProfile::D2rLoader).unwrap().open(true).unwrap()
 }
 
-static DATA: LazyLock<Arc<LootData>> = LazyLock::new(|| {
+static MODS: LazyLock<()> = LazyLock::new(|| {
     let mods = crate::mods::init_server_mods(Some(&path("D2_SERVER_ESR_MODS_DIR")), false, None).unwrap();
     // The package stays in place until the process ends.
     std::mem::forget(mods);
-    Arc::new(LootData::load(&mut source()).unwrap())
 });
+
+static DATA: LazyLock<Arc<LootData>> = LazyLock::new(|| Arc::new(LootData::load(&mut source()).unwrap()));
 
 struct Host;
 
@@ -213,7 +216,6 @@ fn esr_data_only_one_aegis_and_one_grouped_charm_work() {
 #[test]
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_data_every_listed_demon_can_be_bound_and_eaten() {
-    let _ = Arc::clone(&DATA);
     // One of the 723 rows is there twice.
     let (bound, eaten) = crate::monster::live::combat::skill_demons::demon_species(&mut source());
     assert_eq!((bound, eaten), (722, 740));

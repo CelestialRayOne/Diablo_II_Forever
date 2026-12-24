@@ -474,7 +474,7 @@ impl Ctx<'_> {
 
     /// Validate the monster class and pet type before spawning. Creepers use mode 8 and effect
     /// 119 requires a target point. Apply the pet limit and [`Self::summon_setup`].
-    fn druid_summon(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
+    pub(super) fn druid_summon(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
         let (class, spawn_mode) = self.summon_class(skill_id);
         let pet_types = self.summon_rules().map_or(0, |r| r.pet_types.len() as i32);
         let pettype = i32::from(row.pettype as i8);

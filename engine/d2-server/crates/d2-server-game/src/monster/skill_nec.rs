@@ -610,12 +610,8 @@ impl Ctx<'_> {
             return false;
         }
         self.apply_blood_cost(caster);
-        let (class, summon_mode) = self.summon_class(skill_id);
-        if class < 0 {
-            return false;
-        }
         let pet_type = row.pettype as i8 as i32;
-        if pet_type < 0 || pet_type >= self.summon_rules().map_or(0, |r| r.pet_types.len() as i32) {
+        if self.summon_class(skill_id).0 < 0 || pet_type < 0 || pet_type >= self.summon_rules().map_or(0, |r| r.pet_types.len() as i32) {
             return false;
         }
         let at = self.u(corpse).pos;
@@ -626,6 +622,15 @@ impl Ctx<'_> {
             self.um(corpse).revealed.clear();
         }
         self.free_unit(corpse);
+        self.raise_skeleton_at(caster, skill_id, level, row, at)
+    }
+
+    pub(super) fn raise_skeleton_at(&mut self, caster: UnitId, skill_id: i32, level: i32, row: &SkillRow, at: (i32, i32)) -> bool {
+        let (class, summon_mode) = self.summon_class(skill_id);
+        if class < 0 {
+            return false;
+        }
+        let pet_type = row.pettype as i8 as i32;
         let calc = self.skill_calc_value(caster, row.petmax, skill_id, level);
         let cast = PetCast { owner: caster, class, mode: summon_mode, flags: 1, at, pet_type, skill_calc: calc, function_id: 0 };
         let Some(summon) = self.create_summon(cast) else { return false };

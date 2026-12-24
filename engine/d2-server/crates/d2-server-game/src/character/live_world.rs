@@ -3141,6 +3141,17 @@ impl LiveWorld {
                 }
             }
         }
+        if let Some(native) = &player.native_items
+            && !native.pets.is_empty()
+        {
+            let queued = self.area.st.combat.direct.len();
+            self.area.restore_pets(index, &native.pets);
+            for (to, packet) in self.area.st.combat.direct.split_off(queued) {
+                if let Some(other) = self.game.clients.get_mut(to) {
+                    other.queue_packet(&packet);
+                }
+            }
+        }
         self.area.st.map.active_act = prev_act;
         if let Some(native) = &player.native_items
             && !native.pets_restored(&self.area, index)
@@ -4915,6 +4926,7 @@ impl LiveWorld {
         };
         let items_live = self.slots[index].as_ref().is_some_and(|slot| slot.items_live);
         let mut save = LiveSave { init_seed: Some(self.rng.map_seed()), ..LiveSave::default() };
+        let pets = self.area.kept_pets(index);
         // A player can still change selections without a restored item list. No live item
         // ID can refer to a carried index in that case.
         let loot = self.area.st.loot.as_mut().expect("the live area has items");
@@ -4943,7 +4955,7 @@ impl LiveWorld {
             save.native_items = Some(
                 self.chosen_corpse(index)
                     .map_err(|_| "cannot select native corpse".to_owned())
-                    .and_then(|body| super::native_items::capture(&self.area, index, items, body)),
+                    .and_then(|body| super::native_items::capture(&self.area, index, items, body, pets)),
             );
         } else if items_live {
             save.carried = Some((loot.carried_item_list(index), gold));

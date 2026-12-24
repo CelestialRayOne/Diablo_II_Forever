@@ -1335,6 +1335,8 @@ struct UiState {
     /// The mod layer's overlays (HUD layers, panels, package controls); created once a mod is active.
     mod_overlays: Option<mod_overlays::ModOverlays>,
     mod_keys: crate::ui::mod_keys::ModKeys,
+    /// ESR's Stance Dance key went down since the last frame.
+    stance_press: bool,
     mod_pad: Option<crate::ui::gamepad::GamepadLayer>,
     mod_pad_bindings: d2r_ui::bindings::PadBindings,
     mod_state: mod_layer::ModLayerState,
@@ -1648,7 +1650,10 @@ impl UiState {
             return false;
         }
         let input = mod_key_input(vk, self.ctrl, self.shift);
-        self.mod_keys.on_input(d2_mod::global_hooks(), self.overlay.options.mod_bindings(), input, pressed)
+        let was_held = self.mod_keys.is_held("esr", "stance-dance");
+        let consumed = self.mod_keys.on_input(d2_mod::global_hooks(), self.overlay.options.mod_bindings(), input, pressed);
+        self.stance_press |= !was_held && self.mod_keys.is_held("esr", "stance-dance");
+        consumed
     }
 
     fn sync_legacy_ui_mode(&mut self, active: bool) -> bool {
@@ -4657,6 +4662,7 @@ impl App {
             bank_dialog: None,
             mod_overlays: None,
             mod_keys: Default::default(),
+            stance_press: false,
             mod_pad: None,
             mod_pad_bindings: Default::default(),
             mod_state: Default::default(),
@@ -9461,6 +9467,9 @@ impl App {
         }
         if let Some(p) = stash_cube_cursor_place {
             sent.push(Action::PlaceCursorInCube { item_id: p.item_id, column: p.column, row: p.row });
+        }
+        if std::mem::take(&mut ui.stance_press) {
+            sent.extend(crate::wire::chat_input::server_command("/stance").map(Action::Wire));
         }
         // The shop's requests and its close are queued for the game state owner (drained below).
         if let Some(a) = vendor_event {

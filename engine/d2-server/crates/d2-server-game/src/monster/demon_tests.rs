@@ -4,6 +4,8 @@ use crate::stat_key::StatKey;
 use super::*;
 use crate::live_handoff::LiveGame;
 
+#[path = "esr_pets_tests.rs"]
+mod esr_data_pets;
 #[path = "bind_tests.rs"]
 mod bind_tests;
 #[path = "blood_oath_tests.rs"]

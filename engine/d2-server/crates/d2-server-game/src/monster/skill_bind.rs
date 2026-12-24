@@ -320,7 +320,7 @@ impl Ctx<'_> {
             if limit <= 0 {
                 return false;
             }
-            self.bind_monster(caster, target, level, &row, limit, life);
+            self.bind_monster(caster, target, level, &row, limit, life, true);
             if self.ai_owner(target) != Some(caster) || !self.u(target).state(row.aurastate as u32)
                 || self.st.combat.summon.owners_pet_type(caster, guid as u32) != row.pettype
             {
@@ -334,7 +334,9 @@ impl Ctx<'_> {
         true
     }
 
-    fn bind_monster(&mut self, caster: UnitId, target: UnitId, level: i32, row: &SkillRow, limit: i32, life: i32) {
+    /// `new` is false for a demon that comes back with its owner's save.
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn bind_monster(&mut self, caster: UnitId, target: UnitId, level: i32, row: &SkillRow, limit: i32, life: i32, new: bool) {
         self.rebase_demon(caster, target);
         self.free_monster_minions(target);
         self.free_unit_nodes(target);
@@ -362,6 +364,7 @@ impl Ctx<'_> {
                 self.init_umods(target, affix as u8, true);
             }
         }
+        self.enchant_demon(target, new);
         // Elite spawn bonuses can suppress base regeneration. Bind can restore
         // the class rate using the pet's capped life, leaving poison lists intact.
         match self.skill_calc_value(caster, row.calc[6], self.fixed(BIND), level) {

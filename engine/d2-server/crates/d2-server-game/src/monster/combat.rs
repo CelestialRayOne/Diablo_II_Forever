@@ -51,6 +51,8 @@ pub(crate) mod esr_combat;
 pub(crate) mod esr_charge;
 #[path = "esr_demons.rs"]
 pub(crate) mod esr_demons;
+#[path = "esr_pets.rs"]
+pub(crate) mod esr_pets;
 #[path = "esr_whirlwind.rs"]
 pub(crate) mod esr_whirlwind;
 #[path = "death_tail.rs"]

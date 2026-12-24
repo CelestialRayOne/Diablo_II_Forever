@@ -37,6 +37,8 @@ use crate::{
 fn version(tables: &dyn SaveTables) -> u32 {
     d2_save::d2r::save_version(tables.data_profile())
 }
+use crate::monster::live::combat::esr_pets;
+
 const MERC_DEAD: u32 = 1 << 16;
 
 fn invalid(reason: impl ToString) -> io::Error {
@@ -53,6 +55,8 @@ pub(crate) struct NativeItems {
     mercenary: bool,
     equipment: Vec<SavedItem>,
     golem: Option<SavedItem>,
+    /// ESR's saved pets, after the last section.
+    pub(super) pets: Vec<u8>,
 }
 
 pub(super) fn read_record(record: &Record, filler: bool, tables: &dyn SaveTables) -> io::Result<SavedItem> {
@@ -101,6 +105,7 @@ pub(crate) fn load(save: &D2rSave, tables: &dyn SaveTables) -> io::Result<Native
         mercenary: save.has_mercenary(),
         equipment: equipment.map(list).transpose()?.unwrap_or_default(),
         golem: tail.and_then(|t| t.golem.item.as_ref()).map(|r| read_record(r, false, tables)).transpose()?,
+        pets: if esr_pets::is_block(&save.items.trailing) { save.items.trailing.clone() } else { Vec::new() },
     })
 }
 
@@ -216,6 +221,7 @@ pub(crate) struct Snapshot {
     merc: Option<MercSaveData>,
     equipment: Vec<SavedItem>,
     golem: Option<SavedItem>,
+    pets: Option<Vec<u8>>,
 }
 
 fn inventory(tables: &ItemTables, items: &[Item]) -> Result<Vec<SavedItem>, String> {
@@ -234,7 +240,7 @@ fn inventory(tables: &ItemTables, items: &[Item]) -> Result<Vec<SavedItem>, Stri
         .collect()
 }
 
-pub(super) fn capture(area: &Area, client: usize, player: &[Item], body: Option<(u32, (i32, i32))>) -> Result<Snapshot, String> {
+pub(super) fn capture(area: &Area, client: usize, player: &[Item], body: Option<(u32, (i32, i32))>, pets: Option<Vec<u8>>) -> Result<Snapshot, String> {
     let loot = area.st.loot.as_ref().ok_or("missing native item state")?;
     let tables = &loot.data.tables;
     if !loot.inventories.iter().any(|inv| inv.client == client && inv.native && !inv.trade.native_restore_failed) {
@@ -265,6 +271,7 @@ pub(super) fn capture(area: &Area, client: usize, player: &[Item], body: Option<
         merc,
         equipment,
         golem: area.golem_save_item(client).map(|item| native::snapshot(tables, item)).transpose()?,
+        pets,
     })
 }
 
@@ -306,7 +313,10 @@ pub(crate) fn apply(save: &mut D2rSave, baseline: &LiveSave, live: &LiveSave, ta
         return Ok(());
     }
     let (before, now) = (snapshot(baseline)?, snapshot(live)?);
-    if before == now {
+    // The save itself says what is stored: a pet that could not come back must not stay in it.
+    let trailing = &save.items.trailing;
+    let pets = now.pets.as_ref().filter(|pets| *pets != trailing && (trailing.is_empty() || esr_pets::is_block(trailing)));
+    if before == now && pets.is_none() {
         return Ok(());
     }
     let mut next = save.clone();
@@ -355,6 +365,9 @@ pub(crate) fn apply(save: &mut D2rSave, baseline: &LiveSave, live: &LiveSave, ta
         }
     } else if !now.equipment.is_empty() || now.golem.is_some() {
         return Err(invalid("expansion items without native expansion tail"));
+    }
+    if let Some(pets) = pets {
+        next.items.trailing.clone_from(pets);
     }
     encode_save(&next, tables).map_err(invalid)?;
     *save = next;

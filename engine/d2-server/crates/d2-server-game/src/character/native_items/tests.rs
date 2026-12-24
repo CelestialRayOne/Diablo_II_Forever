@@ -112,7 +112,7 @@ fn live(item: SavedItem) -> LiveSave {
 }
 
 fn live_items(player: Vec<SavedItem>) -> LiveSave {
-    let snapshot = Snapshot { player, corpse: None, merc: None, equipment: Vec::new(), golem: None };
+    let snapshot = Snapshot { player, corpse: None, merc: None, equipment: Vec::new(), golem: None, pets: None };
     LiveSave { native_items: Some(Ok(snapshot)), ..Default::default() }
 }
 

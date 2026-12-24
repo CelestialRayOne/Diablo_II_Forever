@@ -362,6 +362,7 @@ impl LiveWorld {
 
     /// The commands a mod's settings open to every player: `/respec` (`enable_respec`) and `/refresh`
     /// (`stock_refresh_enabled`). The client sends them for Alt + click on a point counter and the store's button.
+    /// ESR's `/stance` is its Stance Dance key; without the ascendancy it does nothing.
     fn try_mod_chat_command(&mut self, index: usize, raw: &[u8]) -> bool {
         let settings = self.area.st.rules.data_profile().settings();
         let command = raw.trim_ascii();
@@ -371,6 +372,12 @@ impl LiveWorld {
                 self.dev_cmd_respec(index, "");
             } else {
                 self.send_system_chat(Some(index), b"Cannot reset character right now.");
+            }
+            return true;
+        }
+        if command.eq_ignore_ascii_case(b"/stance") && self.area.st.rules.data_profile().is_d2rloader() {
+            if let Some(player) = self.area.st.units.iter().find(|u| u.client == Some(index)).map(|u| u.id) {
+                self.area.with_ctx(|ctx| ctx.next_stance(player));
             }
             return true;
         }

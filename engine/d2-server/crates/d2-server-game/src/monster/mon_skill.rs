@@ -2281,6 +2281,8 @@ impl Ctx<'_> {
         let name_seed = self.st.combat.monskill.name_seed.get(&unit).copied().unwrap_or(0);
         let class_id = self.u(unit).class_id;
         let (skill, skill_level) = aura_enchanted_pick(level, name_seed, boss_no, class_id);
+        // The lists name the game's own auras, which ESR moved.
+        let skill = self.fixed(skill);
         add_skill(self.st, unit, skill, skill_level);
         let previous = self.st.combat.right_skill.insert(unit, skill);
         self.select_right_aura(unit, previous, skill);

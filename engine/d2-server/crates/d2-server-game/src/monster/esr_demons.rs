@@ -11,7 +11,7 @@ const BOUND_ROW: i32 = 1433;
 /// Resistances in the order of the class rules.
 const RESISTS: [u32; 6] = [36, 37, 39, 41, 43, 45];
 /// Consume lasts while its own demon's bonus (second) and the stat of that demon's book (first) are present.
-const LASTING: [(u32, u32); 3] = [(527, 528), (523, 524), (525, 526)];
+pub(super) const LASTING: [(u32, u32); 3] = [(527, 528), (523, 524), (525, 526)];
 /// Frames a lasting state always has left, and between two looks at the pet limit.
 const HOLD: i32 = 25;
 /// The pet type of the demon eaten, kept on Consume's list.
