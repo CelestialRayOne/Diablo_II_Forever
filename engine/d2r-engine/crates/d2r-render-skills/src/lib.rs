@@ -10,6 +10,11 @@ pub use d2r_render_scene::*;
 /// Retail-row identity of skill ids (`retail(id)`, `SkillIdentity`) for the ID-keyed presenters.
 pub use d2r_assets::skill_identity;
 
+/// A table through [`skill_identity::drawn`].
+fn drawn_tsv(bytes: &[u8]) -> d2r_game::skills::Tsv {
+    d2r_game::skills::Tsv::parse(&skill_identity::drawn(bytes))
+}
+
 #[cfg(test)]
 mod actor_tests;
 // The world-frame actor set of server objects and its host trait live in `object_pick/actors.rs`, mounted

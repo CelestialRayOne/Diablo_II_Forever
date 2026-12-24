@@ -105,22 +105,6 @@ impl StashSettings {
     pub const MAX_MATERIALS: i32 = 1_000_000;
 }
 
-/// The price of a new vendor stock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StockRefresh {
-    pub price: i32,
-    pub price_per_level: i32,
-}
-
-impl StockRefresh {
-    /// The highest price of one refresh.
-    pub const MAX_PRICE: i32 = 2_500_000;
-
-    pub fn cost(self, level: i32) -> i32 {
-        self.price_per_level.saturating_mul(level).saturating_add(self.price).min(Self::MAX_PRICE)
-    }
-}
-
 /// Gold goes to a hero who comes near it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GoldPickup {
@@ -166,8 +150,6 @@ pub struct GameSettings {
     pub items: ItemSettings,
     pub player: PlayerSettings,
     pub stash: StashSettings,
-    /// `None`: vendors sell no new stock.
-    pub stock_refresh: Option<StockRefresh>,
     /// Life, level, auras and resistances on the monster health bar.
     pub monster_hud: bool,
     pub gold_pickup: Option<GoldPickup>,
@@ -223,7 +205,6 @@ impl GameSettings {
         items: VANILLA_ITEMS,
         player: PlayerSettings { respec: false, drop_mercenary_equipment: false },
         stash: VANILLA_STASH,
-        stock_refresh: None,
         monster_hud: false,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
@@ -243,7 +224,6 @@ impl GameSettings {
         gold: GoldLimits::VANILLA,
         automap: AutomapSettings { address: true, game_id: true, mod_name: true, ..VANILLA_AUTOMAP },
         stash: StashSettings { shared_gold_pays: true, ..VANILLA_STASH },
-        stock_refresh: None,
         monster_hud: false,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
@@ -268,7 +248,18 @@ impl GameSettings {
             let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             files.insert(stem.strip_prefix(AUTHOR).unwrap_or(stem).to_owned(), text);
         }
-        Self::parse(files).map(Some)
+        let (mut settings, problems) = Self::parse(files)?;
+        settings.decide();
+        Ok(Some((settings, problems)))
+    }
+
+    /// What this game fixes itself, whatever the files say.
+    fn decide(&mut self) {
+        self.rules.drop_cap = 1000;
+        self.rules.larzuk_magic_sockets = VANILLA_RULES.larzuk_magic_sockets;
+        self.automap.mod_name = false;
+        self.items.item_levels = false;
+        self.items.maximum_sockets = false;
     }
 
     /// The settings of files by name (without `.toml` and the author).
@@ -370,13 +361,6 @@ impl GameSettings {
             s.int("set_materials_limit", 1..=StashSettings::MAX_MATERIALS, &mut materials);
             (self.stash.extra_shared_tabs, self.stash.materials) = (tabs as usize, materials as u32);
             s.bool("use_shared_gold_for_payments", &mut self.stash.shared_gold_pays);
-        });
-        section("shop", &mut |s| {
-            let (mut on, mut refresh) = (false, StockRefresh { price: 0, price_per_level: 0 });
-            s.bool("stock_refresh_enabled", &mut on);
-            s.int("stock_refresh_price", 0..=StockRefresh::MAX_PRICE, &mut refresh.price);
-            s.int("stock_refresh_price_per_level", 0..=25_000, &mut refresh.price_per_level);
-            self.stock_refresh = on.then_some(refresh);
         });
         section("gold", &mut |s| {
             let (mut on, mut stationary) = (false, true);
@@ -561,15 +545,24 @@ mod tests {
             "d2rloader",
             "[d2rcore.game_rules]\nhit_chance_min_percent = 0\nhit_chance_max_percent = 101\naura_enchanted_selection = '3.1'\n\
              death_gold_loss_percent = 0\ncarried_gold_limit = 0\npersonal_stash_gold_limit = 7\n\
-             [d2rcore.items]\nfloor_item_display_limit = 128\nitem_stat_ranges = 'yes'\n\
-             [d2rcore.shop]\nstock_refresh_enabled = true\nstock_refresh_price = 100\nstock_refresh_price_per_level = 100\n",
+             [d2rcore.items]\nfloor_item_display_limit = 128\nitem_stat_ranges = 'yes'\n",
         )]);
         assert_eq!((s.rules.hit_chance, s.rules.aura_enchanted, s.rules.death_gold_loss), ((0, 95), Release::R31, Some(0)));
         assert_eq!((s.gold.per_level, s.gold.stash, s.items.ground_labels, s.items.stat_ranges), (10_000, 7, 128, true));
-        let refresh = s.stock_refresh.unwrap();
-        assert_eq!([1, 99, 1_000_000].map(|level| refresh.cost(level)), [200, 10_000, StockRefresh::MAX_PRICE]);
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("hit_chance_max_percent = 101"));
+    }
+
+    #[test]
+    fn decided_values_win_over_the_files() {
+        let (mut s, _) = parse(&[(
+            "d2rloader",
+            "[d2rcore.game_rules]\nmonster_drop_item_cap = 50\nlarzuk_magic_socket_cap = 4\n\
+             [d2rcore.automap]\nshow_current_mod = true\n[d2rcore.items]\ndisplay_item_levels = true\nmaximum_sockets = true\n",
+        )]);
+        s.decide();
+        assert_eq!((s.rules.drop_cap, s.rules.larzuk_magic_sockets), (1000, 2));
+        assert!(!s.automap.mod_name && !s.items.item_levels && !s.items.maximum_sockets);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 """Starts the ESR server and the graphical client on this PC, plays a scripted route and keeps screenshots.
-usage: esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
+usage: [ESR_SAVE=file] [ESR_WARP=level] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
 The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home."""
 import os,subprocess,sys,time
 from pathlib import Path
@@ -28,7 +28,7 @@ class Server(ServeControl):
     """ESR goes in as an extra argument; the helper has no option for it."""
     def __init__(s,*a,**k):
         real=subprocess.Popen
-        def popen(argv,*x,**y): return real([*argv,"--mods-dir",str(MODS)],*x,**y)
+        def popen(argv,*x,**y): return real([*argv,"--debug-commands","--mods-dir",str(MODS)],*x,**y)
         subprocess.Popen=popen
         try: super().__init__(*a,**k)
         finally: subprocess.Popen=real
@@ -59,6 +59,9 @@ try:
             while time.time()<deadline and client.poll() is None and not joined:
                 try: server.wait_player_joined(name,timeout_s=2); joined=True; say("player joined")
                 except TimeoutError: pass
+                else:
+                    if os.environ.get("ESR_WARP"):
+                        time.sleep(float(os.environ.get("ESR_WARP_S","12"))); server.send({"cmd":"debug","op":"warp","name":name,"level":int(os.environ["ESR_WARP"])}); say("warped")
             rc=client.wait(timeout=cap+30 if joined else 1)
         except subprocess.TimeoutExpired: say("client did not end; stopping it")
 finally:

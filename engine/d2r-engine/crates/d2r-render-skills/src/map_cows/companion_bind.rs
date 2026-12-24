@@ -61,7 +61,7 @@ impl BindingBook {
     /// (or superunique) index. A missing entry, including a missing superunique override, denies.
     pub fn read(read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
         let table =
-            |name: &str| read(&format!("data/global/excel/{name}.txt")).map(|b| Tsv::parse(&b));
+            |name: &str| read(&format!("data/global/excel/{name}.txt")).map(|b| crate::drawn_tsv(&b));
         if !crate::skill_identity::retail(382) {
             return Err("Bind Demon row missing".into());
         }

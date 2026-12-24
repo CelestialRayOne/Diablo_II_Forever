@@ -102,7 +102,7 @@ impl Recipient {
 impl Roster {
     pub fn load_might(&mut self, skills: &[u8], monsters: &[u8], sizes: &[u8]) {
         self.might = Source {
-            rules: Rules::read(&Tsv::parse(skills)),
+            rules: Rules::read(&crate::drawn_tsv(skills)),
             eligible: eligible_kinds(&Tsv::parse(monsters), &Tsv::parse(sizes)),
             ..Default::default()
         };

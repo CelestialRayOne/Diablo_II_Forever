@@ -350,7 +350,7 @@ impl Goat {
         rank: i32,
         seed: u64,
     ) -> Result<Self, String> {
-        let excel = |n: &str| read(&format!("data/global/excel/{n}.txt")).map(|v| Tsv::parse(&v));
+        let excel = |n: &str| read(&format!("data/global/excel/{n}.txt")).map(|v| crate::drawn_tsv(&v));
         let mon = excel("monstats")?;
         let ext = excel("monstats2")?;
         let levels = excel("monlvl")?;

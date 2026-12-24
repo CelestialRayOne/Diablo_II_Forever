@@ -957,6 +957,19 @@ pub enum PointerHoldKind {
     LeftGeneric { skill: u16, target: Option<crate::monster_view::ActorKey>, stand: bool },
 }
 
+/// Skills whose server function is Whirlwind's: the skill itself, and the spins ESR's items give.
+pub fn is_whirlwind(skill: u16) -> bool {
+    const WHIRLWIND_SRVDOFUNC: i64 = 76;
+    crate::fixed_skills::base(skill) == WHIRLWIND
+        || crate::native_profile::data_profile().is_d2rloader()
+            && active_skill_costs().and_then(|costs| costs.row(skill)).is_some_and(|row| i64::from(row.srvdofunc) == WHIRLWIND_SRVDOFUNC)
+}
+
+/// Whether a held `skill` spins on and follows the cursor.
+pub fn steered_spin(skill: u16) -> bool {
+    crate::native_profile::data_profile().is_d2rloader() && is_whirlwind(skill)
+}
+
 /// The skills with a hold of their own.
 const HELD: [u16; 4] = [FIRE_BOLT, FIRE_BALL, TELEPORT, CHARGE];
 

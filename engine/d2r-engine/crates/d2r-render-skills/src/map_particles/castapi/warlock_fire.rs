@@ -69,7 +69,7 @@ fn ground(read: Read, id: u16, key: u32) -> Result<MissilePlan, String> {
     let skills = tsv_rows(&read(SKILLS_TXT)?);
     let missiles = tsv_rows(&read(MISSILES_TXT)?);
     let map = json_of(read, MISSILES_JSON)?;
-    let m = row(&missiles, "*ID", id)?;
+    let m = row(&missiles, "*ID", crate::skill_identity::game_missile(id))?;
     let (name, entity, frames) = match id {
         ABYSS => {
             require(
@@ -97,11 +97,11 @@ fn ground(read: Read, id: u16, key: u32) -> Result<MissilePlan, String> {
                 ],
             )?;
             require(
-                row(&missiles, "*ID", 708)?,
+                row(&missiles, "*ID", crate::skill_identity::game_missile(708))?,
                 &[("Missile", "flamewaveunveiling"), ("CltSubMissile1", "flamewave")],
             )?;
             require(
-                row(&missiles, "*ID", 690)?,
+                row(&missiles, "*ID", crate::skill_identity::game_missile(690))?,
                 &[("Missile", "flamewave"), ("CltSubMissile2", "flamewavelingerfire")],
             )?;
             require(m, &[("pCltDoFunc", "6")])?;

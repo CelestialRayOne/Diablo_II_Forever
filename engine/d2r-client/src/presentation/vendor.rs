@@ -221,11 +221,6 @@ impl VendorPresenter {
         layout.footer_refresh_button(v.mode).is_some()
     }
 
-    /// D2RLoader's stock refresh: its price, or `None` for no button.
-    pub fn set_stock_refresh_price(&mut self, price: Option<i32>) {
-        self.panel.set_stock_refresh_price(price);
-    }
-
     pub fn set_external_refresh_pending(&mut self, pending: bool) {
         self.external_refresh_pending = pending;
     }

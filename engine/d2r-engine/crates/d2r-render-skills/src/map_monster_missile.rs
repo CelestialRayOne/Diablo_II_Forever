@@ -522,7 +522,7 @@ impl Tables {
 
     /// Adds the skills.txt rows (the monster skill casts read `srvdofunc`, `srvmissilea`, `localdelay` and `globaldelay`).
     pub fn with_skills(mut self, skills_txt: &[u8]) -> Self {
-        for r in rows(&String::from_utf8_lossy(skills_txt)) {
+        for r in rows(&String::from_utf8_lossy(&crate::skill_identity::drawn(skills_txt))) {
             let Some(name) = r.get("skill").filter(|v| !v.is_empty()).cloned() else { continue };
             self.skills.insert(
                 name.clone(),

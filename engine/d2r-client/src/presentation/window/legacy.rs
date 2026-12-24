@@ -981,7 +981,7 @@ mod live {
                                 ]);
                                 self.push_queued_cast(
                                     LegacySkillCastEvent {
-                                        skill_id,
+                                        skill_id: d2r_assets::skill_identity::look16(skill_id),
                                         caster_subtile: u.subtile,
                                         target_subtile: target,
                                         skill_level: 1,

@@ -5,7 +5,6 @@ use d2_gs::unit_states::{SendWidth, StateMessage, StateStat};
 
 use crate::wire::state_header::state_header;
 
-const SKILL: u16 = 151;
 const SPIN: u16 = 174;
 
 /// Constructed by Play for the local Barbarian (barb: every game type, difficulty and rank).
@@ -180,7 +179,7 @@ impl OwnerWhirlwind {
                 }
             }
             WorldEvent::Message(ServerMessage::QueueSkillStop(stop))
-                if (stop.unit_type, stop.unit_id, crate::fixed_skills::base(stop.skill)) == (0, scope.player, SKILL) =>
+                if (stop.unit_type, stop.unit_id) == (0, scope.player) && crate::casts::is_whirlwind(stop.skill) =>
             {
                 match phase {
                     Phase::Spinning { .. } => (Phase::Stopped, Some(Fact::StoppedFollowing)),

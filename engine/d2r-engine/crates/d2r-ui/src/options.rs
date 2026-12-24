@@ -75,6 +75,12 @@ pub fn show_item_level() -> bool {
     store::get_bool(store::gameplay::ids::SHOW_ITEM_LEVEL).unwrap_or(true)
 }
 
+/// The most item labels shown on the ground at once. Without an installed store, the game's 32.
+pub fn ground_labels() -> usize {
+    use store::gameplay::{GROUND_LABELS_MAX as MAX, GROUND_LABELS_MIN as MIN, ids::GROUND_LABELS};
+    store::get_i64(GROUND_LABELS).unwrap_or(MIN).clamp(MIN, MAX) as usize
+}
+
 /// Live continuous melee attack preference. Without an installed store, use the Gameplay default.
 pub fn continuous_melee_attack() -> bool {
     store::get_bool(store::gameplay::ids::CONTINUOUS_MELEE_ATTACK).unwrap_or(true)
@@ -1055,7 +1061,7 @@ fn all_rows(ui: &Ui, o: &Options, file: &str) -> Rows {
             // The Color Blind Strength row (no game row of that name) follows the game's
             // Color Blind row, as the two controls sit together on the game's calibration panel
             let (strength, other): (Rows, Rows) = table_rows(ui, GAMEPLAY).into_iter().partition(|(name, _)| name == "Row ColorBlindStrength");
-            let (item_level, other): (Rows, Rows) = other.into_iter().partition(|(name, _)| name == "Row ShowItemLevel");
+            let (item_level, other): (Rows, Rows) = other.into_iter().partition(|(name, _)| matches!(name.as_str(), "Row ShowItemLevel" | "Row GroundLabels"));
             let (continuous_melee, other): (Rows, Rows) = other.into_iter().partition(|(name, _)| name == "Row ContinuousMeleeAttack");
             let (scaling_auto, mut other): (Rows, Rows) = other.into_iter().partition(|(name, _)| name == "Row DifficultyScalingAuto");
             // Only the client has a separate unfiltered reveal action.
@@ -2692,6 +2698,11 @@ mod tests {
             let widgets = |name: &str| &rows.iter().find(|r| r.0 == name).unwrap().1;
             let label = |name: &str| assets.text(widgets(name)[0].2["text"].as_str().unwrap());
             let command = |id: &str| command_name(&ui, COMMANDS.iter().position(|c| c.id == id).unwrap());
+            assert_eq!(label("Row GroundLabels"), "Item Labels on the Ground");
+            let (slider, model) = (&widgets("Row GroundLabels")[1].2, &widgets("Row ColorBlindStrength")[1].2);
+            assert_eq!(slider["range"], serde_json::json!([32, 150]));
+            assert_eq!(slider["indicatorFilepath"], model["indicatorFilepath"]);
+            assert!(!slider["indicatorFilepath"].is_null());
             assert_eq!(label("Row ShowItemLevel"), if localized { "Display item level" } else { "Show Item Level" });
             assert_eq!(command("loot_filter"), assets.strings["LootFilterOpenHotkey"]);
             assert_eq!(command("show_items_unfiltered"), assets.strings["CfgShowItemsUnfiltered"]);

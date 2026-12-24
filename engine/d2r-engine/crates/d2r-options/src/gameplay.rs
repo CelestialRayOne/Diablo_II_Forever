@@ -116,6 +116,8 @@ pub mod ids {
     pub const UNFILTERED_ITEM_LABEL_DISPLAY: &str = "gameplay.unfiltered_item_label_display";
     /// Display item levels in tooltips when available.
     pub const SHOW_ITEM_LEVEL: &str = "gameplay.show_item_level";
+    /// The most item labels on the ground at once ([`super::GROUND_LABELS_MIN`] to [`super::GROUND_LABELS_MAX`]); live.
+    pub const GROUND_LABELS: &str = "gameplay.ground_labels";
     /// Auto-Gold Pickup toggle (`bool`, default true; SOURCE `Row AutoGold`, `@AutoGoldTextSetting`).
     pub const AUTO_GOLD_PICKUP: &str = "gameplay.auto_gold_pickup";
     /// Always show Life orb text (`bool`, default false; SOURCE `Row ShowLifeOrbText`).
@@ -132,6 +134,9 @@ pub mod ids {
 
 /// Offline Difficulty Scaling range (STATIC validator + OFFICIAL patch 2.3) and default (STATIC registration getter).
 pub const PLAYERS_MIN: i64 = 1;
+/// The range of [`ids::GROUND_LABELS`]. The game shows 32.
+pub const GROUND_LABELS_MIN: i64 = 32;
+pub const GROUND_LABELS_MAX: i64 = 150;
 pub const PLAYERS_MAX: i64 = 8;
 
 /// Effective monster difficulty scaling mode: automatic (match actual player count) or custom (`1..=8`).
@@ -376,6 +381,7 @@ pub fn defs() -> Vec<Def> {
         Def { id: ids::UNFILTERED_ITEM_LABEL_DISPLAY, kind: Kind::Word(ITEM_LABEL_DISPLAY_WORDS), default: json!("hold"), env: None },
         // Auto-Gold Pickup (`Row AutoGold`), live in d2r-client.
         Def { id: ids::SHOW_ITEM_LEVEL, kind: Kind::Bool, default: json!(true), env: None },
+        Def { id: ids::GROUND_LABELS, kind: Kind::Int { min: GROUND_LABELS_MIN, max: GROUND_LABELS_MAX }, default: json!(GROUND_LABELS_MIN), env: None },
         Def { id: ids::AUTO_GOLD_PICKUP, kind: Kind::Bool, default: json!(true), env: None },
         Def { id: ids::SHOW_LIFE_ORB_TEXT, kind: Kind::Bool, default: json!(false), env: None },
         Def { id: ids::SHOW_MANA_ORB_TEXT, kind: Kind::Bool, default: json!(false), env: None },

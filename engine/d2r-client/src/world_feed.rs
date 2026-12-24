@@ -138,7 +138,9 @@ impl MissileView {
         if m.x <= 0 || m.y <= 0 || m.current_frame <= 0 {
             return None;
         }
-        let first_point = match m.missile {
+        // The numbers below are the base game's; ESR puts some of these missiles elsewhere.
+        let missile = d2r_assets::skill_identity::installed_missile(m.missile);
+        let first_point = match missile {
             // The Classic client accepts an explicit moving aim less than 100 subtiles away per axis.
             68 if m.first_x > 0 && m.first_y > 0 && first != start
                 && m.x.abs_diff(m.first_x) < 100 && m.y.abs_diff(m.first_y) < 100 => Some(first),
@@ -155,7 +157,7 @@ impl MissileView {
         };
         let remaining = std::time::Duration::from_millis(m.current_frame as u64 * 40);
         Some(Self {
-            missile: m.missile, owner: (m.unit_type, m.unit_id as u32), subtile: start,
+            missile, owner: (m.unit_type, m.unit_id as u32), subtile: start,
             first_point, received: now, expires: now + remaining,
         })
     }
@@ -1255,7 +1257,7 @@ pub fn host_commands(commands: Vec<UnitCommand>) -> Vec<d2r_render::world_frame:
                         | "hydra3"
                 ) && a.mode == mode::DEAD),
             mode_token: a.hireling_action_revision.unwrap_or(a.mode_started_ms),
-            skill: a.cast.map(|(skill, _)| skill),
+            skill: a.cast.map(|(skill, _)| d2r_assets::skill_identity::look16(skill)),
             life: a.life,
             hit_class: a.hit_class,
             ghostly_mode: d2r_render::equip::ethereal::unit_see_through_mode(

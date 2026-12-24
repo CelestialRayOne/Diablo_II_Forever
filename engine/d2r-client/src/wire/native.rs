@@ -107,7 +107,7 @@ impl WarlockFeed {
     }
 
     fn accepts(&self, skill_id: u16, serial: u32) -> bool {
-        matches!(skill_id, 379 | 380 | 381 | 382) && serial > self.last_serial
+        matches!(crate::fixed_skills::base(skill_id), 379 | 380 | 381 | 382) && serial > self.last_serial
     }
 
     fn target(&self, monsters: &MonsterRegistry, target_id: u32) -> Option<(u32, Position)> {

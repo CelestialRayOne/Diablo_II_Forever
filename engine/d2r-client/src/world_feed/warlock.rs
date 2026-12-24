@@ -72,7 +72,7 @@ impl Feed {
             return;
         }
         self.last_success = success.serial;
-        if success.skill_id != 382 || success.target_id == u32::MAX || success.target_position.is_none() {
+        if crate::fixed_skills::base(success.skill_id) != 382 || success.target_id == u32::MAX || success.target_position.is_none() {
             return;
         }
         let Some(owner) = owner.filter(|o| o.unit() == (0, success.owner_id)) else {
@@ -145,7 +145,7 @@ impl Feed {
                     Recipient::Local { id, .. } if world.skills.player_id() == Some(id) => {
                         // A complete learned set proves zero points for an absent skill.
                         // A present but ambiguous or unpublished rank is still unknown.
-                        match world.skills.skill(387).map(|s| &s.hard) {
+                        match world.skills.skill(crate::fixed_skills::own(387)).map(|s| &s.hard) {
                             Some(HardRank::Known(rank)) => Some(*rank),
                             None if world.skills.list_received() => Some(0),
                             _ => None,

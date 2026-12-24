@@ -315,7 +315,7 @@ struct Recast {
 /// Rows of an installed tab-separated excel table, keyed by header.
 pub fn excel_rows(source: &mut dyn AssetSource, path: &str) -> Result<Vec<BTreeMap<String, String>>> {
     let bytes = source.read(path)?;
-    let text = String::from_utf8_lossy(bytes.bytes()).into_owned();
+    let text = String::from_utf8_lossy(&crate::skill_identity::drawn(bytes.bytes())).into_owned();
     let mut lines = text.lines();
     let head: Vec<&str> = lines.next().ok_or_else(|| bad(format!("{path}: empty")))?.split('\t').collect();
     Ok(lines

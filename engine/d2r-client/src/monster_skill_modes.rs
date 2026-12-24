@@ -63,7 +63,7 @@ fn hireling_poses(hireling: &str, skills: &HashMap<String, u16>) -> Result<Hirel
         for &(name, pose) in &slots {
             let Some(&skill) = row.get(name).and_then(|v| skills.get(v.trim())) else { continue };
             // Leave Inferno and Glacial Spike to monanim, and exclude passive Iron Skin.
-            if matches!((class, skill), (359, 41 | 55) | (560, 145)) {
+            if matches!((class, crate::fixed_skills::base(skill)), (359, 41 | 55) | (560, 145)) {
                 continue;
             }
             if let Some(pose @ (mode::ATTACK1 | mode::ATTACK2 | mode::CAST)) = row.get(pose).and_then(|v| v.trim().parse::<u8>().ok()) {

@@ -78,10 +78,10 @@ impl StateSkills {
             // Only confirmed party warcries with matching local and recipient rows
             // use the recipient feed instead of the skill-wide end.
             #[cfg(feature = "world")]
-            if matches!((skill, state, name), (138, 26, "shout") | (149, 32, "battleorders") | (155, 51, "battlecommand"))
+            if matches!((crate::fixed_skills::base(skill), state, name), (138, 26, "shout") | (149, 32, "battleorders") | (155, 51, "battlecommand"))
                 && kcol("auratargetstate").is_ok_and(|col| cell(col) == name)
                 && d2r_render::world_frame::warcry_recipients::witnessed(0, state)
-                && d2r_render::classfx::barbarian_warcries::confirmed_cast(u32::from(skill))
+                && d2r_render::classfx::barbarian_warcries::confirmed_cast(d2r_assets::skill_identity::look(u32::from(skill)))
             {
                 out.recipient_warcries.insert((state, skill));
             }

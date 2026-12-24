@@ -1124,7 +1124,7 @@ impl ResistanceFeed {
         } else {
             let owner = self.states.as_ref().and_then(UnitStates::unit).map(|(_, id)| id);
             if owner.is_some() && skills.player_id() == owner && skills.list_received()
-                && skills.skill(252).is_none_or(|s| s.effective() == Effective::Exact(0))
+                && skills.skill(crate::fixed_skills::own(252)).is_none_or(|s| s.effective() == Effective::Exact(0))
             {
                 ClawContext::KnownZero
             } else {

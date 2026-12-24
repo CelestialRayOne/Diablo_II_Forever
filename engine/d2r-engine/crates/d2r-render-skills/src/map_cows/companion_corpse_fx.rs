@@ -19,7 +19,7 @@ impl CorpseEffects {
         let excel = |name| {
             read(&format!("data/global/excel/{name}.txt"))
                 .ok()
-                .map(|data| Tsv::parse(&data))
+                .map(|data| crate::drawn_tsv(&data))
         };
         let skills = excel("skills")?;
         let missiles = excel("missiles")?;

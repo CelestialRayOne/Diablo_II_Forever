@@ -1199,7 +1199,6 @@ fn mount_asset_overlays(manager: &ModManager) -> ModResult<()> {
         if let Some(main) = manifests.iter().find(|m| m.data_profile == Some(profile)) {
             let _ = ACTIVE_MOD_NAME.set(main.name.clone());
         }
-        d2r_ui::ground_labels::set_visible_limit(profile.settings().items.ground_labels);
     }
     if ASSET_OVERLAYS_MOUNTED.load(Ordering::Acquire) {
         record_startup_warning("Asset overlays are mounted once per process; restart the client to apply overlay changes.");

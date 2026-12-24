@@ -127,10 +127,10 @@ impl Network {
             CastHand::Left => self.world.hud.left_skill,
             CastHand::Right => self.world.hud.right_skill,
         };
-        let cast = match (skill, command.hand, command.repeat, command.target, self.world.position) {
+        let cast = match (crate::casts::is_whirlwind(skill), command.hand, command.repeat, command.target, self.world.position) {
             // Either hand at any rank (including Chaos oskill 151); a held repeat during the spin is the same action.
-            (151, hand, repeat, CastTarget::Point { x, y }, Some(origin))
-                if selected_hand(hand) == Some(151) =>
+            (true, hand, repeat, CastTarget::Point { x, y }, Some(origin))
+                if selected_hand(hand) == Some(skill) =>
             {
                 if repeat == CastRepeat::Held && self.whirlwind.owner.current_write().is_some() {
                     return self.whirlwind.owner.current_write().filter(|&(s, _)| s == scope);
@@ -139,15 +139,15 @@ impl Network {
             }
             // Aim at the monster's position. A target in melee reach gets a plain attack. Server state
             // still confirms the spin. `D2R_WHIRLWIND_UNIT=0` limits ownership to point casts.
-            (151, hand, repeat, CastTarget::Unit { unit_type: 1, unit_id }, Some(origin))
+            (true, hand, repeat, CastTarget::Unit { unit_type: 1, unit_id }, Some(origin))
                 if whirlwind_unit_on()
-                    && selected_hand(hand) == Some(151) =>
+                    && selected_hand(hand) == Some(skill) =>
             {
                 if repeat == CastRepeat::Held && self.whirlwind.owner.current_write().is_some() {
                     return self.whirlwind.owner.current_write().filter(|&(s, _)| s == scope);
                 }
                 // The same rule as the drawn travel ([`Self::whirlwind_unit_aim`]).
-                match self.whirlwind_unit_aim(unit_id, self.now_ms()) {
+                match self.whirlwind_unit_aim(unit_id, self.now_ms(), !crate::casts::steered_spin(skill)) {
                     Some(aim) => WrittenCast::PointWhirlwind { origin, aim },
                     None => WrittenCast::Other,
                 }
@@ -203,7 +203,7 @@ impl Network {
     pub(super) fn whirlwind_point(&mut self, scope: Option<OwnerScope>, event: &WorldEvent) -> Option<Position> {
         let local_confirmed_stop = match event {
             WorldEvent::Message(d2_gs::d2gs_messages::ServerMessage::QueueSkillStop(stop)) => {
-                (stop.unit_type, Some(stop.unit_id), stop.skill) == (0, self.world.player_id, 151)
+                (stop.unit_type, Some(stop.unit_id)) == (0, self.world.player_id) && crate::casts::is_whirlwind(stop.skill)
             }
             WorldEvent::Vitals { life: 0, .. } => true,
             _ => false,
@@ -252,7 +252,8 @@ impl Network {
     ///   point the server sent. A chase without a destination point can still leave the estimate stale.
     /// - The reach is the equipped weapon's `rangeadder` + 1 ([`Self::melee_reach`]), else
     ///   `approach::MELEE_REACH`.
-    pub(super) fn whirlwind_unit_aim(&self, unit_id: u32, now: u64) -> Option<Position> {
+    /// - ESR spins at a monster in reach too (`melee_attack` false).
+    pub(super) fn whirlwind_unit_aim(&self, unit_id: u32, now: u64, melee_attack: bool) -> Option<Position> {
         let m = self.world.monsters.get(d2_gs::monsters::ServerUnitId(unit_id))?;
         let found = self.movement.units.find(unit_id, now);
         let unit = found.map_or(m.position, |(p, _)| Position { x: p[0], y: p[1] });
@@ -266,7 +267,7 @@ impl Network {
         // Check for a clear line with mask 0x804.
         let (dx, dy) = (i32::from(unit.x) - i32::from(hero.x), i32::from(unit.y) - i32::from(hero.y));
         let touches = crate::monster_motion::unit_range(dx, dy, size, super::approach::PLAYER_SIZE) <= 0;
-        let in_reach = unit_in_melee_reach(hero, unit, size, reach)
+        let in_reach = melee_attack && unit_in_melee_reach(hero, unit, size, reach)
             && (touches || self.movement.line_hit([hero.x, hero.y], [unit.x, unit.y], size, false, None).is_none());
         (!in_reach).then_some(unit)
     }

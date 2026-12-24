@@ -292,7 +292,7 @@ impl Tables {
 
     /// The installed tables through `read`.
     pub fn read(read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
-        let s = |p: &str| read(p).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let s = |p: &str| read(p).map(|b| String::from_utf8_lossy(&crate::skill_identity::drawn(&b)).into_owned());
         let json = read(MONSTERS_JSON).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(b.strip_prefix(&[0xef, 0xbb, 0xbf][..]).unwrap_or(&b)).ok());
         let animdata = read(crate::map_avatar::diablo_timing::ANIMDATA).ok();
         let skills = s(SKILLS)?;

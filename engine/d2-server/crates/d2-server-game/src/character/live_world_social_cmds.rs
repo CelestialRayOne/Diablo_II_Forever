@@ -360,8 +360,8 @@ impl LiveWorld {
         true
     }
 
-    /// The commands a mod's settings open to every player: `/respec` (`enable_respec`) and `/refresh`
-    /// (`stock_refresh_enabled`). The client sends them for Alt + click on a point counter and the store's button.
+    /// The commands a mod's settings open to every player: `/respec` (`enable_respec`), which the
+    /// client sends for Alt + click on a point counter.
     /// ESR's `/stance` is its Stance Dance key; without the ascendancy it does nothing.
     fn try_mod_chat_command(&mut self, index: usize, raw: &[u8]) -> bool {
         let settings = self.area.st.rules.data_profile().settings();
@@ -378,14 +378,6 @@ impl LiveWorld {
         if command.eq_ignore_ascii_case(b"/stance") && self.area.st.rules.data_profile().is_d2rloader() {
             if let Some(player) = self.area.st.units.iter().find(|u| u.client == Some(index)).map(|u| u.id) {
                 self.area.with_ctx(|ctx| ctx.next_stance(player));
-            }
-            return true;
-        }
-        if command.eq_ignore_ascii_case(b"/refresh")
-            && let Some(refresh) = settings.stock_refresh
-        {
-            if let Err(why) = self.refresh_vendor_stock(index, refresh) {
-                self.send_system_chat(Some(index), why.as_bytes());
             }
             return true;
         }

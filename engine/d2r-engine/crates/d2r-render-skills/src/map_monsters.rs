@@ -558,6 +558,8 @@ pub fn skill_level() -> (i32, String) {
 
 /// Rows of a tab-separated table as column maps (header row first).
 fn table_rows(text: &str) -> Vec<HashMap<String, String>> {
+    let bytes = crate::skill_identity::drawn(text.as_bytes());
+    let text = std::str::from_utf8(&bytes).unwrap_or(text);
     let mut lines = text.lines();
     let Some(head) = lines.next() else { return Vec::new() };
     let head: Vec<&str> = head.split('\t').collect();

@@ -372,13 +372,6 @@ pub fn label_stack_on() -> bool {
 
 /// Vertical gap in output pixels between stacked ground item labels.
 const STACK_GAP_PX: f32 = 2.0;
-/// Maximum simultaneously shown ground labels in a crowded pile (matches classic/D2R 32-label cap).
-static VISIBLE_LABELS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(32);
-
-/// Sets the most labels shown at once (32 in the plain game; D2RLoader's `floor_item_display_limit`).
-pub fn set_visible_limit(limit: usize) {
-    VISIBLE_LABELS.store(limit, std::sync::atomic::Ordering::Relaxed);
-}
 
 fn rects_overlap(a: Rect, b: Rect, pad_x: f32, pad_y: f32) -> bool {
     a.w > 0.
@@ -455,7 +448,7 @@ pub fn layout_in_viewport<K: Copy>(
     let y_min = viewport.y + 6.0f32.min(viewport.h);
     let y_max = (viewport.y + viewport.h * 0.87).max(y_min + line_h + pad_px[1] + pad_px[3]).min(viewport.bottom());
     let x_margin = 4.0f32.min(viewport.w);
-    let limit = VISIBLE_LABELS.load(std::sync::atomic::Ordering::Relaxed);
+    let limit = crate::options::ground_labels();
     let mut accepted: Vec<Rect> = Vec::with_capacity(placed.len().min(limit));
     // Process front-to-back so closest items keep their anchor and excess labels stack or cull cleanly.
     for i in (0..placed.len()).rev() {

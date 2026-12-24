@@ -314,7 +314,7 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
     // the viewer's skill level; HYPOTHESIS: a `skill('X'.blvl)` synergy term reads lvl) and the monster
     // cold columns, noted once per load.
     if !super::super::hitend::cold_noted() {
-        let table = d2r_game::missile_unit_hit::skill_cold_table(&d2r_game::skills::Tsv::parse(&read(SKILLS_TXT)?), lvl, &|_| Some(lvl));
+        let table = d2r_game::missile_unit_hit::skill_cold_table(&d2r_game::skills::Tsv::parse(&d2r_assets::skill_identity::drawn(&read(SKILLS_TXT)?)), lvl, &|_| Some(lvl));
         super::super::hitend::note_skill_cold(Ok(table), read(MISSILES_TXT).ok().map(|b| d2r_game::skills::Tsv::parse(&b)));
         let tables = read("data/global/excel/monstats.txt").and_then(|ms| Ok((ms, read("data/global/excel/difficultylevels.txt")?)));
         super::super::hitend::note_cold_tables(tables.and_then(|(ms, dl)| super::super::hitend::ColdTables::parse(&ms, &dl)));

@@ -461,7 +461,7 @@ fn live_modes(
 ) -> Result<Vec<crate::map_units::UnitMode>, String> {
     use crate::map_units::UnitMode as Mode;
     use d2r_game::skills::Tsv;
-    let skills = Tsv::parse(&read("data/global/excel/skills.txt")?);
+    let skills = crate::drawn_tsv(&read("data/global/excel/skills.txt")?);
     let mut modes = vec![Mode::Neutral, Mode::Walk, Mode::Attack1, Mode::Death, Mode::Dead];
     for row in skills.rows.iter().filter(|r| skills.get(r, "summon").eq_ignore_ascii_case(MONSTATS)) {
         match skills.get(row, "summode") {

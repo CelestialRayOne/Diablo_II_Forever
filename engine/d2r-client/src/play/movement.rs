@@ -3414,6 +3414,30 @@ impl MovementLane {
         self.skill_travel("whirlwind", target, speed, WHIRLWIND_PATH_MASK, WHIRLWIND_STEP_MASK, velocity, player, position, now)
     }
 
+    /// Turn the drawn Whirlwind toward `target`. The part of the last correction not yet shown glides on.
+    pub fn steer_whirlwind(&mut self, target: Position, class: u8, player: Option<u32>, position: Option<Position>, now: u64) -> Result<(), Refusal> {
+        if self.request.is_some_and(|r| r.spin && r.target == target) && !self.travel_drawn_out(now) {
+            return Ok(());
+        }
+        let (drawn, drift) = (self.stride_position(now), self.drift.take());
+        let path = self.stride_position(now);
+        if let Err(why) = self.whirlwind(target, class, player, position, now) {
+            self.drift = drift;
+            return Err(why);
+        }
+        let speed = self.request.map_or(0., |r| r.speed);
+        self.drift = drawn.zip(path).and_then(|(drawn, path)| Self::glide(drawn, path, speed, now));
+        Ok(())
+    }
+
+    /// End the drawn Whirlwind where it is.
+    pub fn stop_whirlwind(&mut self, now: u64) {
+        let Some((r, at)) = self.request.filter(|r| r.spin).zip(self.stride_position(now)) else { return };
+        let target = Position { x: at[0].round().clamp(0., 65_535.) as u16, y: at[1].round().clamp(0., 65_535.) as u16 };
+        (self.anchor, self.drift) = (Some((at, now)), None);
+        self.request = Some(Request { start: at, target, sent_target: target, sent_ms: now, route: Via::default(), ..r });
+    }
+
     /// Predict Charge (107) toward `target` in subtiles. The caller limits travel for a unit target.
     /// Scale charstats run speed by (skills.txt `Param1` + velocity percent, floored at 50) / 100.
     pub fn charge(&mut self, target: Position, class: u8, param1: i64, velocity_percent: i64, player: Option<u32>, position: Option<Position>, now: u64) -> Result<(), Refusal> {
@@ -3503,6 +3527,15 @@ impl MovementLane {
         self.request.is_some_and(|r| r.spin && now >= r.sent_ms + self.travel_ms(&r))
     }
 
+    /// The difference between the drawn point and the travel's own point `s`, shown less and less at the travel's speed.
+    fn glide(drawn: [f32; 2], s: [f32; 2], speed: f32, now: u64) -> Option<Drift> {
+        let offset = [drawn[0] - s[0], drawn[1] - s[1]];
+        let len = offset[0].hypot(offset[1]);
+        let speed = if speed > 0. { speed } else { DRIFT_BLEND_SPEED };
+        let ms = ((len / speed * 1000.).ceil() as u64).max(DRIFT_BLEND_MIN_MS);
+        (len > 1e-3).then_some(Drift { offset, ms, visual_offset: offset, visual_ms: ms, anchor: (s, now), finish: None })
+    }
+
     /// A local 0x95 / 0x96 at `server` during a drawn spin: the drawn path
     /// continues from the server's point (to the spin's end, if not there) and the drawn difference glides out at the
     /// spin speed, so a server ahead of the drawn hero is caught up without a jump.
@@ -3522,13 +3555,7 @@ impl MovementLane {
         let past = len > 1e-3 && ((s[0] - from[0]) * dx + (s[1] - from[1]) * dy) / len >= len - 0.5;
         let arrived = server == r.target || past || (r.confirmed && now >= r.sent_ms + self.travel_ms(&r));
         self.request = (!arrived).then(|| Request { start: s, sent_ms: now, route: Self::via_ahead(&r, s), confirmed: true, ..r });
-        self.drift = drawn.and_then(|d| {
-            let offset = [d[0] - s[0], d[1] - s[1]];
-            let len = offset[0].hypot(offset[1]);
-            let speed = if r.speed > 0. { r.speed } else { DRIFT_BLEND_SPEED };
-            let ms = ((len / speed * 1000.).ceil() as u64).max(DRIFT_BLEND_MIN_MS);
-            (len > 1e-3).then_some(Drift { offset, ms, visual_offset: offset, visual_ms: ms, anchor: (s, now), finish: None })
-        });
+        self.drift = drawn.and_then(|d| Self::glide(d, s, r.speed, now));
         if self.log {
             self.write_log(format!("move: skill travel {now} server {} drawn {} glides {:.2}, {}", at_text(server), xy(drawn),
                 drawn.map_or(0., |d| (d[0] - s[0]).hypot(d[1] - s[1])), if arrived { "arrived" } else { "continues" }));
@@ -5543,6 +5570,39 @@ pub mod tests {
         let sent: Outgoing = (0..200).flat_map(|i| l.tick(Some(ME), i * 100)).collect();
         assert!(!reports(&sent) && l.syncs_sent == 0, "{sent:?}");
         assert!(sent.iter().any(|c| matches!(c, MoveCommand::RequestReassign { .. })), "the reassign request instead");
+    }
+
+    /// ESR's held Whirlwind: a new aim turns the drawn hero without a jump, keeps an unfinished correction, and the
+    /// release stops it where it is.
+    #[test]
+    fn a_steered_whirlwind_turns_without_a_jump_and_stops_on_release() {
+        const BARB: u8 = 4;
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.3;
+        let mut l = MovementLane { strict: true, ..lane() };
+        let start = at(5000, 5000);
+        verify(&mut l, start, 0);
+        l.whirlwind(at(5030, 5000), BARB, Some(ME), Some(start), 0).unwrap();
+        let before = l.predicted(400).unwrap();
+        l.steer_whirlwind(at(5004, 5030), BARB, Some(ME), Some(start), 400).unwrap();
+        assert!(near(l.predicted(400).unwrap(), before), "{before:?} {:?}", l.predicted(400));
+        let later = l.predicted(1200).unwrap();
+        assert!(later[1] > before[1] + 4. && l.spinning(), "it goes the new way: {later:?}");
+        // the server is a little behind: the correction goes on over the next aims
+        let server = at(later[0].round() as u16, later[1].round() as u16 - 2);
+        let update = WorldEvent::Motion(ServerMotion::UnitUpdates(vec![UnitUpdate { unit_type: 0, unit_id: ME, position: server }]));
+        l.observe(&update, Some(server), Some(ME), 1200);
+        for frame in 0..30 {
+            let now = 1200 + frame * 40;
+            let drawn = l.predicted(now).unwrap();
+            l.steer_whirlwind(at(5030, 5010 + frame as u16), BARB, Some(ME), Some(server), now).unwrap();
+            assert!(near(l.predicted(now).unwrap(), drawn), "frame {frame}: {drawn:?} {:?}", l.predicted(now));
+        }
+        assert!(l.drift.is_none_or(|d| d.offset[0].hypot(d.offset[1]) < 0.3), "the correction is used up: {:?}", l.drift);
+        let at_release = l.predicted(2400).unwrap();
+        l.stop_whirlwind(2400);
+        assert!(near(l.predicted(2400).unwrap(), at_release) && l.travel_drawn_out(2500));
+        let rest = l.predicted(3000).unwrap();
+        assert!((rest[0] - at_release[0]).hypot(rest[1] - at_release[1]) < 0.8, "{at_release:?} {rest:?}");
     }
 
     /// A path the server's ray accepts can cross a closed sub-tile on a minor-axis step.

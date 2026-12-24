@@ -101,6 +101,25 @@
                             ]
                         },
                         {
+                            "type": "TableRowWidget", "name": "Row GroundLabels",
+                            "children": [
+                                {
+                                    "type": "TextBoxWidget", "name": "GroundLabelsText",
+                                    "fields": {"text": "@GroundLabelsSetting", "enUS": "Item Labels on the Ground", "style": "$StyleSettingsText"}
+                                },
+                                {
+                                    "type": "SettingsSliderWidget", "name": "GroundLabels", "sourceName": "ColorBlindStrength",
+                                    "calibrationFields": ["focusIndicatorPadding", "focusIndicatorFilename", "isHorizontal", "indicatorFilepath", "background", "leftButton", "rightButton", "valueText"],
+                                    "fields": {
+                                        "rect": "$OptionsSliderRect",
+                                        "optionId": "gameplay.ground_labels",
+                                        "range": [32, 150],
+                                        "increment": 1
+                                    }
+                                }
+                            ]
+                        },
+                        {
                             "type": "TableRowWidget", "name": "Row DifficultyScalingAuto", "sourceName": "Row AutoGold",
                             "children": [
                                 {

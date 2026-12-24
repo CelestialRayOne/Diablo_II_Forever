@@ -888,6 +888,7 @@ fn starter_network(session: Session, world: ClientWorld) -> Box<Network> {
         casts: CastGuard::new(Some(crate::casts::active_skill_costs().unwrap().clone())),
         cast_feed: None,
         fire_bolt_hold: None,
+        held_spin: Default::default(),
         #[cfg(feature = "world")]
         state_holds: Default::default(),
         teleport_lock_until: 0,

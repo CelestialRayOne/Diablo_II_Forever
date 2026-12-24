@@ -1193,7 +1193,7 @@ mod overlay_tests {
 
     #[test]
     fn skill_identity_follows_the_mounted_skill_tables() {
-        const SKILLS: &str = "skill\t*Id\tsrvdofunc\nAttack\t0\t1\nFire Bolt\t36\t3\n";
+        const SKILLS: &str = "skill\t*Id\tcltdofunc\nAttack\t0\t1\nFire Bolt\t36\t3\n";
         const MISSILES: &str = "Missile\tpSrvDoFunc\nfirebolt\t1\n";
         let mut g = session();
         for (name, text) in [("skills", SKILLS), ("missiles", MISSILES)] {
@@ -1209,7 +1209,7 @@ mod overlay_tests {
         g.mount_overlays(&[ResolvedAssetOverlay { dir: dir.clone(), virtual_prefix: "Data/Global/Excel".into(), priority: 0, mod_order: 0, declaration_order: 0 }]).unwrap();
         let id = g.skill_identity();
         assert!(id.is_retail(0));
-        assert!(!id.is_retail(36), "the overlaid skills.txt changed srvdofunc of 36");
+        assert!(!id.is_retail(36), "the overlaid skills.txt changed cltdofunc of 36");
         assert!(!id.is_retail(400));
         fs::remove_dir_all(dir).unwrap();
     }

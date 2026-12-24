@@ -586,7 +586,7 @@ impl LegacySkillCastTable {
                 path: SKILLS_TXT_PATH.to_owned(),
                 detail: e.0,
             })?;
-        Ok(Self::from_tsv_bytes(&bytes))
+        Ok(Self::from_tsv_bytes(&d2r_assets::skill_identity::drawn(&bytes)))
     }
 
     /// Looks up a skill definition by numeric `*Id`.

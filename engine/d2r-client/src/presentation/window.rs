@@ -1002,15 +1002,16 @@ fn hold_target_live(
     pointer: Option<&crate::world_pointer::PointerSnapshot>,
 ) -> bool {
     match kind {
-        crate::casts::PointerHoldKind::LeftGeneric { target: Some(key), stand: false, .. } => {
-            pointer.is_none_or(|snapshot| monster_attackable(snapshot, key))
+        crate::casts::PointerHoldKind::LeftGeneric { skill, target: Some(key), stand: false } => {
+            // A held spin follows the cursor, not the monster.
+            crate::casts::steered_spin(skill) || pointer.is_none_or(|snapshot| monster_attackable(snapshot, key))
         }
         _ => true,
     }
 }
 
 fn repeat_hold_shift(shift: bool, kind: crate::casts::PointerHoldKind, quick_vk: Option<u16>) -> bool {
-    shift || (quick_vk.is_some() && kind.hand() == d2_gs::skill_casts::CastHand::Left)
+    shift || kind.hand() == d2_gs::skill_casts::CastHand::Left && (quick_vk.is_some() || crate::casts::steered_spin(kind.skill()))
 }
 
 fn repeat_hold_target(
@@ -6509,9 +6510,6 @@ impl App {
                 && vendor_refresh_handle.as_ref().is_some_and(|h| !h.can_reroll_at(now))
         });
         ui.vendor.set_external_refresh_pending(external_refresh_pending);
-        let level = ui.snapshot.hud.attributes.get(&12).copied().unwrap_or(1);
-        let stock_refresh = crate::native_profile::data_profile().settings().stock_refresh.filter(|_| vendor_refresh_handle.is_none());
-        ui.vendor.set_stock_refresh_price(stock_refresh.map(|r| r.cost(level as i32)));
         if let Some(overlays) = mod_overlays.as_mut() {
             overlays.set_vendor_has_native_refresh(ui.vendor.has_footer_refresh_button(ui.snapshot.vendor.as_deref()));
         }
@@ -9479,8 +9477,6 @@ impl App {
             {
                 if let Some(handle) = vendor_refresh_handle.as_ref() {
                     let _ = handle.request_reroll_at(v.npc, now);
-                } else if stock_refresh.is_some() {
-                    sent.extend(crate::wire::chat_input::server_command("/refresh").map(Action::Wire));
                 }
             } else {
                 if vendor_qol && matches!(a, d2r_ui::vendor_panel::VendorAction::Sell { .. }) {

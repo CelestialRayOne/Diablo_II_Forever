@@ -558,7 +558,7 @@ impl OthersTracker {
                 }
             }
             WorldEvent::Cast(CastPacket::OnUnit { queued: false, unit_type: 0, unit_id, skill, level, target_type, target_id, .. }) => {
-                d2r_render::shapeshift::note_cast_level(*unit_id, u32::from(*skill), *level);
+                d2r_render::shapeshift::note_cast_level(*unit_id, d2r_assets::skill_identity::look(u32::from(*skill)), *level);
                 let target = match (*target_type, *target_id) {
                     (0, t) if self.local.as_ref().is_some_and(|(l, _)| *l == t) || player == Some(t) => self.local_point,
                     (0, t) => self.units.get(&t).map(|u| u.at(now as f64)),
@@ -568,7 +568,7 @@ impl OthersTracker {
                 self.cast(*unit_id, u32::from(*skill), target, unit, now);
             }
             WorldEvent::Cast(CastPacket::AtPoint { queued: false, unit_type: 0, unit_id, skill, level, x, y, .. }) => {
-                d2r_render::shapeshift::note_cast_level(*unit_id, *skill, *level);
+                d2r_render::shapeshift::note_cast_level(*unit_id, d2r_assets::skill_identity::look(*skill), *level);
                 self.cast(*unit_id, *skill, Some([f32::from(*x), f32::from(*y)]), None, now);
             }
             WorldEvent::Position { unit_type: 0, id, position } => {
@@ -976,7 +976,7 @@ impl OthersView {
                     OtherPose::Travel(m) => OtherPlayerPose::Loco(HeroMotion { mode: engine(m.locomotion), rate: m.rate }),
                     OtherPose::Standing => OtherPlayerPose::Loco(HeroMotion { mode: engine(standing), rate: 1. }),
                     OtherPose::Cast(c) => OtherPlayerPose::Cast {
-                        skill: c.skill,
+                        skill: d2r_assets::skill_identity::look(c.skill),
                         serial: c.serial,
                         target_hd: c.target.map(crate::world_feed::ground_hd),
                         stand: HeroMotion { mode: engine(standing), rate: 1. },

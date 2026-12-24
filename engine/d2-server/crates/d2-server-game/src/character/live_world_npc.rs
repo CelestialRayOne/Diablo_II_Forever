@@ -1931,37 +1931,6 @@ impl LiveWorld {
         }
     }
 
-    /// Replace everything the vendor sells, with what players sold to them, for the price the mod sets.
-    pub(super) fn refresh_vendor_stock(&mut self, index: usize, refresh: d2_tables::settings::StockRefresh) -> Result<(), &'static str> {
-        const CLOSED: &str = "Open a vendor's trade window first.";
-        let view = self.interacted_npc(index).ok_or(CLOSED)?;
-        let who = self.npc_who(index).ok_or(CLOSED)?;
-        let (data, tables) = self.npc_data().ok_or(CLOSED)?;
-        let player = who.picker.guid;
-        let npc = self.npc.control.npc(view.class).ok_or(CLOSED)?;
-        let trading = npc.interactions.iter().any(|&(trader, gambling)| trader == player && !gambling);
-        if !trading || !npc.store_filled || npc.store.is_none_or(|s| s.gamble) {
-            return Err(CLOSED);
-        }
-        let selling = self.slots.get(index).and_then(Option::as_ref).is_some_and(|slot| slot.pending_sale.is_some());
-        if selling || self.area.st.loot.as_mut().is_none_or(|loot| loot.inventory(index).player_trade_pending()) {
-            return Err("Finish the current trade first.");
-        }
-        if !self.npc_pay(index, who.picker.level, refresh.cost(who.picker.level)) {
-            return Err("You don't have enough gold to refresh the stock.");
-        }
-        let npc = self.npc.control.npc(view.class).ok_or(CLOSED)?;
-        let removed = std::mem::take(&mut npc.items);
-        npc.generated.clear();
-        npc.overflow.retain(|entry| !matches!(entry, store::QueueEntry::Item(_)));
-        self.fill_npc_store(&view, &who, &data, &tables);
-        let npc = self.npc.control.npc(view.class).ok_or(CLOSED)?;
-        npc.finish_reroll();
-        let added: Vec<u32> = npc.items.iter().map(|item| item.guid).collect();
-        self.push_vendor_refresh(player, view.guid, view.class, removed, &added);
-        Ok(())
-    }
-
     fn reset_empty_hire_list(&mut self, class: i32, tables: &NpcTables) {
         let Some((first, last)) = rolls::hire_names(&tables.hirelings, self.area.st.rules.expansion, class) else { return };
         let count = (i32::from(last) - i32::from(first) + 1).max(0) as usize;

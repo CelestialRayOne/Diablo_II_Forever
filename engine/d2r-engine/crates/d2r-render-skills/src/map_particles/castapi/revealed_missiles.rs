@@ -164,7 +164,7 @@ fn catalogue(read: Read, native: bool) -> impl Iterator<Item = (u32, Result<Miss
         let plan = (|| {
             let rows = rows.as_ref().map_err(Clone::clone)?;
             let map = map.as_ref().map_err(Clone::clone)?;
-            let row = rows.iter().find(|row| int(row, "*ID") == Some(id)
+            let row = rows.iter().find(|row| int(row, "*ID") == Some(crate::skill_identity::game_missile(id as u16).into())
                 && row.get("Missile").is_some_and(|missile| missile == name)
                 && (int(row, "ClientSend") == Some(1) || matches!(id, 117 | 328))
                 && int(row, "Vel").unwrap_or(0) == velocity

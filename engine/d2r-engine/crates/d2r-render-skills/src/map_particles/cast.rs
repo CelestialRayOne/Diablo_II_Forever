@@ -473,7 +473,8 @@ pub fn tsv_rows(bytes: &[u8]) -> super::shared_tsv::Rows {
 }
 
 fn parse_tsv(bytes: &[u8]) -> Vec<BTreeMap<String, String>> {
-    let text = String::from_utf8_lossy(bytes);
+    let bytes = d2r_assets::skill_identity::drawn(bytes);
+    let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines();
     let Some(head) = lines.next() else { return vec![] };
     let head: Vec<&str> = head.split('\t').collect();

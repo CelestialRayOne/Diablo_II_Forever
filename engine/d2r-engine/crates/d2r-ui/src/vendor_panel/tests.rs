@@ -68,16 +68,6 @@ fn fixture_reads_the_widgets() {
 }
 
 #[test]
-fn the_stock_refresh_shows_its_price_in_ordinary_stores() {
-    let l = layout();
-    let button = |mode| l.stock_refresh_button(mode, 200).map(|b| (b.at, b.tooltip));
-    let text = || "New stock for 200 gold".to_string();
-    assert_eq!(button(VendorMode::Repair), Some(([234., 1277.], text())));
-    assert_eq!(button(VendorMode::Trade), Some(([169., 1277.], text())));
-    assert_eq!(button(VendorMode::Gamble), None);
-}
-
-#[test]
 fn modes_choose_buttons_by_their_shared_places() {
     let l = layout();
     let kinds = |m| l.buttons(m).into_iter().map(|(b, a)| (b.message.clone(), a)).collect::<Vec<_>>();

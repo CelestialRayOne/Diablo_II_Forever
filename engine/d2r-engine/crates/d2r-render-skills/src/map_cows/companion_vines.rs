@@ -128,7 +128,7 @@ pub fn load(
 ) -> Result<UnitKind, String> {
     let records = units::animdata_records(&read("data/global/animdata.d2")?)?;
     let missiles = Tsv::parse(&read("data/global/excel/missiles.txt")?);
-    let skills = Tsv::parse(&read("data/global/excel/skills.txt")?);
+    let skills = crate::drawn_tsv(&read("data/global/excel/skills.txt")?);
     let pod = Pod::read(&skills, &missiles).ok_or("vine pod rows missing")?;
     let map = serde_json::from_slice(&read("data/hd/missiles/missiles.json")?)
         .map_err(|e| e.to_string())?;

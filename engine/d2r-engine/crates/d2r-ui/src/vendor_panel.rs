@@ -173,9 +173,6 @@ pub struct VendorLayout {
     pub repair_all: Option<ButtonLayout>,
     pub refresh: Option<ButtonLayout>,
     pub refresh_slot: Option<LRect>,
-    /// `D2RLoaderRefreshStock` of a layout made for D2RLoader.
-    pub stock_refresh: Option<ButtonLayout>,
-    classic: bool,
     pub close: Option<ButtonLayout>,
     pub grid: GridLayout,
     pub gold_icon: Option<ImageLayout>,
@@ -362,8 +359,6 @@ impl VendorLayout {
             repair_all: button(field("button_repair_all")).or_else(|| find_button_by_message(REPAIR_ALL_MESSAGE)),
             refresh,
             refresh_slot,
-            stock_refresh: button(field("D2RLoaderRefreshStock")),
-            classic: mode.is_classic(),
             close,
             grid,
             gold_icon: image(field("gold_icon")),
@@ -388,21 +383,6 @@ impl VendorLayout {
             VendorMode::Gamble => [(self.refresh.as_ref(), VendorAction::Refresh), (None, VendorAction::Refresh)],
         };
         list.into_iter().filter_map(|(b, a)| Some((b?, a))).collect()
-    }
-
-    /// D2RLoader's stock refresh button in an ordinary store: its own widget where a layout has one, else the art of the
-    /// gamble refresh at the loader's place (right of Repair, or in Repair's place in a store without repairs).
-    pub fn stock_refresh_button(&self, mode: VendorMode, price: i32) -> Option<ButtonLayout> {
-        let mut placed = self.stock_refresh.as_ref().or(self.refresh.as_ref())?.clone();
-        placed.at = match (mode, self.refresh_slot) {
-            (VendorMode::Gamble, _) => return None,
-            (_, Some(slot)) => [slot.x, slot.y],
-            (_, None) if self.classic => [64., 385.],
-            (VendorMode::Repair, None) => [234., 1277.],
-            (VendorMode::Trade, None) => [169., 1277.],
-        };
-        placed.tooltip = format!("New stock for {price} gold");
-        Some(placed)
     }
 
     /// Refresh button placement for `mode`: Gamble uses `refresh.at`; Trade/Repair reuse `refresh` in `refresh_slot` when authored.
@@ -582,16 +562,9 @@ pub struct VendorPanel {
     item_visuals: inventory::ItemVisuals,
     /// a Gamble refresh is in flight; disables the Refresh button until the reopened stock arrives or cooldown clears
     refresh_pending: bool,
-    /// The gold D2RLoader's stock refresh costs in an ordinary store; `None`: not offered.
-    stock_refresh_price: Option<i32>,
 }
 
 impl VendorPanel {
-    /// Offers a refresh of an ordinary store's stock for this price (`None`: no button).
-    pub fn set_stock_refresh_price(&mut self, price: Option<i32>) {
-        self.stock_refresh_price = price;
-    }
-
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -811,8 +784,7 @@ impl VendorPanel {
             let p = transform.point(b.at);
             let _ = inventory::button_enabled(ui, "vendor.sell", b, p, can_sell);
         }
-        let stock_refresh = self.stock_refresh_price.and_then(|price| layout.stock_refresh_button(frame.mode, price));
-        let footer_refresh = stock_refresh.or_else(|| layout.footer_refresh_button(frame.mode));
+        let footer_refresh = layout.footer_refresh_button(frame.mode);
         if frame.mode == VendorMode::Trade
             && let Some(blank) = &layout.blank_button
             && !footer_refresh

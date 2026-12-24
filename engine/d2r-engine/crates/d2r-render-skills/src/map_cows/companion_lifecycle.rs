@@ -13,7 +13,7 @@ impl Roster {
         ) else {
             return;
         };
-        let skills = Tsv::parse(&skills);
+        let skills = crate::drawn_tsv(&skills);
         let types = Tsv::parse(&types);
         if crate::skill_identity::retail(3) && skills.rows.iter().any(|r| {
             [

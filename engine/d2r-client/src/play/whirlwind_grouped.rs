@@ -131,6 +131,7 @@ fn audio_fixture_net(session: Session, world: ClientWorld, sounds: ItemSounds) -
         )),
         cast_feed: None,
         fire_bolt_hold: None,
+        held_spin: Default::default(),
         #[cfg(feature = "world")]
         state_holds: Default::default(),
         teleport_lock_until: 0,

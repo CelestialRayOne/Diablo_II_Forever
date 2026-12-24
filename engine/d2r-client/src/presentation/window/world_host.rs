@@ -2729,9 +2729,9 @@ impl Gfx {
                     continue;
                 }
             };
-            let cast = d2r_render::world_frame::PlayerCast { skill: c.skill, target_xz: crate::world_feed::ground_hd(c.target_subtile) };
+            let cast = d2r_render::world_frame::PlayerCast { skill: d2r_assets::skill_identity::look(c.skill), target_xz: crate::world_feed::ground_hd(c.target_subtile) };
             if let Some(h) = hero {
-                if let Ok(skill_id) = u16::try_from(c.skill) {
+                if let Ok(skill_id) = u16::try_from(cast.skill) {
                     world.legacy.record_player_cast(
                         skill_id,
                         [f32::from(h.position.x), f32::from(h.position.y)],
@@ -2749,8 +2749,8 @@ impl Gfx {
             }
         }
         // The held repeat cast (`casts` step 5): the host's channel goes on while the button is held.
-        world.legacy.set_held(feed.held().map(|h| (h.skill, h.target_subtile)));
-        let held = feed.held().map(|h| d2r_render::world_frame::PlayerHeld { skill: h.skill, aim_xz: crate::world_feed::ground_hd(h.target_subtile) });
+        world.legacy.set_held(feed.held().map(|h| (d2r_assets::skill_identity::look(h.skill), h.target_subtile)));
+        let held = feed.held().map(|h| d2r_render::world_frame::PlayerHeld { skill: d2r_assets::skill_identity::look(h.skill), aim_xz: crate::world_feed::ground_hd(h.target_subtile) });
         world.host.player_held(held);
         // The server's hydra units (`crate::hydra`): the host binds them to its heads and fires their attacks.
         for fact in feed.take_hydra() {
@@ -2767,14 +2767,14 @@ impl Gfx {
         }
         // The local player's server skill events (0xA3, Thunder Storm strikes & Assassin MA releases): the host draws them.
         for fact in feed.take_skill_events() {
-            let event = d2r_render::world_frame::SkillEvent { skill: fact.skill, param: fact.param, target: fact.target, at_xz: fact.at.map(crate::world_feed::ground_hd) };
+            let event = d2r_render::world_frame::SkillEvent { skill: d2r_assets::skill_identity::look(fact.skill), param: fact.param, target: fact.target, at_xz: fact.at.map(crate::world_feed::ground_hd) };
             if let Some(line) = world.host.skill_event(event) {
                 eprintln!("d2r-client world: {line}");
             }
         }
         // The server ended a state: its state overlay ends (`crate::state_fx`).
         for skill in feed.take_state_ends() {
-            match world.host.player_state_end(skill) {
+            match world.host.player_state_end(d2r_assets::skill_identity::look(skill)) {
                 Some(line) => eprintln!("d2r-client world: {line}"),
                 None => eprintln!("d2r-client world: state of skill {skill} ended; no overlay of it runs"),
             }

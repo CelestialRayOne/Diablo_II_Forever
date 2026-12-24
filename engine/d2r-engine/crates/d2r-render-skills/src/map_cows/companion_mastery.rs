@@ -47,7 +47,7 @@ impl Book {
         owner_level: i32,
         seed: u64,
     ) -> Result<Self, String> {
-        let table = |n: &str| read(&format!("data/global/excel/{n}.txt")).map(|b| Tsv::parse(&b));
+        let table = |n: &str| read(&format!("data/global/excel/{n}.txt")).map(|b| crate::drawn_tsv(&b));
         let skills = table("skills")?;
         let monsters = table("monstats")?;
         let levels = table("monlvl")?;

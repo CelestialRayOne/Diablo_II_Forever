@@ -5,7 +5,7 @@ pub(super) struct CorpseElements(BTreeMap<String, u8>);
 
 impl CorpseElements {
     pub(super) fn read(read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Self {
-        let table = |p: &str| read(&format!("data/global/excel/{p}.txt")).map(|b| Tsv::parse(&b));
+        let table = |p: &str| read(&format!("data/global/excel/{p}.txt")).map(|b| crate::drawn_tsv(&b));
         match (table("monstats"), table("montype")) {
             (Ok(mons), Ok(types)) => Self::from_tables(&mons, &types),
             _ => Self::default(),

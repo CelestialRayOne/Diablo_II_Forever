@@ -231,7 +231,7 @@ impl Roster {
         self.corpse_effects = corpse_fx::CorpseEffects::read(read);
         self.fire_death = fire_death::DeathBlast::read(read);
         self.load_golem_mastery(read, rank, crate::map_player_hit::player_level());
-        let skills = read("data/global/excel/skills.txt").ok().map(|b| Tsv::parse(&b));
+        let skills = read("data/global/excel/skills.txt").ok().map(|b| crate::drawn_tsv(&b));
         self.summon_resist = skills.as_ref().and_then(summon_resist::Source::read);
         self.skeleton_mastery = skills.as_ref().and_then(|s| skeleton_mastery::Book::read(s,
             &Tsv::parse(&read("data/global/excel/monstats.txt").ok()?),

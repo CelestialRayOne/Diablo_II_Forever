@@ -104,6 +104,7 @@ mod item_parity;
 pub(crate) use d2r_client_core::play::movement;
 pub(crate) use d2r_client_core::play::taunt_chat; // Monster taunt chat line ("Andariel says: Die, maggot!")
 pub(crate) use d2r_client_core::play::owner_whirlwind;
+mod held_spin;
 mod whirlwind_intake;
 mod whirlwind_sound;
 #[cfg(all(test, windows, any(feature = "world", feature = "private-whirlwind-owner-fixture")))]
@@ -1193,6 +1194,7 @@ pub(crate) fn spawn_bin_table_prewarm() {
 fn cast_cycle_ms(skill: u16, class: Option<u8>, family: &str, fcr: Option<u32>, ias: Option<i32>, exact_end_tick: bool) -> Option<u64> {
     let class = class?;
     let modes = installed_mode_tables()?;
+    let drawn_skill = d2r_assets::skill_identity::look(u32::from(skill));
     let eff_family = if family.is_empty() {
         if class == 1 { d2r_render::weaponcast::weapon_class().token() } else { "hth" }
     } else {
@@ -1205,10 +1207,10 @@ fn cast_cycle_ms(skill: u16, class: Option<u8>, family: &str, fcr: Option<u32>, 
     // (`ModeTables::skill_attack_timing`; `D2R_ATTACK_SKILLS=0`: Attack only). SQ sequences whose `seqtrans`
     // uses the attack rate run their sequence rows under the same law (`sequence_timing`, HYPOTHESIS;
     // `D2R_SEQ_SKILLS=0` off). SC casts and the other sequences keep the law below.
-    if let Some(t) = modes.skill_attack_timing(class, u32::from(skill), eff_family) {
+    if let Some(t) = modes.skill_attack_timing(class, drawn_skill, eff_family) {
         return Some(u64::from(if exact_end_tick { t.cycle_ticks + 1 } else { t.cycle_ticks }) * crate::casts::HELD_FRAME_MS);
     }
-    if let Some(ticks) = modes.action_cycle_ticks(class, u32::from(skill), eff_family, fcr, ias, exact_end_tick) {
+    if let Some(ticks) = modes.action_cycle_ticks(class, drawn_skill, eff_family, fcr, ias, exact_end_tick) {
         return Some(u64::from(ticks) * crate::casts::HELD_FRAME_MS);
     }
     None
@@ -1537,6 +1539,8 @@ struct Network {
     casts: crate::casts::CastGuard,
     cast_feed: Option<crate::casts::CastFeed>,
     fire_bolt_hold: Option<crate::casts::ActiveFireBoltHold>,
+    /// The local player's ESR Whirlwind, steered by the held button.
+    held_spin: held_spin::HeldSpin,
     /// state-overlays 1211: the state cues' loops in classic order (`unit_overlay_visual::state_holds`).
     #[cfg(feature = "world")]
     state_holds: crate::wire::unit_overlay_visual::StateHolds,
@@ -4342,7 +4346,7 @@ impl Network {
         // Record the confirmed level for every local cast. Ring speed (do func 25) and arrow, bolt
         // and blade counts depend on it.
         #[cfg(feature = "world")]
-        d2r_render::world_frame::note_local_skill_level(u32::from(planned.skill), crate::casts::exact_level(&world.skills, planned.skill));
+        d2r_render::world_frame::note_local_skill_level(d2r_assets::skill_identity::look(u32::from(planned.skill)), crate::casts::exact_level(&world.skills, planned.skill));
         // Echoing Strike (388) calc5 scales projectile count from Mirrored Blades (392) hard points.
         #[cfg(feature = "world")]
         if crate::fixed_skills::base(planned.skill) == 388 {
@@ -4350,7 +4354,7 @@ impl Network {
                 d2_gs::skill_packets::HardRank::Known(r) => Some(r),
                 _ => None,
             });
-            d2r_render::world_frame::note_local_skill_level(crate::fixed_skills::own(392), mb_hard);
+            d2r_render::world_frame::note_local_skill_level(392, mb_hard);
         }
         // Pass the typed target so Enchant swirls appear on the selected mercenary or ally.
         #[cfg(feature = "world")]
@@ -4395,7 +4399,7 @@ impl Network {
             && let d2_gs::skill_casts::CastTarget::Unit { unit_id, .. } = planned.command.target
             && self.world.monsters.get(d2_gs::monsters::ServerUnitId(unit_id)).is_some()
         {
-            match self.whirlwind_unit_aim(unit_id, now) {
+            match self.whirlwind_unit_aim(unit_id, now, true) {
                 Some(unit) => aim = [f32::from(unit.x), f32::from(unit.y)],
                 None => {
                     // Show Attack (skill 0, player mode 7) in place. `D2R_LEAP_MELEE_ATTACK=0` keeps the leap clip.
@@ -4581,14 +4585,15 @@ impl Network {
     /// (`spin`) draws the hero's travel through the movement lane; a held repeat during a drawn spin keeps it.
     fn whirlwind_travel(&mut self, planned: &crate::casts::PlannedCast, spin: bool, now: u64) {
         use d2_gs::skill_casts::{CastRepeat, CastTarget};
-        if crate::fixed_skills::base(planned.skill) != 151 || !movement::whirlwind_travel_on() {
+        self.held_spin_written(planned.skill, planned.command.target, now);
+        if !crate::casts::is_whirlwind(planned.skill) || !movement::whirlwind_travel_on() {
             return;
         }
         // Share the spin owner's aim. In melee reach, attack in place. Otherwise travel to the monster.
         // `D2R_WHIRLWIND_UNIT_TRAVEL=0` limits prediction to point casts.
         let target = match planned.command.target {
             CastTarget::Point { x, y } => Some(d2_gs::d2gs::Position { x, y }),
-            CastTarget::Unit { unit_id, .. } if movement::whirlwind_unit_travel_on() => self.whirlwind_unit_aim(unit_id, now),
+            CastTarget::Unit { unit_id, .. } if movement::whirlwind_unit_travel_on() => self.whirlwind_unit_aim(unit_id, now, !crate::casts::steered_spin(planned.skill)),
             _ => None,
         };
         // Predict travel independently of effect and sound ownership. A cast during a spin can be
@@ -4721,7 +4726,8 @@ impl Network {
                 if stand && gesture.quick_vk.is_none() && os_key_down(0x10) == Some(false) {
                     return false;
                 }
-                if let Some(key) = target.filter(|_| !stand)
+                // A spin goes on when the monster it started at is gone.
+                if let Some(key) = target.filter(|_| !stand && !crate::casts::steered_spin(skill))
                     && self.pointer.cast_position(&self.world, key, false).is_none()
                 {
                     return false;
@@ -4843,7 +4849,10 @@ impl Network {
     fn tick_fire_bolt(&mut self, now: u64) {
         use crate::casts::{CastAim, FireBoltCadence, PointerDispatch, PointerHoldKind, UNIT_MONSTER};
         use d2_gs::skill_casts::{CastHand, CastRepeat};
-        let Some(mut hold) = self.fire_bolt_hold.take() else { return };
+        let Some(mut hold) = self.fire_bolt_hold.take() else {
+            self.held_spin_released(now);
+            return;
+        };
         let Some(feed) = self.cast_feed.as_ref() else { return };
         if feed.fire_bolt_gesture() != Some(hold.gesture) || !self.pointer_hold_context(hold.gesture)
             || self.fire_bolt_weapons() != hold.weapons
@@ -4852,6 +4861,11 @@ impl Network {
             self.melee.cancel_hold_repeat(hold.gesture.kind.hand());
             return;
         }
+        if self.steer_held_spin(hold.gesture, now) {
+            self.fire_bolt_hold = Some(hold);
+            return;
+        }
+        let Some(feed) = self.cast_feed.as_ref() else { return };
         let kind = hold.gesture.kind;
         let stand_override = feed.fire_bolt_aim_stand(hold.gesture);
         if stand_override && self.melee.has_pending_hold(hold.gesture) {
@@ -5079,7 +5093,7 @@ impl Network {
             self.casts.plan(&facts, hand, aim, stand)
         };
         #[cfg(feature = "world")]
-        let fitted = (self.world.hud.own_hand_ids()[usize::from(hand == d2_gs::skill_casts::CastHand::Right)] == Some(151))
+        let fitted = (self.world.hud.own_hand_ids()[usize::from(hand == d2_gs::skill_casts::CastHand::Right)].is_some_and(crate::casts::is_whirlwind))
             .then(|| self.cast_feed.as_ref()?.fitted_at_press()).flatten();
         match planned.and_then(|cast| self.check_cast_equipment(cast)) {
             // With the melee approach on, a right-button Bash takes the gate of the next arm (drawn hero,
@@ -5206,7 +5220,7 @@ impl Network {
             charged_hand,
         };
         #[cfg(feature = "world")]
-        let fitted = (self.world.hud.own_hand_ids()[usize::from(hand == d2_gs::skill_casts::CastHand::Right)] == Some(151))
+        let fitted = (self.world.hud.own_hand_ids()[usize::from(hand == d2_gs::skill_casts::CastHand::Right)].is_some_and(crate::casts::is_whirlwind))
             .then(|| self.cast_feed.as_ref()?.fitted_at_press()).flatten();
         match self.casts.plan_held(&facts, hand, aim, stand, busy, now) {
             HeldPlan::Wait => {}
@@ -9026,12 +9040,12 @@ impl Network {
                 self.remote_cast_sound(*unit_id, *skill);
             }
             WorldEvent::Cast(d2_gs::skill_casts::CastPacket::OnUnit { queued: false, unit_type: 0, unit_id, skill, .. })
-                if Some(*unit_id) == self.world.player_id && matches!(*skill, 13 | 18 | 29) =>
+                if Some(*unit_id) == self.world.player_id && matches!(crate::fixed_skills::base(*skill), 13 | 18 | 29) =>
             {
                 crate::cast_sounds::play(&mut self.sounds, self.world.hud.class, u32::from(*skill), None, None);
             }
             WorldEvent::Cast(d2_gs::skill_casts::CastPacket::AtPoint { queued: false, unit_type: 0, unit_id, skill, .. })
-                if Some(*unit_id) == self.world.player_id && matches!(*skill, 13 | 18 | 29) =>
+                if Some(*unit_id) == self.world.player_id && matches!(crate::fixed_skills::base(*skill), 13 | 18 | 29) =>
             {
                 crate::cast_sounds::play(&mut self.sounds, self.world.hud.class, *skill, None, None);
             }
@@ -9165,7 +9179,7 @@ impl Network {
                     };
                     d2r_render::map_particles::castapi::trap::push(d2r_render::map_particles::castapi::trap::TrapCast {
                         trap: f.trap,
-                        skill: f.skill,
+                        skill: d2r_assets::skill_identity::look(f.skill),
                         level: f.level,
                         target: f.target,
                         aim_delta_xz: f.aim_delta.map(hd),
@@ -9173,7 +9187,7 @@ impl Network {
                 }
                 // The skills.txt castoverlay of a server monster's cast (Resurrect healing), drawn on its unit.
                 if let Some((monster, skill)) = crate::trap::monster_cast_overlay_fact(event) {
-                    d2r_render::map_particles::castapi::castoverlay::push_server_cast(monster, i32::from(skill));
+                    d2r_render::map_particles::castapi::castoverlay::push_server_cast(monster, i32::from(d2r_assets::skill_identity::look16(skill)));
                 }
                 // Non-trap monster casts, item effects and ranged attacks (including revived monster pets).
                 let is_allied = |id: d2_gs::monsters::ServerUnitId| {
@@ -9202,7 +9216,7 @@ impl Network {
                     };
                     let kind = match m.kind {
                         crate::trap::MonsterProjectileKind::SkillCast { skill, level } => {
-                            d2r_render::map_particles::castapi::trap::MonsterProjectileKind::SkillCast { skill, level }
+                            d2r_render::map_particles::castapi::trap::MonsterProjectileKind::SkillCast { skill: d2r_assets::skill_identity::look(skill), level }
                         }
                         crate::trap::MonsterProjectileKind::RangedAttack { monmode } => {
                             d2r_render::map_particles::castapi::trap::MonsterProjectileKind::RangedAttack { monmode }
@@ -9967,6 +9981,7 @@ impl PlayNetwork {
                 casts: crate::casts::CastGuard::new(crate::casts::active_skill_costs().cloned()),
                 cast_feed: world_casts,
                 fire_bolt_hold: None,
+                held_spin: Default::default(),
                 #[cfg(feature = "world")]
                 state_holds: Default::default(),
                 teleport_lock_until: 0,
@@ -11712,6 +11727,7 @@ mod melee_hold_tests {
                 casts: crate::casts::CastGuard::new(Some(skill_costs())),
                 cast_feed: Some(feed.clone()),
                 fire_bolt_hold: None,
+                held_spin: Default::default(),
                 state_holds: Default::default(),
                 teleport_lock_until: 0,
                 weapon_swap: Default::default(),

@@ -146,7 +146,8 @@ pub fn mode_ticks(animdata: &[u8], token: &str, mode: &str, family: &str) -> Res
 }
 
 fn tsv(bytes: &[u8]) -> Vec<BTreeMap<String, String>> {
-    let text = String::from_utf8_lossy(bytes);
+    let bytes = crate::skill_identity::drawn(bytes);
+    let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines();
     let Some(head) = lines.next() else { return vec![] };
     let head: Vec<&str> = head.split('\t').collect();

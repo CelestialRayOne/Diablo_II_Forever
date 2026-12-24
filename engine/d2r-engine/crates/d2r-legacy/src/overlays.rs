@@ -829,7 +829,7 @@ impl LegacySkillOverlayMap {
                 path: SKILLS_TXT_PATH.to_owned(),
                 detail: e.0,
             })?;
-        Self::from_tsv_bytes(&bytes)
+        Self::from_tsv_bytes(&d2r_assets::skill_identity::drawn(&bytes))
     }
 
     /// Number of parsed skill overlay bindings.

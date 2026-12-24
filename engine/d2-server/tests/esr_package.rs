@@ -388,6 +388,64 @@ fn every_esr_class_joins_walks_saves_and_rejoins() {
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
+/// Whirlwind goes on and turns while new aims come, and ends without them.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_whirlwind_follows_the_aim_until_it_stops() {
+    const WHIRLWIND: u16 = 590;
+    const SPIN: u8 = 174;
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (mut control, address) = Control::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let bytes = native_starter::create(&mut source, "Spinner", 4, false, false, 7, 1_700_000_000).unwrap();
+    let mut save = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
+    save.skills.ranks[32] = 10;
+    for stat in &mut save.stats.stats {
+        if matches!(stat.id, 6..=11) {
+            stat.value = Some(5000 << 8);
+        }
+    }
+    let bytes = save.encode_extended(tables.save_tables()).unwrap();
+    if let Some(out) = std::env::var_os("D2_SERVER_ESR_SAVE_OUT") {
+        std::fs::write(out, &bytes).unwrap();
+    }
+    let mut wire = Wire::connect(address);
+    let owner = wire.join("Spinner", 4, &bytes, true);
+    control.debug(json!({"op": "warp", "name": "Spinner", "level": 2}));
+    wire.settle(Duration::from_millis(600));
+    wire.send(ClientMessage::SelectSkill(c2s::SelectSkill { skill: WHIRLWIND, hand: 0, source: u32::MAX }));
+    wire.settle(Duration::from_millis(300));
+    let start = wire.position(owner).unwrap();
+    // Unit states come as raw frames: opcode, unit type, then the length of a state with stats (0xA8) and the state.
+    let state = |wire: &Wire, opcode: u8| wire.seen.iter().filter(|m| match m {
+        Msg::Raw(f) => f[0] == opcode && f[1] == 0 && f[if opcode == 0xA8 { 3 } else { 6 }] == SPIN,
+        Msg::Server(ServerMessage::EndState(s)) => opcode == 0xA9 && u32::from(s.state) == u32::from(SPIN),
+        _ => false,
+    }).count();
+    wire.seen.clear();
+    // Three seconds back and forth, which no single Whirlwind of the base game lasts.
+    let mut path = Vec::new();
+    for frame in 0..75_u16 {
+        let side = if (frame / 25) % 2 == 0 { 12 } else { -12 };
+        wire.send(ClientMessage::Cast(CastCommand {
+            hand: CastHand::Right, repeat: CastRepeat::Press, stand: false,
+            target: CastTarget::Point { x: start.0.wrapping_add_signed(side), y: start.1 },
+        }));
+        if frame % 5 == 4 {
+            path.push(control.debug(json!({"op": "player", "name": "Spinner"}))["x"].as_i64().unwrap() - i64::from(start.0));
+        }
+        wire.settle(Duration::from_millis(40));
+    }
+    let (on, off) = (state(&wire, 0xA8), state(&wire, 0xA9));
+    wire.settle(Duration::from_millis(900));
+    let ended = state(&wire, 0xA9);
+    eprintln!("ESR DATA whirlwind: states on {on}, off {off}, after the release {ended}; x from the start {path:?}");
+    assert_eq!((on, off, ended), (1, 0, 1), "one spin, over after the release");
+    assert!(path[4] >= 8 && path[9] <= 0 && path[14] >= 5, "it turns with every new aim: {path:?}");
+}
+
 /// A block as the server writes it: no demons, these summons, no Consume.
 fn saved_summons(skills: &[u16]) -> Vec<u8> {
     let mut block = b"EPET\x01\0".to_vec();
@@ -737,29 +795,6 @@ fn esr_players_reset_their_points() {
     eprintln!("ESR DATA respec: strength {}, points {}", saved_stat(&saved, 0), saved_stat(&saved, 4));
     assert!(saved_stat(&saved, 0) < 75, "strength is back at its start");
     assert_eq!(saved_stat(&saved, 0) + saved_stat(&saved, 4), 125, "every point is returned");
-}
-
-/// The store's stock is replaced for 100 gold and 100 per level.
-#[test]
-#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
-fn esr_vendor_stock_is_refreshed_for_gold() {
-    const LISTED: u8 = 0x0B;
-    const REMOVED: u8 = 0x0C;
-    let (mut control, mut wire, tables) = rich_sorceress("Shopper");
-    wire.say("/refresh");
-    wire.settle(Duration::from_millis(300));
-    wire.open_npc(&mut control, "Shopper", 0x9a, 1);
-    let old = wire.items(LISTED);
-    assert!(old.len() > 5, "Charsi sells {} items", old.len());
-    wire.seen.clear();
-    wire.say("/refresh");
-    wire.settle(Duration::from_millis(800));
-    let (gone, new) = (wire.items(REMOVED), wire.items(LISTED));
-    eprintln!("ESR DATA refresh: {} items, {} removed, {} new", old.len(), gone.len(), new.len());
-    assert!(old.iter().all(|i| gone.contains(i)), "the old stock leaves");
-    assert!(new.len() > 5 && new.iter().all(|i| !old.contains(i)), "new stock arrives");
-    let saved = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
-    assert_eq!(saved_stat(&saved, 14), 100_000 - 6_100, "one refresh is paid, and none without a store");
 }
 
 /// Hiring again puts what the old mercenary wore on the ground.

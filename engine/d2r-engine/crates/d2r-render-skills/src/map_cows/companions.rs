@@ -1614,7 +1614,7 @@ pub(super) fn load_actor_tier(
         // Skill server function 16 enables STATE_VALKYRIE; the transformed live modes use
         // player class 0, with the weapon class of the equipped spear (MonEquip).
         let table =
-            |name: &str| read(&format!("data/global/excel/{name}.txt")).map(|b| Tsv::parse(&b));
+            |name: &str| read(&format!("data/global/excel/{name}.txt")).map(|b| crate::drawn_tsv(&b));
         let states = table("states")?;
         if !states.rows.iter().any(|r| {
             states.get(r, "state") == "valkyrie"

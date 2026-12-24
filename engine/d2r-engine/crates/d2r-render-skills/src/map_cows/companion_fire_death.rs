@@ -19,7 +19,7 @@ impl DeathBlast {
         let table = |name: &str| {
             read(&format!("data/global/excel/{name}.txt"))
                 .ok()
-                .map(|b| Tsv::parse(&b))
+                .map(|b| crate::drawn_tsv(&b))
         };
         let mods = table("monumod")?;
         if !mods.rows.iter().any(|r| {

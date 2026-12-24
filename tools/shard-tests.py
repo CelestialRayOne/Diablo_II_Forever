@@ -4,6 +4,7 @@ import os,re,subprocess,sys,tempfile
 from concurrent.futures import ThreadPoolExecutor
 R="E:/diablo 2 forever/"
 exe,cwd,log,parts=sys.argv[1:4]+[int(sys.argv[4])]
+exe=os.path.abspath(exe.rstrip("*")); cwd=os.path.abspath(cwd)
 ignored="--ignored" in sys.argv; skip=[a[1:] for a in sys.argv[5:] if a[0]=="-" and a!="--ignored"]; filters=[a for a in sys.argv[5:] if a[0]!="-"]
 env=dict(os.environ); env.setdefault("D2_SERVER_TEST_DATA_D2R","F:/Diablo II Resurrected"); env.setdefault("D2_SERVER_ESR_MODS_DIR",R+"mods")
 env.setdefault("D2R_GAME","F:/Diablo II Resurrected"); env.setdefault("D2R_GAME_FILES",R+"run/d2r-cache")

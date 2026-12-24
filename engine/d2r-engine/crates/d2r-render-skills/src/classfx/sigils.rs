@@ -72,7 +72,7 @@ pub(crate) fn plans(
             // One broken row must not withhold unrelated reveals, including 705.
             let plan = (|| {
                 let s = row(skills.as_deref().map_err(Clone::clone)?, "*Id", skill)?;
-                let r = row(missiles.map_err(Clone::clone)?, "*ID", i32::from(id))?;
+                let r = row(missiles.map_err(Clone::clone)?, "*ID", i32::from(crate::skill_identity::game_missile(id)))?;
                 let missile = field(r, "Missile")?;
                 if field(s, "charclass")? != "war"
                     || missile != format!("sigil{tag}{size}")

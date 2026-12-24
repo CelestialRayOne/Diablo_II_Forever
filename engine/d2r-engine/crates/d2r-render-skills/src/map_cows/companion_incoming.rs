@@ -138,7 +138,7 @@ impl Incoming {
             };
             defense.insert(id, Defense { armor, threat });
         }
-        let skills = Tsv::parse(&excel("skills")?);
+        let skills = crate::drawn_tsv(&excel("skills")?);
         let lvl = rank();
         let mut armor_bonus = BTreeMap::new();
         for row in &skills.rows {
