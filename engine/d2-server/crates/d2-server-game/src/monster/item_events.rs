@@ -778,7 +778,7 @@ impl Ctx<'_> {
 
     /// Cast at a unit and queue 0x99 on success.
     pub(crate) fn cast_on_target_unit(&mut self, unit: UnitId, skill: i32, level: i32, target: UnitId, param: i32) -> bool {
-        if self.u(unit).state(STATE_UNINTERRUPTABLE) {
+        if self.u(unit).state(STATE_UNINTERRUPTABLE) && !self.esr_combat() {
             return false;
         }
         let Some((out_target, _)) = self.ai_cast_item_effect_skill(unit, skill, level, Some(target), (0, 0), param) else {
@@ -812,7 +812,7 @@ impl Ctx<'_> {
     /// Targetless item events use the current path point, including a zero point.
     /// A new point cast can still be waiting for writeback to the player's walk path.
     fn cast_item_effect_at_path_target(&mut self, unit: UnitId, skill: i32, level: i32, param: i32) -> bool {
-        if self.u(unit).state(STATE_UNINTERRUPTABLE) {
+        if self.u(unit).state(STATE_UNINTERRUPTABLE) && !self.esr_combat() {
             return false;
         }
         let path = &self.u(unit).path;

@@ -85,6 +85,7 @@ struct ConsumeSource {
     difficulty: u8,
     rank: i32,
     mark: i32,
+    effect: i32,
 }
 
 impl skills::CalcHost for ConsumeSource {
@@ -93,6 +94,7 @@ impl skills::CalcHost for ConsumeSource {
             0 => i32::from(self.difficulty) + 1,
             1 => self.rank,
             2 => self.mark,
+            3 => self.effect,
             _ => 0,
         }
     }
@@ -117,7 +119,7 @@ impl Ctx<'_> {
             .filter_map(|&guid| self.find_monster(guid))
             .filter(|&pet| {
                 let u = self.u(pet);
-                matches!(u.class_id, 742..=744) && !self.mode_zero_death(pet) && u.room.is_some()
+                (self.esr_combat() || matches!(u.class_id, 742..=744)) && !self.mode_zero_death(pet) && u.room.is_some()
                     && u.stat(stat::HITPOINTS) > 0 && self.ai_owner(pet) == Some(caster)
             })
             .collect()
@@ -272,28 +274,37 @@ impl Ctx<'_> {
 
     fn blood_boil(&mut self, caster: UnitId, level: i32, row: &SkillRow) -> bool {
         let pets = self.demons(caster, row);
-        let Some(cost_index) = pets.len().min(3).checked_sub(1) else { return false };
-        let cost = self.skill_calc_value(caster, row.calc[cost_index], self.fixed(BLOOD_BOIL), level);
-        let radius = self.skill_calc_value(caster, row.aurarangecalc, self.fixed(BLOOD_BOIL), level);
-        let delay = self.skill_calc_value(caster, row.calc[3], self.fixed(BLOOD_BOIL), level);
-        if cost <= 0 || radius <= 0 {
+        if pets.is_empty() {
             return false;
         }
+        let cost_calc = row.calc[self.blood_boil_cost(pets.len())];
+        let delay = self.skill_calc_value(caster, row.calc[3], self.fixed(BLOOD_BOIL), level);
+        let lethal = self.lethal_sacrifice(caster);
         let mut applied = false;
         for pet in pets {
-            let hp = self.u(pet).stat(stat::HITPOINTS);
-            let loss = apply_percent(self.u(pet).stat(stat::MAXHP), cost, 100);
-            if hp - loss < 256 {
+            let reader = self.demon_formula_unit(caster, pet);
+            let skill = self.fixed(BLOOD_BOIL);
+            let cost = self.skill_calc_from(reader, caster, |c| c.calc(cost_calc, skill, level));
+            let radius = self.skill_calc_from(reader, caster, |c| c.calc(row.aurarangecalc, skill, level));
+            if cost <= 0 || radius <= 0 {
                 continue;
             }
-            self.um(pet).set(stat::HITPOINTS, hp - loss);
-            self.send_pet_ally_info(caster, pet);
+            let hp = self.u(pet).stat(stat::HITPOINTS);
+            let loss = apply_percent(self.u(pet).stat(stat::MAXHP), cost, 100);
+            let at = self.u(pet).pos;
+            if hp - loss >= 256 {
+                self.um(pet).set(stat::HITPOINTS, hp - loss);
+                self.send_pet_ally_info(caster, pet);
+            } else if lethal {
+                self.kill_monster_by(pet, None, false);
+            } else {
+                continue;
+            }
             self.warlock_success(caster, self.fixed(BLOOD_BOIL), Some(pet));
             applied = true;
             let mut damage = Damage { result_flags: 1, ..Damage::default() };
             self.add_random_skill_damage(caster, &mut damage, self.fixed(BLOOD_BOIL), level);
             self.set_damage_on_event(caster, &mut damage, self.fixed(BLOOD_BOIL), level, row);
-            let at = self.u(pet).pos;
             // Skip recent hits so overlapping explosions respect the hit delay.
             self.apply_area_effect(caster, at, radius, ENEMIES | 0x80000, false, |ctx, target| {
                 let mut hit = damage.clone();
@@ -321,6 +332,7 @@ impl Ctx<'_> {
             difficulty: self.st.rules.difficulty,
             rank: level,
             mark: own_skill_base(self.st, self.u(caster), self.fixed(DEATH_MARK)).unwrap_or(0),
+            effect: self.skill_calc_value(caster, row.calc[1], self.fixed(CONSUME), level),
         };
         let Some(index) = self.demon_buff(caster, caster, self.fixed(CONSUME), level, row) else { return false };
         // Refreshing at equal level reuses the list. Drop the previous species' bonuses.
@@ -335,6 +347,7 @@ impl Ctx<'_> {
                 list.set_stat(*stat, skills::evaluate(code, &mut source), *layer);
             }
         }
+        self.note_eaten_type(caster, pet, index);
         self.reconcile_state_vitals(caster);
         item_events::sync_player_item_events(self.st, caster);
         self.remove_pet_by_guid(caster, self.u(pet).guid, true);
@@ -348,4 +361,12 @@ impl Ctx<'_> {
             self.um(caster).set(stat::HITPOINTS, max);
         }
     }
+}
+
+/// How many kinds of monster can be bound, and how many give a bonus when eaten.
+#[cfg(test)]
+pub(crate) fn demon_species(archives: &mut crate::data_source::DataSource) -> (usize, usize) {
+    let mut rules = summon::SummonRules::default();
+    load_demons(&mut rules, archives).unwrap();
+    (rules.bind.species(), rules.consume.len())
 }

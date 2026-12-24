@@ -31,10 +31,16 @@ struct BindRow {
     class: i32,
     calc: [Vec<u8>; 5],
     chance: Vec<u8>,
+    /// Empty when the demon keeps the life it has.
     life: Vec<u8>,
 }
 
 impl BindRules {
+    #[cfg(test)]
+    pub(super) fn species(&self) -> usize {
+        self.monsters.len() + self.bosses.len()
+    }
+
     pub(super) fn load(pets: &Table, classes: &Table, bosses: &Table) -> Self {
         use crate::data_tables::compile_bind_calc;
         let mut rules = Self::default();
@@ -50,22 +56,27 @@ impl BindRules {
         // The numeric index is local to either MonStats or SuperUniques.
         // Resolve names first so a boss cannot make an unrelated class bindable.
         for r in pets.records() {
-            if pets.get(r, "bindchancecalc").is_empty() || !pets.get(r, "BoundStat1").eq_ignore_ascii_case("maxhp") {
+            let bound_stat = pets.get(r, "BoundStat1");
+            if pets.get(r, "bindchancecalc").is_empty() || !(bound_stat.is_empty() || bound_stat.eq_ignore_ascii_case("maxhp")) {
                 continue;
             }
             let name = pets.get(r, "monster").to_ascii_lowercase();
             let (boss, class) = match (class_ids.get(&name), boss_ids.get(&name)) {
                 (Some(&class), None) => (None, class),
-                (None, Some(&(id, class))) => (Some(id), class),
+                // A name both tables have means the boss.
+                (_, Some(&(id, class))) => (Some(id), class),
                 _ => continue,
             };
             let row = BindRow {
                 class,
-                calc: std::array::from_fn(|k| compile_bind_calc(pets.get(r, &format!("calc{}", k + 1)))),
+                calc: std::array::from_fn(|k| match pets.get(r, &format!("calc{}", k + 1)) {
+                    "" => compile_bind_calc("0"),
+                    calc => compile_bind_calc(calc),
+                }),
                 chance: compile_bind_calc(pets.get(r, "bindchancecalc")),
-                life: compile_bind_calc(pets.get(r, "BoundCalc1")),
+                life: if bound_stat.is_empty() { Vec::new() } else { compile_bind_calc(pets.get(r, "BoundCalc1")) },
             };
-            if row.calc.iter().any(Vec::is_empty) || row.chance.is_empty() || row.life.is_empty() {
+            if row.calc.iter().any(Vec::is_empty) || row.chance.is_empty() || (row.life.is_empty() && !bound_stat.is_empty()) {
                 continue;
             }
             if let Some(id) = boss {
@@ -81,11 +92,13 @@ impl BindRules {
 struct BindSource {
     inputs: [i32; 8],
     values: [i32; 5],
+    /// Whether Mephisto, Diablo and Baal may be bound: Bind Demon's `calc8` to `calc10`.
+    bosses: [i32; 3],
 }
 
 impl skills::CalcHost for BindSource {
     fn param(&mut self, code: u8) -> i32 {
-        self.inputs.iter().chain(&self.values).nth(code as usize).copied().unwrap_or(0)
+        self.inputs.iter().chain(&self.values).chain(&self.bosses).nth(code as usize).copied().unwrap_or(0)
     }
 
     fn method(&mut self, index: usize, a: i32, b: i32, _: i32) -> i32 {
@@ -146,6 +159,7 @@ impl Ctx<'_> {
             return None;
         }
 
+        let bosses = [7, 8, 9].map(|k| self.skill_calc_value(caster, row.calc[k], self.fixed(BIND), level));
         let (species, elite) = self.bind_species(target)?;
         let mut source = BindSource {
             inputs: [
@@ -156,6 +170,7 @@ impl Ctx<'_> {
                 self.u(target).stat(stat::MAXHP), self.u(target).stat(stat::MONSTER_PLAYERCOUNT).max(1),
             ],
             values: [0; 5],
+            bosses,
         };
         for (i, code) in species.calc.iter().enumerate() {
             source.values[i] = skills::evaluate(code, &mut source);
@@ -165,7 +180,10 @@ impl Ctx<'_> {
             return None;
         }
         let chance = skills::evaluate(&species.chance, &mut source);
-        let life = skills::evaluate(&species.life, &mut source).checked_mul(256)?;
+        let life = match species.life.as_slice() {
+            [] => self.u(target).stat(stat::MAXHP),
+            life => skills::evaluate(life, &mut source).checked_mul(256)?,
+        };
         (life > 0).then_some((target, chance, life))
     }
 
@@ -317,6 +335,7 @@ impl Ctx<'_> {
     }
 
     fn bind_monster(&mut self, caster: UnitId, target: UnitId, level: i32, row: &SkillRow, limit: i32, life: i32) {
+        self.rebase_demon(caster, target);
         self.free_monster_minions(target);
         self.free_unit_nodes(target);
         if let Some(ai) = self.um(target).ai.as_mut() {
@@ -331,7 +350,9 @@ impl Ctx<'_> {
         self.resummon_pet(caster, Some(target), row.pettype, limit);
         self.create_player_node(caster, target);
 
-        self.um(target).set(stat::MAXHP, life);
+        if !self.esr_combat() {
+            self.um(target).set(stat::MAXHP, life);
+        }
         self.apply_summon_buffs(caster, target, self.fixed(BIND), level, 0);
         self.demon_passives(caster, target, self.fixed(BIND), level);
         self.apply_summon_resist_passive(caster, target);
@@ -346,7 +367,7 @@ impl Ctx<'_> {
         match self.skill_calc_value(caster, row.calc[6], self.fixed(BIND), level) {
             1 => self.um(target).set(stat::HPREGEN, 0),
             2 => {
-                let rate = self.st.class_rules(target).class.damage_regen;
+                let rate = self.stat_rules(target).class.damage_regen;
                 let max = self.u(target).stat(stat::MAXHP);
                 self.um(target).set(stat::HPREGEN, monster_regen(max, rate));
             }

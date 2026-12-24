@@ -108,6 +108,11 @@ pub struct Act45QuestObjectView {
     pub a5q5_summit_door_initialized: bool,
     pub a5q5_summit_door_guid: u32,
     pub a5q5_summit_door_mode: u8,
+    /// ESR's level with a summit door of its own, which follows that level's guardians. 0: none.
+    pub guarded_door_level: i32,
+    pub guarded_door_guid: u32,
+    pub guarded_door_mode: u8,
+    pub guarded_door_open: bool,
 
     // Eve of Destruction (75, 77, 79).
     pub a5q6_present: bool,
@@ -190,6 +195,10 @@ impl Default for Act45QuestObjectView {
             a5q5_summit_door_initialized: false,
             a5q5_summit_door_guid: 0,
             a5q5_summit_door_mode: 0,
+            guarded_door_level: 0,
+            guarded_door_guid: 0,
+            guarded_door_mode: 0,
+            guarded_door_open: false,
 
             a5q6_present: true,
             a5q6_baals_portal_mode: 1,
@@ -343,8 +352,16 @@ impl MoorPopulation<'_> {
             }
             // Restore the summit door and handle its first opening.
             76 => {
+                let level = self.level_id(room);
                 let v = &mut self.quest_view.act45;
-                if v.a5q5_present {
+                if v.guarded_door_level != 0 && v.guarded_door_level == level {
+                    v.guarded_door_guid = guid;
+                    *mode = i32::from(v.guarded_door_mode);
+                    if !v.guarded_door_open && v.guarded_door_mode != 2 {
+                        v.guarded_door_mode = 2;
+                        *mode = 1;
+                    }
+                } else if v.a5q5_present {
                     v.a5q5_summit_door_initialized = true;
                     v.a5q5_summit_door_guid = guid;
                     *mode = i32::from(v.a5q5_summit_door_mode);

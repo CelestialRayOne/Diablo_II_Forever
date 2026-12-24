@@ -468,7 +468,10 @@ impl Ctx<'_> {
     pub(crate) fn mon_process_unit_movement(&mut self, unit: UnitId) -> i32 {
         // A vanished target leaves the route intact but can no longer end pursuit by proximity.
         let _ = self.get_target_ex(unit);
-        let Some(more) = super::super::try_with_dynamic_path(self.st, unit, |path, env| path.advance_unit_along_path(env, 0x400)) else {
+        let masks = self.begin_charge_step(unit);
+        let more = super::super::try_with_dynamic_path(self.st, unit, |path, env| path.advance_unit_along_path(env, 0x400));
+        self.leave_charge_mask(unit, masks);
+        let Some(more) = more else {
             return 2;
         };
         self.reveal_movement(unit);
@@ -576,9 +579,16 @@ impl Ctx<'_> {
             let flags = self.mon_skill_flags(unit, skill);
             if flags & 1 != 0 && self.mon_process_unit_movement(unit) == 2 {
                 self.mon_set_skill_flags(unit, skill, flags | 2);
-                self.mon_periodic_spawn(unit);
+                if !self.charge_step(unit, true) {
+                    self.mon_periodic_spawn(unit);
+                }
                 spawn = false;
             }
+        }
+        // A charge looks for contact on every frame, not only on those with an action.
+        if spawn && self.u(unit).anim.action_frame != 4 && !self.sk_srv_done(unit) && self.charge_step(unit, false) {
+            self.mon_advance(unit);
+            return;
         }
         let action = self.u(unit).anim.action_frame;
         if action == 4 || spawn && !self.sk_srv_done(unit) && matches!(action, 1 | 2) {
@@ -588,14 +598,14 @@ impl Ctx<'_> {
     }
 
     /// Spawn the periodic skill effect and reschedule its timer.
-    fn mon_periodic_spawn(&mut self, unit: UnitId) {
+    pub(super) fn mon_periodic_spawn(&mut self, unit: UnitId) {
         let Some(skill) = self.st.combat.current_skill.get(&unit).copied() else { return };
         let level = self.mon_skill_level(unit, skill, true);
         if level > 0 {
             let mana = self.u(unit).stat(cstat::MANA);
             self.spawn_missile_function_at(unit, skill, level);
             if self.is_hireling(unit) {
-                self.ranged_attack_event(unit, skill, mana);
+                self.skill_used_event(unit, skill, mana);
             }
         }
         self.set_periodic_skill_timer(unit, skill, level, false);

@@ -661,3 +661,268 @@ fn phasing_players_pass_monsters_but_not_walls() {
         assert_eq!(mask(&area, through), PLAYER_MOVE_MASK);
     }
 }
+
+#[test]
+fn sksrc_reads_the_unit_an_effect_came_from() {
+    use super::warlock_weapon::MIRROR;
+    const LEVEL: u8 = 0x10;
+    const PASSIVE: u8 = 50;
+    let mut area = area(ESR);
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    let mut code = rules.skill_code.to_vec();
+    let own = code.len() as i32;
+    code.extend([7, PASSIVE, 7, LEVEL, 1, 3, 0]);
+    let source = code.len() as i32;
+    code.extend([7, PASSIVE, 7, LEVEL, 1, 7, 0]);
+    rules.skill_code = code.into();
+    area.st.combat.skill_levels.insert(PLAYER, [(i32::from(PASSIVE), 2)].into());
+    area.with_ctx(|ctx| {
+        let mut read = |from, offset| ctx.skill_calc_from(ZOMBIE, from, |c| c.calc(offset, MIRROR, 1));
+        assert_eq!([read(PLAYER, own), read(PLAYER, source), read(ZOMBIE, source)], [0, 2, 0]);
+    });
+}
+
+#[test]
+fn a_lethal_sacrifice_needs_its_stat() {
+    for (profile, stat, lethal) in [(VANILLA, 1, false), (ESR, 0, false), (ESR, 1, true)] {
+        area(profile).with_ctx(|ctx| {
+            ctx.um(PLAYER).set(529u32, stat);
+            assert_eq!(ctx.lethal_sacrifice(PLAYER), lethal);
+        });
+    }
+}
+
+#[test]
+fn a_charge_goes_on_through_the_monster_it_hit() {
+    use super::warlock_weapon::MIRROR;
+    for (profile, missiles) in [(VANILLA, 0), (ESR, 3)] {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let mut row = rules.skills[MIRROR as usize];
+        (row.srvmissile[1], row.calc[0]) = (1, row.calc[4]);
+        std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize] = row;
+        area.with_ctx(|ctx| {
+            ctx.charge_impact(ZOMBIE, PLAYER, MIRROR, 1, &row);
+            assert!(ctx.st.combat.flights.is_empty(), "only monsters are passed through");
+            ctx.charge_impact(PLAYER, ZOMBIE, MIRROR, 1, &row);
+            assert_eq!(ctx.st.combat.flights.len(), missiles, "{profile}");
+        });
+    }
+}
+
+#[test]
+fn a_paid_spell_fires_the_cast_event() {
+    use super::warlock_weapon::MIRROR;
+    const CAST: u32 = 10;
+    const ATTACK: u32 = 7;
+    const AURA: u32 = 0x20;
+    for (profile, mode, aura, fires) in [
+        (VANILLA, CAST, false, false), (ESR, CAST, false, true), (ESR, CAST, true, false), (ESR, ATTACK, false, false),
+    ] {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize];
+        row.flags |= if aura { AURA } else { 0 };
+        area.with_ctx(|ctx| {
+            ctx.um(PLAYER).mode = mode;
+            let event = skill_sor::UnitEvent { kind: 4, skill: 0, level: 1, func: 20, queue: 1, owner: 0 };
+            ctx.st.combat.sorc.add_event(PLAYER, event);
+            ctx.st.combat.sorc.log.clear();
+            let mana = ctx.u(PLAYER).stat(cstat::MANA) + 1;
+            ctx.skill_used_event(PLAYER, MIRROR, mana);
+            let fired = ctx.st.combat.sorc.log.iter().any(|e| matches!(e, skill_sor::SorcEvent::UnitEvent { kind: 4, .. }));
+            assert_eq!(fired, fires, "{profile} mode {mode}");
+        });
+    }
+}
+
+/// A player in the middle of a Whirlwind from its own cell to the east.
+fn whirling(profile: DataProfile) -> Area {
+    use super::warlock_weapon::MIRROR;
+    let mut area = area(profile);
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize];
+    (row.srvdofunc, row.mana, row.lvlmana) = (76, 0, 0);
+    area.st.combat.current_skill.insert(PLAYER, MIRROR);
+    area.st.combat.right_skill.insert(PLAYER, MIRROR);
+    area.with_ctx(|ctx| {
+        ctx.begin_player_combat_path(PLAYER);
+        let at = ctx.u(PLAYER).pos;
+        let spin = ctx.bskill_mut(PLAYER, MIRROR);
+        spin.flags = skill_bar::sflag::MOVE;
+        (spin.params[0], spin.params[1]) = (at.0 + 1, at.1);
+        ctx.spin_started(PLAYER);
+    });
+    area
+}
+
+fn aim(at: (i32, i32)) -> [u8; 5] {
+    let (x, y) = ((at.0 as u16).to_le_bytes(), (at.1 as u16).to_le_bytes());
+    [0x0C, x[0], x[1], y[0], y[1]]
+}
+
+#[test]
+fn a_held_whirlwind_goes_where_the_player_aims() {
+    use super::warlock_weapon::MIRROR;
+    for (profile, steers) in [(VANILLA, false), (ESR, true)] {
+        let mut area = whirling(profile);
+        let client = area.st.units[PLAYER as usize].client.unwrap();
+        let at = area.st.units[PLAYER as usize].pos;
+        let goal = (at.0, at.1 + 6);
+        assert!(!area.whirlwind_command(client, &aim(goal)), "never goes on to start a new cast");
+        area.with_ctx(|ctx| {
+            let spin = ctx.bskill(PLAYER, MIRROR);
+            assert_eq!((spin.params[0], spin.params[1]) == goal, steers, "{profile}");
+        });
+    }
+}
+
+#[test]
+fn a_whirlwind_ends_soon_after_the_button_is_released() {
+    use super::warlock_weapon::MIRROR;
+    let mut area = whirling(ESR);
+    let client = area.st.units[PLAYER as usize].client.unwrap();
+    let at = area.st.units[PLAYER as usize].pos;
+    let over = |area: &mut Area| area.with_ctx(|ctx| ctx.spin_over(PLAYER, MIRROR));
+    area.st.frame += 5;
+    assert!(!over(&mut area));
+    area.whirlwind_command(client, &aim((at.0, at.1 + 6)));
+    area.st.frame += 5;
+    assert!(!over(&mut area), "the new aim holds it");
+    area.st.frame += 1;
+    assert!(over(&mut area));
+}
+
+#[test]
+fn a_dying_player_stops_whirling() {
+    use super::warlock_weapon::MIRROR;
+    whirling(ESR).with_ctx(|ctx| {
+        assert!(!ctx.spin_over(PLAYER, MIRROR));
+        ctx.set_state(PLAYER, STATE_DEATH_DELAY, true);
+        assert!(ctx.spin_over(PLAYER, MIRROR));
+    });
+}
+
+#[test]
+fn every_third_whirlwind_hit_counts_as_an_attack() {
+    whirling(ESR).with_ctx(|ctx| {
+        let start = ctx.u(PLAYER).stat(cstat::PIERCE_IDX);
+        let counted = [(); 7].map(|()| {
+            ctx.count_spin_hit(PLAYER);
+            ctx.u(PLAYER).stat(cstat::PIERCE_IDX) - start
+        });
+        assert_eq!(counted, [0, 0, 0, 1, 1, 1, 2]);
+    });
+}
+
+#[test]
+fn whirlwind_hits_faster_with_attack_speed_down_to_six_frames() {
+    let frames = |rate, ias| esr_whirlwind::hit_interval(7, 256, rate, ias);
+    assert_eq!([frames(100, 0), frames(100, 50), frames(200, 0), frames(100, 500)], [11, 7, 7, 6]);
+}
+
+/// A zombie in the middle of a charge.
+fn charging(profile: DataProfile) -> Area {
+    use super::warlock_weapon::MIRROR;
+    let mut area = area(profile);
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize].srvdofunc = 67;
+    area.st.combat.current_skill.insert(ZOMBIE, MIRROR);
+    let params = [UNIT_PLAYER as i32, area.st.units[PLAYER as usize].guid as i32, 0, 7];
+    area.st.combat.pal.skills.insert((ZOMBIE, MIRROR), skill_pal::SkillVars { flags: 0x1001, params });
+    area
+}
+
+#[test]
+fn a_charging_monster_passes_its_allies_and_never_runs_out_of_steps() {
+    for (profile, charges) in [(VANILLA, false), (ESR, true)] {
+        charging(profile).with_ctx(|ctx| {
+            let path = ctx.um(ZOMBIE).path.dynamic.as_mut().unwrap();
+            (path.dist, path.move_test_mask) = (3, 0x3401);
+            let masks = ctx.begin_charge_step(ZOMBIE);
+            let path = ctx.u(ZOMBIE).path.dynamic.as_ref().unwrap();
+            assert_eq!((path.dist, path.move_test_mask), if charges { (77, 0x2C81) } else { (3, 0x3401) }, "{profile}");
+            ctx.leave_charge_mask(ZOMBIE, masks);
+            assert_eq!(ctx.u(ZOMBIE).path.dynamic.as_ref().unwrap().move_test_mask, 0x3401);
+            assert_eq!(ctx.charge_reach(ZOMBIE, 0), if charges { -2 } else { 0 });
+        });
+    }
+}
+
+/// A Consume that ate Baal: his bonus is on the list.
+fn eaten_baal(area: &mut Area, state: u32) {
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    std::sync::Arc::make_mut(&mut rules.skills)[skill_demons::CONSUME as usize].aurastate = state as i32;
+    area.with_ctx(|ctx| {
+        let end = ctx.now() as i32 + 3;
+        let mut list = crate::monster::states::StatList::new(2, end, UNIT_PLAYER, ctx.u(PLAYER).guid);
+        list.state = state;
+        list.set_stat(528, 1, 0);
+        ctx.um(PLAYER).states.attach(list);
+        ctx.set_state(PLAYER, state, true);
+    });
+}
+
+#[test]
+fn consume_lasts_with_the_book_of_the_demon_eaten() {
+    const STATE: u32 = 90;
+    for (book, lasts) in [(None, false), (Some(523u32), false), (Some(527), true)] {
+        let mut area = area(ESR);
+        eaten_baal(&mut area, STATE);
+        if let Some(stat) = book {
+            area.st.units[PLAYER as usize].set(stat, 1);
+        }
+        let now = area.st.frame as i32;
+        area.with_ctx(|ctx| {
+            ctx.esr_player_frame();
+            let list = ctx.u(PLAYER).states.by_state(STATE).unwrap();
+            let left = ctx.u(PLAYER).states.lists[list].timeout - now;
+            assert_eq!(left, if lasts { 25 } else { 0 }, "{book:?}");
+        });
+    }
+}
+
+#[test]
+fn stances_go_round_while_the_ascendancy_lasts() {
+    const STANCE: u32 = 689;
+    let mut area = area(ESR);
+    area.with_ctx(|ctx| {
+        assert_eq!(ctx.next_stance(PLAYER), None, "no ascendancy, no stance");
+        let mut list = crate::monster::states::StatList::new(0, 0, UNIT_PLAYER, 1);
+        list.set_stat(STANCE, 1, 0);
+        ctx.um(PLAYER).states.attach(list);
+        assert_eq!([(); 4].map(|()| ctx.next_stance(PLAYER)), [Some(2), Some(3), Some(1), Some(2)]);
+        ctx.um(PLAYER).states.lists.clear();
+        ctx.esr_player_frame();
+        assert_eq!(ctx.u(PLAYER).stat(STANCE), 0);
+    });
+}
+
+#[test]
+fn a_bound_demon_takes_a_summons_stats_and_keeps_what_affixes_added() {
+    const BIND_STATE: u32 = 91;
+    let mut area = area(ESR);
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    std::sync::Arc::make_mut(&mut rules.skills)[skill_bind::BIND as usize].aurastate = BIND_STATE as i32;
+    let mut shared = area.st.class_rules(ZOMBIE).clone();
+    let fire = shared.class.resists[2][0];
+    shared.class.id = 1433;
+    shared.class.flags[0] |= 1 << crate::monster::tables::flag::NO_RATIO;
+    (shared.class.min_hp, shared.class.max_hp) = ([3000; 3], [3000; 3]);
+    shared.class.resists[2] = [fire + 40; 3];
+    shared.class.mdt[0] = 0;
+    area.st.classes.push(shared);
+    area.with_ctx(|ctx| {
+        ctx.um(PLAYER).set(stat::LEVEL, 5);
+        ctx.um(ZOMBIE).set(stat::LEVEL, 30);
+        ctx.um(ZOMBIE).set(39u32, i32::from(fire) + 25);
+        assert!(!ctx.scaled_demon(ZOMBIE));
+        ctx.rebase_demon(PLAYER, ZOMBIE);
+        let zombie = ctx.u(ZOMBIE);
+        assert_eq!([zombie.stat(stat::LEVEL), zombie.stat(stat::MAXHP), zombie.stat(39)], [5, 3000 << 8, i32::from(fire) + 65]);
+        ctx.set_state(ZOMBIE, BIND_STATE, true);
+        assert!(ctx.scaled_demon(ZOMBIE));
+        assert_eq!(ctx.stat_rules(ZOMBIE).class.id, 1433);
+        assert_ne!(ctx.stat_rules(OTHER).class.id, 1433);
+    });
+}

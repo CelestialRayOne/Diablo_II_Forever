@@ -40,6 +40,11 @@ pub(crate) trait SkillUnit {
     fn extra_passive_calc(&self, _skill: i32, _slot: usize) -> Option<i32> {
         None
     }
+    /// Read the unit the effect came from until [`Self::leave_source`] gets the returned value.
+    fn enter_source(&mut self) -> u32 {
+        0
+    }
+    fn leave_source(&mut self, _reader: u32) {}
     /// Resolve a missile parameter for the current unit.
     fn missile_special_param(&mut self, _missile_id: i32, _param_id: u8, _level: i32) -> i32 {
         0
@@ -113,6 +118,13 @@ impl<U: SkillUnit + ?Sized> CalcHost for Frame<'_, '_, U> {
                 } else {
                     self.calc.unit.stat(a as u32)
                 }
+            }
+            d2_tables::calc::method::SOURCE_SKILL => {
+                let reader = self.calc.unit.enter_source();
+                let level = self.calc.unit.total_level(a);
+                let value = self.calc.param(b as u8, a, level);
+                self.calc.unit.leave_source(reader);
+                value
             }
             // Evaluate a skill parameter at a calculated level.
             _ => {

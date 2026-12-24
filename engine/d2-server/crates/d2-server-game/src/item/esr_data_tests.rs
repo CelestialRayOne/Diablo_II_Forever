@@ -10,14 +10,20 @@ use super::ground::{Loot, LootData};
 use super::item_save_replenish_tests::make_item;
 use d2_tables::DataProfile;
 
+fn path(name: &str) -> PathBuf {
+    PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")))
+}
+
+fn source() -> crate::data_source::DataSource {
+    crate::data_source::DataRoot::native_d2r(path("D2_SERVER_TEST_DATA_D2R"))
+        .with_data_profile(DataProfile::D2rLoader).unwrap().open(true).unwrap()
+}
+
 static DATA: LazyLock<Arc<LootData>> = LazyLock::new(|| {
-    let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")));
     let mods = crate::mods::init_server_mods(Some(&path("D2_SERVER_ESR_MODS_DIR")), false, None).unwrap();
     // The package stays in place until the process ends.
     std::mem::forget(mods);
-    let mut source = crate::data_source::DataRoot::native_d2r(path("D2_SERVER_TEST_DATA_D2R"))
-        .with_data_profile(DataProfile::D2rLoader).unwrap().open(true).unwrap();
-    Arc::new(LootData::load(&mut source).unwrap())
+    Arc::new(LootData::load(&mut source()).unwrap())
 });
 
 struct Host;
@@ -202,4 +208,13 @@ fn esr_data_only_one_aegis_and_one_grouped_charm_work() {
     let charms = [charm(b"c12 ", 5), charm(b"c11 ", 3), charm(b"cm1 ", 4)];
     let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, weapon_req_percent: 0, expansion: true };
     assert_eq!(super::stats::grouped_charms(t, &charms, &wearer), [5], "the older of the two works");
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_every_listed_demon_can_be_bound_and_eaten() {
+    let _ = Arc::clone(&DATA);
+    // One of the 723 rows is there twice.
+    let (bound, eaten) = crate::monster::live::combat::skill_demons::demon_species(&mut source());
+    assert_eq!((bound, eaten), (722, 740));
 }

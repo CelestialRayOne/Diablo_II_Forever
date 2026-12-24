@@ -47,6 +47,12 @@ pub(crate) use skill_cast::MissileArgs;
 mod skill_bonus;
 #[path = "esr_combat.rs"]
 pub(crate) mod esr_combat;
+#[path = "esr_charge.rs"]
+pub(crate) mod esr_charge;
+#[path = "esr_demons.rs"]
+pub(crate) mod esr_demons;
+#[path = "esr_whirlwind.rs"]
+pub(crate) mod esr_whirlwind;
 #[path = "death_tail.rs"]
 pub(crate) mod death_tail;
 #[path = "pvp.rs"]
@@ -3006,7 +3012,7 @@ impl Ctx<'_> {
                 None => {}
             }
             if let Some(skill) = current {
-                self.ranged_attack_event(player, skill, mana);
+                self.skill_used_event(player, skill, mana);
             }
         }
         true

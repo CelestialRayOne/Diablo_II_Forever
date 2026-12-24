@@ -117,10 +117,15 @@ pub(crate) fn whirlwind_interval(attack_frames: Option<i32>) -> i32 {
     attack_frames.map_or(whirlwind::NO_WEAPON_DELAY, whirlwind::classic_delay)
 }
 
+/// The first frame with an event.
+fn attack_marker(record: &AnimRecord) -> i32 {
+    record.flags.iter().take(record.frames as usize).take_while(|&&flag| flag == 0).count() as i32
+}
+
 /// Native Whirlwind uses the first nonzero Attack1 marker, including its zero-based index.
 pub(super) fn native_whirlwind_interval(record: Option<&AnimRecord>, rate: i32, ias: i32) -> i32 {
     let Some(record) = record else { return 10 };
-    let marker = record.flags.iter().take(record.frames as usize).take_while(|&&flag| flag == 0).count() as i32;
+    let marker = attack_marker(record);
     let rate = rate.wrapping_add(anim::diminished(0, ias)).clamp(15, 175);
     let speed = record.speed.wrapping_mul(rate) / 100;
     if speed <= 0 { 10 } else { (marker << 8) / speed }
@@ -263,6 +268,8 @@ pub(crate) struct BarbState {
     pub(crate) moving: BTreeSet<UnitId>,
     /// Players whose skill path ended this frame (written back once).
     pub(crate) moved: BTreeSet<UnitId>,
+    /// Players whose Whirlwind lasts while they hold the button.
+    pub(crate) spins: BTreeMap<UnitId, esr_whirlwind::Spin>,
     pub(crate) log: Vec<BarbEvent>,
 }
 
@@ -290,11 +297,11 @@ impl Ctx<'_> {
         super::super::melee_reach(self, unit, target, 0)
     }
 
-    fn bskill(&self, unit: UnitId, skill: i32) -> BarbSkill {
+    pub(super) fn bskill(&self, unit: UnitId, skill: i32) -> BarbSkill {
         self.st.combat.barb.skills.get(&(unit, skill)).copied().unwrap_or_default()
     }
 
-    fn bskill_mut(&mut self, unit: UnitId, skill: i32) -> &mut BarbSkill {
+    pub(super) fn bskill_mut(&mut self, unit: UnitId, skill: i32) -> &mut BarbSkill {
         self.st.combat.barb.skills.entry((unit, skill)).or_default()
     }
 
@@ -497,12 +504,18 @@ impl Ctx<'_> {
     /// The unit used for aura calculations also gets the animation refresh, even
     /// when another unit owns the stat list.
     pub(super) fn aura_stats_into(&mut self, calc: UnitId, owner: UnitId, index: usize, skill_id: i32, level: i32, row: &SkillRow) {
+        self.aura_stats_from(calc, calc, owner, index, skill_id, level, row);
+    }
+
+    /// [`Self::aura_stats_into`] with `sksrc()` reading `source`.
+    #[allow(clippy::too_many_arguments)]
+    fn aura_stats_from(&mut self, calc: UnitId, source: UnitId, owner: UnitId, index: usize, skill_id: i32, level: i32, row: &SkillRow) {
         for k in 0..6 {
             let id = row.aurastat[k];
             if id < 0 {
                 continue;
             }
-            let value = self.skill_calc_value(calc, row.aurastatcalc[k], skill_id, level);
+            let value = self.skill_calc_from(calc, source, |c| c.calc(row.aurastatcalc[k], skill_id, level));
             if value == 0 {
                 continue;
             }
@@ -683,6 +696,7 @@ impl Ctx<'_> {
             return false;
         }
         if let Some(t) = self.u(player).target
+            && !self.esr_combat()
             && self.in_melee(player, t)
         {
             self.queue_skill_stop(player, skill_id);
@@ -697,7 +711,7 @@ impl Ctx<'_> {
             self.queue_skill_stop(player, skill_id);
             return false;
         }
-        let velocity = self.walk_velocity(player);
+        let velocity = self.spin_velocity(player);
         {
             let path = self.um(player).path.dynamic.as_mut().expect("player path");
             path.set_target(None);
@@ -725,6 +739,7 @@ impl Ctx<'_> {
         self.set_state(player, STATE_SKILL_MOVE, true);
         *self.bskill_mut(player, skill_id) = BarbSkill { params: [fx, fy, -1, 0], flags: sflag::MOVE };
         self.st.combat.barb.moving.insert(player);
+        self.spin_started(player);
         if row.aurastate < 0 {
             return true;
         }
@@ -771,6 +786,7 @@ impl Ctx<'_> {
     /// Stop the skill, release the endpoint, restore collision and interruptibility and remove
     /// the aura.
     fn whirlwind_deactivate(&mut self, player: UnitId, skill_id: i32, at: (i32, i32)) {
+        self.st.combat.barb.spins.remove(&player);
         self.bskill_mut(player, skill_id).flags = 0;
         self.finish_skill_movement(player, skill_id);
         let is_player = self.u(player).kind == UNIT_PLAYER;
@@ -1636,8 +1652,13 @@ impl Ctx<'_> {
             }
             count
         };
+        if count > 0 {
+            self.count_spin_hit(player);
+        }
+        let first = self.bskill(player, skill_id).params[2] as u32;
         for _ in 0..count {
-            let after = self.bskill(player, skill_id).params[2] as u32;
+            // In ESR both weapons may strike the same enemy.
+            let after = if self.esr_combat() { first } else { self.bskill(player, skill_id).params[2] as u32 };
             let target = self.find_next_unit_in_area(player, (0, 0), 5, after).0;
             match target {
                 None => {
@@ -1653,6 +1674,9 @@ impl Ctx<'_> {
                             damage.hit_class = row.hit_class;
                         }
                         damage.en_dmg_pct = self.skill_calc_value(player, row.calc[0], skill_id, level);
+                        if self.esr_combat() {
+                            self.pal_conversion_from(player, &mut damage, row, row.calc[4], skill_id, level);
+                        }
                         self.set_damage_on_event(player, &mut damage, skill_id, level, row);
                     }
                     self.calculate_and_apply_damage(player, victim, &mut damage, Self::src_dam(row));
@@ -1731,7 +1755,13 @@ impl Ctx<'_> {
             rate = rate.wrapping_add(w.stats.get(&stat::ATTACKRATE).copied().unwrap_or_else(|| w.profile.wsm.wrapping_neg()));
             ias = ias.wrapping_add(w.stat(STAT_ITEM_FASTERATTACKRATE));
         }
-        native_whirlwind_interval(record, rate, ias)
+        match record.filter(|_| self.esr_combat()) {
+            Some(record) => {
+                let marker = attack_marker(record);
+                esr_whirlwind::hit_interval(marker, record.speed, rate, anim::diminished(0, ias))
+            }
+            None => native_whirlwind_interval(record, rate, ias),
+        }
     }
 
     /// Select the active weapon for 1.14d weapon speed checks, respecting dual-wield
@@ -2044,14 +2074,15 @@ impl Ctx<'_> {
             self.stop_moving(player);
             return;
         };
-        if self.advance_barb_path(player, skill_id) {
+        let held = self.st.combat.barb.spins.contains_key(&player);
+        if if held { self.held_spin_step(player, skill_id) } else { self.advance_barb_path(player, skill_id) } {
             let level = skill_level(self.st, self.u(player), skill_id);
             self.spawn_missile_function_at(player, skill_id, level);
             self.set_periodic_skill_timer(player, skill_id, level, false);
         }
     }
 
-    fn advance_barb_path(&mut self, player: UnitId, skill_id: i32) -> bool {
+    pub(super) fn advance_barb_path(&mut self, player: UnitId, skill_id: i32) -> bool {
         if self.bskill(player, skill_id).flags & sflag::MOVE == 0 || self.u(player).path.dynamic.is_none() {
             return false;
         }
@@ -2216,7 +2247,8 @@ impl Ctx<'_> {
         let duration = self.skill_calc_value(owner, row.auralencalc, flight.skill, flight.level);
         let args = StateArgs { unit: owner, target: t, skill: flight.skill as u32, skill_level: flight.level, duration_frames: duration, stat: u32::MAX, skill_calc: 0, state: row.auratargetstate as u32 };
         let Some(index) = self.state_with_expiry(args) else { return 0 };
-        self.aura_stats_into(t, t, index, flight.skill, flight.level, &row);
+        let source = if self.esr_combat() { owner } else { t };
+        self.aura_stats_from(t, source, t, index, flight.skill, flight.level, &row);
         let frame = self.now();
         self.barb_log(BarbEvent::Buff { frame, unit: t, caster: owner, state: row.auratargetstate as u32, until: self.u(t).states.lists[index].timeout });
         0

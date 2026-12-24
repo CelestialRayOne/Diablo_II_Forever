@@ -46,6 +46,7 @@ pub fn compile_consume_calc(cell: &str) -> Vec<u8> {
     let text = cell.to_ascii_lowercase()
         .replace("sksrc (", "sksrc(")
         .replace("sksrc('consume'.lvl)", "rank")
+        .replace("sksrc('consume'.clc2)", "efft")
         .replace("sksrc('death mark'.blvl)", "mark");
     if text.contains("sksrc") {
         return Vec::new();
@@ -53,7 +54,7 @@ pub fn compile_consume_calc(cell: &str) -> Vec<u8> {
     let mut links = Links::for_profile(DataProfile::D2r34Vanilla);
     links.create(LinkId::SkillCalc);
     let params = links.get_mut(LinkId::SkillCalc).unwrap();
-    for code in [b"diff", b"rank", b"mark"] {
+    for code in [b"diff", b"rank", b"mark", b"efft"] {
         params.add_code(link::pad_code(code)).unwrap();
     }
     calc::compile(text.as_bytes(), calc::CalcKind::Skills, &links)
@@ -67,6 +68,9 @@ pub fn compile_bind_calc(cell: &str) -> Vec<u8> {
         .replace("sksrc('bind demon'.sctk)", "tick")
         .replace("sksrc('bind demon'.blvl)", "hard")
         .replace("sksrc('bind demon'.dm34)", "dm34")
+        .replace("sksrc('bind demon'.clc8)", "clc8")
+        .replace("sksrc('bind demon'.clc9)", "clc9")
+        .replace("sksrc('bind demon'.clc0)", "clc0")
         .replace("sksrc('death mark'.blvl)", "mark")
         .replace("stat('maxhp'.accr)", "mxhp")
         .replace("stat('monster_playercount'.accr)", "plrs")
@@ -77,7 +81,7 @@ pub fn compile_bind_calc(cell: &str) -> Vec<u8> {
         let Ok(n @ 1..) = divisor.parse::<i32>() else { return Vec::new() };
         text = format!("{before}(tick-(tick/{n})*{n}){tail}");
     }
-    let names = ["hpct", "elte", "hard", "dm34", "mark", "tick", "mxhp", "plrs", "pcl1", "pcl2", "pcl3", "pcl4", "pcl5"];
+    let names = ["hpct", "elte", "hard", "dm34", "mark", "tick", "mxhp", "plrs", "pcl1", "pcl2", "pcl3", "pcl4", "pcl5", "clc8", "clc9", "clc0"];
     if text.contains('%') || text.split(|c: char| !c.is_ascii_alphanumeric())
         .any(|s| s.starts_with(|c: char| c.is_ascii_alphabetic()) && !matches!(s, "min" | "max") && !names.contains(&s))
     {

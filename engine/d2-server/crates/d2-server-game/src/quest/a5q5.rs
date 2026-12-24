@@ -793,8 +793,77 @@ pub fn init_summit_door(q: &mut Quests, door: Target) {
     q.request(Request::SetMode { unit: door.unit(), mode: 1 });
 }
 
+/// summit-door-guardians: the summit door of a level other than Arreat Summit opens when the level's own guardians are dead.
+#[derive(Clone, Debug)]
+pub struct GuardedDoor {
+    pub level: i32,
+    /// Monster classes that still have to die in the level.
+    pub guardians: Vec<i32>,
+    pub guid: u32,
+    /// The mode the door gets when its room loads: 0 open, 2 shut.
+    pub mode: u8,
+}
+
+impl GuardedDoor {
+    /// The Edge of Eternity, guarded by Talic, Madawc and Korlic the Eternal.
+    pub fn edge_of_eternity() -> Self {
+        Self { level: 203, guardians: vec![976, 977, 978], guid: 0, mode: 0 }
+    }
+
+    pub fn open(&self) -> bool {
+        self.guardians.is_empty()
+    }
+}
+
+/// A monster died in `level`. The last guardian opens the door.
+pub fn guardian_killed(q: &mut Quests, level: Option<i32>, class: i32) {
+    let Some(door) = q.guarded_door.as_mut().filter(|door| Some(door.level) == level) else { return };
+    let Some(at) = door.guardians.iter().position(|&guardian| guardian == class) else { return };
+    door.guardians.remove(at);
+    if door.open() {
+        door.mode = 0;
+        let guid = door.guid;
+        if guid != 0 {
+            q.request(Request::SetMode { unit: super::UnitRef { unit_type: unit::OBJECT, guid }, mode: 0 });
+        }
+    }
+}
+
+/// Whether the clicked door belongs to the guarded level and was handled here.
+fn operate_guarded_door(q: &mut Quests, op: &ObjectOperate) -> bool {
+    let level = op.object.room.and_then(|room| q.room_levels.get(&room).copied());
+    let Some(door) = q.guarded_door.as_mut().filter(|door| Some(door.level) == level) else { return false };
+    door.guid = op.object.guid;
+    let (open, unit) = (door.open(), op.object.unit());
+    match (op.object.mode, open) {
+        (0, true) => {
+            let client = q.players[op.player].client;
+            q.request(Request::TakeRoomStairs { client, room: op.object.room });
+        }
+        (0, false) => {
+            door.mode = 2;
+            q.request(Request::SetMode { unit, mode: 1 });
+        }
+        (1 | 2, true) => {
+            door.mode = 0;
+            q.request(Request::SetMode { unit, mode: 0 });
+        }
+        (mode @ (1 | 2), false) => {
+            for _ in 0..mode {
+                q.sound(op.player, SOUND_REFUSE);
+            }
+            q.request(Request::SetMode { unit, mode: 2 });
+        }
+        _ => {}
+    }
+    true
+}
+
 /// Open stairs (mode 2) also run the operating logic (mode 1).
 pub fn worldstone_stair_portal(q: &mut Quests, op: &ObjectOperate) -> i32 {
+    if operate_guarded_door(q, op) {
+        return 0;
+    }
     let Some(index) = q.find(int::RITE) else { return 0 };
     let door = op.object.unit();
     let defeated = q.list[index].sp.a5q5.ancients_defeated;
@@ -828,4 +897,34 @@ pub fn worldstone_stair_portal(q: &mut Quests, op: &ObjectOperate) -> i32 {
         _ => {}
     }
     0
+}
+
+#[cfg(test)]
+mod guarded_door_tests {
+    use super::*;
+
+    const LEVEL: i32 = 203;
+    const DOOR: u32 = 9;
+
+    fn quests() -> Quests {
+        let mut quests = Quests::new(1, true, 0);
+        quests.guarded_door = Some(GuardedDoor { guid: DOOR, mode: 2, ..GuardedDoor::edge_of_eternity() });
+        quests
+    }
+
+    fn opened(quests: &Quests) -> bool {
+        quests.requests.iter().any(|r| matches!(r, Request::SetMode { unit, mode: 0 } if unit.guid == DOOR))
+    }
+
+    #[test]
+    fn the_last_guardian_opens_the_door() {
+        let mut quests = quests();
+        for (level, class) in [(LEVEL, 977), (LEVEL, 976), (LEVEL, 976), (120, 978)] {
+            guardian_killed(&mut quests, Some(level), class);
+            assert!(!opened(&quests), "{class} in {level}");
+        }
+        guardian_killed(&mut quests, Some(LEVEL), 978);
+        assert!(opened(&quests));
+        assert_eq!(quests.guarded_door.unwrap().mode, 0, "a door that loads later is open too");
+    }
 }

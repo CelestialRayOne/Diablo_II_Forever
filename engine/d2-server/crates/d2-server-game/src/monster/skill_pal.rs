@@ -299,8 +299,12 @@ impl Ctx<'_> {
 
     /// Use `calc[3]` as the conversion percentage for elemental strikes.
     fn pal_conversion(&mut self, unit: UnitId, damage: &mut Damage, row: &SkillRow, skill: i32, level: i32) {
+        self.pal_conversion_from(unit, damage, row, row.calc[3], skill, level);
+    }
+
+    pub(super) fn pal_conversion_from(&mut self, unit: UnitId, damage: &mut Damage, row: &SkillRow, calc: i32, skill: i32, level: i32) {
         if row.etype > 0 {
-            damage.conv_pct = self.pal_calc(unit, row.calc[3], skill, level);
+            damage.conv_pct = self.pal_calc(unit, calc, skill, level);
             if damage.conv_pct > 0 {
                 damage.conv = row.etype as u8;
             }
@@ -412,7 +416,9 @@ impl Ctx<'_> {
             path.set_target(target_ref);
         }
         self.um(player).path.dynamic.as_mut().expect("charge path").set_velocities(velocity);
+        let masks = self.enter_charge_mask(player);
         with_dynamic_path(self.st, player, |path, env| path.calculate_path(env, false));
+        self.leave_charge_mask(player, masks);
         *self.pal_vars_mut(player, skill_id) = SkillVars { flags: 0x1001, params: [kind, guid, 0, param4] };
         self.set_state(player, STATE_SKILL_MOVE, true);
         true
@@ -776,7 +782,7 @@ impl Ctx<'_> {
         let monster = self.u(player).kind == UNIT_MONSTER;
         let now = self.now();
         if vars.flags & 1 != 0 {
-            let range = if monster && vars.flags & 2 != 0 { 3 } else { 0 };
+            let range = self.charge_reach(player, if monster && vars.flags & 2 != 0 { 3 } else { 0 });
             if let Some(t) = target
                 && HitHost::in_melee_range(self, player, t, range)
             {
@@ -841,7 +847,8 @@ impl Ctx<'_> {
                 self.pal_hit_check(player, target, tohit) | 8
             };
             damage.en_dmg_pct = self.pal_calc(player, row.calc[0], skill_id, level);
-            self.pal_conversion(player, &mut damage, row, skill_id, level);
+            let conversion = row.calc[self.charge_conversion_calc()];
+            self.pal_conversion_from(player, &mut damage, row, conversion, skill_id, level);
             self.set_damage_on_event(player, &mut damage, skill_id, level, row);
             if monster {
                 // Recalculate Skill1 for class 0x49, Attack2 for 0xD3 and 0x1B4, otherwise
@@ -859,6 +866,7 @@ impl Ctx<'_> {
             self.calculate_and_apply_damage(player, target, &mut damage, row.src_dam as u8);
             self.process_combat_queue_entry(player, target);
             self.set_unit_overlay(target, OVERLAY_CHARGE_HIT);
+            self.charge_impact(player, target, skill_id, level, row);
         }
         true
     }

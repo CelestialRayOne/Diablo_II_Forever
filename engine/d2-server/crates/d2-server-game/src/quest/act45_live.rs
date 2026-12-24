@@ -132,6 +132,13 @@ pub(crate) fn pull_act45_view(view: &mut Act45QuestObjectView, quests: &Quests) 
         view.a5q4_present = false;
     }
 
+    if let Some(door) = &quests.guarded_door {
+        view.guarded_door_level = door.level;
+        view.guarded_door_guid = door.guid;
+        view.guarded_door_mode = door.mode;
+        view.guarded_door_open = door.open();
+    }
+
     // A5Q5 Rite of Passage
     if let Some(i) = quests.find(int::RITE) {
         let d = &quests.list[i].sp.a5q5;
@@ -244,6 +251,11 @@ pub(crate) fn push_act45_view(view: &mut Act45QuestObjectView, quests: &mut Ques
         if std::mem::take(&mut view.a5q3_notify_prev2) {
             quests.notify_with(i, 2, a5q3::notify_player);
         }
+    }
+
+    if let Some(door) = &mut quests.guarded_door {
+        door.guid = view.guarded_door_guid;
+        door.mode = view.guarded_door_mode;
     }
 
     // A5Q5 Rite of Passage

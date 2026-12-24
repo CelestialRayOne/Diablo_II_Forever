@@ -52,7 +52,13 @@ const SHIELD_DRAINS: u32 = 1084;
 /// The Energy Shield skill, which a second cast turns off.
 const ENERGY_SHIELD: i32 = 469;
 /// ranged-attack-event: the item event of a ranged attack.
+const EVENT_CAST: u8 = 4;
 const EVENT_RANGED_ATTACK: u8 = 17;
+/// The `lethalsacrifice` stat: Blood Boil may kill the demon it takes life from.
+const LETHAL_SACRIFICE: u32 = 529;
+/// The skill a connecting Charge also runs, ESR's Smite.
+const CHARGE_IMPACT: i32 = 525;
+const SKILL_AURA: u32 = 0x20;
 /// weapon-block-rules: the item types of claws and swords.
 const CLAW: i32 = 68;
 const SWORD: i32 = 30;
@@ -431,27 +437,86 @@ impl Ctx<'_> {
         }
     }
 
-    /// ranged-attack-event: a player's or hireling's skill that shoots or throws a weapon. `mana` is what the unit had
+    /// The calc column with the part of a demon's life Blood Boil takes: one each for one, two and three demons.
+    pub(super) fn blood_boil_cost(&self, demons: usize) -> usize {
+        match demons {
+            1..=3 => demons - 1,
+            _ if self.esr_combat() => 0,
+            _ => 2,
+        }
+    }
+
+    pub(super) fn lethal_sacrifice(&self, caster: UnitId) -> bool {
+        self.esr_combat() && self.u(caster).stat(LETHAL_SACRIFICE) > 0
+    }
+
+    /// Whose stats and skills Blood Boil's formulas read, `sksrc()` aside.
+    pub(super) fn demon_formula_unit(&self, caster: UnitId, demon: UnitId) -> UnitId {
+        if self.esr_combat() { demon } else { caster }
+    }
+
+    /// A sequence without rows for the held weapon runs with those of bare hands, as Whirlwind does with a bow.
+    pub(super) fn player_sequence(&self, seqnum: i32, weapon_class: u32) -> Option<crate::monster::sequences::SeqTable> {
+        use crate::monster::sequences::player_table;
+        player_table(seqnum, weapon_class).or_else(|| player_table(seqnum, 0).filter(|_| self.esr_combat()))
+    }
+
+    pub(super) fn charge_conversion_calc(&self) -> usize {
+        if self.esr_combat() { 4 } else { 3 }
+    }
+
+    /// charge-impact: a Charge that connects sends its missiles on through the monster, then runs one Smite.
+    pub(super) fn charge_impact(&mut self, unit: UnitId, target: UnitId, skill: i32, level: i32, row: &SkillRow) {
+        if !self.esr_combat() || self.u(target).kind != UNIT_MONSTER {
+            return;
+        }
+        let id = self.charge_up_missile(unit, skill);
+        if id > 0 && self.missile_row(id as usize).is_some() {
+            let count = self.skill_calc_value(unit, row.calc[0], skill, level).max(1);
+            let (from, at) = (self.u(unit).pos, self.u(target).pos);
+            let aim = (at.0 * 2 - from.0, at.1 * 2 - from.1);
+            let args = MissileArgs {
+                id: id as usize, skill, level, origin: Some(at), aim, activate: None, flag2: false,
+                quantity: -1, velocity: None, frames: None, sub_loop: None,
+            };
+            for _ in 0..count {
+                self.creating_missile(unit, &args);
+            }
+        }
+        let func = self.skill_row(CHARGE_IMPACT).srvdofunc;
+        if func > 0 {
+            self.dispatch_srvdofunc(unit, CHARGE_IMPACT, level, func);
+        }
+    }
+
+    /// The item events of a skill a player or hireling just used and paid for: `doactive` for a spell (cast-on-cast),
+    /// `dorangedattack` for one that shoots or throws a weapon (ranged-attack-event). `mana` is what the unit had
     /// before, as a skill that pays on release does nothing without it.
-    pub(super) fn ranged_attack_event(&mut self, unit: UnitId, skill: i32, mana: i32) {
+    pub(super) fn skill_used_event(&mut self, unit: UnitId, skill: i32, mana: i32) {
         const CASTS: [[u32; 2]; 2] = [[10, 14], [7, 9]];
         let row = self.skill_row(skill);
         let u = self.u(unit);
-        if !self.esr_combat() || CASTS[usize::from(u.kind == UNIT_MONSTER)].contains(&u.mode) {
+        if !self.esr_combat() || row.use_mana_on_do() && row.mana > 0 && u.stat(cstat::MANA) == mana {
             return;
         }
-        let bow = matches!(self.ass_weapon_class(unit), 1 | 7);
-        let unpaid = row.use_mana_on_do() && row.mana > 0 && u.stat(cstat::MANA) == mana;
-        if !unpaid && (row.ranged_weapon || row.range == 3 && bow) {
+        if CASTS[usize::from(u.kind == UNIT_MONSTER)].contains(&u.mode) {
+            if row.flags & SKILL_AURA == 0 {
+                self.fire_used_event(unit, EVENT_CAST);
+            }
+        } else if row.ranged_weapon || row.range == 3 && matches!(self.ass_weapon_class(unit), 1 | 7) {
             self.fire_ranged_attack_event(unit);
         }
     }
 
     pub(super) fn fire_ranged_attack_event(&mut self, unit: UnitId) {
         if self.esr_combat() {
-            let other = self.u(unit).target.map_or(skill_sor::Other::None, skill_sor::Other::Unit);
-            self.dispatch_sorc_events(EVENT_RANGED_ATTACK, unit, other, None);
+            self.fire_used_event(unit, EVENT_RANGED_ATTACK);
         }
+    }
+
+    fn fire_used_event(&mut self, unit: UnitId, event: u8) {
+        let other = self.u(unit).target.map_or(skill_sor::Other::None, skill_sor::Other::Unit);
+        self.dispatch_sorc_events(event, unit, other, None);
     }
 
     pub(super) fn frenzy_speed(&self, player: UnitId, skill: i32, table: &crate::monster::sequences::SeqTable, rate: i32) -> i32 {
@@ -488,7 +553,7 @@ impl Ctx<'_> {
 
     /// Player monsters have a player's resistance limits, without the difficulty penalty.
     pub(crate) fn caps_summon_resistance(&self, unit: UnitId) -> bool {
-        if !self.esr_combat() || self.u(unit).kind != UNIT_MONSTER || self.st.class_rules(unit).class.align != 1 {
+        if !self.esr_combat() || self.u(unit).kind != UNIT_MONSTER || self.stat_rules(unit).class.align != 1 {
             return false;
         }
         let (class, stat) = UNCAPPED_SUMMON;

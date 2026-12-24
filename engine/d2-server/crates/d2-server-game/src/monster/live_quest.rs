@@ -501,6 +501,8 @@ pub(super) fn on_monster_killed(ctx: &mut Ctx<'_>, victim: UnitId, attacker: Opt
         quests.tick_ms = st.ai.host_tick();
         let first = quests.requests.len();
         let mut ctx = Ctx { st, timers: *timers, game: game.as_deref_mut() };
+        let level = target.room.and_then(|room| quests.room_levels.get(&room).copied());
+        crate::quest::a5q5::guardian_killed(quests, level, target.class as i32);
         quests.on_monster_killed(target, killer, boss_hc_idx, &mut ctx);
         ctx.attach_quest_sounds(quests, first);
 

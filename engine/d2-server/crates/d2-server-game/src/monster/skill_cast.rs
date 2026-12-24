@@ -66,11 +66,13 @@ pub(crate) struct MissileArgs {
 pub(super) struct UnitView<'s> {
     st: &'s mut State,
     unit: UnitId,
+    /// The unit `sksrc()` reads.
+    source: UnitId,
 }
 
 impl<'s> UnitView<'s> {
     pub(super) fn new(st: &'s mut State, unit: UnitId) -> Self {
-        Self { st, unit }
+        Self { st, unit, source: unit }
     }
 }
 
@@ -109,6 +111,12 @@ impl SkillUnit for UnitView<'_> {
     fn is_player(&self) -> bool {
         self.st.units[self.unit as usize].kind == UNIT_PLAYER
     }
+    fn enter_source(&mut self) -> u32 {
+        std::mem::replace(&mut self.unit, self.source)
+    }
+    fn leave_source(&mut self, reader: u32) {
+        self.unit = reader;
+    }
     fn extra_passive_calc(&self, skill: i32, slot: usize) -> Option<i32> {
         let rows = &self.st.combat.rules.as_ref()?.summon.native_passives;
         rows.get(skill as usize)?.get(slot).map(|&(_, calc)| calc)
@@ -122,7 +130,7 @@ impl SkillUnit for UnitView<'_> {
         let mut seed = self.st.units[unit as usize].seed.clone();
         let d2r34_rules = self.st.rules.uses_d2r34_rules();
         let data_profile = self.st.rules.data_profile();
-        let mut view = UnitView { st: self.st, unit };
+        let mut view = UnitView { st: self.st, unit, source: self.source };
         let mut calc = SkillCalc::new(&rows, &skill_code, &mut view).with_d2r34_rules(d2r34_rules).with_data_profile(data_profile);
         let mut skill_eval = |skill, code| calc.missile_skill_param(row.skill, level, skill, code);
         let value = missile_special_param_with(&code, &row, param_id, level, Some(&mut seed), Some(&mut skill_eval));
@@ -133,10 +141,10 @@ impl SkillUnit for UnitView<'_> {
 
 /// Runs `f` with a [`SkillCalc`] over the unit; returns the value and the callback codes not
 /// modelled.
-fn with_calc<R>(st: &mut State, unit: UnitId, f: impl FnOnce(&mut SkillCalc<'_, UnitView<'_>>) -> R) -> (R, Vec<&'static str>) {
+fn with_calc<R>(st: &mut State, unit: UnitId, source: UnitId, f: impl FnOnce(&mut SkillCalc<'_, UnitView<'_>>) -> R) -> (R, Vec<&'static str>) {
     let (rows, code) = st.combat.rules.as_ref().map_or_else(Default::default, |r| (r.skills.clone(), r.skill_code.clone()));
     let data_profile = st.rules.data_profile();
-    let mut view = UnitView { st, unit };
+    let mut view = UnitView { st, unit, source };
     let mut calc = SkillCalc::new(&rows, &code, &mut view).with_data_profile(data_profile);
     let value = f(&mut calc);
     let unported = std::mem::take(&mut calc.unported);
@@ -220,7 +228,7 @@ pub(crate) fn update_passive_skill_stats(st: &mut State, unit: UnitId, skill_id:
         if id < 0 || id as usize >= item_stats {
             break;
         }
-        let (value, missing) = with_calc(st, unit, |c| c.calc(row.passivecalc[k], skill_id, level));
+        let (value, missing) = with_calc(st, unit, unit, |c| c.calc(row.passivecalc[k], skill_id, level));
         unported.extend(missing);
         let item_type = if row.passiveitype > 0 { row.passiveitype as u32 } else { 0 };
         st.units[unit as usize].states.lists[index].set_stat(id as u32, value, item_type);
@@ -600,7 +608,7 @@ impl Ctx<'_> {
             self.combat_rules().map_or_else(Default::default, |r| (r.skills.clone(), r.skill_code.clone()));
         let d2r34_rules = self.st.rules.uses_d2r34_rules();
         let data_profile = self.st.rules.data_profile();
-        let mut view = UnitView { st: self.st, unit: owner };
+        let mut view = UnitView { st: self.st, unit: owner, source: owner };
         let mut calc = SkillCalc::new(&rows, &skill_code, &mut view).with_d2r34_rules(d2r34_rules).with_data_profile(data_profile);
         let mut skill_eval = |skill, code| calc.missile_skill_param(row.skill, level, skill, code);
         let mut host = MissileCalcHost { code: &code, row, level, frame, depth: 0, seed, skill_eval: Some(&mut skill_eval) };
@@ -614,7 +622,12 @@ impl Ctx<'_> {
 
     /// Runs `f` with a [`SkillCalc`] over the unit, then logs the callback codes not modelled.
     pub(super) fn skill_calc<R>(&mut self, unit: UnitId, f: impl FnOnce(&mut SkillCalc<'_, UnitView<'_>>) -> R) -> R {
-        let (value, unported) = with_calc(self.st, unit, f);
+        self.skill_calc_from(unit, unit, f)
+    }
+
+    /// [`Self::skill_calc`] with `sksrc()` reading `source`.
+    pub(super) fn skill_calc_from<R>(&mut self, unit: UnitId, source: UnitId, f: impl FnOnce(&mut SkillCalc<'_, UnitView<'_>>) -> R) -> R {
+        let (value, unported) = with_calc(self.st, unit, source, f);
         for what in unported {
             self.unported(unit, what);
         }
@@ -721,7 +734,7 @@ impl Ctx<'_> {
                 (pmode::SEQUENCE, AnimState::init(timing, speed), 0)
             }
             18 => {
-                let Some(table) = crate::monster::sequences::player_table(row.seqnum, arms.weapon_anim_class) else {
+                let Some(table) = self.player_sequence(row.seqnum, arms.weapon_anim_class) else {
                     self.unported(player, "player sequence table supports only Jab and Impale");
                     return;
                 };
@@ -1142,7 +1155,7 @@ impl Ctx<'_> {
             self.st.combat.do_done.insert(unit);
             let aim = self.missile_aim(unit);
             if aim.0 != 0 && aim.1 != 0 {
-                let (origin, dest) = if from_target {
+                let (origin, dest) = if from_target && !self.esr_combat() {
                     let pos = self.u(unit).pos;
                     let (dx, dy) = (aim.0 - pos.0, aim.1 - pos.1);
                     (Some(aim), (aim.0 + dx, aim.1 + dy))

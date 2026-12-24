@@ -751,6 +751,8 @@ pub struct Quests {
     /// Packets for each client, in send order.
     pub out: Vec<(usize, Vec<u8>)>,
     pub requests: Vec<Request>,
+    /// ESR's second summit door, in a map level.
+    pub guarded_door: Option<a5q5::GuardedDoor>,
     /// Open and LAN hosts send quest saves to the players.
     pub(crate) open_host: bool,
     /// Quest IDs attached to each unit, newest first.
@@ -869,6 +871,7 @@ impl Quests {
             unported: Vec::new(),
             single_player: false,
             staff_tomb_level: None,
+            guarded_door: None,
         }
     }
 

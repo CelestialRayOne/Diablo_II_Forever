@@ -44,8 +44,10 @@ pub mod method {
     pub const MISSILE: usize = 4;
     pub const STAT: usize = 5;
     pub const SKILL_LEVEL: usize = 6;
+    /// `sksrc(skill, code)`: like `SKILL`, read on the unit the effect came from (D2R schema).
+    pub const SOURCE_SKILL: usize = 7;
     /// Argument counts per function index.
-    pub const ARG_COUNTS: [u8; 7] = [2, 2, 2, 2, 2, 2, 3];
+    pub const ARG_COUNTS: [u8; 8] = [2, 2, 2, 2, 2, 2, 3, 2];
 }
 
 /// Parameter codes of the classic skill calc table the evaluator interprets itself.
@@ -203,7 +205,7 @@ impl CalcKind {
         };
         match self {
             Self::Skills => match (in_call, value) {
-                (true, 3 | 6) => Operand::index_or_calc(r.skill_index(name), skill_calc()),
+                (true, 3 | 6 | 7) => Operand::index_or_calc(r.skill_index(name), skill_calc()),
                 (true, 4) => missile(),
                 (true, 5) => stat(),
                 _ => Operand::calc_code(skill_calc()),
@@ -346,8 +348,12 @@ impl Compiler<'_> {
                 after += 1;
             }
             if self.byte(after) == b'(' {
-                if self.kind == CalcKind::Missiles && self.resolver.uses_d2r_schema() && name.eq_ignore_ascii_case(b"sksrc") {
-                    return Some((Token::Function(3), after + 1));
+                if self.resolver.uses_d2r_schema() && name.eq_ignore_ascii_case(b"sksrc") {
+                    match self.kind {
+                        CalcKind::Missiles => return Some((Token::Function(3), after + 1)),
+                        CalcKind::Skills => return Some((Token::Function(method::SOURCE_SKILL as i32), after + 1)),
+                        CalcKind::Items => {}
+                    }
                 }
                 let function = self.kind.function(&name);
                 if function >= 0 {
@@ -821,7 +827,7 @@ impl CalcHost for ContextHost<'_> {
             method::MAX => a.max(b),
             method::RAND if a >= b => a,
             method::RAND => self.ctx.random_below(b.wrapping_sub(a).wrapping_add(1)).wrapping_add(a),
-            method::SKILL => {
+            method::SKILL | method::SOURCE_SKILL => {
                 let level = self.ctx.skill_level(a);
                 self.param_of(b as u8, a, level)
             }
@@ -1085,6 +1091,8 @@ mod tests {
         assert_eq!(compiled("min(1,2)"), [7, 1, 7, 2, 1, 0, 0]);
         assert_eq!(compiled("skill('Alpha Strike'.ln12)"), [7, 1, 7, 0, 1, 3, 0]);
         assert_eq!(compiled("sklvl(1,2,3)"), [7, 1, 7, 2, 7, 3, 1, 6, 0]);
+        let native = compile(b"sksrc('Alpha Strike'.ln12)", CalcKind::Skills, &resolver().d2r_schema(true)).unwrap();
+        assert_eq!(native, [7, 1, 7, 0, 1, 7, 0]);
         assert_eq!(compiled("stat('strength'.base)"), [7, 0, 7, 1, 1, 5, 0]);
         let items = compile(b"stat('strength'.mod)", CalcKind::Items, &resolver()).unwrap();
         assert_eq!(items, [7, 0, 7, 2, 1, 3, 0]);

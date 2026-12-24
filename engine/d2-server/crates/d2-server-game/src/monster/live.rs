@@ -3261,6 +3261,7 @@ impl Area {
     /// Keep potion expiry in egress order. Stamina and mana recovery follow any
     /// action, animation completion or right-hand aura queued before this frame's regeneration.
     fn dispatch_player_vitals(&mut self, game: &mut Game, frame: i32) -> PlayerTicks {
+        self.with_ctx(|ctx| ctx.esr_player_frame());
         let next = frame.wrapping_add(1);
         let mut due = Vec::new();
         let mut markers = Vec::new();
@@ -6204,8 +6205,8 @@ impl Ctx<'_> {
         if self.u(unit).kind != UNIT_MONSTER {
             return;
         }
-        let rules = self.st.class_rules(unit).clone();
-        let (pet_min, pet_max, pet_th) = self.pet_skill_damage(unit, &rules.class);
+        let rules = self.stat_rules(unit).clone();
+        let (pet_min, pet_max, pet_th) = self.pet_skill_damage(unit, &self.st.class_rules(unit).class.clone());
         self.um(unit).combat.clear();
         let level = self.u(unit).stat(stat::LEVEL);
         let bonus = if rules.expansion && rules.difficulty > 0 && AiHost::alignment(self, unit) == 0 {
@@ -6956,7 +6957,8 @@ impl Ctx<'_> {
     fn should_skip_hit_recovery(&mut self, unit: UnitId, damage: &Damage) -> bool {
         let frozen = self.u(unit).state(STATE_FREEZE);
         let max = self.u(unit).stat(stat::MAXHP);
-        let gethit_flag = self.u(unit).kind != UNIT_MONSTER || self.st.class_rules(unit).class.mdt[0] & (1 << 3) != 0;
+        let gethit_flag = self.u(unit).kind != UNIT_MONSTER
+            || [self.st.class_rules(unit), self.stat_rules(unit)].iter().all(|rules| rules.class.mdt[0] & (1 << 3) != 0);
         should_skip_hit_recovery(frozen, max, gethit_flag, damage, &mut self.um(unit).seed)
     }
 

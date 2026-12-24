@@ -2406,6 +2406,9 @@ impl LiveWorld {
         // Fork quest randomness from the game stream.
         let mut quests = Quests::new(rng.quest_control().low(), expansion, difficulty);
         quests.acts_loaded[0] = true;
+        if area.st.rules.data_profile().is_d2rloader() {
+            quests.guarded_door = Some(crate::quest::a5q5::GuardedDoor::edge_of_eternity());
+        }
         for (room, entry) in world.rooms.iter().enumerate() {
             quests.room_levels.insert(room as u32, entry.level);
             let near: Vec<u32> = world.near(room).iter().map(|&n| n as u32).collect();
@@ -3952,7 +3955,7 @@ impl LiveWorld {
     fn apply_in_act(&mut self, index: usize, packet: &[u8]) {
         // Ignore commands during uninterruptible actions and death. Resurrection requires the dead
         // mode.
-        if !self.area.player_packet_gate(index, packet[0]) {
+        if !self.area.player_packet_gate(index, packet[0]) && !self.area.whirlwind_command(index, packet) {
             return;
         }
         let word = |at: usize| u32::from_le_bytes(packet[at..at + 4].try_into().expect("checked length"));
