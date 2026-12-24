@@ -144,6 +144,19 @@ impl GoldPickup {
     }
 }
 
+/// Stats a formula reads from what the unit does right now. -1: the mod has no such stat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormulaStats {
+    /// The animation mode of the unit.
+    pub mode: i32,
+    /// The skill whose animation sequence runs, 0 outside a sequence.
+    pub sequence_skill: i32,
+}
+
+impl FormulaStats {
+    const NONE: Self = Self { mode: -1, sequence_skill: -1 };
+}
+
 /// Every setting the engine uses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameSettings {
@@ -158,6 +171,7 @@ pub struct GameSettings {
     /// Life, level, auras and resistances on the monster health bar.
     pub monster_hud: bool,
     pub gold_pickup: Option<GoldPickup>,
+    pub formula_stats: FormulaStats,
     /// Plugin files by name without the author.
     plugins: BTreeMap<String, Table>,
 }
@@ -212,6 +226,7 @@ impl GameSettings {
         stock_refresh: None,
         monster_hud: false,
         gold_pickup: None,
+        formula_stats: FormulaStats::NONE,
         plugins: BTreeMap::new(),
     };
 
@@ -231,6 +246,7 @@ impl GameSettings {
         stock_refresh: None,
         monster_hud: false,
         gold_pickup: None,
+        formula_stats: FormulaStats::NONE,
         plugins: BTreeMap::new(),
     };
 
@@ -398,6 +414,11 @@ impl GameSettings {
         }
         if let Some(t) = table("monster-drop-cap", "monster-drop-cap") {
             Section { file: "monster-drop-cap", name: "monster-drop-cap", table: t, problems }.int("drop_cap", 1..=99, &mut self.rules.drop_cap);
+        }
+        for (file, stat) in [("playermode-stat", &mut self.formula_stats.mode), ("sequence-skill-stat", &mut self.formula_stats.sequence_skill)] {
+            if let Some(t) = table(file, file) {
+                Section { file, name: file, table: t, problems }.int("stat_id", -1..=32767, stat);
+            }
         }
         if let Some(t) = table("dodge-avoid-evade-cap", "dodge_avoid_evade_cap") {
             let mut s = Section { file: "dodge-avoid-evade-cap", name: "dodge_avoid_evade_cap", table: t, problems };

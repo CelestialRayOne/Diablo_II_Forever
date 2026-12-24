@@ -122,7 +122,7 @@ pub struct SkillFact {
 /// The no-target point form of 249 belongs to the named player. Visibility and
 /// active-state membership are checked together by the cast feed.
 pub fn armageddon_point(m: &d2_gs::d2gs_messages::s2c::QueueSkillEvent) -> Option<(u32, [f32; 2])> {
-    (m.unit_type == 0 && m.skill == 249 && m.target_id == u32::MAX && (m.x != 0 || m.y != 0))
+    (m.unit_type == 0 && crate::fixed_skills::base(m.skill) == 249 && m.target_id == u32::MAX && (m.x != 0 || m.y != 0))
         .then_some((m.unit_id, [m.x as f32, m.y as f32]))
 }
 
@@ -139,11 +139,11 @@ fn skill_event_for_rules<'a>(
     player: (Option<u32>, Option<Position>),
     native: bool,
 ) -> Option<SkillFact> {
-    if m.skill == 249 || m.unit_type != 0 || player.0 != Some(m.unit_id) {
+    if crate::fixed_skills::base(m.skill) == 249 || m.unit_type != 0 || player.0 != Some(m.unit_id) {
         return None;
     }
     let target = (m.target_id != u32::MAX).then_some(m.target_id);
-    if native && matches!(m.skill, 254 | 259 | 265 | 269 | 274 | 280) {
+    if native && matches!(crate::fixed_skills::base(m.skill), 254 | 259 | 265 | 269 | 274 | 280) {
         // Martial Arts uses the coordinate fields for the release roll.
         // Never infer the remaining charges from this event, even on repeated kicks.
         if !(1..=3).contains(&m.param) || m.target_type != UNIT_MONSTER {

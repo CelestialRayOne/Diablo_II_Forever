@@ -180,7 +180,7 @@ impl OwnerWhirlwind {
                 }
             }
             WorldEvent::Message(ServerMessage::QueueSkillStop(stop))
-                if (stop.unit_type, stop.unit_id, stop.skill) == (0, scope.player, SKILL) =>
+                if (stop.unit_type, stop.unit_id, crate::fixed_skills::base(stop.skill)) == (0, scope.player, SKILL) =>
             {
                 match phase {
                     Phase::Spinning { .. } => (Phase::Stopped, Some(Fact::StoppedFollowing)),

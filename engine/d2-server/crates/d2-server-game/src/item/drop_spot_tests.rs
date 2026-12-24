@@ -214,3 +214,18 @@ fn a_room_id_the_map_does_not_hold_resolves_through_the_cell() {
     assert_eq!(map_room(&map, Some(ROOM), (50, 50)), Some(ROOM));
     assert_eq!(map_room(&map, Some(0), (50, 50)), Some(ROOM));
 }
+
+#[test]
+fn drops_of_a_monster_in_a_wall_start_on_the_nearest_walkable_cell() {
+    let mut map = area();
+    assert_eq!(walkable_drop_origin(&map, Some(ROOM), (50, 50)), (50, 50), "open ground stays");
+    let wall: Vec<_> = (40..60).flat_map(|x| (48..60).map(move |y| (x, y))).collect();
+    set(&mut map, &wall, WALL);
+    let from = walkable_drop_origin(&map, Some(ROOM), (50, 50));
+    assert_eq!((from.1, treasure_cell_blocked(&map, Some(ROOM), from)), (47, false));
+    let field = toward_origin_field();
+    let (_, inside) = find_best_spot_to_spawn_item(&map, Some(&field), Some(ROOM), (50, 50)).unwrap();
+    assert!(treasure_cell_blocked(&map, Some(ROOM), inside), "the original leaves the item in the wall");
+    let (_, moved) = find_best_spot_to_spawn_item(&map, Some(&field), Some(ROOM), from).unwrap();
+    assert!(!treasure_cell_blocked(&map, Some(ROOM), moved));
+}

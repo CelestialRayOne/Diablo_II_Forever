@@ -191,14 +191,14 @@ impl QuestSetpieces {
                     gibbet.mode = *anim_mode;
                 }
             }
-            WorldEvent::Cast(CastPacket::AtPoint { unit_type: 1, skill, x, y, .. }) if *skill == SKILL_BAAL_MONSTER_SPAWN => {
+            WorldEvent::Cast(CastPacket::AtPoint { unit_type: 1, skill, x, y, .. }) if crate::fixed_skills::base(*skill) == SKILL_BAAL_MONSTER_SPAWN => {
                 self.cues.push(ScheduledCue {
                     at_ms: now_ms + 700,
                     sound: "baal_summonflash",
                     pos: Some([f32::from(*x), f32::from(*y)]),
                 });
             }
-            WorldEvent::Cast(CastPacket::OnUnit { unit_type: 1, unit_id, skill, .. }) if u32::from(*skill) == SKILL_BAAL_MONSTER_SPAWN => {
+            WorldEvent::Cast(CastPacket::OnUnit { unit_type: 1, unit_id, skill, .. }) if crate::fixed_skills::base(u32::from(*skill)) == SKILL_BAAL_MONSTER_SPAWN => {
                 let pos = monsters
                     .get(d2_gs::monsters::ServerUnitId(*unit_id))
                     .map(|u| [f32::from(u.position.x), f32::from(u.position.y)]);

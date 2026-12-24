@@ -133,7 +133,7 @@ const SUPERUNIQUES: &[Field] = &[
 // property formulas. Preserve the expression, including any surrounding quotes.
 const TREASURECLASSEX: &[Field] = &[
     text("Treasure Class", 0, 64),
-    text("ConditionCalc", 0x40, 256),
+    Field::new("ConditionCalc", T::LinkerInt, 256, 0x40, L::Linker(Linker::Condition)),
     int("firstLadderSeason", 0x140),
     int("lastLadderSeason", 0x144),
     int("noAlwaysSpawn", 0x148),

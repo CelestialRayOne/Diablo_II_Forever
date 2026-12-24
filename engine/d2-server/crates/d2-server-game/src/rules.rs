@@ -211,6 +211,8 @@ pub(crate) fn use_esr_settings() {
             ),
             file("dodge-avoid-evade-cap", "[dodge_avoid_evade_cap]\ncap_percent = 75\n"),
             file("magic-find-soft-tail", "[magic_find_soft_tail]\ntail_percent = 10\n"),
+            file("playermode-stat", "[playermode-stat]\nstat_id = 410\n"),
+            file("sequence-skill-stat", "[sequence-skill-stat]\nstat_id = 1050\n"),
             file("gold-capacities", "[gold-capacities]\ngold_per_level = 1000000\nstash_gold = 2000000000\n"),
         ]
         .into(),

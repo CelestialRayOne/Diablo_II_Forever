@@ -414,6 +414,7 @@ version = "0.1.0"
 dependencies = [
  "d2-bits",
  "d2-mpq",
+ "toml",
 ]
 
 [[package]]

@@ -684,19 +684,47 @@ struct AutomapInfo<'a> {
 }
 
 impl AutomapInfo<'_> {
-    /// The lines from top to bottom. `difficulty_text` is the game's text with `%s` for the name.
-    fn lines(&self, show: &d2_tables::settings::AutomapSettings, difficulty_text: &str) -> Vec<String> {
+    /// The lines of a modded game: the place first, then the game, then the mod.
+    fn modded_lines(&self, show: &d2_tables::settings::AutomapSettings) -> Vec<String> {
+        let named = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let join = |parts: Vec<Option<String>>, by: &str| {
+            Some(parts.into_iter().flatten().collect::<Vec<_>>().join(by)).filter(|s| !s.is_empty())
+        };
+        let difficulty = self.difficulty.and_then(|d| ["Normal", "Nightmare", "Hell"].get(d).copied());
+        let address = self.address.filter(|a| show.address && !a.is_loopback() && !a.is_unspecified());
+        [
+            named(self.level_name.filter(|_| show.area)),
+            join(
+                vec![
+                    difficulty.filter(|_| show.difficulty).map(str::to_owned),
+                    named(self.game_type.filter(|_| show.game_type)),
+                    self.custom_players.filter(|n| (1..=8).contains(n)).map(|n| format!("{n} players")),
+                ],
+                ", ",
+            ),
+            join(vec![named(self.game_name), address.map(|a| format!("on {a}"))], " "),
+            join(
+                vec![
+                    named(self.mod_name.filter(|_| show.mod_name)),
+                    show.version.then(|| concat!("engine ", env!("CARGO_PKG_VERSION")).to_owned()),
+                ],
+                ", ",
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The lines of the plain game from top to bottom.
+    fn lines(&self, show: &d2_tables::settings::AutomapSettings) -> Vec<String> {
         let named = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let difficulty = self.difficulty.and_then(|d| ["Normal", "Nightmare", "Hell"].get(d).copied());
         [
             named(self.game_name).map(|name| format!("Game: {name}")),
-            self.address.filter(|a| show.address && !a.is_loopback() && !a.is_unspecified()).map(|a| a.to_string()),
-            show.version.then(|| concat!("v", env!("CARGO_PKG_VERSION")).to_owned()),
-            difficulty.filter(|_| show.difficulty).map(|name| difficulty_text.replacen("%s", name, 1)),
-            named(self.game_type.filter(|_| show.game_type)),
+            difficulty.filter(|_| show.difficulty).map(str::to_owned),
             self.custom_players.filter(|n| (1..=8).contains(n)).map(|n| format!("Players: {n}")),
             named(self.level_name.filter(|_| show.area)),
-            named(self.mod_name.filter(|_| show.mod_name)),
         ]
         .into_iter()
         .flatten()
@@ -717,7 +745,7 @@ fn automap_top_right_lines_with_scaling(
     custom_players: Option<u8>,
 ) -> Vec<String> {
     let info = AutomapInfo { game_name, difficulty, level_name, custom_players, ..AutomapInfo::default() };
-    info.lines(&d2_tables::GameSettings::VANILLA.automap, "%s")
+    info.lines(&d2_tables::GameSettings::VANILLA.automap)
 }
 
 fn store_players_scaling(
@@ -6356,10 +6384,8 @@ impl App {
                 let show = &profile.settings().automap;
                 let modded = profile.self_sized_stats();
                 let text = |key: &str| ui.overlay.assets.text(key);
-                // The texts of a mod's own tables; without them `text` gives the key back.
-                let difficulty_text = Some(text("@automapdif")).filter(|t| modded && t.contains("%s"));
                 let game_type = text("@strexpansionchar1");
-                AutomapInfo {
+                let info = AutomapInfo {
                     game_name: config.game_name.as_deref(),
                     address: config.direct_address,
                     difficulty: ui.snapshot.difficulty,
@@ -6367,8 +6393,8 @@ impl App {
                     custom_players,
                     level_name,
                     mod_name: crate::mods::active_mod_name(),
-                }
-                .lines(show, difficulty_text.as_deref().unwrap_or("%s"))
+                };
+                if modded { info.modded_lines(show) } else { info.lines(show) }
             } else {
                 level_name.map(|s| vec![s.to_string()]).unwrap_or_default()
             }
@@ -6501,6 +6527,7 @@ impl App {
         let mut bank_bounds = None;
         let mut panel_rects_frame: Vec<d2r_ui::draw::Rect> = Vec::new();
         let shift_held = ui.shift;
+        let ctrl_held = ui.ctrl;
         // The lower HUD's art or the open popped belt under the pointer (the cursor item drop below).
         let mut over_hud = false;
         let (adv, adv_layout, adv_descs) = (&mut ui.adv, ui.adv_layout.as_ref(), ui.tables.stat_descriptions());
@@ -7823,11 +7850,16 @@ impl App {
                 } else {
                     hero_level
                 };
-                let tooltip_viewer = if on_hireling {
+                let show_rolls = &crate::native_profile::data_profile().settings().items;
+                let rolls_shown = show_rolls.stat_ranges && (show_rolls.stat_ranges_always || ctrl_held);
+                let rolls_of = |i: &super::ItemView| if show_rolls.stat_ranges { roll_ranges(i, item_requirements.as_deref()) } else { Default::default() };
+                let item_rolls = rolls_of(item);
+                let mut tooltip_viewer = if on_hireling {
                     item_stat_lines::StatViewer::from_level(char_level)
                 } else {
                     item_stat_lines::StatViewer::with_attributes(char_level, &ui.snapshot.hud.attributes)
                 };
+                tooltip_viewer.ranges = Some(&item_rolls).filter(|_| rolls_shown);
                 let mut lines = build_item_tooltip_lines_with_viewer(
                     item,
                     is_gamble_store_item,
@@ -7926,6 +7958,9 @@ impl App {
                 }
                 let mut hint_rows: Vec<item_tooltip::Line<'_>> =
                     quick_rows.into_iter().map(|t| item_tooltip::Line::new(t, Tint::Substring)).collect();
+                if !item_rolls.is_empty() && !show_rolls.stat_ranges_always {
+                    hint_rows.push(item_tooltip::Line::new("Ctrl: possible rolls", Tint::Substring));
+                }
                 // The shop's lines (`super::vendor` note); ui: a store card takes the retail order and grey.
                 let shop: Vec<(&'static str, String)> =
                     if tip.id == Some(item.id) { tip.lines.iter().map(|a| (a.key, a.text(u.assets))).collect() } else { Vec::new() };
@@ -7967,6 +8002,8 @@ impl App {
                     let cards: Vec<item_tooltip::Card<'_>> = compare_targets
                         .iter()
                         .map(|eq_item| {
+                            let worn_rolls = rolls_of(eq_item);
+                            let hero_viewer = item_stat_lines::StatViewer { ranges: Some(&worn_rolls).filter(|_| rolls_shown), ..hero_viewer };
                             let body = build_item_tooltip_lines_with_viewer(
                                 eq_item,
                                 false,
@@ -18341,7 +18378,8 @@ fn shield_compare_target(item: &super::ItemView, inventory: Option<&super::Inven
 }
 
 fn item_level_enabled(store: &d2r_ui::options::store::Shared) -> bool {
-    store.read().map(|s| s.get_bool(d2r_ui::options::store::gameplay::ids::SHOW_ITEM_LEVEL)).unwrap_or(true)
+    crate::native_profile::data_profile().settings().items.item_levels
+        || store.read().map(|s| s.get_bool(d2r_ui::options::store::gameplay::ids::SHOW_ITEM_LEVEL)).unwrap_or(true)
 }
 
 /// Builds full localized item tooltip lines (shared between the primary hovered tooltip and
@@ -18454,9 +18492,9 @@ fn build_item_tooltip_lines_with_viewer<'a>(
             + usize::from(facts.rune_letters.is_some_and(|s| !s.is_empty()));
         lines.insert(title_rows, item_tooltip::Line::new(format!("{caption}: {value}"), Tint::Default));
     }
-    // D2RLoader's `maximum_sockets`.
+    // The `maximum_sockets` setting.
     if let Some(most) = item.hover.max_sockets.filter(|_| crate::native_profile::data_profile().settings().items.maximum_sockets) {
-        lines.push(item_tooltip::Line::new(format!("Max Sockets: {most}"), Tint::Default));
+        lines.push(item_tooltip::Line::new(format!("Room for ÿc2{most}ÿc0 {}", if most == 1 { "socket" } else { "sockets" }), Tint::Default));
     }
     if item.hover.identified == Some(true) && let Some(set) = item.hover.set_membership.as_ref() {
         lines.extend(set_roster_lines(set, ui_strings));
@@ -18854,6 +18892,29 @@ mod filler_block_tests {
 
 /// classes: the hovered item's property lines (`hover_facts` note). `HoverStat::value` is in save units, the
 /// unit `item_stat_lines` takes.
+/// What the shown stats of `item` could have rolled.
+fn roll_ranges(item: &super::ItemView, known: Option<&crate::item_requirements::RequirementsView>) -> item_stat_lines::StatRanges {
+    use std::collections::BTreeMap;
+    let h = &item.hover;
+    let (Some(rolls), super::HoverField::Value(lists)) = (known.and_then(|k| k.rolls(item.id)), &h.stats) else {
+        return BTreeMap::new();
+    };
+    if !lists.complete {
+        return BTreeMap::new();
+    }
+    let sum = |stats: &mut dyn Iterator<Item = &super::HoverStat>| {
+        let mut out: BTreeMap<(u16, u32), i64> = BTreeMap::new();
+        stats.for_each(|s| *out.entry((s.id, s.param)).or_default() += s.value);
+        out
+    };
+    let own = sum(&mut if rolls.runeword { lists.runeword.iter() } else { lists.base.iter() });
+    let total = match h.socket_tooltip_stats() {
+        Some(all) => sum(&mut all.stats.into_iter()),
+        None => sum(&mut lists.base.iter().chain(&lists.runeword)),
+    };
+    rolls.shown(&own, &total)
+}
+
 fn hover_property_lines_inner(
     h: &super::ItemHover, tables: &Tables, viewer: item_stat_lines::StatViewer<'_>, extended: bool,
 ) -> Vec<item_stat_lines::StatLine> {
@@ -20237,20 +20298,22 @@ mod world_drop_tests {
             mod_name: Some("Eastern Sun Resurrected"),
         };
         let mut show = d2_tables::GameSettings::D2RLOADER.automap;
-        let lines = |i: &AutomapInfo<'_>, show: &_| i.lines(show, "Difficulty: %s");
+        let lines = |i: &AutomapInfo<'_>, show: &_| i.modded_lines(show);
         assert_eq!(
             lines(&info, &show),
-            ["Game: Camp", "192.168.1.20", "Difficulty: Nightmare", "Blood Moor", "Eastern Sun Resurrected"]
+            ["Blood Moor", "Nightmare", "Camp on 192.168.1.20", "Eastern Sun Resurrected"]
         );
         // The host's own connection says nothing useful.
         let host = AutomapInfo { address: Some(std::net::Ipv4Addr::LOCALHOST), ..info };
         assert!(!lines(&host, &show).iter().any(|l| l.contains("127.")));
         (show.game_type, show.version) = (true, true);
-        assert_eq!(lines(&info, &show).len(), 7);
+        let all = lines(&AutomapInfo { custom_players: Some(4), ..info }, &show);
+        assert_eq!((all.len(), all[1].as_str()), (4, "Nightmare, EXPANSION, 4 players"));
+        assert!(all[3].starts_with("Eastern Sun Resurrected, engine "));
         (show.area, show.version, show.difficulty, show.address, show.game_type, show.mod_name) =
             (false, false, false, false, false, false);
-        assert_eq!(lines(&info, &show), ["Game: Camp"]);
-        assert_eq!(info.lines(&d2_tables::GameSettings::VANILLA.automap, "%s"), ["Game: Camp", "Nightmare", "Blood Moor"]);
+        assert_eq!(lines(&info, &show), ["Camp"]);
+        assert_eq!(info.lines(&d2_tables::GameSettings::VANILLA.automap), ["Game: Camp", "Nightmare", "Blood Moor"]);
     }
 
     #[test]

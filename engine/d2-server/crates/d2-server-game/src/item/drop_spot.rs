@@ -21,6 +21,18 @@ pub(crate) fn find_best_spot_to_spawn_item(map: &CollisionMap, field: Option<&Ex
     spot_search(map, field, room, point, true)
 }
 
+/// The walkable cell nearest to a monster that died on blocked ground, for its drops to start from.
+pub(crate) fn walkable_drop_origin(map: &CollisionMap, room: Option<RoomId>, pos: (i32, i32)) -> (i32, i32) {
+    if !treasure_cell_blocked(map, room, pos) {
+        return pos;
+    }
+    let mut out = [pos.0, pos.1];
+    match get_free_coordinates(map, room, &mut out, None, 1, COLLISION_ITEMS, false, MAX_DISTANCE, 1) {
+        Some(_) => (out[0], out[1]),
+        None => pos,
+    }
+}
+
 /// Start in the previous pile's room or the unit's for the first pile. Stop if no cell is free.
 pub(crate) fn gold_pile_spot(map: &CollisionMap, field: Option<&ExpField>, room: Option<RoomId>, unit_pos: (i32, i32)) -> Option<(RoomId, (i32, i32))> {
     spot_search(map, field, room, unit_pos, false)

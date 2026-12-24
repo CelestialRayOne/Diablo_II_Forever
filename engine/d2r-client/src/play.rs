@@ -3970,7 +3970,7 @@ impl Network {
                             // cycle for ANY non-repeat skill (Teleport, Inner Sight, Nova, Valkyrie, etc.); if the
                             // player keeps holding RMB, arm the continuous hold to fire right when the lock expires.
                             let skill_is_repeat = current_skill.is_some_and(|s| self.casts.repeat(s));
-                            let locked_until = if current_skill == Some(crate::casts::TELEPORT)
+                            let locked_until = if current_skill.map(crate::fixed_skills::base) == Some(crate::casts::TELEPORT)
                                 && press.hand == CastHand::Right
                                 && crate::casts::teleport_hold_on()
                                 && now < self.teleport_lock_until
@@ -4256,7 +4256,7 @@ impl Network {
         // Weapon-dependent missile ports (Attack 0, Multiple Shot 12, Strafe 26, Double Throw 140)
         // read confirmed hand weapons; melee: Throw 2 reads the held throwing potion (throw).
         #[cfg(feature = "world")]
-        if matches!(cast.skill, 0 | 2 | 12 | 26 | 140) {
+        if matches!(crate::fixed_skills::base(cast.skill), 0 | 2 | 12 | 26 | 140) {
             let [right, left] = crate::casts::hand_weapon_codes(&self.world.items);
             d2r_render::classfx::double_throw::set_arms(right.as_deref(), left.as_deref());
         }
@@ -4337,7 +4337,7 @@ impl Network {
             .faster_cast_rate(&world.hud.attributes, &world.items, world.hud.class);
         // Every warcry with the installed client ring (Howl, Shout, Battle Cry, Battle Orders, War Cry,
         // Battle Command) carries the local owner; the host releases each ring at the class cast marker.
-        let local_war_cry = crate::casts::WARCRY_RINGS.contains(&planned.skill)
+        let local_war_cry = crate::casts::WARCRY_RINGS.contains(&crate::fixed_skills::base(planned.skill))
             .then(|| self.presented_war_cry(planned.command.hand, planned.skill)).flatten();
         // Record the confirmed level for every local cast. Ring speed (do func 25) and arrow, bolt
         // and blade counts depend on it.
@@ -4345,16 +4345,16 @@ impl Network {
         d2r_render::world_frame::note_local_skill_level(u32::from(planned.skill), crate::casts::exact_level(&world.skills, planned.skill));
         // Echoing Strike (388) calc5 scales projectile count from Mirrored Blades (392) hard points.
         #[cfg(feature = "world")]
-        if planned.skill == 388 {
-            let mb_hard = world.skills.skill(392).and_then(|s| match s.hard {
+        if crate::fixed_skills::base(planned.skill) == 388 {
+            let mb_hard = world.skills.skill(crate::fixed_skills::own(392)).and_then(|s| match s.hard {
                 d2_gs::skill_packets::HardRank::Known(r) => Some(r),
                 _ => None,
             });
-            d2r_render::world_frame::note_local_skill_level(392, mb_hard);
+            d2r_render::world_frame::note_local_skill_level(crate::fixed_skills::own(392), mb_hard);
         }
         // Pass the typed target so Enchant swirls appear on the selected mercenary or ally.
         #[cfg(feature = "world")]
-        if planned.skill == 52 {
+        if crate::fixed_skills::base(planned.skill) == 52 {
             let target = match planned.command.target {
                 d2_gs::skill_casts::CastTarget::Unit { unit_type, unit_id } => Some((unit_type as u8, unit_id)),
                 d2_gs::skill_casts::CastTarget::Point { .. } => None,
@@ -4374,7 +4374,7 @@ impl Network {
     /// movement lane (`MovementLane::leap`) and the landing point (subtiles) the presented cast faces and times.
     fn leap_written(&mut self, planned: &crate::casts::PlannedCast, now: u64) -> LeapDraw {
         use crate::casts::{leap_lift_ms, LEAP, LEAP_ATTACK};
-        if !matches!(planned.skill, LEAP | LEAP_ATTACK) || self.world.hud.class != Some(4) || !leap_on() {
+        if !matches!(crate::fixed_skills::base(planned.skill), LEAP | LEAP_ATTACK) || self.world.hud.class != Some(4) || !leap_on() {
             return LeapDraw::Cast;
         }
         let Some(server) = self.world.position else { return LeapDraw::Cast };
@@ -4390,7 +4390,7 @@ impl Network {
         // Aim Leap Attack at the monster's current position and attack in place within melee reach.
         // Keep the written point for unknown targets. `D2R_LEAP_ATTACK_LANDING=0` always draws a flight to it.
         let mut aim = planned.target_subtile;
-        if planned.skill == LEAP_ATTACK
+        if crate::fixed_skills::base(planned.skill) == LEAP_ATTACK
             && crate::casts::leap_attack_landing_on()
             && let d2_gs::skill_casts::CastTarget::Unit { unit_id, .. } = planned.command.target
             && self.world.monsters.get(d2_gs::monsters::ServerUnitId(unit_id)).is_some()
@@ -4405,7 +4405,7 @@ impl Network {
             }
         }
         let mut landing = crate::casts::leap_landing(crate::casts::active_skill_costs(), planned.skill, origin, aim, level);
-        if planned.skill == LEAP_ATTACK && crate::casts::leap_attack_landing_on() && crate::casts::leap_attack_check_on() {
+        if crate::fixed_skills::base(planned.skill) == LEAP_ATTACK && crate::casts::leap_attack_landing_on() && crate::casts::leap_attack_check_on() {
             match self.leap_attack_checked(origin, landing) {
                 Some(l) => landing = l,
                 None => return LeapDraw::Cast,
@@ -4500,11 +4500,11 @@ impl Network {
     /// drawn travel keeps its aim.
     fn skill_aim(&mut self, mut planned: crate::casts::PlannedCast, now: u64) -> crate::casts::PlannedCast {
         use d2_gs::skill_casts::CastTarget;
-        if let (107 | 151, CastTarget::Point { x, y }) = (planned.skill, planned.command.target)
+        if let (107 | 151, CastTarget::Point { x, y }) = (crate::fixed_skills::base(planned.skill), planned.command.target)
             && (!self.movement.spinning() || self.movement.travel_drawn_out(now))
         {
             let aim = d2_gs::d2gs::Position { x, y };
-            let end = self.movement.skill_aim(planned.skill == 151, aim, self.world.player_id, self.world.position, now);
+            let end = self.movement.skill_aim(crate::fixed_skills::base(planned.skill) == 151, aim, self.world.player_id, self.world.position, now);
             if end != aim {
                 eprintln!("casts: skill {} aim ({x}, {y}) written at its path end ({}, {})", planned.skill, end.x, end.y);
                 planned.command.target = CastTarget::Point { x: end.x, y: end.y };
@@ -4564,7 +4564,7 @@ impl Network {
     /// `data/global/animdata.d2` action frame scaled by FCR/IAS (corpse skills still gate on a dead monster target).
     fn do_sounds(&mut self, command: &d2_gs::skill_casts::CastCommand, skill: u16, anim_ctx: crate::cast_sounds::HeroAnimContext) {
         let sid = u32::from(skill);
-        let is_corpse_skill = crate::cast_sounds::CORPSE_DO_SKILLS.contains(&sid);
+        let is_corpse_skill = crate::cast_sounds::CORPSE_DO_SKILLS.contains(&crate::fixed_skills::base(sid));
         if is_corpse_skill {
             let dead_target = matches!(command.target, d2_gs::skill_casts::CastTarget::Unit { unit_type: 1, unit_id }
                 if self.world.monsters.get(d2_gs::monsters::ServerUnitId(unit_id)).is_some_and(|m| !m.alive()));
@@ -4581,7 +4581,7 @@ impl Network {
     /// (`spin`) draws the hero's travel through the movement lane; a held repeat during a drawn spin keeps it.
     fn whirlwind_travel(&mut self, planned: &crate::casts::PlannedCast, spin: bool, now: u64) {
         use d2_gs::skill_casts::{CastRepeat, CastTarget};
-        if planned.skill != 151 || !movement::whirlwind_travel_on() {
+        if crate::fixed_skills::base(planned.skill) != 151 || !movement::whirlwind_travel_on() {
             return;
         }
         // Share the spin owner's aim. In melee reach, attack in place. Otherwise travel to the monster.
@@ -4641,7 +4641,7 @@ impl Network {
         use d2_gs::skill_casts::CastTarget;
         // A Charge written after the drawn travel ran out is drawn too; the server runs it whether or
         // not its last point of the travel before has arrived (`MovementLane::travel_drawn_out`).
-        if planned.skill != 107 || !movement::charge_travel_on() || (self.movement.spinning() && !self.movement.travel_drawn_out(now)) {
+        if crate::fixed_skills::base(planned.skill) != 107 || !movement::charge_travel_on() || (self.movement.spinning() && !self.movement.travel_drawn_out(now)) {
             return;
         }
         let (Some(class), Some(origin)) = (self.world.hud.class, self.world.position) else { return };
@@ -5098,7 +5098,7 @@ impl Network {
                 Ok(None) => {}
                 Ok(Some(planned)) => {
                     let sent_at = self.now_ms();
-                    if planned.skill == 83
+                    if crate::fixed_skills::base(planned.skill) == 83
                         && let d2_gs::skill_casts::CastTarget::Unit { unit_type: 1, unit_id } = planned.command.target
                         && let Some(unit) = self.world.monsters.get(d2_gs::monsters::ServerUnitId(unit_id))
                     {
@@ -5124,16 +5124,16 @@ impl Network {
                         LeapDraw::Cast => {}
                     }
                     cast.held_fire_bolt = hold.is_some_and(|(_, repeat)| repeat == CastRepeat::Held)
-                        || (planned.skill == crate::casts::TELEPORT && crate::casts::teleport_hold_on());
+                        || (crate::fixed_skills::base(planned.skill) == crate::casts::TELEPORT && crate::casts::teleport_hold_on());
                     let family = active_weapon_family(&self.world.items, self.world.hud.class);
                     let ias = self.player_ias();
-                    if planned.skill == crate::casts::TELEPORT && crate::casts::teleport_hold_on()
+                    if crate::fixed_skills::base(planned.skill) == crate::casts::TELEPORT && crate::casts::teleport_hold_on()
                         && let Some(cycle_ms) = pointer_hold_cycle_ms(crate::casts::PointerHoldKind::RightTeleport, self.world.hud.class, family, cast.faster_cast_rate, ias)
                     {
                         self.teleport_lock_until = sent_at.saturating_add(cycle_ms);
                     }
                     if crate::casts::all_skills_hold_on() && !self.casts.repeat(planned.skill) {
-                        let lock_exact = (planned.skill == crate::casts::TELEPORT
+                        let lock_exact = (crate::fixed_skills::base(planned.skill) == crate::casts::TELEPORT
                             && crate::casts::teleport_fcr_exact_on())
                             || !crate::casts::all_caster_fcr_cadence_on();
                         if let Some(cycle_ms) = cast_cycle_ms(planned.skill, self.world.hud.class, family, cast.faster_cast_rate, ias, lock_exact) {
@@ -5766,7 +5766,7 @@ impl Network {
         let confirmed = remote.map(|u| [f32::from(u.confirmed.x), f32::from(u.confirmed.y)]);
         let drawn = remote.map(|u| u.at(self.now_ms() as f64));
         let listener = self.world.position.map(|p| [f32::from(p.x), f32::from(p.y)]);
-        let ww_row = (skill == remote_whirlwind::WHIRLWIND_SKILL && remote_whirlwind::on())
+        let ww_row = (crate::fixed_skills::base(skill) == remote_whirlwind::WHIRLWIND_SKILL && remote_whirlwind::on())
             .then(|| crate::cast_sounds::CastSounds::installed()
                 .and_then(|t| t.row(skill))
                 .and_then(|r| r.stsound.clone()))
@@ -5796,7 +5796,7 @@ impl Network {
             return;
         }
         let Some(row) = crate::cast_sounds::CastSounds::installed()
-            .and_then(|t| t.row(remote_whirlwind::WHIRLWIND_SKILL))
+            .and_then(|t| t.row(crate::fixed_skills::own(remote_whirlwind::WHIRLWIND_SKILL)))
             .and_then(|r| r.stsound.clone())
         else {
             return;
@@ -8895,7 +8895,7 @@ impl Network {
         if let WorldEvent::Message(d2_gs::d2gs_messages::ServerMessage::QueueSkillStop(stop)) = event
             && stop.unit_type == 0
             && Some(stop.unit_id) != self.world.player_id
-            && u32::from(stop.skill) == remote_whirlwind::WHIRLWIND_SKILL
+            && crate::fixed_skills::base(u32::from(stop.skill)) == remote_whirlwind::WHIRLWIND_SKILL
         {
             self.remote_whirlwind.on_stop(&mut self.sounds, stop.unit_id);
         }
@@ -9149,7 +9149,7 @@ impl Network {
                 if let Some(f) = crate::trap::trap_fact(event, trap_unit, player) {
                     // The calc terms of the trap skills read the owner's hard ranks (HOST POLICY: own trap).
                     for skill in crate::trap::BLVL_SKILLS {
-                        let hard = self.world.skills.skill(*skill).and_then(|s| match s.hard {
+                        let hard = self.world.skills.skill(crate::fixed_skills::own(*skill)).and_then(|s| match s.hard {
                             d2_gs::skill_packets::HardRank::Known(r) => Some(r),
                             _ => None,
                         });

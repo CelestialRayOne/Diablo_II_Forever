@@ -5,8 +5,8 @@ use crate::path::CollisionMap;
 
 const ECHO: i32 = 388;
 const WARP: i32 = 390;
-const CLEAVE: i32 = 391;
-const MIRROR: i32 = 392;
+pub(super) const CLEAVE: i32 = 391;
+pub(super) const MIRROR: i32 = 392;
 const AIM: (i32, i32) = (110, 100);
 
 pub(super) fn field(combat: CombatRules, positions: &[(i32, i32)]) -> Area {

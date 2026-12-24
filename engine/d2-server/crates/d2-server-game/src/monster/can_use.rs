@@ -74,7 +74,7 @@ impl Ctx<'_> {
             return CANUSE_PASSIVE;
         }
         if self.weapon_check(unit, skill_id) == Some(false)
-            || self.runs_d2r_added_skill(&row) && skill_warlock_weapon::handles(skill_id, row.srvdofunc)
+            || self.runs_d2r_added_skill(&row) && skill_warlock_weapon::handles(self.base_skill(skill_id), row.srvdofunc)
                 && !self.has_warlock_weapon(unit, skill_id, &row)
         {
             return CANUSE_WEAPON;

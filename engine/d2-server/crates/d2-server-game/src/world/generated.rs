@@ -374,6 +374,9 @@ pub(crate) fn installed_combat_rules(archives: &mut DataSource, difficulty_index
         let (_, rows) = table_records(&levels, "levels.bin", LEVEL_RECORD_SIZE)?;
         rules.prevent_town_portal = rows.chunks_exact(LEVEL_RECORD_SIZE).map(|row| row[0x1ad] != 0).collect();
     }
+    if native {
+        rules.fixed = crate::monster::live::combat::fixed_rows::load(archives)?;
+    }
     crate::monster::live::combat::tables::load_skilldesc(&mut rules, &skilldesc)?;
     // Overlay count for bounds checks. Each record occupies 0x84 bytes.
     rules.overlay_count = Some(crate::preset_resources::table_records(&overlay, "overlay.bin", 0x84)?.0 as u32);

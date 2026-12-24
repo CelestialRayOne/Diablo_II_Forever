@@ -50,10 +50,10 @@ impl Ctx<'_> {
         if !self.runs_d2r_added_skill(row) || level <= 0 || !self.pet_enemy(target) {
             return None;
         }
-        match (skill, row.srvstfunc, row.srvdofunc) {
+        match (self.base_skill(skill), row.srvstfunc, row.srvdofunc) {
             (FRENZY, 67, 9) | (CLEAVE, 68, 164) if self.active_demon(pet, 742)
                 && self.check_target_flags(pet, target, 0x8783) && HitHost::in_melee_range(self, pet, target, 0) => {
-                if skill == FRENZY {
+                if skill == self.fixed(FRENZY) {
                     return Some(Attack::Frenzy);
                 }
                 let id = usize::try_from(mon_skill::sequence_id(self.st, pet, skill)).ok()?;
@@ -124,12 +124,12 @@ impl Ctx<'_> {
     fn owned_links(&self, pet: UnitId, row: &SkillRow) -> Vec<UnitId> {
         let guid = self.u(pet).guid;
         self.st.combat.sorc.unit_events.iter().filter_map(|(&id, events)| {
-            if !events.iter().any(|e| e.skill_id() == HEALTH_LINK && e.func == 38) {
+            if !events.iter().any(|e| e.skill_id() == self.fixed(HEALTH_LINK) && e.func == 38) {
                 return None;
             }
             let enemy = self.st.units.get(id as usize)?;
             let list = &enemy.states.lists[enemy.states.by_state(row.auratargetstate as u32)?];
-            (list.skill == HEALTH_LINK as u32 && list.owner_type == UNIT_MONSTER && list.owner_guid == guid
+            (list.skill == self.fixed(HEALTH_LINK) as u32 && list.owner_type == UNIT_MONSTER && list.owner_guid == guid
                 && enemy.state(list.state)).then_some(id)
         }).collect()
     }
@@ -137,7 +137,7 @@ impl Ctx<'_> {
     /// Removing the caster state also ends its targets' links, even if
     /// the Defiler was dismissed before their own timers ran.
     pub(in crate::monster::live) fn expire_health_link(&mut self, pet: UnitId, state: u32) {
-        let row = self.skill_row(HEALTH_LINK);
+        let row = self.skill_row(self.fixed(HEALTH_LINK));
         if !self.runs_d2r_added_skill(&row) || state != row.aurastate as u32 || self.u(pet).kind != UNIT_MONSTER {
             return;
         }
@@ -159,21 +159,21 @@ impl Ctx<'_> {
         if !refresh && self.u(target).state(row.auratargetstate as u32) {
             return None;
         }
-        let cap = self.skill_calc_value(pet, row.calc[1], HEALTH_LINK, level).max(0) as usize;
-        let per_cast = self.skill_calc_value(pet, row.calc[2], HEALTH_LINK, level).max(0) as usize;
+        let cap = self.skill_calc_value(pet, row.calc[1], self.fixed(HEALTH_LINK), level).max(0) as usize;
+        let per_cast = self.skill_calc_value(pet, row.calc[2], self.fixed(HEALTH_LINK), level).max(0) as usize;
         let remaining = cap.saturating_sub(linked.len());
         (remaining > 0 && per_cast > 0).then_some(Attack::Link(per_cast.min(remaining + usize::from(refresh))))
     }
 
     pub(super) fn start_health_link(&mut self, pet: UnitId, row: &SkillRow) -> bool {
         let Some(target) = self.u(pet).target else { return false };
-        let level = skill_level(self.st, self.u(pet), HEALTH_LINK);
-        if !matches!(self.pet_action(pet, target, HEALTH_LINK, level, row), Some(Attack::Link(_))) {
+        let level = skill_level(self.st, self.u(pet), self.fixed(HEALTH_LINK));
+        if !matches!(self.pet_action(pet, target, self.fixed(HEALTH_LINK), level, row), Some(Attack::Link(_))) {
             return false;
         }
-        let duration_frames = self.skill_calc_value(pet, row.auralencalc, HEALTH_LINK, level);
+        let duration_frames = self.skill_calc_value(pet, row.auralencalc, self.fixed(HEALTH_LINK), level);
         let args = StateArgs {
-            unit: pet, target: pet, skill: HEALTH_LINK as u32, skill_level: level, duration_frames,
+            unit: pet, target: pet, skill: self.fixed(HEALTH_LINK) as u32, skill_level: level, duration_frames,
             stat: u32::MAX, skill_calc: 0, state: row.aurastate as u32,
         };
         duration_frames > 0 && self.set_state_with_expiry_list(args, Expire::Default).is_some()
@@ -182,7 +182,7 @@ impl Ctx<'_> {
     /// The primary consumes the first slot even on refresh. Secondary links
     /// follow the area walk around the primary and only attach to monsters.
     fn link_targets(&mut self, pet: UnitId, target: UnitId, level: i32, row: &SkillRow, count: usize, source: aura::AreaSource) -> Vec<UnitId> {
-        let radius = self.skill_calc_value(pet, row.aurarangecalc, HEALTH_LINK, level);
+        let radius = self.skill_calc_value(pet, row.aurarangecalc, self.fixed(HEALTH_LINK), level);
         let mut targets = vec![target];
         self.apply_area_effect_from(source, radius, row.aurafilter as u32, false, |ctx, id| {
             if targets.len() >= count || id == target || ctx.u(id).kind != UNIT_MONSTER
@@ -197,9 +197,10 @@ impl Ctx<'_> {
     }
 
     fn link_enemies(&mut self, pet: UnitId, targets: Vec<UnitId>, level: i32, row: &SkillRow) -> bool {
-        let duration_frames = self.skill_calc_value(pet, row.auralencalc, HEALTH_LINK, level);
+        let duration_frames = self.skill_calc_value(pet, row.auralencalc, self.fixed(HEALTH_LINK), level);
+        let link = self.fixed(HEALTH_LINK) as u32;
         let args = |target, state| StateArgs {
-            unit: pet, target, skill: HEALTH_LINK as u32, skill_level: level, duration_frames,
+            unit: pet, target, skill: link, skill_level: level, duration_frames,
             stat: u32::MAX, skill_calc: 0, state,
         };
         if duration_frames <= 0 || !self.u(pet).state(row.aurastate as u32) {
@@ -213,7 +214,7 @@ impl Ctx<'_> {
             let state = row.auratargetstate as u32;
             if self.set_state_with_expiry_list(args(enemy, state), Expire::Default).is_some() {
                 self.toggle_gfx(enemy, state);
-                self.set_aura_events(enemy, HEALTH_LINK, level, &SkillRow { aurastate: row.auratargetstate, ..*row });
+                self.set_aura_events(enemy, self.fixed(HEALTH_LINK), level, &SkillRow { aurastate: row.auratargetstate, ..*row });
                 attached = true;
             }
         }
@@ -227,11 +228,11 @@ impl Ctx<'_> {
         if hit.result_flags & 0x20 != 0 {
             return 0;
         }
-        let row = self.skill_row(HEALTH_LINK);
+        let row = self.skill_row(self.fixed(HEALTH_LINK));
         let states = &self.u(victim).states;
         let Some(index) = states.by_state(row.auratargetstate as u32) else { return 0 };
         let list = &states.lists[index];
-        if list.skill != HEALTH_LINK as u32 || list.owner_type != UNIT_MONSTER || !self.pet_enemy(victim) {
+        if list.skill != self.fixed(HEALTH_LINK) as u32 || list.owner_type != UNIT_MONSTER || !self.pet_enemy(victim) {
             return 0;
         }
         let Some(pet) = self.find_monster(list.owner_guid) else { return 0 };
@@ -240,7 +241,7 @@ impl Ctx<'_> {
         {
             return 0;
         }
-        let percent = self.skill_calc_value(pet, row.calc[0], HEALTH_LINK, event.level).clamp(0, 100);
+        let percent = self.skill_calc_value(pet, row.calc[0], self.fixed(HEALTH_LINK), event.level).clamp(0, 100);
         let share = |value: i32| apply_percent(value.max(0), percent, 100);
         let copy = Damage {
             result_flags: 0x21, phys: share(hit.phys), mag: share(hit.mag), fire: share(hit.fire),

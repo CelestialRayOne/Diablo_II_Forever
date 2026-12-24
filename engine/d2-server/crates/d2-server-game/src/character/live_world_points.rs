@@ -520,7 +520,7 @@ impl LiveWorld {
             frame::link_unit(&mut self.game, index);
         }
         self.area.update_passives_and_pets(unit_id);
-        if skill_id == crate::monster::live::combat::skill_hex::LEVITATE && crate::item::stats::warlock_equipment(&self.area.st, unit_id) {
+        if self.area.with_ctx(|ctx| skill_id == ctx.fixed(crate::monster::live::combat::skill_hex::LEVITATE)) && crate::item::stats::warlock_equipment(&self.area.st, unit_id) {
             self.area.with_ctx(|ctx| ctx.refresh_carried_equipment(unit_id));
         }
     }

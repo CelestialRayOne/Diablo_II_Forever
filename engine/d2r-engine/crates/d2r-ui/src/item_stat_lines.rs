@@ -486,15 +486,27 @@ pub struct Viewer {
 pub struct StatViewer<'a> {
     pub level: Option<u32>,
     pub attributes: Option<&'a BTreeMap<u16, u32>>,
+    /// Written after each stat that could have rolled differently.
+    pub ranges: Option<&'a StatRanges>,
+}
+
+/// The lowest and highest possible value by (stat, param), in the units of [`StatValue::value`].
+pub type StatRanges = BTreeMap<(u16, u32), (i64, i64)>;
+
+/// `[low to high]` behind a stat: green for a perfect roll, grey for any other.
+fn range_note(shown: i64, (a, b): (i64, i64)) -> String {
+    let (low, high) = (a.min(b), a.max(b));
+    let best = if high.abs() >= low.abs() { high } else { low };
+    format!(" ÿc{}[{low} to {high}]", if shown == best { '2' } else { '5' })
 }
 
 impl<'a> StatViewer<'a> {
     pub fn from_level(level: Option<u32>) -> Self {
-        Self { level, attributes: None }
+        Self { level, attributes: None, ranges: None }
     }
 
     pub fn with_attributes(level: Option<u32>, attributes: &'a BTreeMap<u16, u32>) -> Self {
-        Self { level, attributes: Some(attributes) }
+        Self { level, attributes: Some(attributes), ranges: None }
     }
 
     pub fn stat_value(&self, id: u16) -> Option<u32> {
@@ -590,6 +602,8 @@ fn format_stat_lines_inner(
     poison_sources: Option<usize>, viewer: StatViewer<'_>, extended: bool,
 ) -> Vec<StatLine> {
     let mut merged = merge(stats);
+    let range = |id: u16, param: u32| viewer.ranges.and_then(|r| r.get(&(id, param)).copied());
+    let note = |id: u16, value: i64| range(id, 0).map_or_else(String::new, |r| range_note(value, r));
     let prio = |id: u16| text.get(id).map_or(0, |r| r.priority);
     let mut keyed: Vec<(i32, u16, StatLine)> = Vec::new();
     let unknown = |keyed: &mut Vec<(i32, u16, StatLine)>, (id, param): (u16, u32), value: i64, why: Why| {
@@ -602,16 +616,19 @@ fn format_stat_lines_inner(
             && let (Some(max), Some(min)) = (va, vb)
             && max == min && max > 0
             && let Some(template) = text.enhanced_damage.as_deref()
-            && let Some(line) = sprintf(template, &[Arg::Int(max)])
+            && let Some(mut line) = sprintf(template, &[Arg::Int(max)])
         {
+            line.push_str(&note(a, max));
             merged.remove(&(a, 0));
             merged.remove(&(b, 0));
             keyed.push((prio(a).max(prio(b)), a, StatLine::Text { ids: vec![a, b], text: line }));
             continue;
         }
         if (socketed || extended) && complete && let (Some(min), Some(max)) = (va, vb)
-            && let Some(line) = socket_pair(text, a, min, max)
+            && let Some(mut line) = socket_pair(text, a, min, max)
         {
+            line.push_str(&note(a, min));
+            line.push_str(&note(b, max));
             merged.remove(&(a, 0));
             merged.remove(&(b, 0));
             keyed.push((prio(a).max(prio(b)), a, StatLine::Text { ids: vec![a, b], text: line }));
@@ -667,7 +684,12 @@ fn format_stat_lines_inner(
             continue;
         }
         match group_line(text, members, first) {
-            Ok(line) => {
+            Ok(mut line) => {
+                // One range speaks for the group only when every member has it.
+                let ranges: Vec<_> = members.iter().map(|m| range(*m, 0)).collect();
+                if ranges.iter().all(|r| *r == ranges[0]) {
+                    line.push_str(&note(members[0], first));
+                }
                 for m in members {
                     merged.remove(&(*m, 0));
                 }
@@ -690,7 +712,16 @@ fn format_stat_lines_inner(
             continue;
         }
         match line(text, row, names, param, value, viewer, extended) {
-            Ok(t) => keyed.push((row.priority, id, StatLine::Text { ids: vec![id], text: t })),
+            Ok(mut t) => {
+                let shown = |v: i64| shown_number(text, row, v, viewer, extended);
+                if let Some((lo, hi)) = range(id, param)
+                    && let (Some(now), Some(lo), Some(hi)) = (shown(value), shown(lo), shown(hi))
+                    && lo != hi
+                {
+                    t.push_str(&range_note(now, (lo, hi)));
+                }
+                keyed.push((row.priority, id, StatLine::Text { ids: vec![id], text: t }));
+            }
             Err(why) => unknown(&mut keyed, (id, param), value, why),
         }
     }
@@ -934,6 +965,18 @@ fn by_op_base(text: &StatText, row: &StatTextRow, value: i64, viewer: StatViewer
     Ok(value.checked_mul(i64::from(base_val)).ok_or(Why::Range)? >> shift)
 }
 
+/// The number [`line`] prints for `value`; `None` where a line has no single number that grows with it.
+fn shown_number(text: &StatText, row: &StatTextRow, value: i64, viewer: StatViewer<'_>, extended: bool) -> Option<i64> {
+    let value = if matches!(row.op, Some(2..=5)) { by_op_base(text, row, value, viewer, extended).ok()? } else { value };
+    match row.func? {
+        5 => Some(value.checked_mul(100)? / 128),
+        11 | 15 | 24 => None,
+        20 | 21 => Some(-value),
+        29 => Some(value.saturating_abs()),
+        _ => Some(value),
+    }
+}
+
 fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, value: i64, viewer: StatViewer<'_>, extended: bool) -> Result<String, Why> {
     let value = match row.op {
         Some(2..=5) => by_op_base(text, row, value, viewer, extended)?,
@@ -1087,6 +1130,30 @@ pub fn snapshot(text: Option<&StatText>, lines: &[StatLine]) -> Vec<String> {
 mod tests {
     //! AUTHORED offline rows and strings shaped like the installed tables (no game data).
     use super::*;
+
+    #[test]
+    fn possible_rolls_follow_their_stats() {
+        let strings = [("Str", "%+d to Strength"), ("AllRes", "All Resistances %+d"), ("DrPos", "Damage Reduced by %d"), ("FireRes", "Fire %+d")]
+            .map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+        let text = StatText::parse(ISC, &strings).unwrap();
+        let stat = |id, value| StatValue { id, param: 0, value };
+        let resists = [39, 41, 43, 45];
+        let mut stats = vec![stat(0, 25), stat(36, 7)];
+        stats.extend(resists.map(|id| stat(id, 15)));
+        let mut ranges: StatRanges = resists.into_iter().map(|id| ((id, 0), (10, 20))).collect();
+        ranges.extend([((0, 0), (20, 25)), ((36, 0), (5, 9))]);
+        let shown = |ranges: &StatRanges| {
+            let viewer = StatViewer { ranges: Some(ranges), ..Default::default() };
+            snapshot(Some(&text), &stat_lines_with_viewer(&text, &SkillNames::default(), &stats, true, viewer))
+        };
+        let lines = shown(&ranges);
+        for line in ["+25 to Strength ÿc2[20 to 25]", "All Resistances +15 ÿc5[10 to 20]", "Damage Reduced by 7 ÿc5[5 to 9]"] {
+            assert!(lines.iter().any(|l| l == line), "{line}: {lines:?}");
+        }
+        // One resistance rolled apart from the others: the common line cannot speak for it.
+        ranges.insert((39, 0), (12, 20));
+        assert!(shown(&ranges).iter().any(|l| l == "All Resistances +15"));
+    }
 
     const ISC: &str = "Stat\t*ID\tSave Param Bits\top\top param\tdescpriority\tdescfunc\tdescval\tdescstrpos\tdescstrneg\tdescstr2\tdgrp\tdgrpfunc\tdgrpval\tdgrpstrpos\tdgrpstrneg\tdgrpstr2
 strength\t0\t\t\t\t67\t19\t\tStr\tStr\t\t1\t19\t\tAllAttr\tAllAttr\t

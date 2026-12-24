@@ -1242,6 +1242,15 @@ impl AiHost for AiView<'_, '_> {
     fn runs_d2r_added_content(&self) -> bool {
         self.st().rules.runs_d2r_added_content()
     }
+    fn fixed_skill(&self, base: i32) -> i32 {
+        self.ctx.fixed(base)
+    }
+    fn base_skill(&self, skill: i32) -> i32 {
+        self.ctx.base_skill(skill)
+    }
+    fn esr_rules(&self) -> bool {
+        self.st().rules.data_profile().is_d2rloader()
+    }
     fn colossal_status(&self, index: usize) -> ai::ColossalStatus {
         let summit = &self.st().colossal;
         ai::ColossalStatus {
@@ -1285,7 +1294,8 @@ impl AiHost for AiView<'_, '_> {
         let at = self.ctx.u(pet).pos;
         let origin = self.ctx.u(owner).pos;
         let guid = self.ctx.u(owner).guid;
-        let mark = self.skill_txt_row(DEATH_MARK).and_then(|r| u32::try_from(r.auratargetstate).ok());
+        let death_mark = self.ctx.fixed(DEATH_MARK);
+        let mark = self.skill_txt_row(death_mark).and_then(|r| u32::try_from(r.auratargetstate).ok());
         let mut best = None;
         // Check hostility, selectability, town and line of sight before ranking even
         // a marked target. Prefer this owner's Death Mark, then the closest enemy.
@@ -1299,7 +1309,7 @@ impl AiHost for AiView<'_, '_> {
             }
             let marked = mark.and_then(|state| t.states.by_state(state)).is_some_and(|i| {
                 let list = &t.states.lists[i];
-                list.owner_type == UNIT_PLAYER && list.owner_guid == guid && list.skill == DEATH_MARK as u32
+                list.owner_type == UNIT_PLAYER && list.owner_guid == guid && list.skill == death_mark as u32
             });
             let rank = (!marked, distance_to_xy(at, t.pos));
             if best.is_none_or(|(old, _)| rank < old) {

@@ -214,7 +214,7 @@ impl SpellDamage {
 
 /// Character sheet damage for pure elemental `descdam == 5` spells.
 pub(crate) fn descdam5_synergy_ids(rules: &DamageRules, skill: u16) -> Option<Vec<u16>> {
-    if !descdam5_on() || skill == TELEKINESIS {
+    if !descdam5_on() || crate::fixed_skills::base(skill) == TELEKINESIS {
         return None;
     }
     let rule = rules.descdam5_spells.get(&skill)?;
@@ -235,7 +235,7 @@ pub(crate) fn descdam5_spell_range(
     level: Option<i32>,
     hidden: &BTreeSet<u16>,
 ) -> Option<Result<[u32; 2], String>> {
-    if !descdam5_on() || skill == TELEKINESIS {
+    if !descdam5_on() || crate::fixed_skills::base(skill) == TELEKINESIS {
         return None;
     }
     let rule = rules.descdam5_spells.get(&skill)?;
@@ -606,7 +606,7 @@ impl DamageRules {
                 other_hand: !codes(&ib[..]).is_empty(),
             };
             if let std::collections::hash_map::Entry::Vacant(slot) = skills.entry(skill) {
-                match skill {
+                match crate::fixed_skills::base(skill) {
                     BLESSED_HAMMER => hammer = HammerRule::read(&h, row, &entry),
                     TELEKINESIS if entry.descdam == 5 && entry.ddam.iter().all(String::is_empty) => {
                         let value = |key| h.iter().position(|col| *col == key).map(text);
@@ -744,7 +744,7 @@ fn skill_terms(
     let SkillLevel::Exact(lvl) = skill_level else {
         return Err(format!("skill {skill}: its calc needs the exact level (bonus not current)"));
     };
-    let pct = if skill == GUIDED_ARROW {
+    let pct = if crate::fixed_skills::base(skill) == GUIDED_ARROW {
         const FORMULA: &str = "ln34 + (skill('Multiple Shot'.blvl)*par8)";
         if s.ddam[0] != FORMULA || s.calcs[0] != FORMULA || !s.ddam[1].is_empty() || s.itypes != ["miss"] {
             return Err("Guided Arrow: unrecognized installed damage row".into());
@@ -857,7 +857,7 @@ pub fn damage_range(
     hidden: &BTreeSet<u16>,
     is_type: &dyn Fn(u32, &str) -> Option<bool>,
 ) -> Result<[u32; 2], String> {
-    if skill == TELEKINESIS {
+    if crate::fixed_skills::base(skill) == TELEKINESIS {
         let stat = LIGHTNING_SKILL_DAMAGE;
         let spell = rules.telekinesis.filter(|_| class == Some(SORCERESS)).ok_or("Telekinesis: unsupported skill data or class")?;
         if hidden.contains(&stat) || ops.stats.iter().any(|(id, op)| op.targets.contains(&stat) && hidden.contains(id)) {

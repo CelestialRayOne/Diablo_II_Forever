@@ -304,7 +304,12 @@ impl Ctx<'_> {
     /// Create the corpse, release pets, mark the client dead and request a save before entering
     /// Dead mode. Send 0x8E before the mode update and omit 0x89.
     pub(super) fn handle_player_death(&mut self, player: UnitId) {
-        self.create_dead_body(player);
+        if self.esr_combat() {
+            // ESR leaves no body: the equipment stays on, and lost experience cannot come back.
+            self.st.combat.exp_loss.insert(player, 0);
+        } else {
+            self.create_dead_body(player);
+        }
         // Removing equipment or entering Dead links the owner after the body. Keep
         // an earlier link if a hit or another player update already took that slot.
         let unit = self.u(player);

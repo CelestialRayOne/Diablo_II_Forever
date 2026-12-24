@@ -252,6 +252,18 @@ pub(crate) trait AiHost {
     fn runs_d2r_added_content(&self) -> bool {
         false
     }
+    /// The row that holds base skill `base` in this game's tables, or -1.
+    fn fixed_skill(&self, base: i32) -> i32 {
+        base
+    }
+    /// The base number of a skill of this game, or -1.
+    fn base_skill(&self, skill: i32) -> i32 {
+        skill
+    }
+    /// Eastern Sun Resurrected's changes to monster behaviour.
+    fn esr_rules(&self) -> bool {
+        false
+    }
     fn colossal_status(&self, _index: usize) -> ColossalStatus {
         ColossalStatus::default()
     }

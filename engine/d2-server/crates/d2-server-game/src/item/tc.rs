@@ -133,6 +133,10 @@ pub(crate) struct TreasureClasses {
     /// Number of automatic item type classes.
     pub(crate) auto_type_count: i16,
     pub(crate) native_monsters: Option<native::MonsterTreasure>,
+    /// ESR: classes also upgrade by monster level in Normal, and every player in the game counts for NoDrop.
+    pub(crate) esr: bool,
+    /// Every stat a drop rule reads from the killer.
+    pub(crate) killer_stats: Vec<u16>,
 }
 
 /// Pad codes to four characters with spaces.
@@ -201,6 +205,10 @@ impl TreasureClasses {
         for (tc, ext) in tcs.classes[1 + auto * 32..].iter_mut().zip(extensions) {
             tc.rule = native::Rule::parse(ext);
         }
+        tcs.esr = tables.data_profile().is_d2rloader();
+        tcs.killer_stats = tcs.classes.iter().flat_map(|tc| tc.rule.stats()).collect();
+        tcs.killer_stats.sort_unstable();
+        tcs.killer_stats.dedup();
         Ok(tcs)
     }
 

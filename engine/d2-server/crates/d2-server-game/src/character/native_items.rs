@@ -29,7 +29,7 @@ use crate::{
     },
     monster::live::{
         Area,
-        combat::merc_load::{MercSaveData, SKILL_IRON_GOLEM},
+        combat::merc_load::MercSaveData,
     },
 };
 
@@ -120,7 +120,7 @@ impl NativeItems {
         {
             return Err(invalid("native hireling cannot be restored"));
         }
-        if self.golem.is_some() && !player.skills.iter().any(|&(id, level)| id == SKILL_IRON_GOLEM && level > 0) {
+        if self.golem.is_some() && !player.skills.iter().any(|&(id, level)| id == area.iron_golem() && level > 0) {
             return Err(invalid("native golem item without Iron Golem skill"));
         }
         let data = &area.st.loot.as_ref().ok_or_else(|| invalid("missing native loot tables"))?.data;

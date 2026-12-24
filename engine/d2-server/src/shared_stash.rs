@@ -144,6 +144,15 @@ impl SharedStash {
         ModStash { stash: self, tables }
     }
 
+    /// Book the payments made with shared gold since the last frame.
+    pub(crate) fn settle_gold(&mut self, world: &mut LiveWorld, tables: &NativeTables, peer: Peer) -> io::Result<()> {
+        if !self.closed && world.settle_shared_gold(peer, &mut self.value) {
+            self.image.bytes = self.value.encode_native(tables.save_tables())?.into();
+            self.due = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn needs_snapshot(&self, terminal: bool) -> bool {
         self.due || terminal
     }

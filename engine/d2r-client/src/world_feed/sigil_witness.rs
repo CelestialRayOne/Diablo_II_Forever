@@ -61,12 +61,13 @@ fn observe_with_caps(
     if !super::warlock_capable(caps) || local? == unit_id || x == 0 || y == 0 {
         return None;
     }
-    let rows = match skill {
+    let rows = match crate::fixed_skills::base(skill) {
         393 => [699, 686, 702],
         396 => [700, 687, 703],
         400 => [701, 688, 704],
         _ => return None,
-    };
+    }
+    .map(crate::fixed_skills::own_missile);
     let tier = match level {
         0 => return None,
         1..=9 => 0,

@@ -36,11 +36,29 @@ impl Ctx<'_> {
 
     /// Run the skill's effect by function index.
     pub(super) fn dispatch_srvdofunc(&mut self, player: UnitId, skill_id: i32, level: i32, func: i32) -> bool {
+        self.set_weapon_share(player, skill_id, level);
         if !self.esr_bonuses() || !matches!(func, 17 | 43 | 173..=175) {
             return self.dispatch_game_srvdofunc(player, skill_id, level, func);
         }
         let pct = self.calc5_bonus(player, skill_id, level);
         self.with_cast_bonus(player, skill_id, pct, |ctx| ctx.dispatch_game_srvdofunc(player, skill_id, level, base_function(func)))
+    }
+
+    /// ESR's calc10: the share of the weapon damage in 128ths, in place of `SrcDam`. Bind Demon uses the column
+    /// for something else.
+    pub(super) fn weapon_share(&mut self, unit: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> Option<i32> {
+        const BIND_DEMON: i32 = 158;
+        if row.calc[9] < 0 || row.srvdofunc == BIND_DEMON || !self.esr_combat() {
+            return None;
+        }
+        Some(self.skill_calc_value(unit, row.calc[9], skill_id, level).min(255)).filter(|&share| share > 0)
+    }
+
+    /// Work the share out for the unit that acts now. [`Ctx::skill_row`] returns it as the skill's `SrcDam`.
+    pub(super) fn set_weapon_share(&mut self, unit: UnitId, skill_id: i32, level: i32) {
+        self.st.combat.weapon_share = None;
+        let row = self.skill_row(skill_id);
+        self.st.combat.weapon_share = self.weapon_share(unit, skill_id, level, &row).map(|share| (skill_id, share));
     }
 
     fn calc5_bonus(&mut self, player: UnitId, skill_id: i32, level: i32) -> i32 {

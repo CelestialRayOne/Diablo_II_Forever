@@ -321,16 +321,24 @@ impl LiveWorld {
         self.area.st.units.iter().find(|unit| unit.client == Some(index)).and_then(|unit| unit.base_stats().get(&StatKey::from(super::STAT_GOLDBANK)).copied()).unwrap_or(0)
     }
 
-    /// Check the combined balance, then spend carried gold before stash gold. An out-of-range stash
-    /// balance resets to zero.
-    fn npc_pay(&mut self, index: usize, level: i32, cost: i32) -> bool {
+    /// Shared stash gold a payment may still use.
+    fn payable_shared_gold(&self, index: usize) -> i32 {
+        self.slots.get(index).and_then(Option::as_ref).map_or(0, |slot| slot.shared_gold)
+    }
+
+    /// Check the combined balance, then spend carried gold, stash gold and, where the rules allow it,
+    /// shared stash gold. An out-of-range stash balance resets to zero.
+    pub(super) fn npc_pay(&mut self, index: usize, level: i32, cost: i32) -> bool {
         let bank = self.gold_bank(index);
+        let shared = self.payable_shared_gold(index);
         let limits = self.area.st.rules.data_profile().gold();
         let limit = limits.carried(level);
         let Some(loot) = self.area.st.loot.as_mut() else { return false };
         let inventory = loot.inventory(index);
         let carried = inventory.gold;
-        if bank.wrapping_add(carried) < cost {
+        let own = bank.wrapping_add(carried);
+        let missing = if own < cost { cost.saturating_sub(own) } else { 0 };
+        if missing > shared {
             return false;
         }
         if cost <= carried {
@@ -338,9 +346,13 @@ impl LiveWorld {
             return true;
         }
         change_gold(&mut inventory.gold, limit, carried.wrapping_neg());
-        let total = bank.wrapping_add(carried.wrapping_sub(cost));
+        let total = bank.wrapping_add(carried.wrapping_sub(cost.wrapping_sub(missing)));
         let next = if (0..=limits.stash).contains(&total) { total } else { 0 };
         self.add_unit_stat(index, super::STAT_GOLDBANK, next.wrapping_sub(bank));
+        if missing > 0 && let Some(slot) = self.slots[index].as_mut() {
+            slot.shared_gold -= missing;
+            slot.shared_gold_spent += missing;
+        }
         true
     }
 
@@ -965,8 +977,8 @@ impl LiveWorld {
         let quest = |q: u8, s: u8| who.quest(q, s);
         let ctx = PriceCtx { player_level: who.picker.level, reduced_prices: who.reduced_prices, difficulty: usize::from(difficulty), quest: &quest };
         let cost = price::transaction_cost(t, &tables, &ctx, &store_item, view.class, buy_mode);
-        // Combine carried and stashed gold.
-        let total_gold = who.gold.wrapping_add(self.gold_bank(index));
+        // Combine carried, stashed and payable shared gold.
+        let total_gold = who.gold.wrapping_add(self.gold_bank(index)).saturating_add(self.payable_shared_gold(index));
         if cost > total_gold {
             return self.npc_transaction(index, result::NO_GOLD, -1, 0);
         }

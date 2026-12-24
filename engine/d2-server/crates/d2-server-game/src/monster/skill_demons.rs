@@ -142,7 +142,7 @@ impl Ctx<'_> {
             return false;
         }
         let target = self.u(caster).target;
-        match (skill, row.srvstfunc) {
+        match (self.base_skill(skill), row.srvstfunc) {
             (GOATMAN | TAINTED | DEFILER, 0) => self.summon_pet_type(skill) > 0 && matches!(row.summon, 742..=744),
             (DEATH_MARK, 0) => target.is_some_and(|t| self.check_target_flags(caster, t, ENEMIES) && !self.unit_in_town(t))
                 && !self.demons(caster, row).is_empty(),
@@ -161,7 +161,7 @@ impl Ctx<'_> {
             return false;
         }
         let target = self.u(caster).target;
-        let applied = match (skill, func, target) {
+        let applied = match (self.base_skill(skill), func, target) {
             (GOATMAN | TAINTED | DEFILER, 56, _) => return self.summon_servant(caster, skill, level, &row),
             (DEATH_MARK, 155, Some(enemy)) => self.death_mark(caster, enemy, level, &row),
             (ENGORGE, 161, Some(corpse)) => self.engorge(caster, corpse, level, &row),
@@ -171,7 +171,7 @@ impl Ctx<'_> {
         };
         if applied {
             self.st.combat.do_done.insert(caster);
-            if matches!(skill, ENGORGE | CONSUME) {
+            if matches!(self.base_skill(skill), ENGORGE | CONSUME) {
                 self.warlock_success(caster, skill, target);
             }
         }
@@ -194,7 +194,7 @@ impl Ctx<'_> {
     }
 
     fn demon_buff(&mut self, caster: UnitId, target: UnitId, skill: i32, level: i32, row: &SkillRow) -> Option<usize> {
-        let state = if skill == DEATH_MARK { row.auratargetstate } else { row.aurastate };
+        let state = if skill == self.fixed(DEATH_MARK) { row.auratargetstate } else { row.aurastate };
         let duration_frames = self.skill_calc_value(caster, row.auralencalc, skill, level);
         if state <= 0 || duration_frames <= 0 {
             return None;
@@ -219,15 +219,15 @@ impl Ctx<'_> {
     fn death_mark(&mut self, caster: UnitId, enemy: UnitId, level: i32, row: &SkillRow) -> bool {
         let Some(room) = self.u(enemy).room else { return false };
         let at = self.u(enemy).pos;
-        let range = self.skill_calc_value(caster, row.aurarangecalc, DEATH_MARK, level);
+        let range = self.skill_calc_value(caster, row.aurarangecalc, self.fixed(DEATH_MARK), level);
         if range <= 0 || skill_sor::distance_to_xy(self.u(caster).pos, at) > range {
             return false;
         }
-        if self.demon_buff(caster, enemy, DEATH_MARK, level, row).is_none() {
+        if self.demon_buff(caster, enemy, self.fixed(DEATH_MARK), level, row).is_none() {
             return false;
         }
-        let clear = self.skill_calc_value(caster, row.calc[0], DEATH_MARK, level) != 0;
-        let max = self.skill_calc_value(caster, row.calc[1], DEATH_MARK, level).max(0);
+        let clear = self.skill_calc_value(caster, row.calc[0], self.fixed(DEATH_MARK), level) != 0;
+        let max = self.skill_calc_value(caster, row.calc[1], self.fixed(DEATH_MARK), level).max(0);
         for pet in self.demons(caster, row).into_iter().take(max as usize) {
             if clear {
                 for state in [STATE_STUNNED, skill_sor::STATE_FREEZE, super::super::STATE_COLD] {
@@ -254,10 +254,10 @@ impl Ctx<'_> {
     }
 
     fn engorge(&mut self, caster: UnitId, corpse: UnitId, level: i32, row: &SkillRow) -> bool {
-        let heal = self.skill_calc_value(caster, row.calc[0], ENGORGE, level);
+        let heal = self.skill_calc_value(caster, row.calc[0], self.fixed(ENGORGE), level);
         let mut applied = false;
         for pet in self.demons(caster, row) {
-            if self.demon_buff(caster, pet, ENGORGE, level, row).is_some() {
+            if self.demon_buff(caster, pet, self.fixed(ENGORGE), level, row).is_some() {
                 let amount = apply_percent(self.u(pet).stat(stat::MAXHP), heal, 100);
                 self.apply_healing(pet, amount);
                 self.send_pet_ally_info(caster, pet);
@@ -273,9 +273,9 @@ impl Ctx<'_> {
     fn blood_boil(&mut self, caster: UnitId, level: i32, row: &SkillRow) -> bool {
         let pets = self.demons(caster, row);
         let Some(cost_index) = pets.len().min(3).checked_sub(1) else { return false };
-        let cost = self.skill_calc_value(caster, row.calc[cost_index], BLOOD_BOIL, level);
-        let radius = self.skill_calc_value(caster, row.aurarangecalc, BLOOD_BOIL, level);
-        let delay = self.skill_calc_value(caster, row.calc[3], BLOOD_BOIL, level);
+        let cost = self.skill_calc_value(caster, row.calc[cost_index], self.fixed(BLOOD_BOIL), level);
+        let radius = self.skill_calc_value(caster, row.aurarangecalc, self.fixed(BLOOD_BOIL), level);
+        let delay = self.skill_calc_value(caster, row.calc[3], self.fixed(BLOOD_BOIL), level);
         if cost <= 0 || radius <= 0 {
             return false;
         }
@@ -288,11 +288,11 @@ impl Ctx<'_> {
             }
             self.um(pet).set(stat::HITPOINTS, hp - loss);
             self.send_pet_ally_info(caster, pet);
-            self.warlock_success(caster, BLOOD_BOIL, Some(pet));
+            self.warlock_success(caster, self.fixed(BLOOD_BOIL), Some(pet));
             applied = true;
             let mut damage = Damage { result_flags: 1, ..Damage::default() };
-            self.add_random_skill_damage(caster, &mut damage, BLOOD_BOIL, level);
-            self.set_damage_on_event(caster, &mut damage, BLOOD_BOIL, level, row);
+            self.add_random_skill_damage(caster, &mut damage, self.fixed(BLOOD_BOIL), level);
+            self.set_damage_on_event(caster, &mut damage, self.fixed(BLOOD_BOIL), level, row);
             let at = self.u(pet).pos;
             // Skip recent hits so overlapping explosions respect the hit delay.
             self.apply_area_effect(caster, at, radius, ENEMIES | 0x80000, false, |ctx, target| {
@@ -300,7 +300,7 @@ impl Ctx<'_> {
                 ctx.apply_damage_to_target(caster, target, &mut hit);
                 if delay > 0 && !ctx.mode_zero_death(target) {
                     let args = StateArgs {
-                        unit: caster, target, skill: BLOOD_BOIL as u32, skill_level: level,
+                        unit: caster, target, skill: ctx.fixed(BLOOD_BOIL) as u32, skill_level: level,
                         duration_frames: delay, stat: u32::MAX, skill_calc: 0, state: STATE_JUSTHIT,
                     };
                     ctx.set_state_with_expiry_list(args, Expire::ClearState);
@@ -320,9 +320,9 @@ impl Ctx<'_> {
         let mut source = ConsumeSource {
             difficulty: self.st.rules.difficulty,
             rank: level,
-            mark: own_skill_base(self.st, self.u(caster), DEATH_MARK).unwrap_or(0),
+            mark: own_skill_base(self.st, self.u(caster), self.fixed(DEATH_MARK)).unwrap_or(0),
         };
-        let Some(index) = self.demon_buff(caster, caster, CONSUME, level, row) else { return false };
+        let Some(index) = self.demon_buff(caster, caster, self.fixed(CONSUME), level, row) else { return false };
         // Refreshing at equal level reuses the list. Drop the previous species' bonuses.
         let st = &mut *self.st;
         let Some(rules) = st.combat.rules.as_ref().map(|r| &r.summon) else { return false };

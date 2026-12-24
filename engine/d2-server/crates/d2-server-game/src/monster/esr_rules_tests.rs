@@ -180,3 +180,121 @@ fn a_death_costs_no_experience_on_a_safe_level() {
         area.with_ctx(|ctx| assert_eq!(ctx.death_costs_no_experience(PLAYER), safe, "{profile} {level}"));
     }
 }
+
+#[test]
+fn formulas_read_the_mode_and_the_running_sequence() {
+    use crate::monster::live::combat::skill_cast::UnitView;
+    use crate::monster::live::combat::skills::SkillUnit;
+    for (profile, expected) in [(VANILLA, [[0, 0], [0, 0], [0, 0]]), (ESR, [[18, 151], [3, 0], [14, 77]])] {
+        let mut area = area(profile);
+        area.st.combat.current_skill.insert(PLAYER, 151);
+        area.st.combat.current_skill.insert(ZOMBIE, 77);
+        let read = [(PLAYER, 18), (PLAYER, 3), (ZOMBIE, 14)].map(|(unit, mode)| {
+            area.st.units[unit as usize].mode = mode;
+            let view = UnitView::new(&mut area.st, unit);
+            [view.stat(410), view.stat(1050)]
+        });
+        assert_eq!(read, expected, "{profile}");
+    }
+}
+
+#[test]
+fn aura_delays_below_five_frames_count() {
+    use crate::monster::live::combat::aura::per_delay_interval;
+    assert_eq!([0, 1, 4, 7].map(|delay| per_delay_interval(104, delay, false)), [106, 106, 106, 106]);
+    assert_eq!([-1, 0, 1, 2, 4, 7].map(|delay| per_delay_interval(104, delay, true)), [106, 106, 105, 105, 105, 106]);
+}
+
+#[test]
+fn a_death_leaves_no_body_and_keeps_the_rest_of_the_gold() {
+    for (profile, bodies, gold, bank) in [(VANILLA, 1, 0, 5000), (ESR, 0, 900, 5000)] {
+        let mut area = area(profile);
+        area.st.rules.multiplayer = true;
+        area.st.units[PLAYER as usize].set(stat::LEVEL, 10);
+        area.st.units[PLAYER as usize].set(cstat::GOLDBANK, 5000);
+        area.st.combat.gold.insert(PLAYER, 1500);
+        area.with_ctx(|ctx| {
+            // Ten percent of 6,500 is lost.
+            assert_eq!(ctx.apply_gold_penalty_on_death(PLAYER, false), 650, "{profile}");
+            ctx.handle_player_death(PLAYER);
+        });
+        assert_eq!(area.st.combat.corpses.len(), bodies, "{profile}");
+        let gold = if profile == ESR { gold - 50 } else { gold };
+        assert_eq!((area.st.combat.gold[&PLAYER], area.st.units[PLAYER as usize].stat(cstat::GOLDBANK)), (gold, bank), "{profile}");
+    }
+}
+
+#[test]
+fn fast_missiles_keep_their_direction() {
+    use crate::monster::live::combat::frame_step;
+    assert_eq!(frame_step((4096, -4096), 64), (1024, -1024));
+    assert_eq!(frame_step((4096, -4096), 255), (4080, -4080));
+}
+
+#[test]
+fn collide_friend_one_hits_allies_only() {
+    let sides = |profile, friend| {
+        let row = MissileRow { collide_friend: friend, ..Default::default() };
+        area(profile).with_ctx(|ctx| [true, false].map(|hostile| ctx.missile_takes_side(&row, hostile)))
+    };
+    assert_eq!([0, 1, 2].map(|friend| sides(VANILLA, friend)), [[true, false], [true, true], [true, true]]);
+    assert_eq!([0, 1, 2].map(|friend| sides(ESR, friend)), [[true, false], [false, true], [true, true]]);
+}
+
+#[test]
+fn a_formula_replaces_the_weapon_damage_of_the_skill_that_runs() {
+    use super::warlock_weapon::MIRROR;
+    for (profile, share) in [(VANILLA, 128), (ESR, 16)] {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let rows = std::sync::Arc::make_mut(&mut rules.skills);
+        // The formula answers 16.
+        rows[MIRROR as usize].calc[9] = rows[MIRROR as usize].calc[7];
+        area.with_ctx(|ctx| {
+            assert_eq!(ctx.skill_row(MIRROR).src_dam, 128);
+            ctx.set_weapon_share(PLAYER, MIRROR, 1);
+            assert_eq!(ctx.skill_row(MIRROR).src_dam, share, "{profile}");
+            // The next skill does not keep it.
+            ctx.set_weapon_share(PLAYER, 0, 1);
+            assert_eq!(ctx.skill_row(MIRROR).src_dam, 128);
+        });
+    }
+}
+
+#[test]
+fn a_moved_skill_keeps_its_rules() {
+    use super::warlock_weapon::CLEAVE;
+    use crate::monster::live::combat::fixed_rows::FixedRows;
+    const NOW: i32 = 420;
+    for (known, runs) in [(false, false), (true, true)] {
+        let mut area = area(ESR);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let rows = std::sync::Arc::make_mut(&mut rules.skills);
+        let row = rows[CLEAVE as usize];
+        rows.resize(NOW as usize + 1, SkillRow::default());
+        rows[NOW as usize] = row;
+        if known {
+            rules.fixed = FixedRows::moved(&[(CLEAVE, NOW)]);
+        }
+        area.with_ctx(|ctx| {
+            assert_eq!(ctx.warlock_melee_skill(NOW), runs);
+            assert_eq!(ctx.warlock_melee_skill(CLEAVE), !runs);
+        });
+    }
+}
+
+#[test]
+fn hit_52_curses_an_enemy_with_the_owners_values() {
+    const BANE: i32 = 385;
+    for (profile, state) in [(VANILLA, false), (ESR, true)] {
+        let mut area = area(profile);
+        area.with_ctx(|ctx| {
+            let args = skill_sor::missile_args(0, BANE, 1, Some((104, 100)), (104, 100));
+            let guid = ctx.creating_missile(PLAYER, &args).unwrap();
+            ctx.st.combat.rules.as_mut().unwrap().missiles[0].srv_hit_func = 52;
+            ctx.hits(guid, Some(ZOMBIE), true);
+            assert_eq!(ctx.u(ZOMBIE).state(198), state, "{profile}");
+            assert!(!ctx.u(PLAYER).state(198));
+        });
+    }
+}

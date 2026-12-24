@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the server game tests and run exactly the executable cargo reports. usage: server-suite.sh <log> <parts> [filter...]
-root="E:/diablo 2 forever"; log="$1"; parts="$2"; shift 2
+root="E:/diablo 2 forever"; log="$1"; parts="$2"; shift 2; case "$log" in /*|?:*) ;; *) log="$root/$log";; esac
 cd "$root/engine/d2-server" || exit 1
 out=$(bash "$root/tools/cargo-low.sh" d2-server test -p d2-server-game --lib --no-run -j 10 2>&1)
 exe=$(printf '%s\n' "$out" | sed -n 's/.*Executable.*(\(.*\.exe\)).*/\1/p' | tr '\\' '/' | tail -1)

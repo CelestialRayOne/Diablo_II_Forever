@@ -22,16 +22,16 @@ pub(super) fn wave_handler(skill: i32, id: usize, func: i32) -> bool {
     skill == WAVE && matches!((id, func), (UNVEILING, 42) | (WAVE_FRONT, 38))
 }
 
-pub(super) fn uses_next_hit(flight: &Flight) -> bool {
-    matches!((flight.skill, flight.missile), (RING, RING_SHOT) | (WAVE, WAVE_FRONT))
+pub(super) fn uses_next_hit(flight: &Flight, fixed: &FixedRows) -> bool {
+    matches!((fixed.base_skill(flight.skill), fixed.base_missile(flight.missile)), (RING, RING_SHOT) | (WAVE, WAVE_FRONT))
 }
 
-pub(super) fn ring_missile(flight: &Flight, row: &MissileRow) -> bool {
-    flight.skill == RING && flight.missile == RING_SHOT && row.srv_dmg_func == 17
+pub(super) fn ring_missile(flight: &Flight, fixed: &FixedRows, row: &MissileRow) -> bool {
+    fixed.base_skill(flight.skill) == RING && fixed.base_missile(flight.missile) == RING_SHOT && row.srv_dmg_func == 17
 }
 
-pub(super) fn apocalypse_timer(flight: &Flight, row: &MissileRow) -> bool {
-    flight.skill == APOCALYPSE && flight.missile == PENTAGRAM && row.srv_hit_func == 23 && row.hit_par1 == 163
+pub(super) fn apocalypse_timer(flight: &Flight, fixed: &FixedRows, row: &MissileRow) -> bool {
+    fixed.base_skill(flight.skill) == APOCALYPSE && fixed.base_missile(flight.missile) == PENTAGRAM && row.srv_hit_func == 23 && row.hit_par1 == 163
 }
 
 fn ring_count(count: i32) -> usize {
@@ -55,7 +55,7 @@ impl Ctx<'_> {
         let id = self.charge_up_missile(caster, skill);
         let Some(missile) = self.missile_row(id as usize) else { return false };
         let at = self.u(caster).pos;
-        let ok = match (skill, id as usize) {
+        let ok = match (self.base_skill(skill), self.base_missile(id as usize)) {
             (RING, RING_SHOT) if missile.srv_hit_func == 1 && missile.srv_dmg_func == 17 => {
                 let count = ring_count(self.skill_calc_value(caster, row.calc[1], skill, level));
                 let mut launched = false;
@@ -66,7 +66,7 @@ impl Ctx<'_> {
                 }
                 launched
             }
-            (WAVE, UNVEILING) if missile.srv_do_func == 42 && missile.sub_missile[0] == WAVE_FRONT as i32 => {
+            (WAVE, UNVEILING) if missile.srv_do_func == 42 && missile.sub_missile[0] == self.fixed_missile(WAVE_FRONT) as i32 => {
                 let aim = self.target_or_cursor(caster);
                 if aim == at || aim.0 == 0 || aim.1 == 0 {
                     return false;
@@ -108,10 +108,10 @@ impl Ctx<'_> {
         let radius = if row.hit_par1 > 0 {
             row.hit_par1
         } else {
-            self.skill_calc_value(owner, self.skill_row(RING).calc[0], RING, flight.level).max(1)
+            self.skill_calc_value(owner, self.skill_row(self.fixed(RING)).calc[0], self.fixed(RING), flight.level).max(1)
         };
         self.apply_area_effect(owner, cell(flight.fixed), radius, 0x8583, false, |ctx, target| {
-            if row.next_hit && !ctx.mark_native_hit(RING, target, row.next_delay) {
+            if row.next_hit && !ctx.mark_native_hit(ctx.fixed(RING), target, row.next_delay) {
                 return false;
             }
             ctx.apply_damage_to_target(owner, target, &mut damage.clone());
@@ -131,7 +131,7 @@ impl Ctx<'_> {
             self.retire(guid, at, Retire::Expired);
             return true;
         }
-        if flight.missile == WAVE_FRONT {
+        if flight.missile == self.fixed_missile(WAVE_FRONT) {
             if flight.target_xy.0 > 0 {
                 if let Some(f) = self.st.combat.flights.get_mut(&guid) {
                     f.target_xy.0 -= 1;
@@ -146,7 +146,7 @@ impl Ctx<'_> {
         let (width, delay) = flight.target_xy;
         let (period, step) = (row.param[0], row.param[1]);
         let frame = Self::elapsed(flight);
-        if period <= 0 || step <= 0 || width < 0 || flight.remaining <= 0 || row.sub_missile[0] != WAVE_FRONT as i32 {
+        if period <= 0 || step <= 0 || width < 0 || flight.remaining <= 0 || row.sub_missile[0] != self.fixed_missile(WAVE_FRONT) as i32 {
             self.retire(guid, at, Retire::Expired);
             return true;
         }
@@ -161,7 +161,7 @@ impl Ctx<'_> {
             for offset in center.into_iter().chain(sides) {
                 let origin = (at.0 + offset * sx, at.1 + offset * sy);
                 let aim = (origin.0 + dx, origin.1 + dy);
-                let args = missile_args(row.sub_missile[0], WAVE, flight.level, Some(origin), aim);
+                let args = missile_args(row.sub_missile[0], self.fixed(WAVE), flight.level, Some(origin), aim);
                 if let Some(child) = self.creating_missile(flight.owner, &args)
                     && let Some(f) = self.st.combat.flights.get_mut(&child)
                 {
@@ -186,7 +186,7 @@ impl Ctx<'_> {
         let Some(fire) = self.missile_row(id as usize) else { return };
         let Some(calc) = fire.range_calc else { return };
         let range = self.eval_missile_calc(flight.owner, None, calc, &fire, flight.level);
-        let mut args = missile_args(id, WAVE, flight.level, Some(at), at);
+        let mut args = missile_args(id, self.fixed(WAVE), flight.level, Some(at), at);
         args.frames = Some(range.saturating_add(row.param[1]));
         self.creating_missile(flight.owner, &args);
     }
@@ -195,14 +195,14 @@ impl Ctx<'_> {
     /// caster's current target. The fire penalty belongs to this hit alone.
     pub(super) fn apocalypse_impact(&mut self, flight: &Flight) {
         let owner = flight.owner;
-        if flight.missile != PENTAGRAM || !self.fire_caster(owner) {
+        if flight.missile != self.fixed_missile(PENTAGRAM) || !self.fire_caster(owner) {
             return;
         }
-        let row = self.skill_row(APOCALYPSE);
+        let row = self.skill_row(self.fixed(APOCALYPSE));
         if row.auratargetstate <= 0 || row.aurastat[0] != FIRERESIST as i32 {
             return;
         }
-        let penalty = self.skill_calc_value(owner, row.aurastatcalc[0], APOCALYPSE, flight.level);
+        let penalty = self.skill_calc_value(owner, row.aurastatcalc[0], self.fixed(APOCALYPSE), flight.level);
         let mut shot = flight.clone();
         let mut damage = self.missile_set_damage(&mut shot, None);
         damage.result_flags = 1 | row.result_flags as u16;
@@ -213,7 +213,7 @@ impl Ctx<'_> {
             let value = ctx.clamp_resist_penalty(target, row.aurastat[0], penalty);
             let mut list = StatList::new(0, 0, ctx.u(owner).kind, ctx.u(owner).guid);
             list.state = row.auratargetstate as u32;
-            list.skill = APOCALYPSE as u32;
+            list.skill = ctx.fixed(APOCALYPSE) as u32;
             list.skill_level = flight.level;
             list.set_stat(FIRERESIST, value, 0);
             ctx.um(target).states.attach(list.clone());

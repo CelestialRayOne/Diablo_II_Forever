@@ -129,7 +129,7 @@ pub fn trap_fact<'a>(event: &WorldEvent, unit: impl Fn(ServerUnitId) -> Option<(
     match event {
         WorldEvent::Cast(CastPacket::OnUnit { queued, unit_type: UNIT_MONSTER, unit_id, skill, level, target_type, target_id, .. }) => {
             let (m, at) = unit(ServerUnitId(*unit_id))?;
-            if !trap(m) && !(m.is_some_and(|s| s.eq_ignore_ascii_case("necromage")) && *skill == 338) {
+            if !trap(m) && !(m.is_some_and(|s| s.eq_ignore_ascii_case("necromage")) && crate::fixed_skills::base(*skill) == 338) {
                 return None;
             }
             let (target, aim) = cast_target(*queued, *target_type, *target_id, unit, player)?;
@@ -138,7 +138,7 @@ pub fn trap_fact<'a>(event: &WorldEvent, unit: impl Fn(ServerUnitId) -> Option<(
         WorldEvent::Cast(CastPacket::AtPoint { queued, unit_type: UNIT_MONSTER, unit_id, skill, level, x, y, .. }) => {
             let point = cast_point(*queued, *x, *y)?;
             let (m, at) = unit(ServerUnitId(*unit_id))?;
-            if !trap(m) && !(m.is_some_and(|s| s.eq_ignore_ascii_case("necromage")) && *skill == 338) {
+            if !trap(m) && !(m.is_some_and(|s| s.eq_ignore_ascii_case("necromage")) && crate::fixed_skills::base(*skill) == 338) {
                 return None;
             }
             Some(TrapFact { trap: *unit_id, skill: *skill, level: *level, target: None, aim_delta: Some(delta(at, point)) })
@@ -174,7 +174,7 @@ pub fn monster_projectile_fact_with_allied<'a>(
             if monstats.is_empty()
                 || trap(Some(monstats))
                 || hydra(Some(monstats))
-                || (monstats.eq_ignore_ascii_case("necromage") && *skill == 338)
+                || (monstats.eq_ignore_ascii_case("necromage") && crate::fixed_skills::base(*skill) == 338)
             {
                 return None;
             }
@@ -194,7 +194,7 @@ pub fn monster_projectile_fact_with_allied<'a>(
             if monstats.is_empty()
                 || trap(Some(monstats))
                 || hydra(Some(monstats))
-                || (monstats.eq_ignore_ascii_case("necromage") && *skill == 338)
+                || (monstats.eq_ignore_ascii_case("necromage") && crate::fixed_skills::base(*skill) == 338)
             {
                 return None;
             }

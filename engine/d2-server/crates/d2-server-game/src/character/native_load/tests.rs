@@ -44,6 +44,7 @@ fn tables_for(profile: DataProfile) -> NativeTables {
         })
         .collect();
     NativeTables {
+        iron_golem: crate::monster::live::combat::merc_load::SKILL_IRON_GOLEM,
         stash_supported: false,
         save: Arc::new(save),
         schema: SavedStatSchema::from_table(&costs).unwrap(),

@@ -8,7 +8,7 @@ impl Ctx<'_> {
         if self.mode_zero_death(owner) {
             return;
         }
-        let row = self.skill_row(BLOOD_OATH);
+        let row = self.skill_row(self.fixed(BLOOD_OATH));
         if !(self.st.rules.runs_d2r_added_content() && row.uses_d2r_schema()) || row.srvstfunc != 66 || row.passivestate <= 0 || row.pettype <= 0
             || row.auraevent[0] != UNIT_EVENT_ABSORB_RESISTED_DAMAGE as i32 || row.auraeventfunc[0] != 35
         {
@@ -21,20 +21,20 @@ impl Ctx<'_> {
         }
         let Some(index) = states.by_state(row.passivestate as u32) else { return };
         let passive = &states.lists[index];
-        let level = own_skill_level(self.st, self.u(owner), BLOOD_OATH)
+        let level = own_skill_level(self.st, self.u(owner), self.fixed(BLOOD_OATH))
             .unwrap_or_else(|| passive.base(aura::MODIFIERLIST_LEVEL));
-        if passive.base(aura::MODIFIERLIST_SKILL) != BLOOD_OATH || level <= 0 {
+        if passive.base(aura::MODIFIERLIST_SKILL) != self.fixed(BLOOD_OATH) || level <= 0 {
             return;
         }
-        let percent = self.skill_calc_value(owner, row.calc[0], BLOOD_OATH, level).clamp(0, 100);
+        let percent = self.skill_calc_value(owner, row.calc[0], self.fixed(BLOOD_OATH), level).clamp(0, 100);
         let amount = apply_percent(hit.dmg_total, percent, 100);
-        let limit = self.skill_calc_value(owner, row.calc[1], BLOOD_OATH, level);
+        let limit = self.skill_calc_value(owner, row.calc[1], self.fixed(BLOOD_OATH), level);
         if limit <= 0 || percent == 0 {
             return;
         }
         // Summoned demons occupy the first list in the pool, followed by bound monsters.
         let mut pets = self.demons(owner, &row);
-        let bind = self.skill_row(skill_bind::BIND);
+        let bind = self.skill_row(self.fixed(skill_bind::BIND));
         if bind.uses_d2r_schema() && bind.pettype > 0 && bind.pettype != row.pettype {
             if let Some(list) = self.st.combat.summon.pets.get(&owner).and_then(|lists| lists.get(bind.pettype as usize)) {
                 pets.extend(list.pets.iter().filter_map(|&guid| self.find_monster(guid)).filter(|&pet| {

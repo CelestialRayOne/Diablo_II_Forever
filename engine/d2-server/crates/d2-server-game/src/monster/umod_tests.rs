@@ -554,7 +554,7 @@ fn umod_seed_rolls_match_the_recorded_vectors() {
                     vec![]
                 } else {
                     let mut c = vec![RemoveTimers { kind: 7 }];
-                    if let Some(after) = umod::revive_delay(&mut seed, v.chance, v.delay) {
+                    if let Some(after) = umod::revive_delay(&mut seed, v.chance, v.delay.wrapping_mul(10)) {
                         c.push(Event { kind: 7, frame: v.frame + after });
                     }
                     c

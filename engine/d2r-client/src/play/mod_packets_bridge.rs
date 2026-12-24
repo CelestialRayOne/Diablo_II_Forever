@@ -804,7 +804,7 @@ pub fn decode_corpse_transport_s2c(payload: &[u8]) -> Result<CorpseTransportS2c,
         (SUB_OP_CORPSE_AIRBORNE, 15) => {
             let unit_id = u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
             let skill_id = u16::from_le_bytes([payload[9], payload[10]]);
-            let impulse_kind = if skill_id == 151 {
+            let impulse_kind = if crate::fixed_skills::base(skill_id) == 151 {
                 CorpseImpulseKind::Whirlwind
             } else {
                 CorpseImpulseKind::Tornado

@@ -379,7 +379,7 @@ pub struct CostRow {
 
 impl CostRow {
     pub fn is_melee_attack(&self, skill: u16, ranged_weapon: bool) -> bool {
-        if matches!(skill, TELEPORT | CHARGE | LEAP | LEAP_ATTACK | WHIRLWIND | DRAGON_FLIGHT)
+        if matches!(crate::fixed_skills::base(skill), TELEPORT | CHARGE | LEAP | LEAP_ATTACK | WHIRLWIND | DRAGON_FLIGHT)
             || warlock_unit_skill(skill)
             || matches!(self.srvdofunc, 19 | 27 | 52 | 67 | 76 | 77 | 78)
             || self.passive
@@ -924,7 +924,7 @@ pub fn melee_corpse_skill(costs: Option<&SkillCosts>, skill: Option<u16>) -> boo
 
 /// These native presses need a particular recipient, even when the row allows ground aim.
 pub fn warlock_unit_skill(skill: u16) -> bool {
-    matches!(skill, 375 | 379 | 381 | 382)
+    matches!(crate::fixed_skills::base(skill), 375 | 379 | 381 | 382)
 }
 
 pub fn targets_corpse(costs: Option<&SkillCosts>, skill: Option<u16>) -> bool {
@@ -957,6 +957,9 @@ pub enum PointerHoldKind {
     LeftGeneric { skill: u16, target: Option<crate::monster_view::ActorKey>, stand: bool },
 }
 
+/// The skills with a hold of their own.
+const HELD: [u16; 4] = [FIRE_BOLT, FIRE_BALL, TELEPORT, CHARGE];
+
 impl PointerHoldKind {
     pub fn from_press(cast: &PointerCast) -> Option<Self> {
         Self::from_press_with(cast, all_skills_hold_on())
@@ -968,7 +971,7 @@ impl PointerHoldKind {
         if cast.skill.is_some_and(warlock_unit_skill) {
             return None;
         }
-        match (cast.hand, cast.skill) {
+        match (cast.hand, cast.skill.map(|skill| if HELD.contains(&crate::fixed_skills::base(skill)) { crate::fixed_skills::base(skill) } else { skill })) {
             (CastHand::Right, Some(FIRE_BOLT)) => Some(Self::RightFireBolt),
             (CastHand::Right, Some(FIRE_BALL)) if !all_skills_hold && cast.target.is_none() && cast.ground.is_some() => {
                 Some(Self::RightFireBallGround)
@@ -1017,10 +1020,10 @@ impl PointerHoldKind {
 
     pub fn skill(self) -> u16 {
         match self {
-            Self::RightFireBolt => FIRE_BOLT,
-            Self::RightFireBallGround | Self::LeftFireBall { .. } | Self::RightFireBall { .. } => FIRE_BALL,
-            Self::RightTeleport => TELEPORT,
-            Self::RightCharge | Self::LeftCharge => CHARGE,
+            Self::RightFireBolt => crate::fixed_skills::own(FIRE_BOLT),
+            Self::RightFireBallGround | Self::LeftFireBall { .. } | Self::RightFireBall { .. } => crate::fixed_skills::own(FIRE_BALL),
+            Self::RightTeleport => crate::fixed_skills::own(TELEPORT),
+            Self::RightCharge | Self::LeftCharge => crate::fixed_skills::own(CHARGE),
             Self::RightGeneric { skill } | Self::LeftGeneric { skill, .. } => skill,
         }
     }
@@ -1227,7 +1230,7 @@ impl PointerCast {
         }
         if self.skill == current_skill
             && self.world == pointer.identity()
-            && current_skill == Some(TELEKINESIS)
+            && current_skill.map(crate::fixed_skills::base) == Some(TELEKINESIS)
             && telekinesis_object_on()
             && let Some(object) = self.object_target
             && pointer.object_telekinesis_live(object, world)
@@ -1456,10 +1459,10 @@ pub fn leap_lift_ms() -> u64 {
 /// when unknown. Its free-cell adjustment is unresolved. Leap Attack uses [`leap_attack_landing`].
 pub fn leap_landing(costs: Option<&SkillCosts>, skill: u16, origin: Position, aim: [f32; 2], level: Option<u8>) -> Position {
     let aim = Position { x: aim[0].round().clamp(0., 65535.) as u16, y: aim[1].round().clamp(0., 65535.) as u16 };
-    if skill == LEAP_ATTACK && leap_attack_landing_on() {
+    if crate::fixed_skills::base(skill) == LEAP_ATTACK && leap_attack_landing_on() {
         return leap_attack_landing(origin, aim);
     }
-    if skill != LEAP {
+    if crate::fixed_skills::base(skill) != LEAP {
         return aim;
     }
     let Some(row) = costs.and_then(|c| c.row(skill)).filter(|r| r.param2 > 0) else { return aim };
@@ -1618,7 +1621,7 @@ impl CastGuard {
 
     /// The installed Fire Ball row allows a held cast on `hand` (the left hand also needs `leftskill`).
     pub fn fire_ball_hold_available(&self, hand: CastHand) -> bool {
-        self.costs.as_ref().and_then(|costs| costs.row(FIRE_BALL))
+        self.costs.as_ref().and_then(|costs| costs.row(crate::fixed_skills::own(FIRE_BALL)))
             .is_some_and(|row| (hand == CastHand::Right || row.leftskill) && !row.passive && !row.repeat)
     }
 

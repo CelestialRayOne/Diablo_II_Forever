@@ -14,7 +14,7 @@ pub(super) fn play_sent(
     delay: Option<cast_sounds::StartDelay>,
     anim_ctx: Option<cast_sounds::HeroAnimContext>,
 ) {
-    if skill != WHIRLWIND {
+    if crate::fixed_skills::base(skill) != WHIRLWIND {
         cast_sounds::play(sounds, class, u32::from(skill), delay, anim_ctx);
     }
 }
@@ -57,7 +57,7 @@ impl SpinAudio for ItemSounds {
             return None;
         }
         let row = CastSounds::installed()
-            .and_then(|table| table.row(u32::from(WHIRLWIND)))
+            .and_then(|table| table.row(crate::fixed_skills::own(u32::from(WHIRLWIND))))
             .and_then(|row| row.stsound.as_deref())?;
         self.play_resolved_voice(row)
     }

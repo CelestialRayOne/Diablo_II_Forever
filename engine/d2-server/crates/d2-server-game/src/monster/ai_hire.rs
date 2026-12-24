@@ -274,8 +274,8 @@ fn hireling_select_and_cast<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32,
                 continue;
             }
         }
-        if skill == SKILL_INFERNO {
-            let handle = h.call(B::GetSkillByIdAndOwner, &[me, SKILL_INFERNO, -1]);
+        if skill == h.fixed_skill(SKILL_INFERNO) {
+            let handle = h.call(B::GetSkillByIdAndOwner, &[me, skill, -1]);
             if let Some(t) = target {
                 let level = h.call(B::GetSkillLevel, &[me, handle, 1]);
                 if h.call(B::GetCollisionDistance, &[me, t as i32]) > level / 2 + 4 {

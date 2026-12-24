@@ -20,6 +20,8 @@ pub(crate) enum Linker {
     ItemCode,
     /// A number, or a skill, monster type or state name.
     SkillMonTypeOrState,
+    /// The same in a 16-bit column.
+    SkillMonTypeOrStateShort,
     /// The mode a monster uses for skill slot `offset`.
     MonStatsSkill,
     /// The variants of animation component `offset`.
@@ -32,6 +34,8 @@ pub(crate) enum Linker {
     CubeOutput,
     /// A number or stat name stored at the record start.
     CubeStat,
+    /// A drop condition kept as text, with each stat name replaced by `#row`.
+    Condition,
 }
 
 /// Skip leading whitespace and parse an optional sign followed by decimal digits.
@@ -96,7 +100,7 @@ impl Linker {
         text: Option<&[u8]>,
         rec: &mut [u8],
         offset: u32,
-        _size: u32,
+        size: u32,
         at: &CellAt,
     ) -> Result<(), CompileError> {
         let offset = offset as usize;
@@ -129,7 +133,7 @@ impl Linker {
                 buffer.extend_from_slice(&code);
                 put(rec, offset, &start.to_le_bytes());
             }
-            Self::SkillMonTypeOrState => {
+            Self::SkillMonTypeOrState | Self::SkillMonTypeOrStateShort => {
                 let value = match text {
                     Some(text) if !text.is_empty() => {
                         if text[0] == b'-' || text[0].is_ascii_digit() {
@@ -147,7 +151,8 @@ impl Linker {
                     }
                     _ => 0,
                 };
-                put(rec, offset, &value.to_le_bytes());
+                let bytes = value.to_le_bytes();
+                put(rec, offset, if matches!(self, Self::SkillMonTypeOrState) { &bytes } else { &bytes[..2] });
             }
             Self::MonStatsSkill => {
                 let slot = offset;
@@ -248,9 +253,41 @@ impl Linker {
                 };
                 put(rec, 0, &value.to_le_bytes());
             }
+            Self::Condition => {
+                let text = condition_text(ctx, text.unwrap_or_default(), at);
+                let length = text.len().min((size as usize).saturating_sub(1));
+                put(rec, offset, &text[..length]);
+                put(rec, offset + length, &[0]);
+            }
         }
         Ok(())
     }
+}
+
+/// Later readers have no stat names. The tier of a Herald keeps its name because its reader knows it.
+fn condition_text(ctx: &mut Ctx<'_>, text: &[u8], at: &CellAt) -> Vec<u8> {
+    const OPEN: &[u8] = b"stat('";
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.windows(OPEN.len()).position(|w| w.eq_ignore_ascii_case(OPEN)) {
+        let name_at = start + OPEN.len();
+        let Some(end) = rest[name_at..].iter().position(|&b| b == b'\'') else { break };
+        let name = &rest[name_at..name_at + end];
+        let after = name_at + end + 1;
+        let index = ctx.links.name_index(LinkId::ItemStatCost, name);
+        if index < 0 || name.eq_ignore_ascii_case(b"heraldtier") {
+            if index < 0 {
+                ctx.note(Note::UnresolvedName, at.line, at.column.clone(), Some(name));
+            }
+            out.extend_from_slice(&rest[..after]);
+        } else {
+            out.extend_from_slice(&rest[..name_at - 1]);
+            out.extend_from_slice(format!("#{index}").as_bytes());
+        }
+        rest = &rest[after..];
+    }
+    out.extend_from_slice(rest);
+    out
 }
 
 fn flags_or(rec: &mut [u8], at: usize, bits: u16) {

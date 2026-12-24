@@ -1112,7 +1112,7 @@ impl ResistanceFeed {
             }
         };
         let sides: Sides = sides.map(|s| s.map(|id| (id, level(id))));
-        let multiple_shot = if sides.iter().flatten().any(|(id, _)| *id == character_damage::GUIDED_ARROW) {
+        let multiple_shot = if sides.iter().flatten().any(|(id, _)| crate::fixed_skills::base(*id) == character_damage::GUIDED_ARROW) {
             guided_arrow_synergy(skills)
         } else {
             None
@@ -1433,14 +1433,14 @@ impl ResistanceFeed {
 fn guided_arrow_synergy(skills: &LocalSkills) -> Option<u8> {
     use character_damage::{GUIDED_ARROW, MULTIPLE_SHOT};
     if !skills.list_received()
-        || !skills.skill(GUIDED_ARROW).is_some_and(|s| {
+        || !skills.skill(crate::fixed_skills::own(GUIDED_ARROW)).is_some_and(|s| {
             matches!(s.hard, HardRank::Known(rank) if rank > 0)
                 && matches!(s.bonus, Bonus::Reported { .. })
         })
     {
         return None;
     }
-    match skills.skill(MULTIPLE_SHOT) {
+    match skills.skill(crate::fixed_skills::own(MULTIPLE_SHOT)) {
         None => Some(0),
         Some(s) if matches!(s.bonus, Bonus::Reported { .. }) => match s.hard {
             HardRank::Known(rank) => Some(rank),

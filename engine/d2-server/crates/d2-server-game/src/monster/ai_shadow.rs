@@ -608,7 +608,7 @@ fn shadow_master<H: AiHost>(h: &mut H, m: &mut AiMonster, p: &AiParam) {
     let line_of_sight = !h.collision_blocks(m.id, target, 4);
     let (minions, in_range, close) = (w[S_MINIONS], w[S_IN_RANGE], w[S_CLOSE]);
     let (nearest_dist, owner_close) = (w[S_NEAREST_DIST], w[S_OWNER_CLOSE]);
-    if close > 3 && modulo(m, 32) < 2 * close {
+    if !h.esr_rules() && close > 3 && modulo(m, 32) < 2 * close {
         if let Some(o) = owner
             && distance_between(h, m.id, o) > 36
         {

@@ -148,13 +148,13 @@ fn generic_pet_attack<H: AiHost>(h: &mut H, m: &mut AiMonster, target: UnitId) -
             continue;
         }
         let anim = m.stats.sk_mode[slot];
-        let usable = match (skill, h.skill_txt(skill, SkillField::AiType), u32::from(anim)) {
+        let usable = match (h.base_skill(skill), h.skill_txt(skill, SkillField::AiType), u32::from(anim)) {
             (GOATMAN_STUN | GOATMAN_BERSERK, 4, mode::ATTACK1) => melee,
             (FRENZY, 4, mode::ATTACK1) => melee && h.generic_pet_skill(m.id, target, skill),
             (CLEAVE, 4, mode::SEQUENCE) => melee && m.stats.sk_seq[slot] > 0 && h.generic_pet_skill(m.id, target, skill),
             (HEALTH_LINK, 2, mode::SKILL1) => (min * min..=max * max).contains(&distance)
                 && h.generic_pet_skill(m.id, target, skill),
-            (TAINTED_FIRE_BALL, 11, mode::ATTACK2) => (min * min..=max * max).contains(&distance)
+            (TAINTED_FIRE_BALL, 11, mode::ATTACK2) | (_, 5, mode::ATTACK2) => (min * min..=max * max).contains(&distance)
                 && h.skill_txt(skill, SkillField::SrvMissile0) >= 0,
             _ => false,
         };
@@ -868,6 +868,7 @@ fn inviso_pet<H: AiHost>(h: &mut H, m: &mut AiMonster, _p: &AiParam) {
     let span = range.wrapping_mul(2);
     let x = (m.seed.draw_below(span) as i32).wrapping_sub(range).wrapping_add(ox);
     let y = (m.seed.draw_below(span) as i32).wrapping_sub(range).wrapping_add(oy);
-    cast_skill(h, m, 9, SKILL_TELEPORT2, None, x, y);
+    let skill = h.fixed_skill(SKILL_TELEPORT2);
+    cast_skill(h, m, 9, skill, None, x, y);
     m.ai.arg0 = m.stats.aip(1, d).wrapping_add(frame(h));
 }

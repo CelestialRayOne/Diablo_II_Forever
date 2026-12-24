@@ -850,7 +850,7 @@ impl Ctx<'_> {
             .iter()
             .enumerate()
             .filter(|(_, r)| (r.pettype as i8 as i32) == pet_type)
-            .filter(|(id, _)| !self.st.rules.runs_d2r_added_content() || !skill_demons::requires_demon(*id as i32))
+            .filter(|(id, _)| !self.st.rules.runs_d2r_added_content() || !skill_demons::requires_demon(self.base_skill(*id as i32)))
             .filter_map(|(id, r)| {
                 let level = own_skill_level(self.st, self.u(owner), id as i32)?;
                 (level > 0).then_some((id as i32, r.petmax, level))
@@ -894,7 +894,7 @@ impl Ctx<'_> {
                 continue;
             }
             // Demon commands require pets but do not grant any slots.
-            if self.st.rules.runs_d2r_added_content() && skill_demons::requires_demon(skill) {
+            if self.st.rules.runs_d2r_added_content() && skill_demons::requires_demon(self.base_skill(skill)) {
                 continue;
             }
             let calc = if level > 0 { self.skill_calc_value(owner, row.petmax, skill, level).max(1) } else { 0 };
@@ -1458,6 +1458,10 @@ impl Ctx<'_> {
         let difficulty = usize::from(self.st.rules.difficulty.min(2));
         // Single-player scaling uses the first three difficulty columns.
         let column = usize::from(self.st.rules.multiplayer) * 3 + difficulty;
+        // ESR's summons have only the defense and accuracy of their own row and skill.
+        if self.esr_combat() {
+            return true;
+        }
         let u = self.um(pet);
         let ac = u.base_stats().get(&StatKey::from(stat::ARMORCLASS)).copied().unwrap_or(0);
         let th = u.base_stats().get(&StatKey::from(stat::TOHIT)).copied().unwrap_or(0);
@@ -1511,10 +1515,11 @@ impl Ctx<'_> {
         let stat_count = self.summon_rules().map_or(0, |r| r.stat_events.len() as i32);
         let extra = self.summon_rules().filter(|_| self.st.rules.uses_d2r34_rules())
             .and_then(|r| r.native_passives.get(skill_id as usize)).copied();
+        let binds = skill_id == self.fixed(skill_bind::BIND);
         let bonuses = extra.into_iter().flatten().filter(|&(id, _)| {
             // Native summons specify individual sunder, mastery and pierce formulas.
             matches!(id, 187 | 189..=193 | 329..=336)
-                && !(skill_id == skill_bind::BIND && row.passivestat.contains(&id))
+                && !(binds && row.passivestat.contains(&id))
         });
         for (id, calc) in row.passivestat.into_iter().zip(row.passivecalc).chain(bonuses) {
             if id < 0 || id >= stat_count {

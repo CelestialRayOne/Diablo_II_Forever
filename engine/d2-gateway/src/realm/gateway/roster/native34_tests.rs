@@ -90,6 +90,7 @@ fn fixture_with_version_and_edition(
         quest_intro: vec![vec![0; 8]; 3],
         npc_intro: vec![vec![0; 8]; 3],
     };
+    save.stats.magic = d2_save::char_stats::TABLE_SIZED;
     save.stats.stats.push(CharStat {
         id: if version == EXTENDED_VERSION {
             DataProfile::D2r34Extended.stat_id_terminator()

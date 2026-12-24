@@ -5245,11 +5245,12 @@ fn level_scaled_at(rules: &Rules, champion: bool, level: i32, flags: u32, d: usi
     out
 }
 
-/// In expansion Nightmare and Hell, use the room level for non-boss monsters that allow ratio
-/// scaling when the level is known.
+/// In expansion Nightmare and Hell, and in ESR also in Normal, use the room level for non-boss monsters
+/// that allow ratio scaling when the level is known. Hirelings keep their own.
 fn expansion_area_level(st: &State, rules: &Rules, level: Option<i32>) -> Option<i32> {
     let d = init_difficulty(rules);
-    if !(rules.expansion && d > 0 && !rules.class.flag(flag::NO_RATIO) && !rules.class.flag(flag::BOSS)) {
+    let scaled = d > 0 || (st.rules.data_profile().is_d2rloader() && crate::preset_resources::monstats::merc_type(rules.class.id) == 0);
+    if !(rules.expansion && scaled && !rules.class.flag(flag::NO_RATIO) && !rules.class.flag(flag::BOSS)) {
         return None;
     }
     let room_level = level.unwrap_or(st.combat.level_id);
@@ -5685,15 +5686,15 @@ impl Ctx<'_> {
                 if !self.default_expire(unit, list.state) {
                     return;
                 }
-                if self.st.rules.runs_d2r_added_content() && list.skill == combat::skill_hex::SIPHON as u32
+                if self.st.rules.runs_d2r_added_content() && list.skill == self.fixed(combat::skill_hex::SIPHON) as u32
                     && Some(list.state) == combat::skill_hex::siphon_state(self.st)
                 {
                     combat::item_events::sync_player_item_events(self.st, unit);
                 }
-                if self.st.rules.runs_d2r_added_content() && list.skill == combat::skill_demons::CONSUME as u32 {
+                if self.st.rules.runs_d2r_added_content() && list.skill == self.fixed(combat::skill_demons::CONSUME) as u32 {
                     self.consume_expired(unit);
                 }
-                if self.st.rules.runs_d2r_added_content() && list.skill == combat::skill_pet::HEALTH_LINK as u32 {
+                if self.st.rules.runs_d2r_added_content() && list.skill == self.fixed(combat::skill_pet::HEALTH_LINK) as u32 {
                     self.expire_health_link(unit, list.state);
                 }
             }
@@ -7311,7 +7312,16 @@ impl Ctx<'_> {
         };
         let u = self.u(unit);
         let (kind, boss_row) = self.drop_victim_kind(unit, rules.difficulty, native);
+        // The owner of a minion gets credit for its kills. Without a player the monster answers.
+        let credited = attacker.and_then(|k| match self.u(k).kind {
+            UNIT_PLAYER => Some(k),
+            UNIT_MONSTER => self.ai_owner(k).filter(|&owner| self.u(owner).kind == UNIT_PLAYER),
+            _ => None,
+        });
+        let stats = self.u(credited.unwrap_or(unit));
+        let killer_stats: Vec<_> = loot.data.tcs.killer_stats.iter().map(|&s| (s, stats.stat(u32::from(s)))).collect();
         let conditions = crate::item::drop::DropConditions {
+            killer_stats: &killer_stats,
             item_find,
             extra_items: if rules.class.flag(flag::PRIME_EVIL) { 0 } else { attacker.map_or(0, |k| self.esr_extra_items(k)) },
             boss_row,

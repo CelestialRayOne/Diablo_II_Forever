@@ -1202,6 +1202,7 @@ fn feared_skill<H: AiHost>(h: &mut H, target: UnitId, which: B) -> bool {
         return false;
     }
     let id = h.call(B::GetSkillId, &[skill]);
+    let id = h.base_skill(id);
     let mut feared = id == SKILL_BLIZZARD || id == SKILL_METEOR;
     if id == SKILL_FIRE_WALL {
         if h.call(B::GetSkillLevel, &[target as i32, skill, 1]) > 3 {
@@ -1384,12 +1385,12 @@ pub(super) fn diablo_decide<H: AiHost>(
             w[15] = 15;
         }
     }
-    if super::ai_move::validate_skill_at_position(h, m, SKILL_DIAB_PRISON, Some(target), 0, 0) {
+    if super::ai_move::validate_skill_at_position(h, m, h.fixed_skill(SKILL_DIAB_PRISON), Some(target), 0, 0) {
         w[9] = 0;
     }
     if w[15] != 0
         && let Some(marker) = marker
-        && !super::ai_move::validate_skill_at_position(h, m, SKILL_DIAB_PRISON, Some(marker), 0, 0)
+        && !super::ai_move::validate_skill_at_position(h, m, h.fixed_skill(SKILL_DIAB_PRISON), Some(marker), 0, 0)
     {
         w[15] = 0;
     }

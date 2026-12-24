@@ -46,6 +46,8 @@ pub struct NativeTables {
     classes: Vec<Arc<CharacterBootstrap>>,
     level_cap: u8,
     portal_flags: u32,
+    /// The Iron Golem skill of these tables. Only its owner may save a golem's item.
+    iron_golem: i32,
 }
 
 impl NativeTables {
@@ -86,6 +88,8 @@ impl NativeTables {
             classes,
             level_cap,
             portal_flags: levels::native_owner_portal_flags(archives)?,
+            iron_golem: crate::monster::live::combat::fixed_rows::load(archives)?
+                .skill(crate::monster::live::combat::merc_load::SKILL_IRON_GOLEM),
         })
     }
 
@@ -298,7 +302,7 @@ impl NativeAdmission {
         let skills = bootstrap.base_skill_levels(&save.skills.ranks);
         if save.items.tail.as_ref().is_some_and(|tail| tail.golem.item.is_some())
             && !skills.iter().any(|row| {
-                i32::from(row.skill) == crate::monster::live::combat::merc_load::SKILL_IRON_GOLEM && row.level > 0
+                i32::from(row.skill) == tables.iron_golem && row.level > 0
             })
         {
             return Err(code::BAD_HIRELINGS);

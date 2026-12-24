@@ -816,7 +816,7 @@ impl MonsterRegistry {
         if !unit.alive() || unit.ignores_hireling_cast(queued, u32::from(skill)) {
             return MonsterChange::Updated(id);
         }
-        if skill == IMP_TELEPORT {
+        if crate::fixed_skills::base(skill) == IMP_TELEPORT {
             unit.teleport_target = match aim {
                 Aim::Unit(t) if t.unit_type == d2_gs::monsters::UNIT_MONSTER => Some(t.id.0),
                 _ => None,
@@ -836,7 +836,7 @@ impl MonsterRegistry {
         unit.mode = next_mode;
         unit.cast = Some((skill, self.revision));
         unit.changed_at = self.revision;
-        if skill == IMP_TELEPORT {
+        if crate::fixed_skills::base(skill) == IMP_TELEPORT {
             self.resolve_mount(id.0, "imp teleport");
         }
         MonsterChange::Updated(id)

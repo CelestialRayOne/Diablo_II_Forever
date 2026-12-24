@@ -42,7 +42,7 @@ const STATES_FLAG_REMHIT: u32 = 6;
 /// Upper bound for finisher function indices.
 const SKILLSRVDOFUNCS_SIZE: i32 = 0xBF;
 /// Phoenix Strike supplies the ring's `TargetX` through Param1 plus one.
-const SKILL_ROYAL_STRIKE: usize = 280;
+const SKILL_ROYAL_STRIKE: i32 = 280;
 /// Only the chain lightning spiral sets `TargetX`.
 const MISSILE_ROYALSTRIKE_CHAIN_LIGHTNING: i32 = 569;
 /// Frame limit for ring and spiral missile paths.
@@ -988,7 +988,7 @@ impl Ctx<'_> {
             self.unported(player, "AssassinSkillSpawnMissileRing with a stride of 0 or less (endless loop in the reference)");
             return true;
         };
-        let royal = self.combat_rules().and_then(|r| r.skills.get(SKILL_ROYAL_STRIKE).map(|s| s.param[1])).unwrap_or(0) + 1;
+        let royal = self.combat_rules().and_then(|r| r.skills.get(r.fixed.skill(SKILL_ROYAL_STRIKE) as usize).map(|s| s.param[1])).unwrap_or(0) + 1;
         let mut cells = Vec::new();
         for (k, param) in params {
             let to = (aim.0 + missile_fns::SPREAD_X[k], aim.1 + missile_fns::SPREAD_Y[k]);
@@ -1334,7 +1334,16 @@ impl Ctx<'_> {
         if aim.0 == 0 || aim.1 == 0 {
             return false;
         }
-        self.ass_create_summon(player, Some(aim), skill_id, level, row).is_some()
+        let Some(trap) = self.ass_create_summon(player, Some(aim), skill_id, level, row) else { return false };
+        if self.esr_combat() {
+            // ESR's traps skip their set-up animation and act on the next frame.
+            let (x, y) = self.u(trap).pos;
+            self.lifecycle_transition(trap, ModeChange { mode: crate::monster::ai::mode::NEUTRAL, target: None, x, y, path_type: None }, true);
+            self.remove_kind(trap, summon::EVENT_AI_THINK);
+            let next = self.now() + 1;
+            self.set_event_kind(trap, summon::EVENT_AI_THINK, next, 0, 0);
+        }
+        true
     }
 
     /// Shadows inherit the caster's level and receive scaled buffs and equipment. Clamp item

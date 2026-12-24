@@ -600,7 +600,7 @@ impl CastSounds {
     }
 
     fn warlock_success_start(&self, skill: u32) -> Option<&StartRow> {
-        if !self.d2r || !matches!(skill, 379 | 381 | 382) {
+        if !self.d2r || !matches!(crate::fixed_skills::base(skill), 379 | 381 | 382) {
             return None;
         }
         self.row(skill).filter(|r| r.charclass == Some(7) && !r.passive && r.success_only)
@@ -721,7 +721,7 @@ impl WarlockStartSounds {
         if !warlock_caps(caps) || serial <= self.last_serial {
             return None;
         }
-        let row = rows.warlock_success_start(u32::from(skill_id))?;
+        let row = rows.warlock_success_start(u32::from(crate::fixed_skills::own(skill_id)))?;
         self.last_serial = serial;
         row.stsound.as_deref()
     }
@@ -1316,7 +1316,7 @@ pub fn sequence_sounds(row: &StartRow, anim: &AnimData, class: u8, ctx: HeroAnim
 /// `throwaxe`) at its hand's release. The HD `<pose>_doublethrow` clips carry only the two release events and no
 /// weapon sound event, so the hero's own cast adds no third throw sound while the engine draws the missiles.
 pub fn local_throw_travel_drawn(skill: u16) -> bool {
-    skill == 140 && std::env::var("D2R_DOUBLE_THROW").map_or(true, |v| v.trim() != "0")
+    crate::fixed_skills::base(skill) == 140 && std::env::var("D2R_DOUBLE_THROW").map_or(true, |v| v.trim() != "0")
 }
 
 /// Amazon bow skills (`skills.txt` `anim = A1`) whose `amazon/animation/combined.timelines` `bow_attack1`
@@ -1488,20 +1488,20 @@ pub fn weapon_attack_sound(items: &crate::live_items::LiveItems, skill: u16) -> 
 /// [`weapon_attack_sound`] for either the local player (`unit_id == None`) or another connected player
 /// (`unit_id == Some(id)`, `Holder::Unit { unit_type: 0, unit_id: id }`).
 pub fn weapon_attack_sound_for_unit(items: &crate::live_items::LiveItems, unit_id: Option<u32>, skill: u16) -> Option<&'static str> {
-    if CLIPLESS_SWING_SKILLS.contains(&skill) {
+    if CLIPLESS_SWING_SKILLS.contains(&crate::fixed_skills::base(skill)) {
         return player_hit_class(items, unit_id).and_then(weapon_event_sound);
     }
-    if skill == 19 {
+    if crate::fixed_skills::base(skill) == 19 {
         // Amazon `Impale_Seq` binds `1ht_impale` (absent from `combined.timelines`, no HD weapon event) for 1HT
         // javelins while `2ht_attack2` already carries its own HD weapon event (`skills.txt` `weaponsnd = 1`).
         return player_hit_class(items, unit_id)
             .filter(|&hc| hc == 6)
             .and_then(weapon_event_sound);
     }
-    if !WEAPON_RELEASE_SKILLS.contains(&skill) {
+    if !WEAPON_RELEASE_SKILLS.contains(&crate::fixed_skills::base(skill)) {
         return None;
     }
-    if matches!(skill, 2 | 140) {
+    if matches!(crate::fixed_skills::base(skill), 2 | 140) {
         return Some("weapon_throw_1");
     }
     ranged_attack_sound_for_unit(items, unit_id, skill)
@@ -1557,7 +1557,7 @@ pub fn play_ranged_attack(
     // Amazon bow skills (Multiple Shot 12, Guided Arrow 22, Strafe 26, Immolation Arrow 27, Freezing Arrow 31,
     // etc.) play `weapon_bow_draw_1` on draw start when holding a bow (their missile TravelSound fires on the
     // `AMA1BOW` release tick via `host_cast_missiles`, never doubling `weapon_bow_1`).
-    if BOW_DRAW_SKILLS.contains(&skill) && ranged_attack_sound(items, 0) == Some("weapon_bow_1") {
+    if BOW_DRAW_SKILLS.contains(&crate::fixed_skills::base(skill)) && ranged_attack_sound(items, 0) == Some("weapon_bow_1") {
         sounds.play_hero_after("weapon_bow_draw_1", 0);
         return;
     }
@@ -1583,7 +1583,7 @@ pub fn play_ranged_attack(
     let mode = CastSounds::installed()
         .and_then(|r| r.row(u32::from(skill)))
         .and_then(|r| r.anim.as_deref())
-        .unwrap_or(if matches!(skill, 2 | 140) { "TH" } else { "A1" });
+        .unwrap_or(if matches!(crate::fixed_skills::base(skill), 2 | 140) { "TH" } else { "A1" });
     let ad = AnimData::installed();
     if row == "weapon_bow_1" {
         // Play `weapon_bow_draw_1` immediately and `weapon_bow_1` at the missile release tick in
@@ -1599,7 +1599,7 @@ pub fn play_ranged_attack(
     }
     // weapon_xbow_1 / weapon_throw_1: the release; clipless melee swings (Jab / 1HT Impale): classic melee tick.
     let is_xbow = row == "weapon_xbow_1";
-    let release_tick = !CLIPLESS_SWING_SKILLS.contains(&skill) && skill != 19;
+    let release_tick = !CLIPLESS_SWING_SKILLS.contains(&crate::fixed_skills::base(skill)) && crate::fixed_skills::base(skill) != 19;
     let release = if delay_on() {
         anim_attack_trigger_ticks(ad, class, mode, anim_ctx, delay, release_tick, is_xbow)
     } else {
@@ -1625,7 +1625,7 @@ pub fn other_cast_sounds_from_rows(
     }
     let mut out = rows.at_send(class, skill, None).play;
     if let Some(r) = rows.row(skill)
-        && (out.is_empty() || DO_FRAME_SKILLS.contains(&skill))
+        && (out.is_empty() || DO_FRAME_SKILLS.contains(&crate::fixed_skills::base(skill)))
     {
         for s in r.dosound.iter().chain(&r.tgtsound) {
             if !out.contains(s) {
@@ -1644,13 +1644,13 @@ pub fn other_cast_sounds_from_rows(
     {
         out.push(swing.to_owned());
     }
-    if matches!(skill, 130 | 138 | 146 | 149 | 154 | 155)
+    if matches!(crate::fixed_skills::base(skill), 130 | 138 | 146 | 149 | 154 | 155)
         && !out.iter().any(|s| s == "barbarian_circle_1")
     {
         out.push("barbarian_circle_1".to_owned());
     }
     // `at_send` already remaps silent `paladin_charge` (Vol 0/0) -> `paladin_charge_hd_dupe` (Vol 40/80).
-    if skill == 107 && !out.iter().any(|s| s == "paladin_charge_hd_dupe") {
+    if crate::fixed_skills::base(skill) == 107 && !out.iter().any(|s| s == "paladin_charge_hd_dupe") {
         out.push("paladin_charge_hd_dupe".to_owned());
     }
     out
@@ -1774,7 +1774,7 @@ impl CastSounds {
 /// Includes `SQ`-mode caster skills (`Inferno 41`, `Lightning 49`, `Chain Lightning 53`, `Arctic Blast 230`) so
 /// Lightning / Chain Lightning obey FCR breakpoints instead of IAS.
 pub fn is_cast_skill(skill: u32, mode: &str) -> bool {
-    matches!(mode, "SC" | "S1" | "S2" | "S3" | "S4") || matches!(skill, 41 | 49 | 53 | 230)
+    matches!(mode, "SC" | "S1" | "S2" | "S3" | "S4") || matches!(crate::fixed_skills::base(skill), 41 | 49 | 53 | 230)
 }
 
 /// Hero cast or attack cycle duration in milliseconds for `skill` from `data/global/animdata.d2`
@@ -1796,7 +1796,7 @@ pub fn skill_cycle_ms(class: Option<u8>, skill: u32, anim_ctx: Option<HeroAnimCo
             // Non-sequence SC ends one classic update earlier, matching `attack::spell_timing`.
             if mode == "SC" {
                 raw.saturating_sub(1).max(4)
-            } else if matches!(skill, 10 | 26 | 30 | 106 | 147 | 248 | 255) {
+            } else if matches!(crate::fixed_skills::base(skill), 10 | 26 | 30 | 106 | 147 | 248 | 255) {
                 // Multi-hit / rollback follow-up attack sequences (`Jab`, `Strafe`, `Fend`, `Zeal`, `Frenzy`, `Fury`,
                 // `Dragon Talon`) repeat faster than a full standalone recovery clip (3-5 frames at high IAS).
                 (raw / 2).max(3)
@@ -2388,7 +2388,7 @@ Axe C\tgax\t2hsl\t-10\nBow D\tsbw\tbow\t0\n";
         assert_eq!(releases("1ss_doublethrow"), 2);
         let items = crate::live_items::LiveItems::new(None);
         for skill in [126u16, 139, 143, 144, 152] {
-            assert!(!WEAPON_RELEASE_SKILLS.contains(&skill), "skill {skill} swings from its clip's weapon event");
+            assert!(!WEAPON_RELEASE_SKILLS.contains(&crate::fixed_skills::base(skill)), "skill {skill} swings from its clip's weapon event");
             assert_eq!(weapon_attack_sound(&items, skill), None, "skill {skill}: no swing at the send");
             assert!(!local_throw_travel_drawn(skill));
         }

@@ -124,7 +124,7 @@ impl Ctx<'_> {
         let player = registered_actor(self.st, caster)?;
         if !self.st.rules.runs_d2r_added_content() || player.kind != UNIT_PLAYER || player.room.is_none()
             || player.stat(stat::HITPOINTS) <= 0 || self.mode_zero_death(caster) || self.unit_in_town(caster) || level <= 0
-            || !row.uses_d2r_schema() || row.srvstfunc != 64 || row.srvdofunc != 158 || self.summon_pet_type(BIND) <= 0
+            || !row.uses_d2r_schema() || row.srvstfunc != 64 || row.srvdofunc != 158 || self.summon_pet_type(self.fixed(BIND)) <= 0
             || row.aurastate <= 0 || !self.st.rules.states.valid(row.aurastate as u32)
         {
             return None;
@@ -150,9 +150,9 @@ impl Ctx<'_> {
         let mut source = BindSource {
             inputs: [
                 self.life_percentage(target), elite,
-                own_skill_base(self.st, self.u(caster), BIND).unwrap_or(0),
+                own_skill_base(self.st, self.u(caster), self.fixed(BIND)).unwrap_or(0),
                 skills::diminishing(level, row.param[2], row.param[3]),
-                own_skill_base(self.st, self.u(caster), DEATH_MARK).unwrap_or(0), tick.unwrap_or(0),
+                own_skill_base(self.st, self.u(caster), self.fixed(DEATH_MARK)).unwrap_or(0), tick.unwrap_or(0),
                 self.u(target).stat(stat::MAXHP), self.u(target).stat(stat::MONSTER_PLAYERCOUNT).max(1),
             ],
             values: [0; 5],
@@ -197,7 +197,7 @@ impl Ctx<'_> {
             let mut list = StatList::new(2, timeout as i32, UNIT_PLAYER, self.u(caster).guid);
             list.state = CHANNEL_STATE;
             list.expire = Expire::BindChannel;
-            list.set_stat(aura::MODIFIERLIST_SKILL, BIND, 0);
+            list.set_stat(aura::MODIFIERLIST_SKILL, self.fixed(BIND), 0);
             list.set_stat(CHANNEL_TARGET, guid, 0);
             list.set_stat(CHANNEL_TICK, 1, 0);
             let index = states.lists.len();
@@ -212,8 +212,8 @@ impl Ctx<'_> {
         // has a separate lifetime and stays attached to the original target.
         let source = self.u(caster).states.lists[index].base(summon::STAT_SOURCE_UNIT_ID) as u32;
         let maker = row.srvmissile[1];
-        if maker as usize == CHANNEL_MAKER && self.missile_row(CHANNEL_MAKER).is_some_and(|r| r.srv_do_func == 43)
-            && !self.st.combat.flights.get(&source).is_some_and(|f| f.owner == caster && f.missile == CHANNEL_MAKER)
+        if maker as usize == self.fixed_missile(CHANNEL_MAKER) && self.missile_row(self.fixed_missile(CHANNEL_MAKER)).is_some_and(|r| r.srv_do_func == 43)
+            && !self.st.combat.flights.get(&source).is_some_and(|f| f.owner == caster && f.missile == self.fixed_missile(CHANNEL_MAKER))
             && let Some(id) = self.launch_bind_missile(caster, target, level, maker, self.u(target).pos, 0)
         {
             let list = &mut self.um(caster).states.lists[index];
@@ -225,7 +225,7 @@ impl Ctx<'_> {
 
     pub(in crate::monster::live) fn bind_expired(&mut self, caster: UnitId, state: u32) {
         self.set_state(caster, state, false);
-        if self.st.combat.current_skill.get(&caster) == Some(&BIND) {
+        if self.st.combat.current_skill.get(&caster) == Some(&self.fixed(BIND)) {
             self.st.combat.do_done.insert(caster);
             self.st.combat.skill_params.remove(&caster);
         }
@@ -233,7 +233,7 @@ impl Ctx<'_> {
 
     fn launch_bind_missile(&mut self, caster: UnitId, target: UnitId, level: i32, id: i32, at: (i32, i32), length: i32) -> Option<u32> {
         let target_guid = self.u(target).guid;
-        let guid = self.create_missile_at_target(caster, id, BIND, level, at)?;
+        let guid = self.create_missile_at_target(caster, id, self.fixed(BIND), level, at)?;
         let flight = self.st.combat.flights.get_mut(&guid)?;
         flight.target = Some(target);
         // Keep the link bound to the original monster even if its slot is reused.
@@ -252,9 +252,9 @@ impl Ctx<'_> {
         let Some(owner) = missile_owner(self.st, flight.owner) else {
             return self.retire(guid, at, Retire::Expired);
         };
-        if flight.missile == CHANNEL_MAKER {
+        if flight.missile == self.fixed_missile(CHANNEL_MAKER) {
             let child = row.sub_missile[0];
-            if child as usize == CHANNEL && self.missile_row(CHANNEL).is_some_and(|r| r.srv_do_func == 4) {
+            if child as usize == self.fixed_missile(CHANNEL) && self.missile_row(self.fixed_missile(CHANNEL)).is_some_and(|r| r.srv_do_func == 4) {
                 let length = self.eval_missile_calc(flight.owner, None, row.srv_calc1, row, flight.level);
                 let _ = self.launch_bind_missile(flight.owner, id, flight.level, child, at, length);
             }
@@ -278,7 +278,7 @@ impl Ctx<'_> {
     }
 
     pub(super) fn bind_tick(&mut self, caster: UnitId, level: i32) -> bool {
-        let row = self.skill_row(BIND);
+        let row = self.skill_row(self.fixed(BIND));
         if !(self.st.rules.runs_d2r_added_content() && row.uses_d2r_schema()) || row.srvstfunc != 64 || row.srvdofunc != 158 {
             return false;
         }
@@ -298,7 +298,7 @@ impl Ctx<'_> {
         let Some((target, chance, life)) = self.bind_attempt(caster, level, &row, Some(tick)) else { return true };
         // Zero skips the draw. Positive thresholds include the matching roll.
         if chance > 0 && (self.um(caster).seed.draw_below(100) as i32) <= chance {
-            let limit = self.skill_calc_value(caster, row.petmax, BIND, level);
+            let limit = self.skill_calc_value(caster, row.petmax, self.fixed(BIND), level);
             if limit <= 0 {
                 return false;
             }
@@ -308,8 +308,8 @@ impl Ctx<'_> {
             {
                 return false;
             }
-            self.register_warlock_minion(target, BIND, level);
-            self.warlock_success(caster, BIND, Some(target));
+            self.register_warlock_minion(target, self.fixed(BIND), level);
+            self.warlock_success(caster, self.fixed(BIND), Some(target));
             return true;
         }
         // The action ran even when the monster escaped this attempt.
@@ -332,18 +332,18 @@ impl Ctx<'_> {
         self.create_player_node(caster, target);
 
         self.um(target).set(stat::MAXHP, life);
-        self.apply_summon_buffs(caster, target, BIND, level, 0);
-        self.demon_passives(caster, target, BIND, level);
+        self.apply_summon_buffs(caster, target, self.fixed(BIND), level, 0);
+        self.demon_passives(caster, target, self.fixed(BIND), level);
         self.apply_summon_resist_passive(caster, target);
         for &calc in &row.calc[1..5] {
-            let affix = self.skill_calc_value(caster, calc, BIND, level);
+            let affix = self.skill_calc_value(caster, calc, self.fixed(BIND), level);
             if (1..=42).contains(&affix) && !self.st.combat.summon.umods.get(&target).is_some_and(|ids| ids.contains(&(affix as u8))) {
                 self.init_umods(target, affix as u8, true);
             }
         }
         // Elite spawn bonuses can suppress base regeneration. Bind can restore
         // the class rate using the pet's capped life, leaving poison lists intact.
-        match self.skill_calc_value(caster, row.calc[6], BIND, level) {
+        match self.skill_calc_value(caster, row.calc[6], self.fixed(BIND), level) {
             1 => self.um(target).set(stat::HPREGEN, 0),
             2 => {
                 let rate = self.st.class_rules(target).class.damage_regen;

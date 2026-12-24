@@ -86,6 +86,7 @@ fn powerful_skill<H: AiHost>(h: &mut H, unit: UnitId, skill: i32) -> bool {
         return false;
     }
     let id = h.call(B::GetSkillId, &[skill]);
+    let id = h.base_skill(id);
     if id == SKILL_BLIZZARD || id == SKILL_METEOR {
         return true;
     }

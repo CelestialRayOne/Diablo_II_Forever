@@ -81,9 +81,9 @@ pub(crate) struct AuraArg {
     pub(crate) damage: Option<Damage>,
 }
 
-/// Clamp the delay to at least five frames. Use the next multiple after `frame - 1`, plus one.
-pub(crate) fn per_delay_interval(frame: i32, per_delay: i32) -> i32 {
-    let per_delay = per_delay.max(5);
+/// Raise a delay to at least five frames, or under ESR only one below 1. Use the next multiple after `frame - 1`, plus one.
+pub(crate) fn per_delay_interval(frame: i32, per_delay: i32, short: bool) -> i32 {
+    let per_delay = if short && per_delay > 0 { per_delay } else { per_delay.max(5) };
     (frame - 1 + per_delay) / per_delay * per_delay + 1
 }
 
@@ -96,7 +96,7 @@ impl Ctx<'_> {
     /// Compute the next periodic skill frame.
     pub(crate) fn calc_per_delay_interval(&mut self, unit: UnitId, row: &SkillRow, skill: i32, level: i32) -> i32 {
         let per_delay = self.skill_calc_value(unit, row.perdelay, skill, level);
-        per_delay_interval(self.now() as i32, per_delay)
+        per_delay_interval(self.now() as i32, per_delay, self.esr_combat())
     }
 
     /// Schedule the next tick. Argument 1 is -1 for the right-hand aura. Other timers store skill

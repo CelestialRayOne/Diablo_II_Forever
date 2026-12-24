@@ -92,8 +92,9 @@ pub(crate) fn sync_player_item_events(st: &mut State, unit: UnitId) {
     // A consumed Goatman grants Crushing Blow even with no equipment. Merge
     // the packed keys so an equipped source still triggers only one roll.
     if st.rules.runs_d2r_added_content() {
+        let consume = st.combat.rules.as_ref().map_or(skill_demons::CONSUME, |r| r.fixed.skill(skill_demons::CONSUME));
         for list in &st.units[unit as usize].states.lists {
-            if list.skill == skill_demons::CONSUME as u32 {
+            if list.skill == consume as u32 {
                 item_stats.extend(list.stats.iter().copied().filter(|&(_, value)| value != 0));
             }
         }
@@ -336,7 +337,7 @@ impl Ctx<'_> {
             return 0;
         }
         let lvl = ((eff - roll) / 5 + 1).clamp(1, 0x14);
-        self.apply_dim_vision_single(unit, target, SKILL_DIM_VISION, lvl);
+        self.apply_dim_vision_single(unit, target, self.fixed(SKILL_DIM_VISION), lvl);
         1
     }
 

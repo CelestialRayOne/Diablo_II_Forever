@@ -237,7 +237,9 @@ fn reanimated_horde<H: AiHost>(h: &mut H, m: &mut AiMonster, p: &AiParam) {
         command_walk_to_distance(h, m, target.unwrap_or_default(), 4, 0);
         return;
     }
-    plan_next_ai_move(h, m, m.stats.aip(6, d));
+    // ESR uses this value as the time a corpse lies before it rises.
+    let idle = if h.esr_rules() { 1 } else { m.stats.aip(6, d) };
+    plan_next_ai_move(h, m, idle);
 }
 
 /// The succubus skill choice on a target that is not seduced: 0 on a healthy

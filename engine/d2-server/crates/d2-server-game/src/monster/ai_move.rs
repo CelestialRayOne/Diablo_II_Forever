@@ -333,6 +333,7 @@ pub(super) fn validate_skill_at_position<H: AiHost>(
         return false;
     }
     let Some((flags8, srvdofunc)) = h.skill_row(skill) else { return false };
+    let skill = h.base_skill(skill);
     if skill == 0xA7 {
         return false;
     }

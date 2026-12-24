@@ -1055,7 +1055,7 @@ impl Network {
     /// (`MovementLane::cast_stops_walk`); Charge (107), Leap (132), Leap Attack (143) and Whirlwind (151) draw
     /// their own travel.
     pub(super) fn cast_written(&mut self, planned: &PlannedCast, now: u64) {
-        if !matches!(planned.skill, 107 | 132 | 143 | 151) {
+        if !matches!(crate::fixed_skills::base(planned.skill), 107 | 132 | 143 | 151) {
             self.movement.cast_stops_walk(now);
         }
         // a melee skill at a monster: its start is watched (module note "the refused swing")

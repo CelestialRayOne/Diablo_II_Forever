@@ -230,7 +230,7 @@ impl Ctx<'_> {
         if func <= 0 {
             return;
         }
-        if func == 163 && self.st.rules.runs_d2r_added_content() && flight.skill == skill_fire::APOCALYPSE {
+        if func == 163 && self.st.rules.runs_d2r_added_content() && flight.skill == self.fixed(skill_fire::APOCALYPSE) {
             self.apocalypse_impact(flight);
             return;
         }
@@ -350,7 +350,7 @@ impl Ctx<'_> {
         } else {
             return;
         };
-        let skill_row = self.skill_row(SKILL_REDEMPTION);
+        let skill_row = self.skill_row(self.fixed(SKILL_REDEMPTION));
         let range = missile_druid::skill_range(&skill_row, 1);
         let r2 = range.wrapping_mul(range);
         let at = cell(flight.fixed);
@@ -376,7 +376,7 @@ impl Ctx<'_> {
                 continue;
             }
             if !skip_chance {
-                let chance = self.skill_calc_value(owner, skill_row.calc[0], SKILL_REDEMPTION, 1);
+                let chance = self.skill_calc_value(owner, skill_row.calc[0], self.fixed(SKILL_REDEMPTION), 1);
                 let roll = self.st.combat.flights.get_mut(&guid).map_or(100, |f| (f.seed.draw() % 100) as i32);
                 if roll >= chance {
                     continue;
@@ -619,6 +619,7 @@ impl Ctx<'_> {
             43 => self.hit_heal_target_random(guid, &flight, &row, target),
             44 => self.area_splash_damage(guid, &flight, &row, target),
             50 => self.hit_block_hit_until_frame(&flight, &row, target),
+            52 if self.esr_combat() => self.hit_curse_enemy(&flight, target),
             52 => self.hit_spawn_eight_direction_sub_missiles(&flight, &row),
             54 => self.hit_spawn_monster_from_skill_param(&flight, target),
             55 => self.hit_drain_target_mana_percent(&row, target),
@@ -1060,6 +1061,18 @@ impl Ctx<'_> {
             }
         }
         1
+    }
+
+    /// ESR's hit 52: an enemy gets the skill's `aurastate` with stats worked out for the missile's owner.
+    fn hit_curse_enemy(&mut self, flight: &Flight, target: Option<UnitId>) -> u32 {
+        let owner = flight.owner;
+        if !self.missile_owner_present(owner) {
+            return 1;
+        }
+        if let Some(target) = target.filter(|&t| HitHost::can_attack(self, owner, t)) {
+            self.apply_war_cry_buff(target, owner, flight.skill, flight.level);
+        }
+        0
     }
 
     /// The caster can finish the animation before impact. Read the parameter of

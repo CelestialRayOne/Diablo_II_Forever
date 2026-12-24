@@ -107,13 +107,14 @@ pub(crate) fn get_stat_list(item: &Item, state: u16, flags: u32) -> Option<usize
     chain(item, flags & 0x2000 != 0).find(|&i| item.mods[i].state == state && (f == 0 || item.mods[i].flags & f != 0))
 }
 
-/// Search both chains by nonzero state, otherwise match flags in the selected chain.
+/// Search both chains by nonzero state, otherwise match the item's own list by flags in the selected chain.
+/// The original compares only the flags there, and so puts a cube stat into an active set bonus or runeword.
 pub(crate) fn find_list(item: &Item, state: u16, flags: u32) -> Option<usize> {
     if state != 0 {
         return chain(item, false).chain(chain(item, true)).find(|&i| item.mods[i].state == state);
     }
     let f = flags & !0x2000;
-    chain(item, flags & 0x2000 != 0).find(|&i| item.mods[i].flags & f != 0)
+    chain(item, flags & 0x2000 != 0).find(|&i| item.mods[i].state == 0 && item.mods[i].flags & f != 0)
 }
 
 /// Reuse a matching list or append an empty one.

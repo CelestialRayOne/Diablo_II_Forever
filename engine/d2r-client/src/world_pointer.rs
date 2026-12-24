@@ -514,7 +514,7 @@ impl PointerProducer {
     /// without a new event or town list it returns the last `Arc` (no rebuild), and an equal build keeps it too.
     pub fn publish(&mut self, world: &ClientWorld, town: &Arc<TownNpcList>, now_ms: u64) -> Arc<PointerSnapshot> {
         let hands = self.friendly.hands([world.hud.left_skill, world.hud.right_skill]);
-        let hover_hands = (hands, world.hud.right_skill == Some(381));
+        let hover_hands = (hands, world.hud.right_skill.map(crate::fixed_skills::base) == Some(381));
         if self.hands != Some(hover_hands) {
             self.hands = Some(hover_hands);
             self.dirty = true;
@@ -583,7 +583,7 @@ impl PointerProducer {
                 unit.hoverable &= pet_hover(hands, Some(owner) == world.player_id, same_party(world, owner));
             } else if summoned {
                 unit.pet = true;
-                unit.hoverable &= hands.1 && world.hud.right_skill == Some(381);
+                unit.hoverable &= hands.1 && world.hud.right_skill.map(crate::fixed_skills::base) == Some(381);
             }
         }
         let doors = self.portals.doors();

@@ -333,7 +333,7 @@ impl Victim {
         // Desecration also upgrades the ordinary fallback class, even in
         // Normal and for bosses that would otherwise keep their base class.
         let upgrade = (native.is_some() && ctx.conditions.desecrated)
-            || (ctx.expansion && ctx.difficulty > 0 && self.monstats_flags[0] & ((1 << 2) | (1 << 6)) == 0);
+            || (ctx.expansion && (ctx.difficulty > 0 || tcs.esr) && self.monstats_flags[0] & ((1 << 2) | (1 << 6)) == 0);
         // The tier adjusts the group lookup only. Quality and item creation
         // continue to use the victim's actual level.
         let mut band = if upgrade { self.level } else { 0 };
@@ -550,6 +550,7 @@ impl Loot {
             expansion: game.expansion,
             difficulty: game.difficulty,
             nearby_players: match killer {
+                _ if self.data.tcs.esr => game.player_count,
                 Some(k) if k.is_player => game.party_in_level.clamp(1, 8),
                 _ => 1,
             },
@@ -586,6 +587,7 @@ impl Loot {
             expansion: game.expansion,
             difficulty: game.difficulty,
             nearby_players: match attacker {
+                _ if self.data.tcs.esr => game.player_count,
                 Some(k) if k.is_player => game.party_in_level.clamp(1, 8),
                 _ => 1,
             },
@@ -774,7 +776,12 @@ impl DropHost for Host<'_> {
             return None;
         }
         // Skip creation if the drop search finds no room.
-        let (room, pos) = self.loot.find_best_spot(self.map, self.victim.room, self.victim.pos)?;
+        let mut from = self.victim.pos;
+        if !self.victim.object && self.loot.data.tables.data_profile().settings().items.relocate_blocked_drops {
+            let room = unit_room(self.map, self.victim.room, from);
+            from = drop_spot::walkable_drop_origin(self.map, room, from);
+        }
+        let (room, pos) = self.loot.find_best_spot(self.map, self.victim.room, from)?;
         let mut ctx = generate::drop_context(
             class_id,
             quality,

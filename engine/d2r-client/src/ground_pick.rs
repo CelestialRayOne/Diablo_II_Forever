@@ -314,7 +314,7 @@ pub fn labels_with_gold(items: &[GroundItemView], drawn: &ItemDrawnBounds, tint:
     labels_for_frame(items, drawn, &[], tint)
 }
 
-/// D2RLoader's `show_ground_sockets`: `text` with the sockets of a normal or superior item.
+/// `text` with the socket count of a normal or superior item, in green (the `show_ground_sockets` setting).
 fn with_sockets(text: String, hover: &ItemHover) -> String {
     use crate::presentation::{HoverField, HoverQuality};
     match hover.sockets {
@@ -323,7 +323,7 @@ fn with_sockets(text: String, hover: &ItemHover) -> String {
                 && hover.runeword != Some(true)
                 && matches!(hover.quality, Some(HoverQuality::Normal | HoverQuality::Superior)) =>
         {
-            format!("{text} ÿc0[ÿc4+{}ÿc0]", sockets.total)
+            format!("{text} ÿc2({})", sockets.total)
         }
         _ => text,
     }
@@ -1770,8 +1770,8 @@ pub(crate) mod tests {
             hover.sockets = HoverField::Value(HoverSockets { total, filled: 0 });
             with_sockets("Cap".into(), &hover)
         };
-        assert_eq!(label(HoverQuality::Normal, 2, false), "Cap ÿc0[ÿc4+2ÿc0]");
-        assert_eq!(label(HoverQuality::Superior, 3, false), "Cap ÿc0[ÿc4+3ÿc0]");
+        assert_eq!(label(HoverQuality::Normal, 2, false), "Cap ÿc2(2)");
+        assert_eq!(label(HoverQuality::Superior, 3, false), "Cap ÿc2(3)");
         for plain in [label(HoverQuality::Normal, 0, false), label(HoverQuality::Rare, 2, false), label(HoverQuality::Normal, 2, true)] {
             assert_eq!(plain, "Cap");
         }

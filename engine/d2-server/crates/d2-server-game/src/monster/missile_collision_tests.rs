@@ -158,7 +158,7 @@ fn rejected_contacts_yield_to_another_overlap_before_hit_dispatch() {
     let (mut area, guid) = launch(true);
     area.st.combat.summon.alignment.insert(2, 1);
     assert_eq!(candidate(&mut area, guid), Some(1));
-    area.st.combat.rules.as_mut().unwrap().missiles[0].collide_friend = true;
+    area.st.combat.rules.as_mut().unwrap().missiles[0].collide_friend = 1;
     assert_eq!(candidate(&mut area, guid), Some(2));
     area.st.combat.flights.get_mut(&guid).unwrap().last_contact = Some(2);
     assert_eq!(candidate(&mut area, guid), Some(1));
@@ -176,7 +176,7 @@ fn rejected_contacts_yield_to_another_overlap_before_hit_dispatch() {
 fn collision_modes_filter_actors_before_the_separate_hit_mode_check() {
     let (mut area, guid) = launch(true);
     let row = &mut area.st.combat.rules.as_mut().unwrap().missiles[0];
-    row.collide_friend = true;
+    row.collide_friend = 1;
     row.flags &= !1;
     area.st.map.adjacent[0] = vec![0, 1];
     area.st.units[0].room_link = crate::unit_guids::next_room_link();

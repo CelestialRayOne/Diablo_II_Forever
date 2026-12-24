@@ -517,6 +517,9 @@ struct Slot {
     /// Edition comes from admission and must survive an empty or missing inventory.
     native_items: bool,
     stash_source: Option<Box<shared_stash::Source>>,
+    /// Shared stash gold that payments may use, and what they took since the last settlement.
+    shared_gold: i32,
+    shared_gold_spent: i32,
     /// The save's corpse list is the player's live one: the block decoded and its body, if any,
     /// was loaded with every item.
     corpse_live: bool,
@@ -2977,6 +2980,8 @@ impl LiveWorld {
             items_live,
             native_items: player.native_items.is_some(),
             stash_source: None,
+            shared_gold: 0,
+            shared_gold_spent: 0,
             corpse_live,
             hotkeys: live_hotkeys,
             cutscene_pending: false,

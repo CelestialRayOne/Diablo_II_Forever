@@ -24,6 +24,7 @@ pub(super) fn layout(name: &str, fields: &'static [Field], stride: usize) -> (&'
         "experience" => return (&EXPERIENCE, 36),
         "charstats" => &CHARSTATS,
         "cubemain" => &CUBEMAIN,
+        "monprop" => &MONPROP,
         "skills" => &SKILLS,
         "missiles" => &MISSILES,
         "states" => &STATES,
@@ -97,6 +98,19 @@ static CUBEMAIN: LazyLock<Vec<Field>> = LazyLock::new(|| {
     for field in &mut fields {
         if matches!(field.name, "lvl" | "b lvl" | "c lvl") {
             field.ty = T::Bool;
+        } else if field.name.ends_with(" param") {
+            (field.ty, field.link) = (T::LinkerInt, L::Linker(Linker::SkillMonTypeOrStateShort));
+        }
+    }
+    fields
+});
+
+/// Property parameters take a skill, monster type or state name, as in `uniqueitems`.
+static MONPROP: LazyLock<Vec<Field>> = LazyLock::new(|| {
+    let mut fields = fields::MONPROP.to_vec();
+    for field in &mut fields {
+        if field.name.starts_with("par") {
+            (field.ty, field.link) = (T::LinkerInt, L::Linker(Linker::SkillMonTypeOrState));
         }
     }
     fields

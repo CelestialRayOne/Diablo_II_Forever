@@ -776,6 +776,7 @@ const MONSTER_EQUIP_TABLE: [(&[u8; 4], u8); 12] = [
 ];
 /// Magic item quality.
 const QUALITY_MAGIC: i32 = 4;
+const QUALITY_NORMAL: i32 = 2;
 /// Worm class spawned on death.
 const CLASS_WORM: i32 = 0x227;
 /// Self-resurrection skill.
@@ -864,12 +865,18 @@ pub(crate) fn amplify_range(calc: i32) -> i32 {
     calc.max(1).min(0x28)
 }
 
-/// A signed roll modulo 100 below `aip[7]` schedules revival after `1 + aip[0] * 10` frames.
+/// A signed roll modulo 100 below `aip[7]` schedules revival after `1 + delay` frames.
 pub(crate) fn revive_delay(seed: &mut crate::seed::Seed, chance: i32, delay: i32) -> Option<i32> {
     if ((seed.draw() % 100) as i32) >= chance {
         return None;
     }
-    Some(1i32.wrapping_add(delay.wrapping_mul(10)))
+    Some(1i32.wrapping_add(delay))
+}
+
+/// Frames a corpse lies before it rises: ten times `aip[0]`, or `aip[6]` in ESR.
+fn revive_wait(rules: &super::super::Rules, esr: bool) -> i32 {
+    let aip = |i: usize| i32::from(rules.ai.aip[i][usize::from(rules.difficulty.min(2))]);
+    if esr { aip(6) } else { aip(0).wrapping_mul(10) }
 }
 
 /// Roll fixed-point Attack1 damage once. Parameter 1 adds equal fire damage. Values of two or
@@ -1130,7 +1137,7 @@ impl Ctx<'_> {
     fn shadow_death_nova(&mut self, unit: UnitId) {
         let mut level = 1;
         if let Some(owner) = self.ai_owner(unit) {
-            let owned = super::skill_level(self.st, self.u(owner), SKILL_SHADOW_WARRIOR);
+            let owned = super::skill_level(self.st, self.u(owner), self.fixed(SKILL_SHADOW_WARRIOR));
             if owned > 0 {
                 level = owned / 2 + 1;
             }
@@ -1245,7 +1252,7 @@ impl Ctx<'_> {
     }
 
     /// Equip four magic items at the current level. Class entries start at 540 with stride three.
-    /// Upgrade item codes for Nightmare and Hell.
+    /// Upgrade item codes for Nightmare and Hell. ESR gives normal items, and no ring, which is always magic.
     pub(super) fn equip_from_class_table(&mut self, unit: UnitId) {
         let class = self.u(unit).class_id;
         let Some(base) = usize::try_from(class - 540).ok().filter(|&b| b < 3) else { return };
@@ -1253,6 +1260,9 @@ impl Ctx<'_> {
         let difficulty = self.st.rules.difficulty;
         for slot in 0..4 {
             let (code, loc) = MONSTER_EQUIP_TABLE[base + slot * 3];
+            if self.esr_combat() && code == b"rin " {
+                continue;
+            }
             let mut code = u32::from_le_bytes(*code);
             if let Some(row) = self.st.loot.as_ref().and_then(|l| l.data.tables.class_from_code(code).and_then(|c| l.data.tables.item(c)).map(|r| (r.uber_code(), r.ultra_code()))) {
                 match difficulty {
@@ -1261,7 +1271,8 @@ impl Ctx<'_> {
                     _ => {}
                 }
             }
-            self.create_and_equip_item(unit, summon::SummonItem { loc, code, item_level: level, quality: QUALITY_MAGIC });
+            let quality = if self.esr_combat() { QUALITY_NORMAL } else { QUALITY_MAGIC };
+            self.create_and_equip_item(unit, summon::SummonItem { loc, code, item_level: level, quality });
         }
     }
 
@@ -1308,7 +1319,7 @@ impl Ctx<'_> {
         }
         let rules = self.st.class_rules(unit);
         let d = usize::from(rules.difficulty.min(2));
-        let (chance, delay) = (i32::from(rules.ai.aip[7][d]), i32::from(rules.ai.aip[0][d]));
+        let (chance, delay) = (i32::from(rules.ai.aip[7][d]), revive_wait(rules, self.esr_combat()));
         self.remove_kind(unit, summon::EVENT_UMOD);
         let Some(after) = revive_delay(&mut self.um(unit).seed, chance, delay) else { return };
         let frame = (self.now() as i32).wrapping_add(after);
@@ -1334,9 +1345,8 @@ impl Ctx<'_> {
             map.block_all_type(map.room_at(at.0, at.1), at.0, at.1, 1, 0x3C01)
         };
         if blocked != 0 {
-            let rules = self.st.class_rules(unit);
-            let delay = i32::from(rules.ai.aip[0][usize::from(rules.difficulty.min(2))]);
-            let frame = (self.now() as i32).wrapping_add(1).wrapping_add(delay.wrapping_mul(10));
+            let delay = revive_wait(self.st.class_rules(unit), self.esr_combat());
+            let frame = (self.now() as i32).wrapping_add(1).wrapping_add(delay);
             self.set_event_kind(unit, summon::EVENT_UMOD, frame as u32, 0, 0);
             return;
         }

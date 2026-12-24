@@ -17,6 +17,7 @@ pub mod hireling_feed; // The presenter's hireling from the pet session
 pub mod party_feed; // The Party screen roster from the session's player roster
 pub mod inventory_actions;
 pub mod belt_receipt; // NET.client-wiring.c2s.63: the decoded server slot settles an owned 0x63
+pub mod roll_ranges;
 pub mod item_requirements; // Confirmed tooltip requirement lines
 pub mod item_sounds;
 pub mod hero_speech; // ui: the full-bag speech (voice, [Game] chat line, 2 s cooldown)
@@ -86,6 +87,7 @@ pub mod heapcensus; // mem-footprint 1212: live heap by size class and sampled c
 pub mod readledger; // Per-file read ledger of the join bench (`--ledger`)
 pub mod wire; // Consumers of the typed 1.14d server messages (HOOK)
 pub mod attack_miss;
+pub mod fixed_skills; // Skills with rules of their own, on tables that moved them
 pub mod casts; // Local player skill casts (guard, skills.txt costs, presentation feed)
 pub mod server_delay; // cast-guard 1212: the 1.14d skills.txt `delay` the server refuses by (state 121)
 pub mod cast_sounds; // Cast start sounds of the local hero, every class

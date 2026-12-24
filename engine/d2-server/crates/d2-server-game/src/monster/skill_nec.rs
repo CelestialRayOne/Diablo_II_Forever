@@ -651,7 +651,7 @@ impl Ctx<'_> {
         let Some(summon) = self.create_summon(cast) else { return false };
         self.set_summon_base_stats(caster, summon, 0, level);
         self.apply_summon_buffs(caster, summon, skill_id, level, 0);
-        if self.st.rules.runs_d2r_added_content() && matches!(skill_id, 373 | 376 | 377) {
+        if self.st.rules.runs_d2r_added_content() && matches!(self.base_skill(skill_id), 373 | 376 | 377) {
             self.register_warlock_minion(summon, skill_id, level);
             self.demon_passives(caster, summon, skill_id, level);
         }
@@ -708,14 +708,14 @@ impl Ctx<'_> {
         true
     }
 
-    /// End guided flight in town or when the owner dies or leaves. Keep the current path for
+    /// End guided flight in town or when the owner leaves, or dies outside ESR. Keep the current path for
     /// invalid targets. Steer before movement every `Param1` frames (default five) at collision
     /// distances 4 through 24.
     pub(crate) fn guided_missile(&mut self, guid: u32, row: &MissileRow) {
         let Some(flight) = self.st.combat.flights.get(&guid).cloned() else { return };
         let owner = flight.owner;
         let here = cell(flight.fixed);
-        if !self.missile_owner_present(owner) || self.mode_zero_death(owner) || self.flight_in_town(&flight) {
+        if !self.missile_owner_present(owner) || (!self.esr_combat() && self.mode_zero_death(owner)) || self.flight_in_town(&flight) {
             self.retire(guid, here, Retire::Expired);
             return;
         }

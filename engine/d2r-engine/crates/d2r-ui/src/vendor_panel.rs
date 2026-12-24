@@ -401,7 +401,7 @@ impl VendorLayout {
             (VendorMode::Repair, None) => [234., 1277.],
             (VendorMode::Trade, None) => [169., 1277.],
         };
-        placed.tooltip = format!("Refresh Stock: {price}");
+        placed.tooltip = format!("New stock for {price} gold");
         Some(placed)
     }
 

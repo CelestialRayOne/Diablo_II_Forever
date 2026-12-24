@@ -372,6 +372,8 @@ pub struct QualityLevels {
     properties: Result<HashMap<String, PropertyStats>, String>,
     /// weapons / armor / misc `gemapplytype` by base code (`None`: not a number).
     gem_apply: Result<HashMap<String, Option<u8>>, String>,
+    /// The possible rolls of affixes, uniques, set items and runewords.
+    rolls: crate::roll_ranges::RollTables,
 }
 
 impl Default for QualityLevels {
@@ -388,6 +390,7 @@ impl Default for QualityLevels {
             gems: Err(unread.clone()),
             properties: Err(unread.clone()),
             gem_apply: Err(unread),
+            rolls: Default::default(),
         }
     }
 }
@@ -406,6 +409,11 @@ impl QualityLevels {
             max_level: text(EXPERIENCE).and_then(|t| parse_max_level(&t)),
             gems: text(GEMS).and_then(|t| parse_gems(&t)),
             properties: text(PROPERTIES).and_then(|t| parse_properties(&t)),
+            rolls: if crate::native_profile::data_profile().settings().items.stat_ranges {
+                crate::roll_ranges::RollTables::load(files)
+            } else {
+                Default::default()
+            },
             gem_apply: BASE_TABLES.iter().try_fold(HashMap::new(), |mut all, rel| {
                 all.extend(text(rel).and_then(|t| parse_gem_apply(&t)).map_err(|why| format!("{rel}: {why}"))?);
                 Ok(all)
@@ -816,6 +824,10 @@ trait RequirementTables {
     fn max_level(&self) -> Result<u32, Unknown>;
     /// What gem / rune `filler` adds in a socket of base `parent` ([`gem_stats`]); `Ok(None)`: not a gem or rune.
     fn gem_stats(&self, filler: &str, parent: &str) -> Result<Option<FillerStats>, Unknown>;
+    /// What an identified item could have rolled.
+    fn rolls(&self, _item: &LiveItem, _affixes: Option<&LevelAffixes>) -> Option<crate::roll_ranges::ItemRolls> {
+        None
+    }
 }
 
 /// The installed tables of one publish.
@@ -865,6 +877,11 @@ impl RequirementTables for Tables<'_> {
     fn gem_stats(&self, filler: &str, parent: &str) -> Result<Option<FillerStats>, Unknown> {
         let l = self.levels;
         gem_stats(l.gems.as_ref(), l.properties.as_ref(), l.gem_apply.as_ref(), filler, parent)
+    }
+    fn rolls(&self, item: &LiveItem, affixes: Option<&LevelAffixes>) -> Option<crate::roll_ranges::ItemRolls> {
+        let flags = item.flags.filter(|f| f.identified() && !f.compact())?;
+        let runeword = if flags.has(ItemFlags::RUNEWORD) { Some(item.runeword?) } else { None };
+        self.levels.rolls.of(item.quality, item.quality_row, runeword, affixes)
     }
 }
 
@@ -1243,9 +1260,15 @@ fn relevant(holder: Holder, player: Option<u32>) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequirementsView {
     lines: HashMap<u32, Lines>,
+    rolls: HashMap<u32, crate::roll_ranges::ItemRolls>,
 }
 
 impl RequirementsView {
+    /// What the item `item_id` could have rolled, where that is known.
+    pub fn rolls(&self, item_id: u32) -> Option<&crate::roll_ranges::ItemRolls> {
+        self.rolls.get(&item_id)
+    }
+
     /// Sets the tooltip's requirement fields of `item_id`. An item without an entry keeps them unset.
     pub fn fill(&self, item_id: u32, facts: &mut ItemFacts<'_>) {
         if let Some(lines) = self.lines.get(&item_id) {
@@ -1301,7 +1324,12 @@ fn build_view(
             Some((i.id, requirement_lines(tables, &item, &children, owner)))
         })
         .collect();
-    RequirementsView { lines }
+    let rolls = items
+        .items()
+        .filter(|i| shown(*i))
+        .filter_map(|i| Some((i.id, tables.rolls(i, facts.get(&i.id)?.affixes.as_ref().ok())?)))
+        .collect();
+    RequirementsView { lines, rolls }
 }
 
 fn mercenary_item<'a>(item: &LiveItem, owner: &'a HirelingView) -> Option<(&'a HirelingView, &'a ItemView)> {
@@ -2457,7 +2485,7 @@ mod tests {
         let mut every = ItemFacts { class_only: Some(ClassOnly { key: "SorOnly", met: None }), ..Default::default() };
         Lines { class: ClassLine::EveryClass, ..lines }.fill(&mut every);
         assert_eq!(every.class_only, None, "not a class item: the field is cleared");
-        let view = RequirementsView { lines: HashMap::from([(ID, lines)]) };
+        let view = RequirementsView { lines: HashMap::from([(ID, lines)]), rolls: HashMap::new() };
         let mut other = ItemFacts::default();
         view.fill(ID + 1, &mut other);
         assert_eq!(other.required_level, None, "no entry: nothing set");

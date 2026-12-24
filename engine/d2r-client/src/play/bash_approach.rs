@@ -205,7 +205,7 @@ impl Network {
 
     fn bash_reach(&self, now: u64) -> Option<WeaponReach> {
         let world = &self.world;
-        if world.hud.right_skill != Some(BASH)
+        if world.hud.right_skill.map(crate::fixed_skills::base) != Some(BASH)
             || world.hud.right_skill_source.is_some()
             || self.ui.pending() == Some(UiCommand::SwapWeaponSets)
             || self.movement.life != LifeState::Alive
@@ -252,7 +252,7 @@ impl Network {
         run: bool,
         now: u64,
     ) -> bool {
-        if planned.skill != BASH
+        if crate::fixed_skills::base(planned.skill) != BASH
             || planned.command.hand != CastHand::Right
             || planned.command.stand
             || planned.command.target

@@ -125,8 +125,7 @@ pub(super) fn path_step(mask_at: impl FnMut(i32, i32) -> Option<u16>, flight: &m
     if count == 0 || flight.velocity == 0 || *index >= count {
         return (Motion::Clear, true);
     }
-    let scale = flight.velocity.wrapping_mul(0x400) >> 6;
-    let mut velocity = (flight.direction.0.wrapping_mul(scale) >> 12, flight.direction.1.wrapping_mul(scale) >> 12);
+    let mut velocity = super::frame_step(flight.direction, flight.velocity);
     if velocity == (0, 0) {
         return (Motion::Clear, true);
     }
@@ -634,7 +633,7 @@ impl Ctx<'_> {
             arg.state = row.aurastate;
             self.apply_aura_state_to_target(unit, unit, &mut arg);
             if let Some(index) = arg.list
-                && mana > cost
+                && (mana > cost || (mana == cost && self.esr_combat()))
                 && row.passivestate <= 0
             {
                 let count = self.st.rules.states.stats.len() as i32;

@@ -935,6 +935,23 @@ impl LiveWorld {
         Ok(())
     }
 
+    /// Take what payments spent since the last call out of the shared tabs, first tab first, and note how much
+    /// gold the next payments may use. True when a tab changed.
+    pub fn settle_shared_gold(&mut self, peer: Peer, stash: &mut Stash) -> bool {
+        let allowed = self.area.st.rules.data_profile().settings().stash.shared_gold_pays;
+        let Some(slot) = self.slots.iter_mut().flatten().find(|slot| slot.peer == peer) else { return false };
+        let mut spent = std::mem::take(&mut slot.shared_gold_spent) as u32;
+        let changed = spent > 0;
+        for page in &mut stash.pages {
+            let part = page.gold.min(spent);
+            page.gold -= part;
+            spent -= part;
+        }
+        let left = stash.pages.iter().fold(0u32, |sum, page| sum.saturating_add(page.gold));
+        slot.shared_gold = if allowed { left.min(i32::MAX as u32) as i32 } else { 0 };
+        changed
+    }
+
     /// A refused command consumes neither a live item ID nor a loot seed.
     pub fn apply_shared_stash(&mut self, peer: Peer, stash: &mut Stash, action: Action) -> io::Result<bool> {
         self.apply_shared_stash_inner(peer, stash, action, true)
@@ -1336,6 +1353,24 @@ mod tests {
             assert!(world.apply_shared_stash(peer, &mut stash, Action::Gold { tab: Tab::Personal, amount: -100 }).unwrap());
             assert!(world.apply_shared_stash(peer, &mut stash, Action::Gold { tab: Tab::Shared(4), amount: 100 }).unwrap());
             assert_eq!(stash.pages[4].gold, 100);
+            // Payments: carried gold, then the hero's stash, then the shared tabs from the first on.
+            assert!(!world.settle_shared_gold(peer, &mut stash));
+            assert_eq!(world.slots[0].as_ref().unwrap().shared_gold, 0, "the original never pays with shared gold");
+            let kept = stash.clone();
+            stash.pages[0].gold = 30;
+            let level = 1;
+            let own = world.area.st.loot.as_mut().unwrap().inventory(0).gold
+                + world.area.st.units.iter().find(|u| u.client == Some(0)).unwrap().base_stats()
+                    .get(&crate::stat_key::StatKey::from(STAT_GOLDBANK)).copied().unwrap_or(0);
+            world.slots[0].as_mut().unwrap().shared_gold = 130;
+            assert!(!world.npc_pay(0, level, own + 131), "more than all three together");
+            assert!(world.npc_pay(0, level, own + 50));
+            assert_eq!(world.area.st.loot.as_mut().unwrap().inventory(0).gold, 0);
+            assert_eq!(world.slots[0].as_ref().unwrap().shared_gold, 80);
+            assert!(world.settle_shared_gold(peer, &mut stash));
+            assert_eq!((stash.pages[0].gold, stash.pages[4].gold), (0, 80));
+            assert!(!world.settle_shared_gold(peer, &mut stash), "booked once");
+            stash = kept;
             let bytes = write_native(admission.save(), &original, &world.save_state(peer), 0, tables.save_tables()).unwrap();
             let next = NativeAdmission::from_network_save(&bytes, &game, 3, &tables).unwrap().unwrap();
             assert_eq!(position(&next.save().items.player.items[0]).unwrap(), (9, 9));

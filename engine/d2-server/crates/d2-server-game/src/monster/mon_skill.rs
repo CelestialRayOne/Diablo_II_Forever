@@ -353,7 +353,7 @@ pub(crate) fn has_skill(st: &State, unit: UnitId, skill: i32) -> bool {
 
 /// Use the sequence in the matching monster skill slot, except that Diablo's prison has none.
 pub(super) fn sequence_id(st: &State, unit: UnitId, skill: i32) -> i32 {
-    if skill == SKILL_DIAB_PRISON {
+    if skill == st.combat.rules.as_ref().map_or(SKILL_DIAB_PRISON, |r| r.fixed.skill(SKILL_DIAB_PRISON)) {
         return 0;
     }
     let u = &st.units[unit as usize];
@@ -860,13 +860,15 @@ impl Ctx<'_> {
         }
     }
 
-    /// Start 61 resurrects the monster and clears its target flags.
+    /// Start 61 resurrects the monster and clears its target flags. In ESR it can be hit while it rises.
     fn self_resurrect_start(&mut self, unit: UnitId) -> bool {
         if self.u(unit).kind != UNIT_MONSTER {
             return false;
         }
         self.resurrect_unit(unit);
-        super::super::ai_view::clear_unit_flags(self.st, unit, UNITFLAG_TARGET_BITS);
+        if !self.esr_combat() {
+            super::super::ai_view::clear_unit_flags(self.st, unit, UNITFLAG_TARGET_BITS);
+        }
         let st = &mut *self.st;
         if let Some(path) = st.units[unit as usize].path.dynamic.as_mut() {
             path.change_collision_type(&mut st.map, 0x100);

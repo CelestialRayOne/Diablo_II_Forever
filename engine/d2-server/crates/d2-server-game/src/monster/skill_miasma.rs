@@ -22,7 +22,7 @@ impl Ctx<'_> {
     /// Do 167 starts one chain. Count both travelling and attached links
     /// towards the limit, replacing the oldest when the cast succeeds.
     pub(super) fn miasma_chains(&mut self, owner: UnitId, level: i32) -> bool {
-        let maker = self.skill_row(CHAINS).srvmissile[1];
+        let maker = self.skill_row(self.fixed(CHAINS)).srvmissile[1];
         let Some(row) = self.missile_row(maker as usize) else { return false };
         let aim = self.target_or_cursor(owner);
         if aim.0 == 0 || aim.1 == 0 || aim == self.u(owner).pos {
@@ -33,17 +33,17 @@ impl Ctx<'_> {
             return false;
         }
         let limit = self.eval_missile_calc(owner, None, row.clt_calc1, &row, level);
-        let args = missile_args(maker, CHAINS, level, None, aim);
+        let args = missile_args(maker, self.fixed(CHAINS), level, None, aim);
         let Some(guid) = self.creating_missile(owner, &args) else { return false };
         self.st.combat.do_done.insert(owner);
-        self.limit_skill_missiles(owner, CHAINS, guid, limit);
+        self.limit_skill_missiles(owner, self.fixed(CHAINS), guid, limit);
         true
     }
 
     /// Hit 41 retains ordinary direct damage. The Bolt's delayed maker uses
     /// the shared do 37 handler, while Chains makes a link at the impact point.
     pub(super) fn miasma_hit(&mut self, flight: &Flight, row: &MissileRow, target: Option<UnitId>) -> Option<u32> {
-        if !matches!(flight.missile, BOLT | CHAIN) {
+        if !matches!(self.base_missile(flight.missile), BOLT | CHAIN) {
             return None;
         }
         let owner = flight.owner;
@@ -57,7 +57,7 @@ impl Ctx<'_> {
         }
         let at = cell(flight.fixed);
         // A chain cut by a barrier didn't reach its attachment point.
-        if flight.missile == CHAIN && target.is_none() && row.param[2] > 0 && at != flight.sp1 {
+        if flight.missile == self.fixed_missile(CHAIN) && target.is_none() && row.param[2] > 0 && at != flight.sp1 {
             return Some(1);
         }
         let maker = row.hit_sub_missile[0];

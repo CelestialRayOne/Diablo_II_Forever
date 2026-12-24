@@ -65,6 +65,9 @@ pub(crate) mod missile_fns;
 pub(crate) mod missile_extra;
 #[path = "skill_miasma.rs"]
 mod skill_miasma;
+#[path = "fixed_rows.rs"]
+pub(crate) mod fixed_rows;
+use fixed_rows::FixedRows;
 #[path = "skill_sigil.rs"]
 mod skill_sigil;
 #[path = "skill_fire.rs"]
@@ -367,7 +370,10 @@ pub(crate) struct MissileRow {
     /// `Collision` marks the missile's footprint independently of its hit mask.
     pub(crate) collision: bool,
     pub(crate) collide_kill: bool,
-    pub(crate) collide_friend: bool,
+    /// 0 hits enemies only. Any other number also hits allies, but in ESR 1 hits allies only.
+    pub(crate) collide_friend: u8,
+    /// ESR: the missile also hits a unit that stands where it starts.
+    pub(crate) collision_overlap: bool,
     pub(crate) next_hit: bool,
     /// `NextDelay` (0x189) gives the duration of the recent-hit state after a NextHit strike.
     pub(crate) next_delay: i32,
@@ -623,6 +629,8 @@ pub(crate) struct CombatRules {
     pub(crate) block: Vec<AnimRecord>,
     pub(crate) death: Vec<AnimRecord>,
     pub(crate) missiles: Vec<MissileRow>,
+    /// Where the skills and missiles with rules of their own are in these tables.
+    pub(crate) fixed: FixedRows,
     pub(crate) skills: std::sync::Arc<Vec<SkillRow>>,
     /// Native levels that prohibit Town Portal, indexed by level ID.
     pub(crate) prevent_town_portal: Vec<bool>,
@@ -897,8 +905,8 @@ impl Flight {
 
     /// Cold Fissure, Fire Twisters and Colossal Volcano can overlap on one
     /// victim. Volcano's controller and its fire pools share the casting skill.
-    fn uses_native_next_hit(&self) -> bool {
-        matches!(self.skill, 406 | 412 | 413) || skill_fire::uses_next_hit(self)
+    fn uses_native_next_hit(&self, fixed: &FixedRows) -> bool {
+        matches!(fixed.base_skill(self.skill), 406 | 412 | 413) || skill_fire::uses_next_hit(self, fixed)
     }
 
     fn stat(&self, key: impl Into<StatKey>) -> i32 {
@@ -1026,6 +1034,8 @@ pub(crate) struct CombatState {
     pub(crate) skill_levels: BTreeMap<UnitId, BTreeMap<i32, i32>>,
     /// Skill points each player spent per rank this session, in purchase order; a respec refunds exactly these.
     pub(crate) skill_spends: BTreeMap<UnitId, BTreeMap<i32, Vec<i32>>>,
+    /// The skill that runs now and its weapon damage share, when a formula sets it (ESR).
+    pub(crate) weapon_share: Option<(i32, i32)>,
     /// Skill currently in use.
     pub(crate) current_skill: BTreeMap<UnitId, i32>,
     /// Skill ID and owning item GUID for the active charged skill.
@@ -1257,6 +1267,7 @@ impl Default for CombatState {
             right_skill: BTreeMap::new(),
             skill_levels: BTreeMap::new(),
             skill_spends: BTreeMap::new(),
+            weapon_share: None,
             current_skill: BTreeMap::new(),
             current_owner: BTreeMap::new(),
             ranged: BTreeSet::new(),
@@ -1373,11 +1384,14 @@ pub(crate) fn trace(
     direction: (i32, i32),
     velocity: i32,
 ) -> Motion {
-    // 32-bit int arithmetic: the products wrap.
-    let scale = velocity.wrapping_mul(1024) >> 6;
-    let dx = direction.0.wrapping_mul(scale) >> 12;
-    let dy = direction.1.wrapping_mul(scale) >> 12;
-    trace_step(mask_at, fixed, saved, (dx, dy))
+    trace_step(mask_at, fixed, saved, frame_step(direction, velocity))
+}
+
+/// How far a missile flies in one frame. The original's 32-bit products turn missiles faster than 127 around.
+pub(super) fn frame_step(direction: (i32, i32), velocity: i32) -> (i32, i32) {
+    let scale = (i64::from(velocity) * 1024) >> 6;
+    let along = |axis: i32| ((i64::from(axis) * scale) >> 12) as i32;
+    (along(direction.0), along(direction.1))
 }
 
 /// Trace an explicit 16.16 step, including [`skill_pal::path_step`] for waypoint missiles.
@@ -1533,6 +1547,8 @@ pub(crate) struct Owner<'a> {
 /// 0xFF forces the source contribution to zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SkillDamage {
+    /// ESR: the weapon share also reaches missiles whose own `SrcDamage` refuses it, and carries the owner's stun.
+    pub(crate) esr: bool,
     pub(crate) src: i32,
     pub(crate) min: i32,
     pub(crate) max: i32,
@@ -1589,7 +1605,7 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
     let mut d = MissileDamage::default();
     let (source, src_miss_dmg, calc_min, calc_max, etype, emin, emax, elen);
     if let Some(skill) = owner.skill {
-        source = if row.src_damage == 0xFF { 0 } else { skill.src };
+        source = if row.src_damage == 0xFF && !skill.esr { 0 } else { skill.src };
         src_miss_dmg = 0;
         (calc_min, calc_max, etype, emin, emax, elen) = (skill.min, skill.max, skill.etype, skill.emin, skill.emax, skill.elen);
     } else {
@@ -1688,6 +1704,9 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
         9 => d.stun_len = elen,
         11 => (d.burn_min, d.burn_max, d.burn_len) = (emin, emax, elen),
         _ => {}
+    }
+    if source != 0 && d.stun_len == 0 && owner.skill.is_some_and(|s| s.esr) {
+        d.stun_len = (i64::from(stat(cstat::STUNLENGTH)) * i64::from(source) / 128) as i32;
     }
     if src != 0 {
         add_stats_to_damage(&mut d, stat, 8);
@@ -2783,7 +2802,11 @@ impl Ctx<'_> {
     }
 
     fn skill_row(&self, skill_id: i32) -> SkillRow {
-        self.combat_rules().and_then(|r| r.skills.get(skill_id as usize)).copied().unwrap_or_default()
+        let mut row = self.combat_rules().and_then(|r| r.skills.get(skill_id as usize)).copied().unwrap_or_default();
+        if let Some((_, share)) = self.st.combat.weapon_share.filter(|&(skill, _)| skill == skill_id) {
+            row.src_dam = share;
+        }
+        row
     }
 
     fn missile_row(&self, id: usize) -> Option<MissileRow> {
@@ -3418,9 +3441,9 @@ impl Ctx<'_> {
             self.umod_dispatch_missile(player, guid);
         }
         if !self.native_area_missile(id, args.skill, row.srv_do_func)
-            && !(self.st.rules.runs_d2r_added_content() && (skill_bind::channel_missile(args.skill, id, row.srv_do_func)
-                || skill_warlock_weapon::echo_missile(args.skill, &row)
-                || skill_fire::wave_handler(args.skill, id, row.srv_do_func)))
+            && !(self.st.rules.runs_d2r_added_content() && (skill_bind::channel_missile(self.base_skill(args.skill), self.base_missile(id), row.srv_do_func)
+                || skill_warlock_weapon::echo_missile(self.base_skill(args.skill), &row)
+                || skill_fire::wave_handler(self.base_skill(args.skill), self.base_missile(id), row.srv_do_func)))
         {
             self.missile_do_created(player, &row);
         }
@@ -3431,7 +3454,7 @@ impl Ctx<'_> {
     }
 
     fn native_area_missile(&self, id: usize, skill: i32, func: i32) -> bool {
-        self.st.rules.runs_d2r_added_content() && (skill_miasma::handles(id, func) || skill_sigil::handles(skill, func))
+        self.st.rules.runs_d2r_added_content() && (skill_miasma::handles(self.base_missile(id), func) || skill_sigil::handles(self.base_skill(skill), func))
     }
 
     /// Count all missile variants of a skill together. Keep the newest
@@ -3666,16 +3689,16 @@ impl Ctx<'_> {
         if row.srv_do_func == 2 {
             self.poison_trail(guid, &flight, &row);
         }
-        let miasma = self.st.rules.runs_d2r_added_content() && skill_miasma::handles(flight.missile, row.srv_do_func);
-        if self.st.rules.runs_d2r_added_content() && skill_bind::channel_missile(flight.skill, flight.missile, row.srv_do_func) {
+        let miasma = self.st.rules.runs_d2r_added_content() && skill_miasma::handles(self.base_missile(flight.missile), row.srv_do_func);
+        if self.st.rules.runs_d2r_added_content() && skill_bind::channel_missile(self.base_skill(flight.skill), self.base_missile(flight.missile), row.srv_do_func) {
             self.bind_missile_step(guid, flight, &row);
             self.st.combat.source_missile = prev_src;
             return;
         } else if miasma {
             self.miasma_step(guid, &mut flight, &row);
-        } else if self.st.rules.runs_d2r_added_content() && skill_sigil::handles(flight.skill, row.srv_do_func) {
+        } else if self.st.rules.runs_d2r_added_content() && skill_sigil::handles(self.base_skill(flight.skill), row.srv_do_func) {
             self.sigil_step(guid, &mut flight, &row);
-        } else if self.st.rules.runs_d2r_added_content() && skill_fire::wave_handler(flight.skill, flight.missile, row.srv_do_func) {
+        } else if self.st.rules.runs_d2r_added_content() && skill_fire::wave_handler(self.base_skill(flight.skill), self.base_missile(flight.missile), row.srv_do_func) {
             if self.wave_step(guid, &flight, &row) {
                 self.st.combat.source_missile = prev_src;
                 return;
@@ -3697,6 +3720,13 @@ impl Ctx<'_> {
         }
         if flight.velocity == 0 {
             return self.stationary_step(guid, flight, &row);
+        }
+        if !self.hit_at_start(guid, &flight, &row) {
+            return;
+        }
+        match self.st.combat.flights.get(&guid) {
+            Some(f) => flight = f.clone(),
+            None => return,
         }
         // Count path updates, including a waypoint already under the missile.
         if flight.path.as_ref().is_none_or(|(points, index)| *index < points.len()) {
@@ -3863,7 +3893,7 @@ impl Ctx<'_> {
         // Native area missiles handle units at the center in their pulse.
         if (matches!(row.srv_do_func, 8 | 10 | 17 | 18 | 25 | 36) && row.collide_type == 0)
             || self.native_area_missile(flight.missile, flight.skill, row.srv_do_func)
-            || (self.st.rules.runs_d2r_added_content() && skill_fire::apocalypse_timer(&flight, row))
+            || (self.st.rules.runs_d2r_added_content() && skill_fire::apocalypse_timer(&flight, self.fixed_rows(), row))
         {
             self.st.combat.flights.insert(guid, flight);
             return;
@@ -3933,12 +3963,62 @@ impl Ctx<'_> {
                 _ => false,
             };
             if accepts && self.unit_flags_of(id) & REQUIRED == REQUIRED
-                && (row.collide_friend || owner.is_none_or(|owner| HitHost::can_attack(self, owner, id)))
+                && owner.is_none_or(|owner| self.missile_takes_side(row, HitHost::can_attack(self, owner, id)))
             {
                 return Some(id);
             }
         }
         None
+    }
+
+    pub(crate) fn fixed_rows(&self) -> &FixedRows {
+        static BASE: std::sync::LazyLock<FixedRows> = std::sync::LazyLock::new(FixedRows::default);
+        self.st.combat.rules.as_ref().map_or(&BASE, |rules| &rules.fixed)
+    }
+
+    /// The row that holds base skill `base` in this game's tables, or -1.
+    pub(crate) fn fixed(&self, base: i32) -> i32 {
+        self.fixed_rows().skill(base)
+    }
+
+    /// The base number of a skill of this game, or -1.
+    pub(crate) fn base_skill(&self, skill: i32) -> i32 {
+        self.fixed_rows().base_skill(skill)
+    }
+
+    pub(crate) fn fixed_missile(&self, base: usize) -> usize {
+        self.fixed_rows().missile(base)
+    }
+
+    pub(crate) fn base_missile(&self, id: usize) -> usize {
+        self.fixed_rows().base_missile(id)
+    }
+
+    /// Whether a missile can hit a unit its owner can attack, or one the owner cannot.
+    fn missile_takes_side(&self, row: &MissileRow, hostile: bool) -> bool {
+        match row.collide_friend {
+            0 => hostile,
+            1 if self.esr_combat() => !hostile,
+            _ => true,
+        }
+    }
+
+    /// ESR's `CollisionOverlap`: on its first frame the missile hits a unit on its starting cell, and flies on if
+    /// it survives that. Returns false when it is gone.
+    fn hit_at_start(&mut self, guid: u32, flight: &Flight, row: &MissileRow) -> bool {
+        if !row.collision_overlap || !self.esr_combat() || Self::elapsed(flight) != 0 {
+            return true;
+        }
+        let here = cell(flight.fixed);
+        if self.st.map.block_all_width(flight.room, here.0, here.1, row.size, missile_fns::collide_mask(row)) == 0 {
+            return true;
+        }
+        let Some(target) = self.missile_candidate(guid, row, here) else { return true };
+        let (result, landed) = self.hits(guid, Some(target), false);
+        if result == 2 {
+            self.retire(guid, here, Retire::Hit { target, landed });
+        }
+        self.st.combat.flights.contains_key(&guid)
     }
 
     /// A dying or dead unit is no longer selectable, regardless of its flags.
@@ -3976,7 +4056,7 @@ impl Ctx<'_> {
                 return (1, false);
             }
             // Ownerless missiles still collide, but cannot draw on the former owner's stats.
-            if registered && !HitHost::can_attack(self, owner, t) && !row.collide_friend {
+            if registered && !self.missile_takes_side(&row, HitHost::can_attack(self, owner, t)) {
                 return (1, false);
             }
             if flight.record_echo_contact(t) {
@@ -4050,7 +4130,7 @@ impl Ctx<'_> {
                 // A delayed Summit hit may arrive in the middle of a different attack.
                 // Damage callbacks see the missile's skill without reselecting the aura.
                 let auxiliary = self.st.rules.runs_d2r_added_content() && row.uses_d2r_schema()
-                    && matches!(flight.skill, 406 | 412 | 413 | 414)
+                    && matches!(self.base_skill(flight.skill), 406 | 412 | 413 | 414)
                     && missile_owner(self.st, owner).is_some_and(|u| u.kind == UNIT_MONSTER);
                 let previous = auxiliary.then(|| self.st.combat.current_skill.insert(owner, flight.skill));
                 let mut damage = self.missile_set_damage(&mut flight, Some(t));
@@ -4095,7 +4175,7 @@ impl Ctx<'_> {
     }
 
     fn next_hit_blocked(&self, flight: &Flight, target: &Unit) -> bool {
-        if self.st.rules.runs_d2r_added_content() && flight.uses_native_next_hit() {
+        if self.st.rules.runs_d2r_added_content() && flight.uses_native_next_hit(self.fixed_rows()) {
             return self.native_hit_pending(flight.skill, target.id);
         }
         flight.recent_contact(target)
@@ -4116,9 +4196,9 @@ impl Ctx<'_> {
     }
 
     fn mark_missile_hit(&mut self, flight: &Flight, row: &MissileRow, target: Option<UnitId>) {
-        if self.st.rules.runs_d2r_added_content() && flight.uses_native_next_hit() {
+        if self.st.rules.runs_d2r_added_content() && flight.uses_native_next_hit(self.fixed_rows()) {
             // Ring's area handler marks every eligible victim, including the direct contact.
-            if row.next_hit && flight.skill != skill_fire::RING && let Some(t) = target {
+            if row.next_hit && self.base_skill(flight.skill) != skill_fire::RING && let Some(t) = target {
                 self.mark_native_hit(flight.skill, t, row.next_delay);
             }
             return;
@@ -4813,6 +4893,7 @@ impl Ctx<'_> {
         let bank = self.u(victim).stat(cstat::GOLDBANK);
         let total = bank.wrapping_add(gold);
         let limits = self.st.rules.data_profile().gold();
+        let keeps = self.esr_combat();
         let percent = self.st.rules.data_profile().settings().rules.death_gold_loss.unwrap_or(level.min(0x14));
         // ESR's balances overflow 32 bits here.
         let mut value = (i64::from(percent) * i64::from(total) / 100) as i32;
@@ -4824,7 +4905,13 @@ impl Ctx<'_> {
             value = value.min(gold);
         }
         let stash = |t: i32| if t < 0 || t > limits.stash { 0 } else { t };
-        if !by_player {
+        if keeps && !by_player {
+            // Without a corpse the rest of the gold stays with the hero.
+            let value = value.max(0);
+            let carried = value.min(gold);
+            self.set_carried_gold(victim, gold - carried);
+            self.um(victim).set(cstat::GOLDBANK, stash(bank.wrapping_sub(value - carried)));
+        } else if !by_player {
             if value <= gold {
                 self.drop_gold_from_inventory(victim, gold.wrapping_sub(value));
             } else if !single_player {

@@ -71,7 +71,7 @@ fn fixture_reads_the_widgets() {
 fn the_stock_refresh_shows_its_price_in_ordinary_stores() {
     let l = layout();
     let button = |mode| l.stock_refresh_button(mode, 200).map(|b| (b.at, b.tooltip));
-    let text = || "Refresh Stock: 200".to_string();
+    let text = || "New stock for 200 gold".to_string();
     assert_eq!(button(VendorMode::Repair), Some(([234., 1277.], text())));
     assert_eq!(button(VendorMode::Trade), Some(([169., 1277.], text())));
     assert_eq!(button(VendorMode::Gamble), None);

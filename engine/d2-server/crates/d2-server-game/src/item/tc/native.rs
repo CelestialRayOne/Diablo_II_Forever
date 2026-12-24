@@ -52,12 +52,35 @@ impl MonsterTreasure {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    Above,
+    AtLeast,
+    Below,
+    AtMost,
+    Equal,
+}
+
+impl Order {
+    fn holds(self, value: i32, limit: i32) -> bool {
+        match self {
+            Self::Above => value > limit,
+            Self::AtLeast => value >= limit,
+            Self::Below => value < limit,
+            Self::AtMost => value <= limit,
+            Self::Equal => value == limit,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Condition {
     Difficulty(u8),
     Desecrated(bool),
     Herald,
     TierAbove(i32),
     TierBelow(i32),
+    /// A stat of the credited player, or of the monster when no player gets the kill.
+    Stat(u16, Order, i32),
     Unsupported,
 }
 
@@ -90,8 +113,16 @@ impl Condition {
             "cond('desecrated')" => Self::Desecrated(true),
             "cond('desecrated')==0" => Self::Desecrated(false),
             "cond('monstertestelite',herald)" => Self::Herald,
-            _ => Self::Unsupported,
+            _ => Self::stat(term).unwrap_or(Self::Unsupported),
         }
+    }
+
+    /// The table compiler wrote the stat as `#row`.
+    fn stat(term: &str) -> Option<Self> {
+        let (stat, test) = term.strip_prefix("stat(#")?.split_once(".accr)")?;
+        let tests = [(">=", Order::AtLeast), ("<=", Order::AtMost), ("==", Order::Equal), (">", Order::Above), ("<", Order::Below)];
+        let (limit, order) = tests.iter().find_map(|(sign, order)| Some((test.strip_prefix(sign)?, *order)))?;
+        Some(Self::Stat(stat.parse().ok()?, order, limit.parse().ok()?))
     }
 }
 
@@ -115,6 +146,13 @@ impl Rule {
         }
     }
 
+    pub(super) fn stats(&self) -> impl Iterator<Item = u16> {
+        self.conditions.iter().filter_map(|term| match term {
+            Condition::Stat(stat, ..) => Some(*stat),
+            _ => None,
+        })
+    }
+
     pub(crate) fn allows(&self, ctx: &DropContext<'_>) -> bool {
         let source = ctx.conditions;
         // Open and TCP/IP hosts admit seasonal rows. On a closed host a
@@ -136,6 +174,9 @@ impl Rule {
             Condition::Herald => source.herald_tier > 0,
             Condition::TierAbove(n) => source.herald_tier > n,
             Condition::TierBelow(n) => source.herald_tier < n,
+            Condition::Stat(stat, order, limit) => {
+                order.holds(source.killer_stats.iter().find(|s| s.0 == stat).map_or(0, |s| s.1), limit)
+            }
             Condition::Unsupported => false,
         })
     }
@@ -176,6 +217,26 @@ mod tests {
         }
         let unknown = Rule { conditions: Condition::parse(b"unknown()"), ..Rule::default() };
         assert!(!unknown.allows(&ctx));
+    }
+
+    #[test]
+    fn treasure_rules_read_the_credited_player() {
+        let rule = |text: &[u8]| Rule { conditions: Condition::parse(text), ..Rule::default() };
+        let drops = |text: &[u8], stats: &[(u16, i32)]| {
+            let conditions = DropConditions { killer_stats: stats, ..Default::default() };
+            rule(text).allows(&DropContext { conditions, ..Default::default() })
+        };
+        for (text, at) in [
+            (&b"(stat(#933.accr)>0)"[..], [false, false, true]), (b"stat(#933.accr) >= 0", [false, true, true]),
+            (b"(stat(#933.accr)<1)", [true, true, false]), (b"stat(#933.accr)<=0", [true, true, false]), (b"stat(#933.accr)==1", [false, false, true]),
+        ] {
+            assert_eq!([-1, 0, 1].map(|v| drops(text, &[(4, 50), (933, v)])), at, "{}", String::from_utf8_lossy(text));
+        }
+        assert!(!drops(b"(stat(#933.accr)>0)*(stat(#4.accr)>60)", &[(4, 50), (933, 1)]));
+        assert_eq!(rule(b"(stat(#933.accr)>0)*(stat(#4.accr)>60)").stats().collect::<Vec<_>>(), [933, 4]);
+        for text in [&b"stat('gone'.accr)>0"[..], b"stat(#1.accr)", b"stat(#x.accr)>1"] {
+            assert!(!drops(text, &[(1, 5)]));
+        }
     }
 
     #[test]

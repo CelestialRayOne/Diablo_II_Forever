@@ -1274,8 +1274,8 @@ impl Ctx<'_> {
 
     /// The Goatman has a single attack marker. Award a stack on that swing's hit.
     pub(super) fn goatman_frenzy(&mut self, pet: UnitId, target: UnitId, level: i32, row: &SkillRow) {
-        self.advance_frenzy_marker(pet, skill_pet::FRENZY);
-        self.native_frenzy_strike(pet, target, skill_pet::FRENZY, level, row);
+        self.advance_frenzy_marker(pet, self.fixed(skill_pet::FRENZY));
+        self.native_frenzy_strike(pet, target, self.fixed(skill_pet::FRENZY), level, row);
     }
 
     /// Classic Barbarian swings record their hit in the melee skill's first parameter.
@@ -1394,7 +1394,7 @@ impl Ctx<'_> {
 
     /// Frenzy applies the previous hit's stack before selecting a second victim.
     fn frenzy(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
-        if self.st.rules.uses_d2r34_rules() && native_frenzy(skill_id, row) {
+        if self.st.rules.uses_d2r34_rules() && native_frenzy(self.base_skill(skill_id), row) {
             return self.native_frenzy_swing(player, skill_id, level, row);
         }
         let Some((target, second)) = self.dual_swing_marker(player) else { return false };
@@ -2173,7 +2173,7 @@ impl Ctx<'_> {
         if HitHost::check_monster_type(self, t, 10) || !self.ai_can_switch_ai(t, 0xB, true) {
             return;
         }
-        let args = StateArgs { unit: caster, target: t, skill: SKILL_TERROR, skill_level: 1, duration_frames: frames, stat: u32::MAX, skill_calc: 0, state: STATE_TERROR };
+        let args = StateArgs { unit: caster, target: t, skill: self.fixed(SKILL_TERROR as i32) as u32, skill_level: 1, duration_frames: frames, stat: u32::MAX, skill_calc: 0, state: STATE_TERROR };
         HitHost::set_state_with_expiry(self, args);
         self.target_warcry_caster(t, caster);
         crate::monster::live::ai_view::attach_special(self, t, 0xB);

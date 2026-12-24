@@ -677,14 +677,14 @@ impl MonsterSoundTables {
     fn resolve_skill_missile<'a>(&'a self, skill_id: u32, monstats_id: Option<&str>, necromage_elem: Option<usize>) -> Option<&'a str> {
         // Chilling Armor (60) is a self-buff whose `srvmissile = icebolt` only fires on later ranged
         // retaliation, NOT on buff cast (avoids fake `sorceress_icebolt_1` loop + `impact_cold_1` on Iron Wolf buff).
-        if skill_id == 60 {
+        if crate::fixed_skills::base(skill_id) == 60 {
             return None;
         }
         let sk = self.skills.get(&skill_id)?;
         let offset = monstats_id
             .and_then(|m| self.mon_ranged.get(&m.to_ascii_lowercase()))
             .map_or(0, |r| r.chain_offset);
-        if skill_id == 338 {
+        if crate::fixed_skills::base(skill_id) == 338 {
             const MAGE_MISSILES: [&str; 4] = ["necromage1", "necromage2", "necromage3", "necromage4"];
             Some(MAGE_MISSILES[necromage_elem.unwrap_or(2).min(3)])
         } else if matches!(sk.srvdofunc, 85 | 132) {
@@ -732,7 +732,7 @@ impl MonsterSoundTables {
         // - `MonCurseCast` (212, Oblivion Knight), `Defense Curse` (309), `Blood Mana` (310): `necromancer_curse_cast`.
         // - Assassin fire sentries: `Wake Of Destruction Sentry` (281) -> `wake_of_fire_cast_hd`,
         //   `mon inferno sentry` (311) -> `turret_inferno_cast_hd` (`wakeofdestruction/animation/combined.timelines`).
-        match skill_id {
+        match crate::fixed_skills::base(skill_id) {
             107 | 352 => push("paladin_charge_hd_dupe", false),
             281 => push("wake_of_fire_cast_hd", false),
             284 => push("monster_baal_taunt_1", false),
@@ -753,8 +753,8 @@ impl MonsterSoundTables {
         if let Some(s) = sk.stsound.as_deref() {
             // Skip `paladin_charge` (Vol 0/0 HD redirect, replaced by `paladin_charge_hd_dupe`) and
             // `baal_coldtrailcast` (`none.flac` in CASC; Baal Hoarfrost plays audible `baal_coldtrail`).
-            if !(skill_id == 107 && s.eq_ignore_ascii_case("paladin_charge"))
-                && !(skill_id == 318 && s.eq_ignore_ascii_case("baal_coldtrailcast"))
+            if !(crate::fixed_skills::base(skill_id) == 107 && s.eq_ignore_ascii_case("paladin_charge"))
+                && !(crate::fixed_skills::base(skill_id) == 318 && s.eq_ignore_ascii_case("baal_coldtrailcast"))
             {
                 push(s, false);
             }
@@ -788,7 +788,7 @@ impl MonsterSoundTables {
         // sentry lightning 313, death sentry ltng 324) own their bounded missile TravelSound / HitEvent loops in
         // `castapi::trap` (`host_cast_missiles`) with exact compound joining and flight stop timers; skip duplicating
         // their `TravelSound` here.
-        if !matches!(skill_id, 281 | 306 | 311 | 312 | 313 | 324)
+        if !matches!(crate::fixed_skills::base(skill_id), 281 | 306 | 311 | 312 | 313 | 324)
             && let Some(m) = self.resolve_skill_missile(skill_id, monstats_id, necromage_elem)
         {
             if let Some(ts) = self.missile_travel.get(m) {
@@ -796,14 +796,14 @@ impl MonsterSoundTables {
             }
         }
         // `DiabWall` (197) names `diabwallmaker` (blank TravelSound); its visible `diabwall` trail plays `diablo_firewall`.
-        if skill_id == 197 {
+        if crate::fixed_skills::base(skill_id) == 197 {
             if let Some(ts) = self.missile_travel.get("diabwall") {
                 push(ts.as_str(), true);
             }
         }
         // `VampireFirewall` (170), `PrimeFirewall` (188), `CountessFirewall` (321) name `vampirefirewallmaker` /
         // `countessfirewallmaker` (blank TravelSound); their visible `vampirefirewall` plays `object_fire_loop_magic`.
-        if matches!(skill_id, 170 | 188 | 321) {
+        if matches!(crate::fixed_skills::base(skill_id), 170 | 188 | 321) {
             if let Some(ts) = self.missile_travel.get("vampirefirewall") {
                 push(ts.as_str(), true);
             }
@@ -820,7 +820,7 @@ impl MonsterSoundTables {
     /// Iron Wolf (`act3hire`) casts Inferno (41) in `hireling.txt` Mode1 = 7 (`SC`, `IWSC1HS` frame 7),
     /// rather than `skills.txt` `anim = SQ` which would fall through to melee `IWA11HS` (frame 6).
     pub fn skill_cast_anim_mode(&self, skill_id: u32, monstats_id: Option<&str>) -> &str {
-        if skill_id == 41 && monstats_id.is_some_and(|m| m.trim().eq_ignore_ascii_case("act3hire")) {
+        if crate::fixed_skills::base(skill_id) == 41 && monstats_id.is_some_and(|m| m.trim().eq_ignore_ascii_case("act3hire")) {
             return "SC";
         }
         self.skill_anim_mode(skill_id)

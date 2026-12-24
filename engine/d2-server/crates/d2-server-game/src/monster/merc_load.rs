@@ -501,9 +501,14 @@ impl Area {
         Some(self.st.loot.as_mut()?.golem_item_list(&item))
     }
 
+    /// The Iron Golem skill of this game's tables.
+    pub(crate) fn iron_golem(&self) -> i32 {
+        self.st.combat.rules.as_ref().map_or(SKILL_IRON_GOLEM, |r| r.fixed.skill(SKILL_IRON_GOLEM))
+    }
+
     pub(crate) fn golem_save_item(&self, client: usize) -> Option<&crate::item::generate::Item> {
         let owner = self.st.units.iter().find(|u| u.kind == UNIT_PLAYER && u.client == Some(client))?.id;
-        if !self.st.rules.expansion || !self.st.combat.skill_levels.get(&owner)?.contains_key(&SKILL_IRON_GOLEM) {
+        if !self.st.rules.expansion || !self.st.combat.skill_levels.get(&owner)?.contains_key(&self.iron_golem()) {
             return None;
         }
         let golem = self.pet_for_save(owner, PETTYPE_GOLEM)?;
@@ -592,8 +597,8 @@ impl Area {
         let Some(owner) = self.st.units.iter().find(|u| u.kind == UNIT_PLAYER && u.client == Some(client)).map(|u| u.id) else {
             return Ok(None);
         };
-        let level = skill_level(&self.st, &self.st.units[owner as usize], SKILL_IRON_GOLEM);
-        let learned = self.st.combat.skill_levels.get(&owner).is_some_and(|m| m.contains_key(&SKILL_IRON_GOLEM));
+        let level = skill_level(&self.st, &self.st.units[owner as usize], self.iron_golem());
+        let learned = self.st.combat.skill_levels.get(&owner).is_some_and(|m| m.contains_key(&self.iron_golem()));
         if !learned {
             // Missing Iron Golem skill makes the save invalid.
             self.st.combat.merc.log.push(MercEvent::GolemLoadError { client, code: 0x17 });
@@ -606,8 +611,9 @@ impl Area {
             loot.items[index].item.pos = pos;
         }
         Ok(self.with_ctx(|ctx| {
-            ctx.st.combat.current_skill.insert(owner, SKILL_IRON_GOLEM);
-            let row = ctx.skill_row(SKILL_IRON_GOLEM);
+            let skill = ctx.fixed(SKILL_IRON_GOLEM);
+            ctx.st.combat.current_skill.insert(owner, skill);
+            let row = ctx.skill_row(skill);
             if !row.in_town() && (ctx.u(owner).room.is_none() || ctx.unit_in_town(owner)) {
                 // Clear the current skill before requesting movement.
                 ctx.st.combat.current_skill.remove(&owner);
@@ -619,7 +625,7 @@ impl Area {
             }
             let first = ctx.st.units.len();
             ctx.st.combat.summon.item_target.insert(owner, item);
-            ctx.spawn_missile_function_at(owner, SKILL_IRON_GOLEM, level);
+            ctx.spawn_missile_function_at(owner, skill, level);
             ctx.st.combat.summon.item_target.remove(&owner);
             let golem = ctx.st.units[first..].iter_mut().find(|u| u.kind == UNIT_MONSTER)?;
             // Placement runs between frames. Keep the summon new for each client's room

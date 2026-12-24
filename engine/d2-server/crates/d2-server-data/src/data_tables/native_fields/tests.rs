@@ -135,3 +135,40 @@ fn native_widths_and_string_keys_survive_defaulted_neighbors() {
         assert_eq!(&bins["misscode.bin"][number(missile, at) as usize..][..3], &[7, value, 0]);
     }
 }
+
+#[test]
+fn recipe_and_monster_property_parameters_take_names() {
+    let tables = compile(|file| match file {
+        "skills.txt" => "skill\r\nfirst\r\nsecond\r\nthird one\r\n",
+        "states.txt" => "state\r\nnone\r\nchilled\r\n",
+        "properties.txt" => "code\r\nstr\r\noskill\r\n",
+        "monprop.txt" => "Id\tprop1\tpar1\tmin1\tpar1 (H)\r\nm\toskill\tThird One\t9\t-4\r\n",
+        "cubemain.txt" => "mod 1\tmod 1 param\tmod 1 min\tmod 1 max\tb mod 2 param\tmod 3 param\r\noskill\tsecond\t7\t8\tchilled\t300\r\n",
+        _ => "",
+    });
+    let field = |fields: &[super::Field], name: &str| fields.iter().find(|f| f.name == name).unwrap().offset as usize;
+    let props = &tables.bins["monprop.bin"][4..];
+    let at = |name| field(&super::MONPROP, name);
+    assert_eq!([number(props, at("par1")), number(props, at("min1")), number(props, at("par1 (H)"))], [2, 9, -4]);
+    let cube = &tables.bins["cubemain.bin"][4..];
+    let at = |name| field(&super::CUBEMAIN, name);
+    let words = ["mod 1 param", "mod 1 min", "mod 1 max", "b mod 2 param", "mod 3 param"].map(|n| word(cube, at(n)));
+    assert_eq!(words, [1, 7, 8, 1, 300]);
+}
+
+#[test]
+fn drop_conditions_name_stats_by_row() {
+    let tables = compile(|file| match file {
+        "itemstatcost.txt" => "Stat\r\nfirst\r\nheraldtier\r\nluck\r\n",
+        "treasureclassex.txt" => concat!(
+            "Treasure Class\tConditionCalc\r\n",
+            "a\t(stat('Luck'.accr)>2)*(stat('heraldtier'.accr)<5)*stat('gone'.accr)\r\n",
+            "b\t\r\n",
+        ),
+        _ => "",
+    });
+    let ext = &tables.bins["treasureclassex_ext.bin"][4..];
+    let text = |at: usize| ext[at..].split(|&b| b == 0).next().unwrap();
+    assert_eq!(text(0x40), b"(stat(#2.accr)>2)*(stat('heraldtier'.accr)<5)*stat('gone'.accr)");
+    assert_eq!(text(ext.len() / 2 + 0x40), b"");
+}

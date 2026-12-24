@@ -31,6 +31,8 @@ pub(crate) struct DropConditions<'a> {
     pub(crate) open_host: bool,
     pub(crate) ladder: bool,
     pub(crate) game_quests: Option<&'a crate::quest::Record>,
+    /// The stats drop rules ask for, read from the credited player.
+    pub(crate) killer_stats: &'a [(u16, i32)],
 }
 
 /// The game, victim and attacker inputs of one drop, resolved by the caller.

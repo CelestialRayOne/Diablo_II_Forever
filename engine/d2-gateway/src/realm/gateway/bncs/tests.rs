@@ -835,6 +835,7 @@ fn enter_chat_builds_authoritative_statstrings_for_classic_expansion_and_rotw_wa
             quest_intro: vec![vec![0; 8]; 3],
             npc_intro: vec![vec![0; 8]; 3],
         };
+        save.stats.magic = d2_save::char_stats::TABLE_SIZED;
         save.stats.stats.push(CharStat {
             id: 511,
             ..Default::default()

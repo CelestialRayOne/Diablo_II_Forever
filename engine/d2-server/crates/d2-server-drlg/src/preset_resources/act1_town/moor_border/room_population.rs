@@ -21,7 +21,7 @@ use crate::{
     },
     preset_resources::{
         DataSource, compiled_rows, monequip::{InitEquipment, MonEquip, ReservedItem, Row as EquipRow},
-        monstats::{MonProps, init_difficulty, spawn_clearance}, read_table, word,
+        monstats::{MonProps, init_difficulty, merc_type, spawn_clearance}, read_table, word,
     },
     seed::{Seed, streams::GameStream},
 };
@@ -2912,7 +2912,8 @@ impl<'t> MoorPopulation<'t> {
         }
         let Some(rows) = self.tables.equipment.for_class(class) else { return Ok(equipment) };
         let d = init_difficulty(class, self.difficulty);
-        let level = if self.expansion && d > 0 && row.flags[0] & (4 | 0x40) == 0 {
+        let scaled = d > 0 || (self.tables.data_profile().is_d2rloader() && merc_type(class) == 0);
+        let level = if self.expansion && scaled && row.flags[0] & (4 | 0x40) == 0 {
             self.level_row(room).monster_levels[1][d]
         } else {
             row.level[d]
@@ -4166,9 +4167,11 @@ impl<'t> MoorPopulation<'t> {
     }
 
     /// Normal draws once from valid `umon` entries. Nightmare and Hell use the weighted `nmon`
-    /// region table and allow spawn replacement on a nonzero percentage roll.
+    /// region table and allow spawn replacement on a nonzero percentage roll. ESR draws an `umon` slot
+    /// on every difficulty, and Normal takes the monster of the same slot in `mon`.
     fn roll_umon(&mut self, room: usize) -> io::Result<Option<i32>> {
-        if self.difficulty != 0 {
+        let esr = self.tables.data_profile().is_d2rloader();
+        if self.difficulty != 0 && !esr {
             let (counter, total_rarity, fields) = match self.wild_index(room) {
                 Some(w) => {
                     let r = &self.wild[w].region;
@@ -4200,7 +4203,7 @@ impl<'t> MoorPopulation<'t> {
             return Ok(tables.monster(class).is_ok().then_some(class));
         }
         let level = self.level_row(room);
-        let (count, umon) = (level.umon_count, level.umon);
+        let (count, umon) = (level.umon_count, if esr && self.difficulty == 0 { level.monsters } else { level.umon });
         if count == 0 {
             return Ok(None);
         }

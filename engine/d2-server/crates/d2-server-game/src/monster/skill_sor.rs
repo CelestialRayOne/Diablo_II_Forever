@@ -319,6 +319,23 @@ impl Ctx<'_> {
         self.live_target(unit).map_or_else(|| self.saved_cast_point(unit), |t| self.u(t).pos)
     }
 
+    /// Where a skill's own missile flies. Without a target ESR aims one step ahead of the caster, as the client does.
+    pub(super) fn missile_aim(&self, unit: UnitId) -> (i32, i32) {
+        let aim = self.target_or_cursor(unit);
+        if (aim.0 != 0 && aim.1 != 0) || !self.esr_combat() {
+            return aim;
+        }
+        let u = self.u(unit);
+        let turn = |step: (i32, i32)| {
+            let to = super::super::direction_to(u.pos, (u.pos.0 + step.0, u.pos.1 + step.1));
+            let turn = (i32::from(to) - i32::from(u.direction)).rem_euclid(64);
+            turn.min(64 - turn)
+        };
+        const STEPS: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+        let step = STEPS.into_iter().min_by_key(|&step| turn(step)).unwrap_or_default();
+        (u.pos.0 + step.0, u.pos.1 + step.1)
+    }
+
     pub(super) fn saved_cast_point(&self, unit: UnitId) -> (i32, i32) {
         if self.u(unit).kind == UNIT_MONSTER {
             self.u(unit).path.dynamic.as_ref().map_or((0, 0), |p| (i32::from(p.target[0]), i32::from(p.target[1])))
@@ -659,14 +676,14 @@ impl Ctx<'_> {
         if row.aurastat[0] < -1 || row.aurastate < 0 {
             return false;
         }
-        let hex = self.st.rules.runs_d2r_added_content() && skill_hex::is_hex(skill_id);
+        let hex = self.st.rules.runs_d2r_added_content() && skill_hex::is_hex(self.base_skill(skill_id));
         if hex {
             self.update_state_group(player, row.aurastate, false);
         }
         let Some(index) = self.skill_state(player, player, skill_id, level, row) else { return false };
         self.set_passive_stats(player, index, skill_id, level, row);
         self.set_aura_events(player, skill_id, level, row);
-        if hex && skill_id == skill_hex::SIPHON {
+        if hex && skill_id == self.fixed(skill_hex::SIPHON) {
             item_events::sync_player_item_events(self.st, player);
         }
         true
@@ -1306,11 +1323,11 @@ impl Ctx<'_> {
                 3 => self.apply_hit_damage(unit, other, event),
                 24 => self.sor_aura_mana_absorb(unit, other, damage.as_deref_mut(), event),
                 25 => self.cyclone_armor_absorb(unit, other, damage.as_deref_mut(), event),
-                33 | 34 if self.st.rules.runs_d2r_added_content() && event.skill_id() == skill_sigil::DEATH => {
+                33 | 34 if self.st.rules.runs_d2r_added_content() && event.skill_id() == self.fixed(skill_sigil::DEATH) => {
                     self.sigil_event(unit, damage.as_deref_mut(), event)
                 }
                 36 | 37 | 39 | 40 if self.st.rules.runs_d2r_added_content() => self.hex_event(unit, other, damage.as_deref_mut(), event),
-                38 if self.st.rules.runs_d2r_added_content() && event.skill_id() == skill_pet::HEALTH_LINK => {
+                38 if self.st.rules.runs_d2r_added_content() && event.skill_id() == self.fixed(skill_pet::HEALTH_LINK) => {
                     self.health_link_event(unit, other, damage.as_deref_mut(), event)
                 }
                 4 | 5 | 22 | 23 | 26 | 27 => self.nec_event(unit, other, damage.as_deref_mut(), event).unwrap_or(0),
@@ -1442,7 +1459,8 @@ impl Ctx<'_> {
         }
         let frame = self.now();
         self.sorc_log(SorcEvent::Absorb { frame, unit, absorbed, mana: left });
-        if left > 0 {
+        // ESR's Energy Shield waits for new mana.
+        if left > 0 || self.esr_combat() {
             return 1;
         }
         match self.u(unit).states.by_state(row.aurastate as u32) {

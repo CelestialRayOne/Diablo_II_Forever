@@ -137,6 +137,14 @@ impl Admission {
         stash.apply(world, &n.tables, peer, request)
     }
 
+    /// Book the payments this hero made with shared gold.
+    pub(crate) fn settle_shared_gold(&mut self, world: &mut crate::character::live_world::LiveWorld, peer: crate::multi_peer::Peer) -> io::Result<()> {
+        match self {
+            Self::Native(n) => n.stash.as_mut().map_or(Ok(()), |stash| stash.settle_gold(world, &n.tables, peer)),
+            Self::Classic(_) => Ok(()),
+        }
+    }
+
     pub(super) fn saved_act(&self) -> u8 {
         match self {
             Self::Classic(c) => c.saved_act(),

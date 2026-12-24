@@ -25,7 +25,7 @@ pub(super) fn is_sigil(skill: i32) -> bool {
 }
 
 pub(super) fn handles(skill: i32, func: i32) -> bool {
-    (func == 14 && is_sigil(skill)) || (func == 39 && skill == ABYSS)
+    (func == 14 && is_sigil(skill)) || func == 39
 }
 
 impl Ctx<'_> {
@@ -68,7 +68,7 @@ impl Ctx<'_> {
         let (caster, skill, level) = (flight.owner, flight.skill, flight.level);
         let row = self.skill_row(skill);
         let func = missile.param[1];
-        if !matches!((func, skill), (30, LETHARGY | DEATH) | (61, RANCOR)) || row.auratargetstate < 0 {
+        if !matches!((func, self.base_skill(skill)), (30, LETHARGY | DEATH) | (61, RANCOR)) || row.auratargetstate < 0 {
             return;
         }
         let range = self.skill_calc_value(caster, row.aurarangecalc, skill, level);
@@ -88,7 +88,7 @@ impl Ctx<'_> {
         self.apply_area_effect(caster, at, range, row.aurafilter as u32, false, |ctx, target| {
             let existing = ctx.u(target).states.by_state(args.state);
             let refresh = existing.is_some_and(|i| ctx.u(target).states.lists[i].skill_level == level);
-            if skill == RANCOR {
+            if skill == ctx.fixed(RANCOR) {
                 if !ctx.validate_attackable_target(caster, target) {
                     return false;
                 }
@@ -109,9 +109,9 @@ impl Ctx<'_> {
             if !ctx.apply_curse_to_unit(target, &args) {
                 return false;
             }
-            if skill == RANCOR {
+            if skill == ctx.fixed(RANCOR) {
                 ctx.rancor_ai(target, guid, &args, &row, &mut seed);
-            } else if skill == DEATH && !refresh && row.auraevent4 == Some((INSTALL, 34)) {
+            } else if skill == ctx.fixed(DEATH) && !refresh && row.auraevent4 == Some((INSTALL, 34)) {
                 let event = UnitEvent { kind: INSTALL as u8, skill: i64::from(skill), level, func: 34, queue: 1, owner: i64::from(row.auratargetstate) };
                 ctx.sigil_event(target, None, event);
             }
@@ -134,7 +134,7 @@ impl Ctx<'_> {
             if AiHost::alignment(self, target) != 0 || !self.can_switch_ai(target, 11) {
                 return;
             }
-            let chance = self.skill_calc_value(args.caster, row.calc[0], RANCOR, args.level);
+            let chance = self.skill_calc_value(args.caster, row.calc[0], self.fixed(RANCOR), args.level);
             if seed.draw() % 100 >= chance.clamp(0, 100) as u32 {
                 return;
             }
@@ -151,10 +151,10 @@ impl Ctx<'_> {
         if event.queue != 1 || self.u(target).kind != UNIT_MONSTER {
             return 0;
         }
-        let row = self.skill_row(DEATH);
+        let row = self.skill_row(self.fixed(DEATH));
         let Some(index) = self.u(target).states.by_state(event.owner as u32) else { return 0 };
         let list = &self.u(target).states.lists[index];
-        if event.owner != i64::from(row.auratargetstate) || list.skill != DEATH as u32 {
+        if event.owner != i64::from(row.auratargetstate) || list.skill != self.fixed(DEATH) as u32 {
             return 0;
         }
         let Some(caster) = self.find_unit(list.owner_type, list.owner_guid) else { return 0 };
@@ -164,10 +164,10 @@ impl Ctx<'_> {
         if event.func == 33 {
             let skill = row.sumskill[0];
             let helper = self.skill_row(skill);
-            if skill != DEATH_EXPLOSION || helper.srvdofunc != 153 {
+            if skill != self.fixed(DEATH_EXPLOSION) || helper.srvdofunc != 153 {
                 return 0;
             }
-            let level = self.skill_calc_value(caster, row.sumskcalc[0], DEATH, event.level);
+            let level = self.skill_calc_value(caster, row.sumskcalc[0], self.fixed(DEATH), event.level);
             self.remove_stat_list(target, index);
             return i32::from(self.detonate_corpse(caster, target, skill, level, &helper, 1 | helper.result_flags as u16));
         }
@@ -177,7 +177,7 @@ impl Ctx<'_> {
             return 0;
         }
         let elite = self.check_monster_type(target, montype::CHAMPION | montype::UNIQUE | montype::SUPERUNIQUE);
-        let percent = self.skill_calc_value(caster, row.calc[usize::from(elite)], DEATH, event.level);
+        let percent = self.skill_calc_value(caster, row.calc[usize::from(elite)], self.fixed(DEATH), event.level);
         let hp = self.u(target).stat(stat::HITPOINTS);
         let pending = damage.as_ref().map_or(0, |hit| hit.dmg_total);
         let threshold = apply_percent(self.u(target).stat(stat::MAXHP), percent, 100);

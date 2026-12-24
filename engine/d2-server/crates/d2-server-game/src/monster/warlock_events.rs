@@ -19,14 +19,14 @@ pub(super) struct WarlockEvents {
 impl Ctx<'_> {
     /// Both a cast and restoration can create a bound demon. Only a cast has a success event.
     pub(crate) fn register_warlock_minion(&mut self, pet: UnitId, skill: i32, level: i32) {
-        if self.st.rules.runs_d2r_added_content() && matches!(skill, 373 | 376 | 377 | 382) && self.u(pet).kind == UNIT_MONSTER {
+        if self.st.rules.runs_d2r_added_content() && matches!(self.base_skill(skill), 373 | 376 | 377 | 382) && self.u(pet).kind == UNIT_MONSTER {
             let guid = self.u(pet).guid;
             self.st.combat.warlock.summons.insert(guid, (pet, skill, level));
         }
     }
 
     pub(crate) fn warlock_success(&mut self, caster: UnitId, skill: i32, target: Option<UnitId>) {
-        if !self.st.rules.runs_d2r_added_content() || !matches!(skill, 379 | 380 | 381 | 382) || self.u(caster).kind != UNIT_PLAYER {
+        if !self.st.rules.runs_d2r_added_content() || !matches!(self.base_skill(skill), 379 | 380 | 381 | 382) || self.u(caster).kind != UNIT_PLAYER {
             return;
         }
         let Some(serial) = self.st.combat.warlock.serial.checked_add(1) else {
@@ -37,7 +37,7 @@ impl Ctx<'_> {
         let rooms = [self.u(caster).room, target.and_then(|id| self.u(id).room)];
         // Consumed and replaced monsters retain their original arena slot after removal.
         let target_id = target.map(|id| self.u(id)).filter(|u| u.kind == UNIT_MONSTER).map_or(u32::MAX, |u| u.guid);
-        let event = NativeEvent::WarlockSkillSuccess { owner_id, skill_id: skill as u16, serial, target_id };
+        let event = NativeEvent::WarlockSkillSuccess { owner_id, skill_id: self.base_skill(skill) as u16, serial, target_id };
         let packet = event.encode().expect("supported Warlock skill with a nonzero serial");
         self.st.combat.warlock.serial = serial;
         self.st.combat.warlock.successes.push((owner_id, rooms, packet));

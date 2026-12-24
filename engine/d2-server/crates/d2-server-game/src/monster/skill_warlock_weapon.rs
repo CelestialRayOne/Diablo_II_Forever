@@ -88,7 +88,7 @@ fn scale_hit(hit: &mut Damage, percent: i32) {
 
 impl Ctx<'_> {
     pub(in crate::monster::live) fn warlock_melee_skill(&self, skill: i32) -> bool {
-        self.st.rules.runs_d2r_added_content() && matches!(skill, CLEAVE | MIRROR) && sequence(skill, &self.skill_row(skill))
+        self.st.rules.runs_d2r_added_content() && sequence(self.base_skill(skill), &self.skill_row(skill))
     }
 
     pub(super) fn has_warlock_weapon(&self, player: UnitId, skill: i32, row: &SkillRow) -> bool {
@@ -103,7 +103,7 @@ impl Ctx<'_> {
         if !self.has_warlock_weapon(player, skill, row) {
             return false;
         }
-        if skill == CLEAVE {
+        if skill == self.fixed(CLEAVE) {
             let aim = self.target_or_cursor(player);
             return aim.0 != 0 && aim.1 != 0 && aim != self.u(player).pos;
         }
@@ -135,14 +135,14 @@ impl Ctx<'_> {
             return false;
         }
         let aim = self.target_or_cursor(player);
-        if aim.0 == 0 || aim.1 == 0 || aim == self.u(player).pos && matches!(skill, ECHO | WARP) {
+        if aim.0 == 0 || aim.1 == 0 || aim == self.u(player).pos && matches!(self.base_skill(skill), ECHO | WARP) {
             return false;
         }
         self.st.combat.do_done.insert(player);
         let count = self.skill_calc_value(player, row.calc[4], skill, level);
         let tohit = self.skill_calc(player, |c| c.calc_to_hit(skill, level));
         let bonus = self.skill_calc_value(player, row.calc[0], skill, level);
-        if skill == CLEAVE {
+        if skill == self.fixed(CLEAVE) {
             let origin = self.u(player).pos;
             let total = self.skill_calc_value(player, row.calc[5], skill, level);
             let reach = self.melee_range_plus_four(player);
@@ -154,9 +154,9 @@ impl Ctx<'_> {
             });
             return true;
         }
-        let percent = if skill == WARP { 100 } else { self.skill_calc_value(player, row.calc[5], skill, level) };
+        let percent = if skill == self.fixed(WARP) { 100 } else { self.skill_calc_value(player, row.calc[5], skill, level) };
         let mut missile = row.srvmissile[1];
-        if skill == MIRROR {
+        if skill == self.fixed(MIRROR) {
             let Some(victim) = self.u(player).target else { return false };
             if !self.check_target_flags(player, victim, 0x8583) {
                 return false;
@@ -176,20 +176,21 @@ impl Ctx<'_> {
         if missile < 0 || self.missile_row(missile as usize).is_none() {
             return false;
         }
+        let (warps, echoes) = (skill == self.fixed(WARP), skill == self.fixed(ECHO));
         let mut launched = false;
         for index in 0..count {
-            let Some(guid) = self.creating_a_missile(player, missile as usize, skill, level, skill == MIRROR && index == 0)
+            let Some(guid) = self.creating_a_missile(player, missile as usize, skill, level, skill == self.fixed(MIRROR) && index == 0)
                 else { break };
             launched = true;
             let Some(flight) = self.st.combat.flights.get_mut(&guid) else { continue };
             flight.tohit = tohit;
             *flight.stats.entry(cstat::DAMAGEPERCENT.into()).or_default() += bonus;
-            if skill == WARP {
+            if warps {
                 // End at the cast point even when the final step would overshoot.
                 flight.path = Some((vec![aim], 0));
             } else if index > 0 || row.param[10] == 0 {
                 flight.weapon_copy = Some(Box::new(WeaponCopy {
-                    percent, contacts: (skill == ECHO && row.param[11] != 0).then(BTreeSet::new), returning: false,
+                    percent, contacts: (echoes && row.param[11] != 0).then(BTreeSet::new), returning: false,
                 }));
             }
         }
@@ -221,16 +222,16 @@ impl Ctx<'_> {
 
     fn mirror_divisor(&mut self, player: UnitId, victim: UnitId, level: i32, ranged: bool) -> u16 {
         let slot = if self.u(victim).kind == UNIT_PLAYER { 8 } else if ranged { 7 } else { 6 };
-        let calc = self.skill_row(MIRROR).calc[slot];
-        u16::try_from(self.skill_calc_value(player, calc, MIRROR, level)).unwrap_or_default()
+        let calc = self.skill_row(self.fixed(MIRROR)).calc[slot];
+        u16::try_from(self.skill_calc_value(player, calc, self.fixed(MIRROR), level)).unwrap_or_default()
     }
 
     pub(super) fn weapon_copy_hit(&mut self, flight: &Flight, target: UnitId, hit: &mut Damage) {
         let Some(copy) = &flight.weapon_copy else { return };
         scale_hit(hit, copy.percent);
-        if flight.skill == MIRROR {
+        if flight.skill == self.fixed(MIRROR) {
             hit.extra = self.mirror_divisor(flight.owner, target, flight.level, true);
-        } else if flight.skill == ECHO {
+        } else if flight.skill == self.fixed(ECHO) {
             // The special missile suppresses the ordinary missile damage event.
             self.dispatch_sorc_events(15, flight.owner, skill_sor::Other::Unit(target), Some(hit));
         }
@@ -241,7 +242,7 @@ impl Ctx<'_> {
         if missile_owner(self.st, owner).is_none() {
             return Some(1);
         }
-        if echo_missile(flight.skill, row) {
+        if echo_missile(self.base_skill(flight.skill), row) {
             if target.is_some() {
                 return Some(2);
             }
@@ -260,7 +261,7 @@ impl Ctx<'_> {
             }
             return Some(1);
         }
-        if flight.skill != WARP || row.srv_hit_func != 42 {
+        if flight.skill != self.fixed(WARP) || row.srv_hit_func != 42 {
             return None;
         }
         let at = cell(flight.fixed);
@@ -271,9 +272,9 @@ impl Ctx<'_> {
         {
             return Some(1);
         }
-        let skill = self.skill_row(WARP);
+        let skill = self.skill_row(self.fixed(WARP));
         let radius = if row.hit_par1 > 0 { row.hit_par1 } else {
-            self.skill_calc_value(owner, skill.aurarangecalc, WARP, flight.level)
+            self.skill_calc_value(owner, skill.aurarangecalc, self.fixed(WARP), flight.level)
         };
         let mut hit = self.missile_set_damage(&mut flight.clone(), None);
         hit.result_flags |= row.result_flags as u16;

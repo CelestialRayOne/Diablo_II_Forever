@@ -461,7 +461,7 @@ impl Ctx<'_> {
             120 => self.feral_rage(player, skill_id, level, &row),
             121 => self.rabies(player, skill_id, level, &row),
             122 => self.hunger(player, skill_id, level, &row),
-            123 if skill_id != skill_fire::APOCALYPSE => self.volcano(player, skill_id, level),
+            123 if skill_id != self.fixed(skill_fire::APOCALYPSE) => self.volcano(player, skill_id, level),
             124 => self.armageddon(player, skill_id, level, &row),
             145 => self.hurricane_tick(player, skill_id, level, &row),
             146 => self.armageddon_tick(player, skill_id, level, &row),
@@ -536,7 +536,7 @@ impl Ctx<'_> {
             let summon_level = self.skill_calc_value(owner, calc, skill_id, level);
             if summon_level <= 0 {
                 // MonStats preloads all four attacks. The summon formulas unlock them one at a time.
-                if self.st.rules.runs_d2r_added_content() && skill_id == skill_demons::GOATMAN {
+                if self.st.rules.runs_d2r_added_content() && skill_id == self.fixed(skill_demons::GOATMAN) {
                     if let Some(levels) = self.st.combat.skill_levels.get_mut(&pet) {
                         levels.remove(&summon_skill);
                     }
@@ -872,19 +872,30 @@ impl Ctx<'_> {
     }
 
     /// Seed Armageddon or Hurricane with one 16-bit draw. Apply the aura for at least one frame
-    /// and schedule its first pulse after `param[3]` frames.
+    /// and schedule its first pulse after `param[3]` frames. As an ESR aura it also runs while the unit does
+    /// something else, leaves that action alone, and a refresh keeps the pulse that is already due.
     fn armageddon(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
-        if row.aurastate < 0 || !self.is_current_skill(player, skill_id) {
+        let (esr, cast) = (self.esr_combat(), self.is_current_skill(player, skill_id));
+        if row.aurastate < 0 || !(cast || esr) {
             return false;
         }
-        self.st.combat.do_done.insert(player);
+        if cast {
+            self.st.combat.do_done.insert(player);
+        }
+        let running = !cast && self.u(player).state(row.aurastate as u32);
         let seed = self.um(player).seed.draw_below(0x10000) as i32;
         let len = self.skill_calc_value(player, row.auralencalc, skill_id, level).max(1);
         let end = self.now() as i32 + len;
         let index = self.timed_state_list(player, row.aurastate as u32, end, Expire::Default);
-        self.set_aura_stats(player, index, skill_id, level, row);
+        // ESR's aura stats are for its targets, not for its bearer.
+        if !esr {
+            self.set_aura_stats(player, index, skill_id, level, row);
+        }
         let index = self.u(player).states.by_state(row.aurastate as u32).unwrap_or(index);
         self.set_modifier(player, index, skill_id, level);
+        if running {
+            return true;
+        }
         let next = (self.now() as i32 + row.param[3]) as u32;
         self.remove_kind_arg(player, EVENT_ACTIVE_STATE, skill_id);
         self.set_event_kind(player, EVENT_ACTIVE_STATE, next, skill_id, level);

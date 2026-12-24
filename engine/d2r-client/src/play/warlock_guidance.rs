@@ -95,7 +95,7 @@ fn eligible(
     aim: CastAim,
     selectable: impl FnOnce(ActorKey, bool) -> bool,
 ) -> bool {
-    match (skill, aim) {
+    match (crate::fixed_skills::base(skill), aim) {
         (381, CastAim::Friendly(target)) if hand == CastHand::Right => match target {
             FriendlyAim::WarlockMinion { actor, owner } => roster.visible.get(&actor) == Some(&owner),
             FriendlyAim::OwnedPet { actor, assignment } => {
@@ -110,8 +110,8 @@ fn eligible(
                 unit_id,
             },
         ) => {
-            if (skill != 382 && !roster.present)
-                || (skill == 382 && hand != CastHand::Right)
+            if (crate::fixed_skills::base(skill) != 382 && !roster.present)
+                || (crate::fixed_skills::base(skill) == 382 && hand != CastHand::Right)
                 || world.pets.entries().iter().any(|p| p.pet == unit_id)
                 || native
                     .warlock_state
@@ -125,13 +125,13 @@ fn eligible(
                 return false;
             };
             // The life byte cannot establish the server's binding threshold or chance.
-            if skill == 382 {
+            if crate::fixed_skills::base(skill) == 382 {
                 let class = d2r_assets::monster_catalog::MonsterClassId(u32::from(unit.class.class.0));
                 if !world.monsters.catalog().is_some_and(|c| c.titles().is_demon(class)) {
                     return false;
                 }
             }
-            selectable(ActorKey { id, spawn: unit.spawn }, skill == 379)
+            selectable(ActorKey { id, spawn: unit.spawn }, crate::fixed_skills::base(skill) == 379)
         }
         _ => false,
     }
