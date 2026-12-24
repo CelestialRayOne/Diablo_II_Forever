@@ -1,0 +1,44 @@
+[package]
+name = "d2-gateway"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/5andr0/d2-gateway"
+description = "Account and realm gateway for private Diablo II games hosted by d2-server"
+publish = false
+
+[dependencies]
+bincode = "=2.0.1"
+bnet-crypt-vm = { git = "https://github.com/5andr0/bnet-crypt-vm", rev = "96e7a214d3f0045e78b83444143362ba996cf1da" }
+ctrlc = { version = "=3.5.2", features = ["termination"] }
+d2-bnet = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190", default-features = false, features = ["server"] }
+d2-link = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190" }
+d2-mod = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190", default-features = false }
+d2-realm = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190" }
+d2-save = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190" }
+d2-tables = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190" }
+d2-tickets = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190" }
+d2-transport = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190" }
+getrandom = "=0.4.3"
+postgres = { version = "0.19", default-features = false }
+redb = "=2.6.3"
+sha1 = "=0.10.7"
+serde_json = "1"
+subtle = "=2.6.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["net", "process"] }
+
+[features]
+quic = ["d2-transport/quic", "d2-bnet/quic", "d2-link/quic"]
+
+[dev-dependencies]
+d2-bnet = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190", features = ["client", "server"] }
+d2-gs = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190" }
+d2-items = { git = "https://github.com/5andr0/d2-proto", rev = "749f382211ea3941b55942fc2a2bea5e47cd0190" }
+tempfile = "3"
+
+[profile.iter]
+inherits = "dev"
+debug = 0

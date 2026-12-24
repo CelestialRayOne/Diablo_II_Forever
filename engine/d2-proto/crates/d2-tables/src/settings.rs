@@ -1,0 +1,538 @@
+//! The settings a D2RLoader mod ships, read from its own `d2rloader/config/*.toml` files. The server and the client
+//! read the same files, so a changed setting needs no change to the engine.
+
+use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+
+use toml::{Table, Value};
+
+use crate::{DataProfile, GoldLimits};
+
+/// The file of D2RLoader itself. Every other file belongs to one plugin.
+const LOADER_FILE: &str = "d2rloader";
+/// Plugin files start with their author's name, which the settings leave out.
+const AUTHOR: &str = "celestialrayone.";
+
+/// Which release of the game a rule follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    R31,
+    R32,
+}
+
+/// `[d2rcore.game_rules]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuleSettings {
+    /// The lowest and the highest chance to hit, in percent.
+    pub hit_chance: (i32, i32),
+    /// The part of the block chance that stays while running, in percent. 33 divides the chance by three.
+    pub running_block: i32,
+    /// The part of the defense that stays while running, in percent. 0 skips the hit roll.
+    pub running_defense: i32,
+    /// The highest chance of Avoid, Dodge and Evade, in percent.
+    pub avoid_max: i32,
+    pub dodge_max: i32,
+    pub evade_max: i32,
+    /// The most items one treasure class roll drops.
+    pub drop_cap: i32,
+    /// Diminishing factors of magic find for unique, set and rare rolls. 0: magic find counts in full.
+    pub magic_find_factors: [i32; 3],
+    /// The highest number `/players` takes.
+    pub players_max: i32,
+    /// The most players that count for monster life and experience. 0: no other limit than the game's.
+    pub monster_life_players_max: i32,
+    pub monster_experience_players_max: i32,
+    pub monster_density: i32,
+    pub unique_pack_count: i32,
+    pub baal_wave_delay: i32,
+    pub gamble_offers: i32,
+    pub aura_enchanted: Release,
+    pub bind_demon_curse: Release,
+    /// A percent stat of an item works although the item has no base value of the stat it raises.
+    pub item_percent_stat_fix: bool,
+    /// The most sockets Larzuk adds to a magic item.
+    pub larzuk_magic_sockets: i32,
+    /// Percent of the gold lost at death. `None`: one percent for each level, at most 20.
+    pub death_gold_loss: Option<i32>,
+}
+
+/// What the automap lists in its corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutomapSettings {
+    pub area: bool,
+    pub version: bool,
+    pub difficulty: bool,
+    pub address: bool,
+    pub game_type: bool,
+    pub game_id: bool,
+    pub mod_name: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemSettings {
+    /// Socket counts in the names of items on the ground.
+    pub ground_sockets: bool,
+    /// The most labels of items on the ground at once.
+    pub ground_labels: usize,
+    pub item_levels: bool,
+    /// The possible rolls of an item's stats: while Ctrl is held, or always.
+    pub stat_ranges: bool,
+    pub stat_ranges_always: bool,
+    /// The most sockets an item can have, in its description.
+    pub maximum_sockets: bool,
+    /// Drops of a monster on blocked ground land on the nearest walkable tile.
+    pub relocate_blocked_drops: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerSettings {
+    /// Alt + click on the stat or skill points resets them.
+    pub respec: bool,
+    /// The old mercenary's equipment drops when a new one is hired.
+    pub drop_mercenary_equipment: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StashSettings {
+    pub extra_shared_tabs: usize,
+    /// The largest stack of a material in the advanced stash.
+    pub materials: u32,
+    /// Payments use shared gold once the carried and the personal gold run out.
+    pub shared_gold_pays: bool,
+}
+
+impl StashSettings {
+    /// The most a material stack can be set to hold. D2RLoader stops at 255, the most its 8-bit stack size stores.
+    pub const MAX_MATERIALS: i32 = 1_000_000;
+}
+
+/// The price of a new vendor stock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StockRefresh {
+    pub price: i32,
+    pub price_per_level: i32,
+}
+
+impl StockRefresh {
+    /// The highest price of one refresh.
+    pub const MAX_PRICE: i32 = 2_500_000;
+
+    pub fn cost(self, level: i32) -> i32 {
+        self.price_per_level.saturating_mul(level).saturating_add(self.price).min(Self::MAX_PRICE)
+    }
+}
+
+/// Gold goes to a hero who comes near it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoldPickup {
+    /// Percent of the normal pickup range.
+    pub range: i32,
+    /// Waits before a hero who stands still picks up gold that just dropped, and any other gold.
+    pub just_dropped_delay_ms: u64,
+    pub delay_ms: u64,
+    pub retry_ms: u64,
+}
+
+/// Every setting the engine uses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameSettings {
+    pub gold: GoldLimits,
+    pub rules: RuleSettings,
+    pub automap: AutomapSettings,
+    pub items: ItemSettings,
+    pub player: PlayerSettings,
+    pub stash: StashSettings,
+    /// `None`: vendors sell no new stock.
+    pub stock_refresh: Option<StockRefresh>,
+    /// Life, level, auras and resistances on the monster health bar.
+    pub monster_hud: bool,
+    pub gold_pickup: Option<GoldPickup>,
+    /// Plugin files by name without the author.
+    plugins: BTreeMap<String, Table>,
+}
+
+const VANILLA_RULES: RuleSettings = RuleSettings {
+    hit_chance: (5, 95),
+    running_block: 33,
+    running_defense: 0,
+    avoid_max: 100,
+    dodge_max: 100,
+    evade_max: 100,
+    drop_cap: 6,
+    magic_find_factors: [250, 500, 600],
+    players_max: 8,
+    monster_life_players_max: 0,
+    monster_experience_players_max: 0,
+    monster_density: 100,
+    unique_pack_count: 100,
+    baal_wave_delay: 250,
+    gamble_offers: 14,
+    aura_enchanted: Release::R32,
+    bind_demon_curse: Release::R32,
+    item_percent_stat_fix: false,
+    larzuk_magic_sockets: 2,
+    death_gold_loss: None,
+};
+
+const VANILLA_ITEMS: ItemSettings = ItemSettings {
+    ground_sockets: false,
+    ground_labels: 32,
+    item_levels: false,
+    stat_ranges: false,
+    stat_ranges_always: false,
+    maximum_sockets: false,
+    relocate_blocked_drops: false,
+};
+
+const VANILLA_AUTOMAP: AutomapSettings =
+    AutomapSettings { area: true, version: false, difficulty: true, address: false, game_type: false, game_id: false, mod_name: false };
+
+const VANILLA_STASH: StashSettings = StashSettings { extra_shared_tabs: 0, materials: 99, shared_gold_pays: false };
+
+impl GameSettings {
+    /// The game without D2RLoader.
+    pub const VANILLA: Self = Self {
+        gold: GoldLimits::VANILLA,
+        rules: VANILLA_RULES,
+        automap: VANILLA_AUTOMAP,
+        items: VANILLA_ITEMS,
+        player: PlayerSettings { respec: false, drop_mercenary_equipment: false },
+        stash: VANILLA_STASH,
+        stock_refresh: None,
+        monster_hud: false,
+        gold_pickup: None,
+        plugins: BTreeMap::new(),
+    };
+
+    /// D2RLoader with a mod that ships no settings: the defaults of D2RLoader 1.4.2.
+    pub const D2RLOADER: Self = Self {
+        rules: RuleSettings { item_percent_stat_fix: true, ..VANILLA_RULES },
+        items: ItemSettings {
+            stat_ranges: true,
+            maximum_sockets: true,
+            relocate_blocked_drops: true,
+            ..VANILLA_ITEMS
+        },
+        player: PlayerSettings { respec: false, drop_mercenary_equipment: true },
+        gold: GoldLimits::VANILLA,
+        automap: AutomapSettings { address: true, game_id: true, mod_name: true, ..VANILLA_AUTOMAP },
+        stash: StashSettings { shared_gold_pays: true, ..VANILLA_STASH },
+        stock_refresh: None,
+        monster_hud: false,
+        gold_pickup: None,
+        plugins: BTreeMap::new(),
+    };
+
+    /// Read `<package>/d2rloader/config`. The list names each value that is not usable, whose default then counts.
+    pub fn read(package: &Path) -> Result<Option<(Self, Vec<String>)>, String> {
+        let dir = package.join("d2rloader").join("config");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        let mut files = BTreeMap::new();
+        for entry in entries {
+            let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("toml")) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            files.insert(stem.strip_prefix(AUTHOR).unwrap_or(stem).to_owned(), text);
+        }
+        Self::parse(files).map(Some)
+    }
+
+    /// The settings of files by name (without `.toml` and the author).
+    pub fn parse(files: BTreeMap<String, String>) -> Result<(Self, Vec<String>), String> {
+        let mut plugins = BTreeMap::new();
+        for (name, text) in files {
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let table = text.parse::<Table>().map_err(|e| format!("{name}.toml: {e}"))?;
+            plugins.insert(name, table);
+        }
+        let core = plugins.remove(LOADER_FILE).unwrap_or_default();
+        let mut settings = Self::D2RLOADER;
+        settings.plugins = plugins;
+        let mut problems = Vec::new();
+        settings.apply_core(&mut Section { file: LOADER_FILE, name: "", table: &core, problems: &mut problems });
+        settings.apply_plugins(&mut problems);
+        Ok((settings, problems))
+    }
+
+    fn apply_core(&mut self, file: &mut Section<'_>) {
+        let none = Table::new();
+        let core = file.table.get("d2rcore").and_then(Value::as_table).unwrap_or(&none);
+        let mut section = |name: &'static str, apply: &mut dyn FnMut(&mut Section<'_>)| {
+            let table = core.get(name).and_then(Value::as_table).unwrap_or(&none);
+            apply(&mut Section { file: LOADER_FILE, name, table, problems: file.problems });
+        };
+        section("game_rules", &mut |s| {
+            let r = &mut self.rules;
+            s.int("hit_chance_min_percent", 0..=100, &mut r.hit_chance.0);
+            s.int("hit_chance_max_percent", 0..=100, &mut r.hit_chance.1);
+            s.int("running_block_percent", 0..=100, &mut r.running_block);
+            s.int("running_defense_percent", 0..=100, &mut r.running_defense);
+            s.int("avoid_chance_max_percent", 0..=100, &mut r.avoid_max);
+            s.int("dodge_chance_max_percent", 0..=100, &mut r.dodge_max);
+            s.int("evade_chance_max_percent", 0..=100, &mut r.evade_max);
+            s.int("monster_drop_item_cap", 1..=99, &mut r.drop_cap);
+            for (key, factor) in ["magic_find_unique_factor", "magic_find_set_factor", "magic_find_rare_factor"]
+                .into_iter()
+                .zip(&mut r.magic_find_factors)
+            {
+                s.int(key, 0..=i32::MAX, factor);
+            }
+            s.int("players_command_max", 1..=8, &mut r.players_max);
+            s.int("monster_life_players_max", 0..=i32::MAX, &mut r.monster_life_players_max);
+            s.int("monster_experience_players_max", 0..=i32::MAX, &mut r.monster_experience_players_max);
+            s.int("monster_density_percent", 0..=1000, &mut r.monster_density);
+            s.int("unique_pack_count_percent", 0..=1000, &mut r.unique_pack_count);
+            s.int("baal_wave_delay_frames", 0..=32767, &mut r.baal_wave_delay);
+            s.int("gamble_offer_max", 1..=100, &mut r.gamble_offers);
+            s.release("aura_enchanted_selection", &mut r.aura_enchanted);
+            s.release("bind_demon_curse_selection", &mut r.bind_demon_curse);
+            s.bool("item_percent_stat_fix", &mut r.item_percent_stat_fix);
+            s.int("larzuk_magic_socket_cap", 1..=4, &mut r.larzuk_magic_sockets);
+            let mut loss = -1;
+            s.int("death_gold_loss_percent", -1..=100, &mut loss);
+            r.death_gold_loss = (loss >= 0).then_some(loss);
+            s.int("shared_stash_gold_per_tab", 1..=i32::MAX, &mut self.gold.shared_tab);
+            // 0 keeps the game's own limit.
+            let mut gold = 0;
+            s.int("carried_gold_limit", 0..=i32::MAX, &mut gold);
+            if gold != 0 {
+                self.gold.per_level = gold;
+            }
+            gold = 0;
+            s.int("personal_stash_gold_limit", 0..=i32::MAX, &mut gold);
+            if gold != 0 {
+                self.gold.stash = gold;
+            }
+        });
+        section("automap", &mut |s| {
+            let a = &mut self.automap;
+            s.bool("show_area_name", &mut a.area);
+            s.bool("show_game_version", &mut a.version);
+            s.bool("show_game_difficulty", &mut a.difficulty);
+            s.bool("show_game_ip_address", &mut a.address);
+            s.bool("show_game_type_expansion", &mut a.game_type);
+            s.bool("show_game_id", &mut a.game_id);
+            s.bool("show_current_mod", &mut a.mod_name);
+        });
+        section("items", &mut |s| {
+            let i = &mut self.items;
+            s.bool("show_ground_sockets", &mut i.ground_sockets);
+            let mut labels = i.ground_labels as i32;
+            s.int("floor_item_display_limit", 1..=128, &mut labels);
+            i.ground_labels = labels as usize;
+            s.bool("display_item_levels", &mut i.item_levels);
+            s.bool("item_stat_ranges", &mut i.stat_ranges);
+            s.bool("item_stat_ranges_always", &mut i.stat_ranges_always);
+            s.bool("maximum_sockets", &mut i.maximum_sockets);
+            s.bool("relocate_blocked_monster_drops", &mut i.relocate_blocked_drops);
+        });
+        section("player", &mut |s| {
+            s.bool("enable_respec", &mut self.player.respec);
+            s.bool("drop_mercenary_equipment_on_hire", &mut self.player.drop_mercenary_equipment);
+        });
+        section("stash", &mut |s| {
+            let (mut tabs, mut materials) = (self.stash.extra_shared_tabs as i32, self.stash.materials as i32);
+            s.int("add_shared_tabs", 0..=995, &mut tabs);
+            s.int("set_materials_limit", 1..=StashSettings::MAX_MATERIALS, &mut materials);
+            (self.stash.extra_shared_tabs, self.stash.materials) = (tabs as usize, materials as u32);
+            s.bool("use_shared_gold_for_payments", &mut self.stash.shared_gold_pays);
+        });
+        section("shop", &mut |s| {
+            let (mut on, mut refresh) = (false, StockRefresh { price: 0, price_per_level: 0 });
+            s.bool("stock_refresh_enabled", &mut on);
+            s.int("stock_refresh_price", 0..=StockRefresh::MAX_PRICE, &mut refresh.price);
+            s.int("stock_refresh_price_per_level", 0..=25_000, &mut refresh.price_per_level);
+            self.stock_refresh = on.then_some(refresh);
+        });
+        section("monster_hud", &mut |s| s.bool("enabled", &mut self.monster_hud));
+    }
+
+    /// Plugins that set the same limits as D2RLoader have the last word.
+    fn apply_plugins(&mut self, problems: &mut Vec<String>) {
+        let none = Table::new();
+        let table = |file: &str, name: &str| {
+            let table = self.plugins.get(file).and_then(|t| if name.is_empty() { Some(t) } else { t.get(name)?.as_table() });
+            table.filter(|t| t.get("enabled").and_then(Value::as_bool) != Some(false))
+        };
+        if let Some(t) = table("gold-capacities", "gold-capacities") {
+            let mut s = Section { file: "gold-capacities", name: "gold-capacities", table: t, problems };
+            s.int("gold_per_level", 1..=16_909_320, &mut self.gold.per_level);
+            let mut stash = self.gold.stash;
+            s.int("stash_gold", 1..=i32::MAX, &mut stash);
+            (self.gold.stash, self.gold.shared_tab) = (stash, stash);
+        }
+        if let Some(t) = table("monster-drop-cap", "monster-drop-cap") {
+            Section { file: "monster-drop-cap", name: "monster-drop-cap", table: t, problems }.int("drop_cap", 1..=99, &mut self.rules.drop_cap);
+        }
+        if let Some(t) = table("dodge-avoid-evade-cap", "dodge_avoid_evade_cap") {
+            let mut s = Section { file: "dodge-avoid-evade-cap", name: "dodge_avoid_evade_cap", table: t, problems };
+            let mut all = 75;
+            s.int("cap_percent", 0..=100, &mut all);
+            for (key, cap) in [
+                ("avoid_cap_percent", &mut self.rules.avoid_max),
+                ("dodge_cap_percent", &mut self.rules.dodge_max),
+                ("evade_cap_percent", &mut self.rules.evade_max),
+            ] {
+                let mut own = -1;
+                s.int(key, -1..=100, &mut own);
+                *cap = if own < 0 { all } else { own };
+            }
+        }
+        let pickup = table("gold-pickup-range", "auto-gold-pickup").unwrap_or(&none);
+        if !pickup.is_empty() {
+            let mut s = Section { file: "gold-pickup-range", name: "auto-gold-pickup", table: pickup, problems };
+            let (mut range, mut dropped, mut delay, mut retry) = (15, 15, 5, 25);
+            s.int("range-percent", 1..=100, &mut range);
+            s.int("stationary-just-dropped-delay-ms", 0..=60_000, &mut dropped);
+            s.int("stationary-default-delay-ms", 0..=60_000, &mut delay);
+            s.int("direct-pickup-retry-cooldown-ms", 0..=60_000, &mut retry);
+            self.gold_pickup = Some(GoldPickup {
+                range,
+                just_dropped_delay_ms: dropped as u64,
+                delay_ms: delay as u64,
+                retry_ms: retry as u64,
+            });
+        }
+    }
+
+    /// The number `key` of a plugin's table. `None` when the plugin is off, or its file has no such number.
+    pub fn plugin_int(&self, plugin: &str, section: &str, key: &str) -> Option<i64> {
+        self.plugin(plugin, section)?.get(key)?.as_integer()
+    }
+
+    /// The table `section` of the plugin file `plugin`, or the whole file for an empty name. `None` when the mod has
+    /// no such file or turns it off with `enabled = false`.
+    pub fn plugin(&self, plugin: &str, section: &str) -> Option<&Table> {
+        let file = self.plugins.get(plugin)?;
+        let table = if section.is_empty() { file } else { file.get(section)?.as_table()? };
+        let off = |t: &Table| t.get("enabled").and_then(Value::as_bool) == Some(false);
+        (!off(file) && !off(table)).then_some(table)
+    }
+}
+
+/// One table of a settings file.
+struct Section<'a> {
+    file: &'a str,
+    name: &'a str,
+    table: &'a Table,
+    problems: &'a mut Vec<String>,
+}
+
+impl Section<'_> {
+    fn refuse(&mut self, key: &str, value: &Value, wanted: &str) {
+        self.problems.push(format!("{}.toml [{}] {key} = {value}: {wanted}", self.file, self.name));
+    }
+
+    fn int(&mut self, key: &str, range: std::ops::RangeInclusive<i32>, out: &mut i32) {
+        let Some(value) = self.table.get(key) else { return };
+        match value.as_integer().and_then(|v| i32::try_from(v).ok()).filter(|v| range.contains(v)) {
+            Some(v) => *out = v,
+            None => self.refuse(key, value, &format!("not a number from {} to {}", range.start(), range.end())),
+        }
+    }
+
+    fn bool(&mut self, key: &str, out: &mut bool) {
+        let Some(value) = self.table.get(key) else { return };
+        match value.as_bool() {
+            Some(v) => *out = v,
+            None => self.refuse(key, value, "not true or false"),
+        }
+    }
+
+    fn release(&mut self, key: &str, out: &mut Release) {
+        let Some(value) = self.table.get(key) else { return };
+        match value.as_str() {
+            Some("3.1") => *out = Release::R31,
+            Some("3.2") => *out = Release::R32,
+            _ => self.refuse(key, value, "not \"3.1\" or \"3.2\""),
+        }
+    }
+}
+
+static INSTALLED: OnceLock<GameSettings> = OnceLock::new();
+
+/// Make `settings` those of [`DataProfile::D2rLoader`] for the rest of the process. The first call wins; a later one
+/// with other settings is an error.
+pub fn install(settings: GameSettings) -> Result<(), String> {
+    if *INSTALLED.get_or_init(|| settings.clone()) == settings {
+        Ok(())
+    } else {
+        Err("the mod settings changed while the game runs; restart it".to_owned())
+    }
+}
+
+/// [`GameSettings::read`] and [`install`] for a mod package. Returns the values that are not usable.
+pub fn install_from(package: &Path) -> Result<Vec<String>, String> {
+    match GameSettings::read(package)? {
+        Some((settings, problems)) => install(settings).map(|()| problems),
+        None => Ok(Vec::new()),
+    }
+}
+
+impl DataProfile {
+    /// The mod's settings under D2RLoader, and the plain game's under any other profile.
+    pub fn settings(self) -> &'static GameSettings {
+        static VANILLA: GameSettings = GameSettings::VANILLA;
+        static LOADER: GameSettings = GameSettings::D2RLOADER;
+        if self.is_d2rloader() { INSTALLED.get().unwrap_or(&LOADER) } else { &VANILLA }
+    }
+
+    /// How much gold fits where.
+    pub fn gold(self) -> GoldLimits {
+        self.settings().gold
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(files: &[(&str, &str)]) -> (GameSettings, Vec<String>) {
+        GameSettings::parse(files.iter().map(|&(n, t)| (n.to_owned(), t.to_owned())).collect()).unwrap()
+    }
+
+    #[test]
+    fn a_mod_without_settings_gets_the_defaults_of_d2rloader() {
+        let (settings, problems) = parse(&[]);
+        assert_eq!((settings, problems), (GameSettings::D2RLOADER, vec![]));
+        assert_eq!(GameSettings::read(Path::new("no such mod")), Ok(None));
+    }
+
+    #[test]
+    fn values_replace_defaults_and_unusable_ones_are_named() {
+        let (s, problems) = parse(&[(
+            "d2rloader",
+            "[d2rcore.game_rules]\nhit_chance_min_percent = 0\nhit_chance_max_percent = 101\naura_enchanted_selection = '3.1'\n\
+             death_gold_loss_percent = 0\ncarried_gold_limit = 0\npersonal_stash_gold_limit = 7\n\
+             [d2rcore.items]\nfloor_item_display_limit = 128\nitem_stat_ranges = 'yes'\n\
+             [d2rcore.shop]\nstock_refresh_enabled = true\nstock_refresh_price = 100\nstock_refresh_price_per_level = 100\n",
+        )]);
+        assert_eq!((s.rules.hit_chance, s.rules.aura_enchanted, s.rules.death_gold_loss), ((0, 95), Release::R31, Some(0)));
+        assert_eq!((s.gold.per_level, s.gold.stash, s.items.ground_labels, s.items.stat_ranges), (10_000, 7, 128, true));
+        let refresh = s.stock_refresh.unwrap();
+        assert_eq!([1, 99, 1_000_000].map(|level| refresh.cost(level)), [200, 10_000, StockRefresh::MAX_PRICE]);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("hit_chance_max_percent = 101"));
+    }
+
+    #[test]
+    fn plugins_override_the_loader_unless_they_are_off() {
+        let loader = ("d2rloader", "[d2rcore.game_rules]\ncarried_gold_limit = 338933\nmonster_drop_item_cap = 20\n");
+        let gold = "[gold-capacities]\nenabled = true\ngold_per_level = 1000000\nstash_gold = 2000000000\n";
+        let evade = "[dodge_avoid_evade_cap]\ncap_percent = 60\nevade_cap_percent = 10\n";
+        let (s, _) = parse(&[loader, ("gold-capacities", gold), ("dodge-avoid-evade-cap", evade)]);
+        assert_eq!(s.gold, GoldLimits { per_level: 1_000_000, stash: 2_000_000_000, shared_tab: 2_000_000_000 });
+        assert_eq!((s.rules.avoid_max, s.rules.dodge_max, s.rules.evade_max, s.rules.drop_cap), (60, 60, 10, 20));
+        assert!(s.plugin("gold-capacities", "gold-capacities").is_some() && s.plugin("gold-capacities", "other").is_none());
+
+        let (s, _) = parse(&[loader, ("gold-capacities", &gold.replace("true", "false"))]);
+        assert_eq!((s.gold.per_level, s.gold.stash), (338_933, 2_500_000));
+        assert!(s.plugin("gold-capacities", "gold-capacities").is_none());
+    }
+}

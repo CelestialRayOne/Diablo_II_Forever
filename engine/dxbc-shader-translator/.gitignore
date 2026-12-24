@@ -1,0 +1,4 @@
+/target/
+
+# Local work files stay out of the repository.
+/.workspace/

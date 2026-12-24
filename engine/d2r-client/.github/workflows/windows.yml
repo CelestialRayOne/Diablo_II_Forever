@@ -1,0 +1,314 @@
+name: Windows x64 release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      server_rev:
+        description: Reviewed d2-server commit (40 hex digits). Override all three values or leave all blank.
+        required: false
+        type: string
+      server_tag:
+        description: Reviewed d2-server release tag for the same commit
+        required: false
+        type: string
+      server_sha256:
+        description: Reviewed SHA-256 of d2-server-windows-x64.zip from that release
+        required: false
+        type: string
+      no_cache:
+        description: Bypass sccache, Cargo registry, and xwin SDK caches for a cold build
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      version: ${{ steps.client.outputs.version }}
+      package_version: ${{ steps.compile.outputs.package_version }}
+      release: ${{ steps.release.outputs.artifact-id }}
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_INCREMENTAL: '0'
+      XWIN_ARCH: 'x86_64'
+      XWIN_CACHE_DIR: '/tmp/xwin-cache'
+    steps:
+      - name: Check out the client commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: d2r-client
+          persist-credentials: false
+
+      - name: Resolve client pins and validate the reviewed server release
+        id: client
+        env:
+          SERVER_REV: ${{ vars.D2_SERVER_REV }}
+          SERVER_TAG: ${{ vars.D2_SERVER_RELEASE_TAG }}
+          SERVER_SHA256: ${{ vars.D2_SERVER_RELEASE_SHA256 }}
+          OVERRIDE_SERVER_REV: ${{ inputs.server_rev }}
+          OVERRIDE_SERVER_TAG: ${{ inputs.server_tag }}
+          OVERRIDE_SERVER_SHA256: ${{ inputs.server_sha256 }}
+        run: ./d2r-client/tools/ci/windows-pins.ps1 Client
+
+      # For private siblings, D2_READ_TOKEN needs only Contents read on
+      # d2r-engine, d2-proto and d2-server. Never expose it to build scripts.
+      - name: Check out the engine
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: 5andr0/d2r-engine
+          ref: ${{ steps.client.outputs.engine }}
+          path: d2r-engine
+          token: ${{ secrets.D2_READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Check out the client protocol
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: 5andr0/d2-proto
+          ref: ${{ steps.client.outputs.proto }}
+          path: d2-proto
+          token: ${{ secrets.D2_READ_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Check out the public translator
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: 5andr0/dxbc-shader-translator
+          ref: ${{ steps.client.outputs.translator }}
+          path: dxbc-shader-translator
+          persist-credentials: false
+
+      - name: Check out the pinned public gateway
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: 5andr0/d2-gateway
+          ref: ${{ steps.client.outputs.gateway }}
+          path: d2-gateway
+          persist-credentials: false
+
+      - name: Resolve the engine's CASC dependency
+        id: deps
+        run: ./d2r-client/tools/ci/windows-pins.ps1 Dependencies
+
+      - name: Check out the engine's CASC reader
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: 5andr0/casc-reader-rs
+          ref: ${{ steps.deps.outputs.casc }}
+          path: casc-reader-rs
+          persist-credentials: false
+
+      - name: Install LLVM cross-linking tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld llvm
+
+      - name: Install verified cargo-xwin
+        shell: python
+        run: |
+          import hashlib, http.client, io, os, tarfile
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          version = "v0.25.0"
+          asset = f"cargo-xwin-{version}.x86_64-unknown-linux-musl.tar.gz"
+          expected_size = 3_766_961
+          expected_sha256 = "0f09f9df77889309550cf868f38172b3adc103f6509078c1130c145fc3016a85"
+          host, target = "github.com", f"/rust-cross/cargo-xwin/releases/download/{version}/{asset}"
+          for attempt in range(2):
+              conn = http.client.HTTPSConnection(host, timeout=60)
+              try:
+                  conn.request("GET", target, headers={"User-Agent": "windows-release"})
+                  with conn.getresponse() as response:
+                      if response.status == 200:
+                          data = response.read(expected_size + 1)
+                          if len(data) != expected_size:
+                              raise SystemExit(f"{asset} unexpected size {len(data)}")
+                          break
+                      if not attempt and response.status == 302:
+                          url = urlsplit(response.getheader("Location", ""))
+                          if url.scheme != "https" or url.netloc not in (
+                              "release-assets.githubusercontent.com",
+                              "objects.githubusercontent.com",
+                          ):
+                              raise SystemExit("Unexpected cargo-xwin release redirect")
+                          host, target = url.netloc, url.path + "?" + url.query
+                          continue
+                      raise SystemExit(f"{asset} returned HTTP {response.status}")
+              finally:
+                  conn.close()
+          if hashlib.sha256(data).hexdigest() != expected_sha256:
+              raise SystemExit(f"{asset} SHA-256 mismatch")
+          dest_dir = Path(os.environ["RUNNER_TEMP"]) / "cargo-xwin" / "bin"
+          dest_dir.mkdir(parents=True, exist_ok=True)
+          with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+              members = archive.getmembers()
+              if len(members) != 1 or members[0].name != "cargo-xwin" or not members[0].isfile():
+                  raise SystemExit("Unexpected cargo-xwin archive contents")
+              binary = archive.extractfile(members[0]).read()
+          out = dest_dir / "cargo-xwin"
+          out.write_bytes(binary)
+          out.chmod(0o755)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as path_file:
+              print(str(dest_dir), file=path_file)
+
+      - name: Restore xwin MSVC CRT and Windows SDK cache
+        id: xwin-cache
+        if: ${{ !inputs.no_cache }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/xwin-cache
+          key: xwin-x86_64-v0.25.0-v1
+
+      - name: Prepare xwin MSVC CRT and Windows SDK
+        if: ${{ inputs.no_cache || steps.xwin-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: cargo-xwin cache xwin --xwin-arch x86_64
+
+      - name: Save xwin MSVC CRT and Windows SDK cache
+        if: ${{ !inputs.no_cache && steps.xwin-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/xwin-cache
+          key: xwin-x86_64-v0.25.0-v1
+
+      - name: Cache Cargo registry and git databases
+        if: ${{ !inputs.no_cache }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ hashFiles('d2r-client/Cargo.lock', 'dxbc-shader-translator/Cargo.lock', 'd2-gateway/Cargo.lock') }}
+          restore-keys: cargo-registry-
+
+      - name: Set up sccache
+        if: ${{ !inputs.no_cache }}
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+
+      - name: Verify pinned sccache and enable GitHub Actions cache
+        if: ${{ !inputs.no_cache }}
+        run: |
+          $sccache = (Get-Command sccache).Source
+          $hash = (Get-FileHash -LiteralPath $sccache -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne '0d9adcd5f95857aa5a4e04bd9db0d22e95c9f0c395f34f9a85d40e7e233c0889') {
+              throw "Unexpected sccache SHA-256: $hash"
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "RUSTC_WRAPPER=sccache" -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SCCACHE_GHA_ENABLED=true" -Encoding utf8
+
+      - name: Fetch and verify the pinned Windows server release
+        id: server
+        env:
+          D2_READ_TOKEN: ${{ secrets.D2_READ_TOKEN || github.token }}
+        run: ./d2r-client/tools/ci/windows-server.ps1
+
+      - name: Compile release binaries, verify inventory and package Windows x64 ZIP
+        id: compile
+        env:
+          SERVER_MEMBERS_SHA256: ${{ steps.server.outputs.server_members_sha256 }}
+          VERSION: ${{ steps.client.outputs.version }}
+        run: ./d2r-client/tools/ci/windows-build.ps1
+
+      - name: Retain the Windows x64 ZIP and checksum
+        id: release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            dist/d2r-client-${{ steps.compile.outputs.package_version }}-windows-x64.zip
+            dist/d2r-client-${{ steps.compile.outputs.package_version }}-windows-x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Require an immutable release artifact ID
+        if: steps.release.outputs.artifact-id == ''
+        run: throw 'Missing release artifact ID'
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.build.outputs.version != '' && needs.build.outputs.release != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      # Do not check out or execute project code in the write-enabled job.
+      - name: Retrieve the release assets by immutable artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.release }}
+          path: dist
+
+      - name: Verify the tag and checksum, then create a Windows x64 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = $env:GITHUB_REF_NAME
+          $version = $env:VERSION
+          if ($tag -cnotin @($version, "v$version") -or $version -cnotmatch '^[0-9][0-9A-Za-z.+-]*$') {
+              throw 'The release tag does not match the validated build version'
+          }
+          $zip = "d2r-client-$version-windows-x64.zip"
+          $hash = (Get-FileHash -LiteralPath "dist/$zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = (Get-Content -LiteralPath "dist/$zip.sha256" -Raw).TrimEnd()
+          if ($line -ine "$hash  $zip") { throw 'Invalid ZIP checksum' }
+
+          $api = "$env:GITHUB_API_URL/repos/$env:GH_REPO"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $object = (Invoke-RestMethod "$api/git/ref/tags/$tag" -Headers $headers).object
+          for ($i = 0; $object.type -eq 'tag' -and $i -lt 8; $i++) {
+              if ($object.sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid annotated tag' }
+              $object = (Invoke-RestMethod "$api/git/tags/$($object.sha)" -Headers $headers).object
+          }
+          if ($object.type -ne 'commit' -or $object.sha -cne $env:GITHUB_SHA) {
+              throw 'The version tag moved after the build'
+          }
+
+          $release = Invoke-RestMethod "$api/releases/tags/$tag" -Headers $headers -SkipHttpErrorCheck -StatusCodeVariable status
+          if ($status -eq 404) {
+              $options = @('--verify-tag', '--title', "Windows x64 $tag", '--notes', "Windows x64 build of $env:GITHUB_SHA.")
+              if ($version.Split('+')[0].Contains('-')) { $options += '--prerelease' }
+              gh release create $tag @options "dist/$zip" "dist/$zip.sha256"
+              if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation failed' }
+              $release = Invoke-RestMethod "$api/releases/tags/$tag" -Headers $headers
+          } elseif ($status -ne 200) {
+              throw "GitHub release lookup failed (HTTP $status)"
+          }
+          if ($release.tag_name -cne $tag -or $release.draft -ne $false) {
+              throw 'Expected a published release for the verified tag'
+          }
+          foreach ($name in $zip, "$zip.sha256") {
+              $asset = @($release.assets | Where-Object name -CEQ $name)
+              $sha = (Get-FileHash -LiteralPath "dist/$name" -Algorithm SHA256).Hash
+              if ($asset.Count -ne 1 -or $asset[0].state -cne 'uploaded' -or $asset[0].digest -ine "sha256:$sha") {
+                  throw 'Published assets do not match the release'
+              }
+          }
+          Write-Output 'Verified both published assets.'

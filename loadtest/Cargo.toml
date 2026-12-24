@@ -1,0 +1,12 @@
+[package]
+name = "loadtest"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+d2-bnet = { path = "../src/d2-proto/crates/d2-bnet" }
+d2-gs = { path = "../src/d2-proto/crates/d2-gs" }
+
+[workspace]

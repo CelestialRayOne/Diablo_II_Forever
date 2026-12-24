@@ -1,0 +1,770 @@
+//! Eastern Sun Resurrected, booted and played over the wire by a scripted client without graphics.
+//!
+//! Needs `D2_SERVER_TEST_DATA_D2R` (the retail install) and `D2_SERVER_ESR_MODS_DIR` (the mods folder that holds
+//! the `esr` package). Run with `--ignored --nocapture`; each check prints one `ESR PASS|FAIL` line.
+
+use std::{
+    collections::VecDeque,
+    env,
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use d2_gs::{
+    d2gs::Position,
+    d2gs_compression::Inbound,
+    d2gs_messages::{ClientMessage, FrameLen, ServerMessage, c2s, s2c_frame_len_for_profile},
+    d2r::{self, ALL_CAPABILITIES, Profile},
+    d2rloader_frames::WideVitals,
+    movement::MoveCommand,
+    skill_casts::{CastCommand, CastHand, CastRepeat, CastTarget},
+    open_game::{self, ReturnAssembler},
+};
+use d2_items::{
+    d2r_item_codec::{D2rItemData, d2r_from_item, item_from_d2r},
+    item_codec::{Extended, F_IDENTIFIED, Item, MODE_EQUIP, MODE_STORED, Quality, Stat},
+};
+use d2_save::{
+    d2r::{D2RLOADER_VERSION, D2rSave},
+    layout::d2r_item_lists::Record,
+};
+use d2_server::{
+    DataProfile,
+    character::{native_load::NativeTables, native_starter},
+    data_source::DataRoot,
+    mods::init_server_mods,
+};
+use d2_tables::table::Table;
+use serde_json::{Value, json};
+
+const PROFILE: DataProfile = DataProfile::D2rLoader;
+const BUILD: u32 = 95032;
+const TIMEOUT: Duration = Duration::from_secs(20);
+const LOAD: Duration = Duration::from_secs(120);
+const EXPANSION: u32 = 0x0010_0004;
+const CLASSES: [&str; 8] = ["Amazon", "Sorceress", "Necromancer", "Paladin", "Barbarian", "Druid", "Assassin", "Warlock"];
+
+fn required(name: &str) -> PathBuf {
+    PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
+}
+
+#[derive(Debug)]
+enum Msg {
+    Server(ServerMessage),
+    /// A frame the client's typed decoder has no form for, with its bytes.
+    Raw(Vec<u8>),
+    Closed(String),
+}
+
+fn read_frame(inbound: &mut Inbound<TcpStream>) -> Result<Msg, String> {
+    let mut buffer = Vec::new();
+    loop {
+        let mut byte = [0];
+        inbound.read_exact(&mut byte).map_err(|e| format!("{e} after {buffer:02x?}"))?;
+        buffer.push(byte[0]);
+        if matches!(buffer[0], d2r::TERROR_ZONE | d2r::WARLOCK_STATE | d2r::WARLOCK_SKILL_SUCCESS | d2r::MONSTER_STATUS | d2r::HIRELING_SPEEDS | d2r::DIFFICULTY_SCALING | d2r::MOD_MESSAGE) {
+            if d2r::frame_len(&buffer).map_err(|e| e.to_string())?.is_some() {
+                return d2r::Event::decode(&buffer).map(|_| Msg::Raw(buffer)).map_err(|e| e.to_string());
+            }
+            continue;
+        }
+        match s2c_frame_len_for_profile(&buffer, PROFILE) {
+            FrameLen::Complete(size) if buffer.len() == size => {
+                return Ok(ServerMessage::decode_for_profile(&buffer, PROFILE).map_or(Msg::Raw(buffer), Msg::Server));
+            }
+            FrameLen::Unsupported => return Err(format!("unsupported frame {buffer:02x?}")),
+            _ => {}
+        }
+    }
+}
+
+struct Wire {
+    writer: Arc<Mutex<TcpStream>>,
+    inbox: Receiver<Msg>,
+    seen: VecDeque<Msg>,
+    pinging: Arc<AtomicBool>,
+}
+
+impl Wire {
+    fn connect(address: SocketAddr) -> Self {
+        let mut socket = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
+        socket.set_nodelay(true).unwrap();
+        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let accept = |manifest: &d2r::ModManifest| d2r::ModHandshake {
+            mods: manifest.mods.iter().map(|e| d2r::ClientModEntry { mod_id: e.mod_id.clone(), version: e.min_version.clone() }).collect(),
+            refusal_reason: None,
+        };
+        d2r::exchange_client_mods(&mut socket, Profile::for_data_profile(BUILD, ALL_CAPABILITIES, PROFILE), accept).unwrap();
+        let writer = Arc::new(Mutex::new(socket.try_clone().unwrap()));
+        let mut inbound = Inbound::new(socket);
+        let mut greeting = [0; 2];
+        inbound.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting, open_game::GREETING);
+        inbound.apply_compression_info(&greeting, &mut Vec::new());
+        inbound.get_ref().set_read_timeout(None).unwrap();
+        let (sender, inbox) = mpsc::channel();
+        thread::spawn(move || {
+            let mut trail = VecDeque::new();
+            loop {
+                let frame = read_frame(&mut inbound).unwrap_or_else(|e| Msg::Closed(format!("{e}; frames before it: {trail:#?}")));
+                // Zero bytes read as 0x00 frames after a frame of the wrong length: keep what came before them.
+                if !matches!(frame, Msg::Server(ServerMessage::GameLoading(_) | ServerMessage::Motion(_))) {
+                    trail.push_back(format!("{frame:02x?}").chars().take(1500).collect::<String>());
+                }
+                if trail.len() > 48 {
+                    trail.pop_front();
+                }
+                let closed = matches!(frame, Msg::Closed(_));
+                if sender.send(frame).is_err() || closed {
+                    return;
+                }
+            }
+        });
+        let pinging = Arc::new(AtomicBool::new(false));
+        let (ping_writer, active) = (Arc::clone(&writer), Arc::clone(&pinging));
+        thread::spawn(move || {
+            let started = Instant::now();
+            while Arc::strong_count(&active) > 1 {
+                thread::sleep(Duration::from_millis(500));
+                let ping = ClientMessage::Move(MoveCommand::Ping { tick: started.elapsed().as_millis() as u32, delay: 0 }).encode();
+                if active.load(Ordering::Acquire) && ping_writer.lock().unwrap().write_all(&ping).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { writer, inbox, seen: VecDeque::new(), pinging }
+    }
+
+    fn send(&self, message: ClientMessage) {
+        self.writer.lock().unwrap().write_all(&message.encode()).unwrap();
+    }
+
+    fn server<T>(&mut self, what: &str, wanted: impl Fn(&ServerMessage) -> Option<T>) -> T {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut scanned = 0;
+        let pick = |m: &Msg| if let Msg::Server(s) = m { wanted(s) } else { None };
+        loop {
+            if let Some(at) = self.seen.iter().skip(scanned).position(|m| pick(m).is_some()) {
+                return pick(&self.seen.remove(scanned + at).unwrap()).unwrap();
+            }
+            scanned = self.seen.len();
+            if let Some(Msg::Closed(reason)) = self.seen.back() {
+                panic!("closed ({reason}) while waiting for {what}");
+            }
+            let left = deadline.checked_duration_since(Instant::now()).unwrap_or_else(|| {
+                let tail: Vec<String> = self.seen.iter().rev().take(8).map(|m| format!("{m:?}").chars().take(110).collect()).collect();
+                panic!("no {what} within {TIMEOUT:?}; latest {tail:?}")
+            });
+            if let Ok(message) = self.inbox.recv_timeout(left.min(Duration::from_millis(50))) {
+                self.seen.push_back(message);
+            }
+        }
+    }
+
+    /// Takes in everything that arrives within `wait`; the host must stay connected.
+    fn settle(&mut self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Ok(message) = self.inbox.recv_timeout(left) {
+                self.seen.push_back(message);
+            }
+        }
+        if let Some(Msg::Closed(reason)) = self.seen.back() {
+            panic!("the host closed the connection: {reason}");
+        }
+    }
+
+    /// The first client creates the game; later ones join it.
+    fn join(&mut self, name: &str, class: u8, save: &[u8], first: bool) -> u32 {
+        let game = c2s::NewGame { game_name: b"Esr".to_vec(), game_type: 2, class_id: class, client_name: name.as_bytes().to_vec(), game_flags: EXPANSION, ..Default::default() }.with_d2r_terror_zones(true);
+        self.send(if first {
+            ClientMessage::NewGame(game)
+        } else {
+            ClientMessage::JoinGame(open_game::join_request(0, class, true, 0, name.as_bytes()))
+        });
+        for part in open_game::upload_parts_d2r(save).unwrap() {
+            self.send(ClientMessage::SaveUpload(part));
+        }
+        self.server("0x02 load successful", |m| matches!(m, ServerMessage::LoadSuccessful(_)).then_some(()));
+        self.pinging.store(true, Ordering::Release);
+        self.send(ClientMessage::JoinAct(c2s::JoinAct {}));
+        let owner = self.server("the player", |m| match m { ServerMessage::PlayerJoined(p) if p.name.starts_with(name.as_bytes()) => Some(p.unit_id), _ => None });
+        self.server("0x04 load complete", |m| matches!(m, ServerMessage::LoadComplete(_)).then_some(()));
+        owner
+    }
+
+    /// The last position the host gave this player.
+    fn position(&self, owner: u32) -> Option<(u16, u16)> {
+        self.seen.iter().rev().find_map(|m| match m {
+            Msg::Server(ServerMessage::Reassign(p)) if p.unit_type == 0 && p.unit_id == owner => Some((p.x, p.y)),
+            Msg::Raw(frame) => WideVitals::from_frame(frame).map(|v| (v.x, v.y)).filter(|at| *at != (0, 0)),
+            _ => None,
+        })
+    }
+
+    fn leave(&mut self) -> Vec<u8> {
+        self.pinging.store(false, Ordering::Release);
+        self.send(ClientMessage::EndGame(c2s::EndGame {}));
+        let mut assembler = ReturnAssembler::new_d2r();
+        loop {
+            let part = self.server("0xB3 save part", |m| match m { ServerMessage::SavePart(p) => Some(p.clone()), _ => None });
+            let joined = assembler.push(&part).unwrap_or_else(|e| {
+                let seen: Vec<_> = self.seen.iter().map(|m| format!("{m:02x?}").chars().take(400).collect::<String>()).collect();
+                panic!("{e:?} at part first {} size {} len {}; latest {:#?}", part.first_part, part.save_size, part.data.len(), &seen[seen.len().saturating_sub(90)..])
+            });
+            if let Some(save) = joined {
+                return save;
+            }
+        }
+    }
+}
+
+struct Host(Child);
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+impl Host {
+    fn spawn(game: &Path, mods: &Path) -> (Self, SocketAddr) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_d2-server"))
+            .args(["serve-tcpip", "-ip", "127.0.0.1:0", "--exit-on-input-end", "--data-dir"])
+            .arg(game)
+            .arg("--mods-dir")
+            .arg(mods)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (ready, listening) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                eprintln!("host: {line}");
+                if let Some(bound) = line.strip_prefix("listening on ") {
+                    let _ = ready.send(bound.trim().parse::<SocketAddr>().unwrap());
+                }
+            }
+        });
+        (Self(child), listening.recv_timeout(LOAD).expect("the host announces its listener"))
+    }
+}
+
+/// A magic 1x1 amulet in the backpack with one entry of `stat`.
+fn amulet(code: &str, stat: u32, value: i64) -> Item {
+    let mut code4 = [b' '; 4];
+    code4[..code.len()].copy_from_slice(code.as_bytes());
+    Item {
+        flags: F_IDENTIFIED,
+        format: 101,
+        mode: MODE_STORED,
+        ground: None,
+        body_loc: 0,
+        x: 5,
+        y: 2,
+        page: 1,
+        ear: None,
+        code: code4,
+        gold: None,
+        quest_diff: None,
+        name: None,
+        realm: None,
+        ext: Some(Extended {
+            n_socketed: 0,
+            seed: 0x0c0b_e000,
+            ilvl: 3,
+            quality: Quality::Magic { prefix: 0, suffix: 0 },
+            gfx: None,
+            auto_affix: None,
+            runeword: None,
+            defense: None,
+            max_dur: None,
+            cur_dur: None,
+            gold: None,
+            quantity: None,
+            sockets: None,
+            set_mask: None,
+            lists: vec![vec![Stat { id: stat, param: 0, value }]],
+        }),
+        socketed: Vec::new(),
+    }
+}
+
+/// The highest plain stat of the package an item can save.
+fn highest_item_stat(package: &Path) -> u32 {
+    let table = Table::parse("itemstatcost.txt", &std::fs::read(package.join("data/global/excel/itemstatcost.txt")).unwrap());
+    let rows = table.records();
+    // The width columns can be deleted.
+    let no_widths = table.col("Save Bits").is_none();
+    let found = rows.iter().rposition(|row| (no_widths || table.int(row, "Save Bits") >= 4) && table.int(row, "Save Param Bits") == 0 && table.int(row, "Encode") == 0);
+    found.expect("a saved stat") as u32
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn every_esr_class_joins_walks_saves_and_rejoins() {
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (_host, address) = Host::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let stat = highest_item_stat(&mods.join("esr"));
+    eprintln!("ESR DATA highest item stat {stat}");
+    let mut failed = Vec::new();
+    // This player stays, which keeps the game open and shows what the others look like from outside.
+    let created = native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap();
+    let mut watcher = Wire::connect(address);
+    watcher.join("Watcher", 1, &created, true);
+    for (class, name) in CLASSES.iter().enumerate() {
+        let class = class as u8;
+        let run = || {
+            let created = native_starter::create(&mut source, name, class, false, false, 7, 1_700_000_000).unwrap();
+            let mut save = D2rSave::parse_extended(&created, tables.save_tables()).unwrap();
+            assert_eq!(save.version(), D2RLOADER_VERSION);
+            assert_eq!(save.skills.ranks.len(), 35, "ESR gives every class 35 skills");
+            // The last skill of the class sits past the original 30.
+            save.skills.ranks[34] = 3;
+            let item = d2r_from_item(&amulet("amu", stat, 7), &D2rItemData::default(), 0, D2RLOADER_VERSION, tables.save_tables()).unwrap();
+            save.items.player.items.push(Record { item, socketed: Vec::new() });
+            save.items.player.count += 1;
+            let mut bytes = save.encode_extended(tables.save_tables()).unwrap();
+            for visit in 0..2 {
+                let mut wire = Wire::connect(address);
+                let owner = wire.join(name, class, &bytes, false);
+                wire.settle(Duration::from_millis(800));
+                let from = wire.position(owner).expect("a position");
+                wire.send(ClientMessage::Move(MoveCommand::Walk(Position { x: from.0 + 4, y: from.1 + 3 })));
+                wire.settle(Duration::from_millis(1500));
+                // The walk back starts where the first walk ended.
+                wire.send(ClientMessage::Move(MoveCommand::Walk(Position { x: from.0, y: from.1 })));
+                wire.settle(Duration::from_millis(800));
+                watcher.settle(Duration::from_millis(200));
+                let to = watcher.seen.iter().rev().find_map(|m| match m {
+                    Msg::Server(ServerMessage::PlayerMove(p)) if p.unit_type == 0 && p.unit_id == owner => Some((p.x, p.y)),
+                    _ => None,
+                });
+                eprintln!("ESR DATA {name} visit {visit}: unit {owner}, {from:?} -> {to:?}, {} frames", wire.seen.len());
+                let returned = wire.leave();
+                let saved = D2rSave::parse_extended(&returned, tables.save_tables()).unwrap();
+                assert_eq!(saved.encode_extended(tables.save_tables()).unwrap(), returned, "byte-clean re-encode");
+                assert_eq!((saved.skills.ranks.len(), saved.skills.ranks[34]), (35, 3));
+                let stats: Vec<_> = saved
+                    .items
+                    .player
+                    .items
+                    .iter()
+                    .filter_map(|r| item_from_d2r(&r.item, tables.save_tables()).ok())
+                    .filter_map(|(item, _)| item.ext)
+                    .flat_map(|ext| ext.lists.into_iter().flatten())
+                    .filter(|entry| entry.id == stat)
+                    .collect();
+                assert_eq!(stats, [Stat { id: stat, param: 0, value: 7 }], "the wide stat survives");
+                assert!(to.is_some_and(|to| to != from), "another player sees the character walk");
+                bytes = returned;
+            }
+        };
+        let result = catch_unwind(AssertUnwindSafe(run));
+        eprintln!("ESR {} {name}", if result.is_ok() { "PASS" } else { "FAIL" });
+        if result.is_err() {
+            failed.push(*name);
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// `serve-control` with its debug operations: warps, monster spawns and reads of a unit's life.
+struct Control {
+    host: Host,
+    events: Receiver<Value>,
+}
+
+impl Control {
+    fn spawn(game: &Path, mods: &Path) -> (Self, SocketAddr) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_d2-server"))
+            .args(["serve-control", "--debug-commands", "--data-dir"])
+            .arg(game)
+            .arg("--mods-dir")
+            .arg(mods)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (sender, events) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(event) = serde_json::from_str(&line) && sender.send(event).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut control = Self { host: Host(child), events };
+        control.command(json!({"cmd": "host", "listen": "127.0.0.1:0", "seats": 8}));
+        let listening = control.next("listening", LOAD);
+        (control, listening["addr"].as_str().unwrap().parse().unwrap())
+    }
+
+    fn command(&mut self, command: Value) {
+        writeln!(self.host.0.stdin.as_mut().unwrap(), "{command}").unwrap();
+    }
+
+    fn next(&mut self, wanted: &str, timeout: Duration) -> Value {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).unwrap_or_else(|e| panic!("no {wanted} event: {e}"));
+            assert_ne!(event["event"], "error", "waiting for {wanted}: {event}");
+            if event["event"] == wanted {
+                return event;
+            }
+        }
+    }
+
+    fn debug(&mut self, operation: Value) -> Value {
+        let mut command = json!({"cmd": "debug"});
+        command.as_object_mut().unwrap().extend(operation.as_object().unwrap().clone());
+        self.command(command);
+        self.next("debug", TIMEOUT)
+    }
+}
+
+/// Moves the first carried `code` into `body_loc` with `quantity` left, or adds a plain one.
+fn equip(save: &mut D2rSave, tables: &NativeTables, code: &str, body_loc: u32, quantity: Option<u16>) {
+    let t = tables.save_tables();
+    let own = |r: &Record| item_from_d2r(&r.item, t).ok().filter(|(item, _)| item.code_str().trim() == code);
+    let items = &mut save.items.player.items;
+    let at = items.iter().position(|r| own(r).is_some());
+    let (mut item, data) = match at {
+        Some(at) => own(&items[at]).unwrap(),
+        None => {
+            let mut item = amulet(code, 0, 0);
+            let ext = item.ext.as_mut().unwrap();
+            ext.quality = Quality::Normal(Default::default());
+            ext.lists = vec![Vec::new()];
+            // Neither base has durability.
+            ext.max_dur = Some(0);
+            (item, D2rItemData::default())
+        }
+    };
+    (item.mode, item.body_loc, item.x, item.y, item.page) = (MODE_EQUIP, body_loc, 0, 0, 0);
+    if quantity.is_some() {
+        item.ext.as_mut().unwrap().quantity = quantity.map(Into::into);
+    }
+    let record = Record { item: d2r_from_item(&item, &data, 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() };
+    match at {
+        Some(at) => items[at] = record,
+        None => {
+            items.push(record);
+            save.items.player.count += 1;
+        }
+    }
+}
+
+fn saved_quantity(save: &[u8], tables: &NativeTables, code: &str) -> Option<i64> {
+    let save = D2rSave::parse_extended(save, tables.save_tables()).unwrap();
+    save.items.player.items.iter().filter_map(|r| item_from_d2r(&r.item, tables.save_tables()).ok())
+        .find(|(item, _)| item.code_str().trim() == code)
+        .map(|(item, _)| item.ext.unwrap().quantity.map_or(-1, |q| q as i64))
+}
+
+/// Equips `gear`, attacks a zombie in the Blood Moor `shots` times with `skill` and returns how many attacks
+/// took life and the save.
+fn attack_zombies(
+    control: &mut Control, address: SocketAddr, first: bool, tables: &NativeTables, mut save: D2rSave,
+    name: &str, class: u8, gear: &[(&str, u32, Option<u16>)], skill: u16, shots: usize,
+) -> (usize, Vec<u8>) {
+    for &(code, slot, quantity) in gear {
+        equip(&mut save, tables, code, slot, quantity);
+    }
+    for stat in &mut save.stats.stats {
+        match stat.id {
+            0 | 2 => stat.value = Some(200),
+            6 | 7 => stat.value = Some(5000 << 8),
+            _ => {}
+        }
+    }
+    let bytes = save.encode_extended(tables.save_tables()).unwrap();
+    let mut wire = Wire::connect(address);
+    let _ = wire.join(name, class, &bytes, first);
+    control.debug(json!({"op": "warp", "name": name, "level": 2}));
+    wire.settle(Duration::from_millis(400));
+    wire.send(ClientMessage::SelectSkill(c2s::SelectSkill { skill, hand: 0x8000, source: u32::MAX }));
+    wire.settle(Duration::from_millis(200));
+    let mut target: Option<(u64, i64)> = None;
+    let mut hits = 0;
+    for _ in 0..shots {
+        let (guid, before) = match target {
+            Some(kept) => kept,
+            None => {
+                let spawned = control.debug(json!({"op": "spawn-monster", "name": name, "class": 5, "dx": 5, "dy": 0}));
+                wire.settle(Duration::from_millis(250));
+                (spawned["guid"].as_u64().unwrap(), spawned["life"].as_i64().unwrap())
+            }
+        };
+        wire.send(ClientMessage::Cast(CastCommand {
+            hand: CastHand::Left, repeat: CastRepeat::Press, stand: true,
+            target: CastTarget::Unit { unit_type: 1, unit_id: guid as u32 },
+        }));
+        wire.settle(Duration::from_millis(1100));
+        let now = control.debug(json!({"op": "monster", "name": name, "guid": guid}))["life"].as_i64().unwrap();
+        hits += usize::from(now < before);
+        target = (now > 0).then_some((guid, now));
+    }
+    (hits, wire.leave())
+}
+
+/// Hosts ESR, prepares one starter character and runs [`attack_zombies`] with it.
+fn ammunition_run(name: &str, class: u8, gear: &[(&str, u32, Option<u16>)], skill: u16, shots: usize) -> (usize, Option<i64>) {
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (mut control, address) = Control::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let bytes = native_starter::create(&mut source, name, class, false, false, 7, 1_700_000_000).unwrap();
+    let starter = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
+    let (hits, save) = attack_zombies(&mut control, address, true, &tables, starter, name, class, gear, skill, shots);
+    let code = gear.last().unwrap().0;
+    let left = saved_quantity(&save, &tables, code);
+    eprintln!("ESR DATA {name}: {shots} attacks with {gear:?}: {hits} hits, {left:?} {code} saved");
+    (hits, left)
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_starter_arrows_never_run_out() {
+    let (hits, left) = ammunition_run("Archer", 0, &[("sbw", 4, None), ("aq2", 5, Some(1))], 0, 14);
+    assert!(hits >= 3, "one arrow keeps hitting");
+    assert_eq!(left, Some(1));
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_throwing_knives_never_run_out() {
+    let (hits, left) = ammunition_run("Knives", 6, &[("tkf", 4, Some(1))], 2, 14);
+    assert!(hits >= 3, "one knife keeps hitting");
+    assert_eq!(left, Some(1));
+}
+
+/// Thrown potions are not ammunition: they still run out.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_thrown_potions_run_out() {
+    let (_, left) = ammunition_run("Potions", 4, &[("opl", 4, Some(3))], 2, 6);
+    assert_eq!(left, None, "potions are used up");
+}
+
+/// Every step of moving an item reaches the client as a frame it can read, and the item is saved where it was put.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_items_are_picked_up_stored_and_worn() {
+    const RIGHT_RING: u32 = 6;
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (mut control, address) = Control::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let bytes = native_starter::create(&mut source, "Packer", 1, false, false, 7, 1_700_000_000).unwrap();
+    let mut save = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
+    save.stats.stats.iter_mut().filter(|s| s.id == 12).for_each(|s| s.value = Some(99));
+    // An empty backpack, so every cell is free.
+    save.items.player.items.clear();
+    save.items.player.count = 0;
+    let mut wire = Wire::connect(address);
+    wire.join("Packer", 1, &save.encode_extended(tables.save_tables()).unwrap(), true);
+    control.debug(json!({"op": "warp", "name": "Packer", "level": 2}));
+    wire.settle(Duration::from_millis(400));
+    let spawned = control.debug(json!({"op": "spawn-item", "name": "Packer", "code": "rin", "quality": "magic", "level": 1}));
+    let item = spawned["guid"].as_u64().unwrap() as u32;
+    wire.settle(Duration::from_millis(300));
+    let moved = |wire: &mut Wire, step: &str, command: ClientMessage| {
+        wire.seen.clear();
+        wire.send(command);
+        let action = wire.server(step, |m| match m {
+            ServerMessage::ItemWorld(i) if i.item_id == item => Some((0x9C, i.action, i.bits.len())),
+            ServerMessage::ItemOwned(i) if i.item_id == item => Some((0x9D, i.action, i.bits.len())),
+            _ => None,
+        });
+        eprintln!("ESR DATA {step}: {action:x?}");
+        wire.settle(Duration::from_millis(400));
+    };
+    moved(&mut wire, "lift from the ground", ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 1 }));
+    moved(&mut wire, "store", ClientMessage::ItemToBuffer(c2s::ItemToBuffer { item_id: item, x: 9, y: 0, page: 0 }));
+    moved(&mut wire, "lift from the backpack", ClientMessage::PickupBufferItem(c2s::PickupBufferItem { item_id: item }));
+    moved(&mut wire, "wear", ClientMessage::ItemToBody(c2s::ItemToBody { item_id: item, body_loc: RIGHT_RING }));
+    let saved = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
+    let worn = saved.items.player.items.iter().filter_map(|r| item_from_d2r(&r.item, tables.save_tables()).ok())
+        .any(|(i, _)| i.code_str().trim() == "rin" && (i.mode, i.body_loc) == (MODE_EQUIP, RIGHT_RING));
+    assert!(worn, "the ring is saved on the right hand");
+}
+
+/// A level 60 Sorceress in town with 100,000 gold, on a host with debug operations.
+fn rich_sorceress(name: &str) -> (Control, Wire, NativeTables) {
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (control, address) = Control::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let bytes = native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap();
+    let mut save = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
+    for stat in &mut save.stats.stats {
+        match stat.id {
+            12 => stat.value = Some(60),
+            0 => stat.value = Some(75),
+            _ => {}
+        }
+    }
+    save.stats.stats.retain(|s| ![4, 14].contains(&s.id));
+    let model = save.stats.stats[0].clone();
+    for (id, value) in [(4, 50), (14, 100_000)] {
+        let mut stat = model.clone();
+        (stat.id, stat.value) = (id, Some(value));
+        save.stats.stats.push(stat);
+    }
+    save.stats.stats.sort_by_key(|s| s.id);
+    let save = save.encode_extended(tables.save_tables()).unwrap();
+    // For trying the same character in the graphical client (`tools/esr-client.py`, `ESR_SAVE`).
+    if let Some(out) = std::env::var_os("D2_SERVER_ESR_SAVE_OUT") {
+        std::fs::write(out, &save).unwrap();
+    }
+    let mut wire = Wire::connect(address);
+    wire.join(name, 1, &save, true);
+    wire.settle(Duration::from_millis(500));
+    (control, wire, tables)
+}
+
+impl Wire {
+    fn say(&self, text: &str) {
+        self.send(ClientMessage::Chat(c2s::Chat { chat_type: 1, message: text.as_bytes().to_vec(), ..Default::default() }));
+    }
+
+    fn raw(&self, packet: &[u8]) {
+        self.writer.lock().unwrap().write_all(packet).unwrap();
+    }
+
+    /// Greets the vendor `class`, placed beside the player, and picks an entry of the menu.
+    fn open_npc(&mut self, control: &mut Control, name: &str, class: u16, action: u32) -> u32 {
+        let spawned = control.debug(json!({"op": "spawn-monster", "name": name, "class": class, "dx": 3, "dy": 0}));
+        let npc = spawned["guid"].as_u64().unwrap() as u32;
+        self.settle(Duration::from_millis(500));
+        self.talk(npc, action);
+        npc
+    }
+
+    fn talk(&mut self, npc: u32, action: u32) {
+        self.send(ClientMessage::Interact(c2s::Interact { unit_type: 1, unit_id: npc }));
+        self.send(ClientMessage::NpcInit(c2s::NpcInit { unit_type: 1, unit_id: npc }));
+        self.settle(Duration::from_millis(300));
+        self.seen.clear();
+        self.send(ClientMessage::NpcTrade(c2s::NpcTrade { action, npc_id: npc, item_id: 0 }));
+        self.settle(Duration::from_millis(600));
+    }
+
+    /// The items that came with `action` since the last clear.
+    fn items(&self, action: u8) -> Vec<u32> {
+        self.seen.iter().filter_map(|m| match m {
+            Msg::Server(ServerMessage::ItemWorld(i)) if i.action == action => Some(i.item_id),
+            _ => None,
+        }).collect()
+    }
+}
+
+fn saved_stat(save: &D2rSave, id: u16) -> i64 {
+    save.stats.stats.iter().find(|s| u32::from(s.id) == u32::from(id)).and_then(|s| s.value).map_or(0, |v| v as i64)
+}
+
+/// ESR turns on D2RLoader's reset shortcut: `/respec` gives the points back to any player.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_players_reset_their_points() {
+    let (_control, mut wire, tables) = rich_sorceress("Resetter");
+    wire.say("/respec");
+    wire.settle(Duration::from_millis(600));
+    let saved = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
+    eprintln!("ESR DATA respec: strength {}, points {}", saved_stat(&saved, 0), saved_stat(&saved, 4));
+    assert!(saved_stat(&saved, 0) < 75, "strength is back at its start");
+    assert_eq!(saved_stat(&saved, 0) + saved_stat(&saved, 4), 125, "every point is returned");
+}
+
+/// The store's stock is replaced for 100 gold and 100 per level.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_vendor_stock_is_refreshed_for_gold() {
+    const LISTED: u8 = 0x0B;
+    const REMOVED: u8 = 0x0C;
+    let (mut control, mut wire, tables) = rich_sorceress("Shopper");
+    wire.say("/refresh");
+    wire.settle(Duration::from_millis(300));
+    wire.open_npc(&mut control, "Shopper", 0x9a, 1);
+    let old = wire.items(LISTED);
+    assert!(old.len() > 5, "Charsi sells {} items", old.len());
+    wire.seen.clear();
+    wire.say("/refresh");
+    wire.settle(Duration::from_millis(800));
+    let (gone, new) = (wire.items(REMOVED), wire.items(LISTED));
+    eprintln!("ESR DATA refresh: {} items, {} removed, {} new", old.len(), gone.len(), new.len());
+    assert!(old.iter().all(|i| gone.contains(i)), "the old stock leaves");
+    assert!(new.len() > 5 && new.iter().all(|i| !old.contains(i)), "new stock arrives");
+    let saved = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
+    assert_eq!(saved_stat(&saved, 14), 100_000 - 6_100, "one refresh is paid, and none without a store");
+}
+
+/// Hiring again puts what the old mercenary wore on the ground.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_a_replaced_mercenary_returns_the_equipment() {
+    const HEAD: u8 = 1;
+    let (mut control, mut wire, _) = rich_sorceress("Hirer");
+    let npc = wire.open_npc(&mut control, "Hirer", 0x96, 3);
+    let offers: Vec<u16> = wire.seen.iter().filter_map(|m| match m { Msg::Server(ServerMessage::MercForHire(h)) => Some(h.name_id), _ => None }).collect();
+    assert!(offers.len() > 1, "Kashya offers {} rogues", offers.len());
+    let hire = |wire: &mut Wire, name: u16| {
+        wire.seen.clear();
+        let mut packet = vec![0x36];
+        packet.extend(npc.to_le_bytes());
+        packet.extend(u32::from(name).to_le_bytes());
+        wire.raw(&packet);
+        wire.settle(Duration::from_millis(800));
+        let result = wire.seen.iter().find_map(|m| match m { Msg::Server(ServerMessage::NpcTransaction(t)) => Some(t.result), _ => None });
+        eprintln!("ESR DATA hire {name}: result {result:?}");
+    };
+    hire(&mut wire, offers[0]);
+    // Nothing is picked up while an NPC's window is open.
+    let close = || ClientMessage::NpcCancel(c2s::NpcCancel { unit_type: 1, unit_id: npc });
+    wire.send(close());
+    let cap = control.debug(json!({"op": "spawn-item", "name": "Hirer", "code": "cap", "quality": "normal", "level": 1}))["guid"].as_u64().unwrap() as u32;
+    wire.settle(Duration::from_millis(300));
+    wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: cap, to_cursor: 1 }));
+    wire.settle(Duration::from_millis(400));
+    wire.seen.clear();
+    wire.raw(&[0x61, HEAD, 0]);
+    wire.settle(Duration::from_millis(400));
+    let worn = wire.seen.iter().any(|m| matches!(m, Msg::Server(ServerMessage::ItemOwned(_))));
+    assert!(worn, "the rogue wears the cap");
+    wire.talk(npc, 3);
+    hire(&mut wire, offers[1]);
+    let dropped = [0u8, 2].map(|action| wire.items(action)).concat();
+    eprintln!("ESR DATA the first rogue left {dropped:?}");
+    assert_eq!(dropped.len(), 1, "the cap lies on the ground");
+    wire.send(close());
+    wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: dropped[0], to_cursor: 1 }));
+    wire.seen.clear();
+    wire.settle(Duration::from_millis(500));
+    assert!(wire.seen.iter().any(|m| matches!(m, Msg::Server(ServerMessage::ItemWorld(i)) if i.item_id == dropped[0])), "it can be picked up");
+}

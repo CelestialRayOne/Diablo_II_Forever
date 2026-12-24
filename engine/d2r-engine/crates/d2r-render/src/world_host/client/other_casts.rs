@@ -1,0 +1,518 @@
+//! The cast effects of other players' casts (0x4C on a unit, 0x4D at a point) on their drawn units.
+//!
+//! - A cast pose (`OtherPlayerPose::Cast`, clientmove) with a new `serial` starts the skill's effect once, as soon
+//!   as the drawn unit plays that serial's clip (`Others::cast_anchor`: the same serial, skill and clip).
+//! - The effect goes through `cast::attach_other` from the unit's actor, its model-to-world transform and the
+//!   pose clip (`Caster::other`): the caster overlay now, the missiles at the pose clip's release time.
+//! - Origin: the unit's drawn ground point. Target: the pose's target point (0x4D: the packet point; 0x4C: the target
+//!   unit's drawn point), its height from the floor map.
+//! - The server owns the other player's hits and damage: the drawn missiles are presentation only.
+//! - A cast whose clip does not play within [`WAIT_S`] (look still loading, no clip of the skill) is withheld with
+//!   one line. A cast without a target point (0x4C on a unit that is not drawn) is withheld with one line.
+//! - Off switch: `D2R_OTHER_CASTS=0`.
+//!
+//! The local hero of every class without the Avatars avatar (equip draws it through the other player path)
+//! uses the same entry ([`OtherCasts::local`], NET.client-local-hero-class-fx for barb / assassin):
+//! a sent cast starts its skill clip on the drawn unit (`Others::action`), then the caster overlay now and the
+//! missiles, rings and plans of `cast` (`STATE.plans` by skill id) at the clip's release time. The server still
+//! owns hits and damage. Off switch: `D2R_LOCAL_CASTS=0` (the clip only, as before).
+//!
+//! Dispatch of every cast here ([`dispatch`], one order for the local hero and other players): a retail skill id takes the
+//! hand-coded presenter above unchanged; a repurposed or mod-added id goes to the generic presenter
+//! (`castapi::GenericCast`, plans from skills.txt / missiles.txt function ids); an id neither draws gets one `WITHHELD`
+//! line naming its row and the unported or refused function ids (once per skill id).
+
+use crate::map_avatar::{AvatarId, PendingCast};
+use crate::map_particles::cast::{attach_other, release_due_other, set_other_roots, Caster, CastFx, Release};
+use crate::map_particles::castapi::{self, modelmissile, CastInput, EffectUnit, GenericCast, Presenter};
+use crate::map_particles::ParticleStreamer;
+use crate::world_frame::{OtherPlayer, OtherPlayerPose};
+use std::collections::BTreeMap;
+
+/// Whether other players' casts draw their effects (`D2R_OTHER_CASTS=0` turns them off).
+pub fn on() -> bool {
+    std::env::var("D2R_OTHER_CASTS").map_or(true, |v| v != "0")
+}
+
+/// Whether the local hero drawn by the other player path presents its casts' effects (`D2R_LOCAL_CASTS=0` off).
+pub fn local_on() -> bool {
+    std::env::var("D2R_LOCAL_CASTS").map_or(true, |v| v.trim() != "0")
+}
+
+/// What [`dispatch`] did with a cast.
+#[derive(Debug, PartialEq)]
+pub enum Handled {
+    /// The id is retail: the caller runs the hand-coded presenter.
+    Retail,
+    /// The generic presenter or the refusal answered; the line to print (`None`: that skill's WITHHELD line was already said).
+    Done(Option<String>),
+}
+
+/// The generic presenter's input for a cast from `origin` at `target` (world), released `release_s` after the cast start.
+pub fn cast_input(origin: [f32; 3], target: [f32; 3], clip: &str, clip_s: f32, release_s: f32) -> CastInput {
+    let (dx, dz) = (target[0] - origin[0], target[2] - origin[2]);
+    let len = (dx * dx + dz * dz).sqrt();
+    let facing = if len > 1e-6 { [dx / len, 0.0, dz / len] } else { [0.0, 0.0, 1.0] };
+    let release = Release { time: release_s.max(0.0), bone: String::new(), offset: [0.0; 3] };
+    CastInput { origin, target, facing, release, release_rel: None, clip: clip.into(), clip_s, caster: None, grid: castapi::collision() }
+}
+
+/// Every unit of one generic cast (the cast's units and their range-end contacts) as a live particle instance or queued model missile;
+/// all of them start or none do. Returns the unit count.
+pub fn start_generic(streamer: &mut ParticleStreamer, root: &std::path::Path, cast: &GenericCast, input: &CastInput) -> Result<usize, String> {
+    let mut units = cast.spawn(input)?;
+    let contacts = cast.ground_hits(input, &units)?;
+    units.extend(contacts);
+    start_generic_units(streamer, root, units)
+}
+
+fn start_generic_units(streamer: &mut ParticleStreamer, root: &std::path::Path, units: Vec<EffectUnit>) -> Result<usize, String> {
+    if units.is_empty() {
+        return Err("the presenter spawned no unit".into());
+    }
+    let total = units.len();
+    let mut particle_units = Vec::new();
+    let mut model_units = Vec::new();
+    for unit in units {
+        if !unit.is_visible() {
+            return Err(format!("unit {:?} has neither a particle program nor a model missile", unit.label));
+        }
+        if !unit.program.is_empty() {
+            particle_units.push(unit);
+        } else {
+            model_units.push(unit);
+        }
+    }
+    let mut verified_models = Vec::with_capacity(model_units.len());
+    if !model_units.is_empty() {
+        if !modelmissile::modelmissile_on() {
+            return Err(format!("model missiles off ({}=0)", modelmissile::OFF_ENV_MODELMISSILE));
+        }
+        for unit in model_units {
+            let missile = unit
+                .missile
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .ok_or_else(|| format!("model missile unit {:?} has no missile row", unit.label))?
+                .to_owned();
+            if !modelmissile::is_registered(&missile) {
+                return Err(format!("model missile {missile} is not registered"));
+            }
+            verified_models.push((missile, unit));
+        }
+    }
+    let mut started = Vec::with_capacity(particle_units.len());
+    for unit in particle_units {
+        let program = unit.program.clone();
+        started.push(CastFx::equipment_fx(root, &streamer.catalogue, unit).map_err(|e| format!("{program}: {e}"))?);
+    }
+    streamer.casts.extend(started);
+    for (missile, unit) in verified_models {
+        let queued = modelmissile::queue_motion_launch(&missile, unit.anchor, unit.motion, unit.life_s, unit.delay_s);
+        debug_assert!(queued, "validated model missile {missile} failed to queue");
+    }
+    Ok(total)
+}
+
+/// The one dispatch order of a cast of `skill`: retail presenter, generic presenter, WITHHELD. `input` builds the cast only
+/// when the generic presenter runs.
+pub fn dispatch(streamer: &mut ParticleStreamer, root: &std::path::Path, skill: u32, input: impl FnOnce() -> CastInput) -> Handled {
+    match castapi::presenter(skill) {
+        Presenter::Retail => Handled::Retail,
+        Presenter::Withheld(_) => Handled::Done(castapi::withheld_line(skill)),
+        Presenter::Generic => {
+            let Some(cast) = castapi::generic_cast(skill) else { return Handled::Done(castapi::withheld_line(skill)) };
+            match start_generic(streamer, root, &cast, &input()) {
+                Ok(units) => Handled::Done(Some(format!("generic presenter: skill {skill} {} {units} units", cast.name()))),
+                Err(e) => Handled::Done(castapi::withhold_once(skill, &format!("skill {skill} {}: {e}", cast.name()))),
+            }
+        }
+    }
+}
+
+/// How long a new cast waits for its unit's pose clip before its effect is withheld (s, AUTHORED).
+pub const WAIT_S: f32 = 2.0;
+
+/// The serials handled per drawn unit.
+#[derive(Default)]
+pub struct OtherCasts {
+    /// Unit id -> the last serial whose effect started or was withheld.
+    done: BTreeMap<u32, u32>,
+    /// Unit id -> (serial, seconds waited) of a cast whose clip does not play yet.
+    waiting: BTreeMap<u32, (u32, f32)>,
+    /// The local hero's unit id while its effects run (its root follows like an other player's).
+    local: Option<u32>,
+    pub(super) strikes: super::warlock::strikes::Tracks,
+}
+
+/// What to do with one unit's pose this frame.
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    /// Nothing new (no cast pose, or its serial is handled).
+    Idle,
+    /// The serial waits for its clip.
+    Wait,
+    /// The serial waited too long: withhold it.
+    Withhold,
+    /// Start its effect now.
+    Start,
+}
+
+impl OtherCasts {
+    /// The rule for unit `id` with cast `serial` (None: no cast pose) whose clip plays now (`playing`).
+    pub fn step(&mut self, id: u32, serial: Option<u32>, playing: bool, dt: f32) -> Step {
+        let Some(serial) = serial else {
+            self.waiting.remove(&id);
+            return Step::Idle;
+        };
+        if self.done.get(&id) == Some(&serial) {
+            return Step::Idle;
+        }
+        if playing {
+            self.done.insert(id, serial);
+            self.waiting.remove(&id);
+            return Step::Start;
+        }
+        let w = self.waiting.entry(id).or_insert((serial, 0.));
+        if w.0 != serial {
+            *w = (serial, 0.);
+        }
+        w.1 += dt;
+        if w.1 > WAIT_S {
+            self.done.insert(id, serial);
+            self.waiting.remove(&id);
+            return Step::Withhold;
+        }
+        Step::Wait
+    }
+
+    /// This frame's other players (plan HD, after `Scene::sample_others`).
+    pub fn frame(&mut self, scene: &mut crate::world_host::scene::Scene, players: &[OtherPlayer], floor: &dyn Fn(f32, f32) -> Option<f32>, dt: f32) {
+        self.frame_with_warlock(scene, players, floor, dt, None);
+    }
+
+    pub(super) fn frame_with_warlock(
+        &mut self, scene: &mut crate::world_host::scene::Scene, players: &[OtherPlayer],
+        floor: &dyn Fn(f32, f32) -> Option<f32>, dt: f32, warlock_local: Option<u32>,
+    ) {
+        use crate::map_particles::castapi::druid_state as ds;
+        let remote_on = on();
+        // Confirmed local events can arrive without a sent cast or any remote casters.
+        let warlock_local = warlock_local.filter(|_| local_on());
+        if !remote_on && !ds::connected() && warlock_local.is_none() {
+            return;
+        }
+        self.done.retain(|id, _| players.iter().any(|p| p.id == *id));
+        self.waiting.retain(|id, _| players.iter().any(|p| p.id == *id));
+        let root = scene.args.root.clone();
+        let cows = scene.cows.as_ref();
+        let cows_clip_s = |monstats: &str, clip: &str| {
+            cows.and_then(|c| c.clip_seconds(monstats, clip))
+        };
+        let Some(others) = scene.others.as_ref() else {
+            set_other_roots(std::iter::empty());
+            return;
+        };
+        let streamer = &mut scene.p_streamer;
+        // The drawn units' roots and transforms of this frame: their caster overlays and tickers follow them (the local
+        // hero and shape-shifted players too).
+        let local = self.local.filter(|id| others.actor(*id).is_some() || crate::shapeshift::is_shaped(*id));
+        let shaped_roots = crate::shapeshift::shaped_roots();
+        set_other_roots(
+            players.iter().map(|p| p.id).chain(local).chain(warlock_local).chain(ds::local().filter(|_| ds::connected()))
+                .filter_map(|id| others.cast_anchor(id).map(|a| (id, a.at, a.world)))
+                .chain(shaped_roots),
+        );
+        // The feed can lead the actor snapshot by a frame. Wait for the matching
+        // assignment and its drawn root, including a shaped or stationary player.
+        for (id, skill, generation) in ds::owners() {
+            let current = match generation {
+                Some(g) => remote_on && players.iter().any(|p| p.id == id && p.generation == g && p.corpse_of.is_none()
+                    && !matches!(p.pose, OtherPlayerPose::Dead | OtherPlayerPose::Death)),
+                None => local_on() && ds::local() == Some(id),
+            };
+            if current {
+                crate::map_particles::cast::bind_druid(id, skill);
+            } else {
+                let _ = crate::map_particles::cast::end_druid(streamer, id, skill);
+            }
+        }
+        if !remote_on {
+            return;
+        }
+        for p in players {
+            let (skill, serial, target_hd) = match p.pose {
+                OtherPlayerPose::Cast { skill, serial, target_hd, .. } => (skill, Some(serial), target_hd),
+                _ => (0, None, None),
+            };
+            let is_ring = crate::classfx::war_cry_presentation::local_ring_skill(skill);
+            let is_landing = crate::classfx::war_cry_presentation::landing_ring_skill(skill);
+            let confirmed_state = crate::classfx::barbarian_warcries::confirmed_cast(skill);
+            let serial = serial.filter(|_| {
+                (is_ring || is_landing || !confirmed_state)
+                    && !crate::classfx::barbarian_warcries::other_state_cast(skill) // State 174 draws it
+                    && skill != crate::map_particles::castapi::druid::CYCLONE_ARMOR // State 151 HOLDS draws Cyclone Armor
+            });
+            let anchor = serial.and_then(|_| others.cast_anchor(p.id));
+            let play = anchor.as_ref().and_then(|a| a.cast.clone()).filter(|k| Some(k.serial) == serial && k.skill == skill);
+            let shaped = if play.is_none() && serial.is_some() && crate::shapeshift::is_shaped(p.id) {
+                crate::shapeshift::other_shaped_cast_anchor(p.id, skill, target_hd, &cows_clip_s, floor)
+            } else {
+                None
+            };
+            let serial_n = serial.unwrap_or(0);
+            match self.step(p.id, serial, play.is_some() || shaped.is_some(), dt) {
+                Step::Idle | Step::Wait => continue,
+                Step::Withhold => {
+                    println!("world other player {} cast serial {serial_n}: skill {skill} effect WITHHELD (the unit played no clip of it within {WAIT_S} s)", p.id);
+                    continue;
+                }
+                Step::Start => {}
+            }
+            if let Some((clip, origin, facing, clip_s)) = shaped {
+                let t = target_hd.unwrap_or([origin[0], origin[2]]);
+                let target = crate::unit_ray::feet(t, floor(t[0], t[1]).unwrap_or(origin[1]));
+                let (s, c_cos) = facing.sin_cos();
+                let world = [
+                    -s, 0.0, c_cos, 0.0,
+                    0.0, 1.0, 0.0, 0.0,
+                    c_cos, 0.0, s, 0.0,
+                    origin[0], origin[1], origin[2], 1.0,
+                ];
+                if let Handled::Done(line) = dispatch(streamer, &root, skill, || cast_input(origin, target, &clip, clip_s, 0.)) {
+                    if let Some(line) = line {
+                        println!("world other shaped player {} cast serial {serial_n}: {line}", p.id);
+                    }
+                    continue;
+                }
+                let c = PendingCast { avatar: AvatarId::Sorceress, skill, origin, target, release_delay_s: 0. };
+                println!("world other shaped player {} cast serial {serial_n}: skill {skill} effect from {origin:?} to {target:?} (clip {clip} {clip_s:.3} s)", p.id);
+                attach_other(streamer, &root, &Caster::shaped(p.id, world, &clip, clip_s, facing, skill), &c);
+                continue;
+            }
+            let (Some(a), Some(play)) = (anchor, play) else { continue };
+            // Self-targeted / untargeted AoE & buff casts (e.g. Nova, Holy Shield, Warcries, Hurricane,
+            // Cloak of Shadows, Poison Nova) default target to the remote caster's own feet instead of withholding.
+            let t = target_hd.unwrap_or([a.at[0], a.at[2]]);
+            let target = crate::unit_ray::feet(t, floor(t[0], t[1]).unwrap_or(a.at[1]));
+            if is_ring {
+                let queued = crate::classfx::war_cry_presentation::release_other(skill, u64::from(serial_n), a.at);
+                println!("world other player {} cast serial {serial_n}: warcry ring skill {skill} at {:?} (queued={queued})", p.id, a.at);
+                // Shout / BO / BC recipient overlays stay owned by `warcry_recipients`; Howl / Battle Cry / War Cry
+                // keep the ring release (and War Cry 154 also attaches its caster shockwave overlay below).
+                if skill != 154 {
+                    continue;
+                }
+            } else if is_landing {
+                let queued = crate::classfx::war_cry_presentation::release_other(skill, u64::from(serial_n), target);
+                println!("world other player {} cast serial {serial_n}: leap landing ring skill {skill} at {:?} (queued={queued})", p.id, target);
+            }
+            if confirmed_state {
+                continue;
+            }
+            if let Handled::Done(line) = dispatch(streamer, &root, skill, || cast_input(a.at, target, &play.clip, play.duration, 0.)) {
+                if let Some(line) = line {
+                    println!("world other player {} cast serial {serial_n}: {line}", p.id);
+                }
+                continue;
+            }
+            let Some(actor) = others.actor(p.id) else { continue };
+            self.strikes.remote(p, skill, serial_n, actor.action_stamp());
+            // `avatar` only selects Diablo's own rules in cast; another player is never Diablo.
+            let c = PendingCast { avatar: AvatarId::Sorceress, skill, origin: a.at, target, release_delay_s: 0. };
+            println!("world other player {} cast serial {serial_n}: skill {skill} effect from {:?} to {:?} (pose clip {} at {:.3} of {:.3} s; the release follows the drawn clip time)", p.id, a.at, target, play.clip, play.t, play.duration);
+            attach_other(streamer, &root, &Caster::other(p.id, actor, a.world, &play.clip, skill).joined_at(play.t), &c);
+        }
+        self.local = local;
+        // Due releases build their missiles from the unit root of this tick (while the unit still plays the clip).
+        release_due_other(streamer, &root, |id| {
+            let actor = others.actor(id)?;
+            let a = others.cast_anchor(id)?;
+            Some((actor, a.world, actor.action().map(str::to_string), a.cast.map(|k| k.t)))
+        });
+    }
+    /// A sent cast of the local hero `id` drawn by the other player path, right after `Others::action`
+    /// started its clip: the caster overlay now, the missiles at the clip's release time (wall clock from the clip
+    /// start; the release closure of [`Self::frame`] serves it like an other player's). `target_xz` is plan HD, `y` its
+    /// floor height (None: the hero's height). One line; None when off or the unit is not drawn.
+    pub fn local(
+        &mut self,
+        scene: &mut crate::world_host::scene::Scene,
+        id: u32,
+        skill: u32,
+        target_xz: [f32; 2],
+        y: Option<f32>,
+        release_delay_s: f32,
+    ) -> Option<String> {
+        if !local_on() || crate::classfx::barbarian_warcries::confirmed_cast(skill)
+            || skill == crate::map_particles::castapi::druid::CYCLONE_ARMOR
+        {
+            return None;
+        }
+        // Howl and Battle Cry draw their client ring through the local warcry release instead.
+        if crate::classfx::war_cry_presentation::local_ring_skill(skill) && skill != 154 {
+            return None;
+        }
+        let root = scene.args.root.clone();
+        let others = scene.others.as_ref()?;
+        let a = others.cast_anchor(id)?;
+        let actor = others.actor(id)?;
+        let clip = actor.action()?.to_string();
+        let t = actor.action_time().unwrap_or(0.);
+        let target = crate::unit_ray::feet(target_xz, y.unwrap_or(a.at[1]));
+        if let Handled::Done(line) = dispatch(&mut scene.p_streamer, &root, skill, || cast_input(a.at, target, &clip, 0., release_delay_s)) {
+            self.local = Some(id);
+            return line.map(|line| format!("local hero {id}: {line}"));
+        }
+        self.strikes.local(id, skill, actor.action_stamp());
+        let c = PendingCast { avatar: AvatarId::Sorceress, skill, origin: a.at, target, release_delay_s };
+        crate::classfx::double_throw::set_local(id); // The local hero's own thrown weapons and their TravelSound
+        attach_other(&mut scene.p_streamer, &root, &Caster::other(id, actor, a.world, &clip, skill).joined_at(t), &c);
+        self.local = Some(id);
+        Some(format!("local hero {id}: skill {skill} effect from {:?} to {:?} (clip {clip} at {t:.3} s)", a.at, target))
+    }
+
+    /// A sent cast of the local hero `id` while drawn in a shape-shifted form (`shapeshift`, `Cows`):
+    /// attaches `cast` effects (Shock Wave 243, Armageddon 249, Hurricane 250, Werewolf/Werebear undo 223/228, ...)
+    /// using the shaped unit's position, facing, and monster clip duration.
+    #[allow(clippy::too_many_arguments)]
+    pub fn local_shaped(
+        &mut self,
+        scene: &mut crate::world_host::scene::Scene,
+        id: u32,
+        skill: u32,
+        origin: [f32; 3],
+        facing: f32,
+        clip: &str,
+        clip_s: f32,
+        target_xz: [f32; 2],
+        y: Option<f32>,
+    ) -> Option<String> {
+        if !local_on() || crate::classfx::barbarian_warcries::confirmed_cast(skill)
+            || skill == crate::map_particles::castapi::druid::CYCLONE_ARMOR
+        {
+            return None;
+        }
+        let root = scene.args.root.clone();
+        let target = crate::unit_ray::feet(target_xz, y.unwrap_or(origin[1]));
+        let (s, c_cos) = facing.sin_cos();
+        let world = [
+            -s, 0.0, c_cos, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            c_cos, 0.0, s, 0.0,
+            origin[0], origin[1], origin[2], 1.0,
+        ];
+        if let Handled::Done(line) = dispatch(&mut scene.p_streamer, &root, skill, || cast_input(origin, target, clip, clip_s, 0.)) {
+            self.local = Some(id);
+            return line.map(|line| format!("local shaped hero {id}: {line}"));
+        }
+        let c = PendingCast { avatar: AvatarId::Sorceress, skill, origin, target, release_delay_s: 0. };
+        attach_other(&mut scene.p_streamer, &root, &Caster::shaped(id, world, clip, clip_s, facing, skill), &c);
+        self.local = Some(id);
+        Some(format!("local shaped hero {id}: skill {skill} effect from {origin:?} to {target:?} (clip {clip} {clip_s:.3} s)"))
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map_particles::castapi::Straight;
+    use crate::map_particles::Catalogue;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    static MODEL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn empty_streamer() -> ParticleStreamer {
+        ParticleStreamer::new(Arc::new(Catalogue { effects: BTreeMap::new() }), BTreeMap::new()).unwrap()
+    }
+
+    fn test_unit(program: &str, missile: Option<&str>, model_missile: bool) -> EffectUnit {
+        EffectUnit {
+            program: program.into(),
+            anchor: [1.0, 0.0, 2.0],
+            delay_s: 0.0,
+            life_s: 1.0,
+            offset: [0.0; 3],
+            track: None,
+            missile_frames: Some((25.0, 25.0)),
+            motion: Arc::new(Straight { dir: [0.0, 0.0, 1.0], speed: 10.0, range_s: 1.0 }),
+            running_for_life: false,
+            hide_at_end: false,
+            light: false,
+            label: "test_unit".into(),
+            host_ints: Vec::new(),
+            seed: None,
+            policies: Vec::new(),
+            missile: missile.map(str::to_owned),
+            model_missile,
+        }
+    }
+
+    fn register_test_model(missile: &str) {
+        modelmissile::add_thrown_rows(vec![modelmissile::ModelRow {
+            missile: missile.into(),
+            entity: "test_bolt".into(),
+            model: "data/hd/missiles/test_bolt/test_bolt_lod0.model".into(),
+            position: [0.0, 5.0, 0.0],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            root_override: [0.0, 0.0, 0.0, 1.0],
+            do_not_inherit_rotation: false,
+            vel: 16,
+            range: 25,
+        }]);
+    }
+
+    #[test]
+    fn start_generic_units_routes_pure_model_missiles_and_checks_atomically() {
+        let _guard = MODEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = modelmissile::drain_queued();
+        let mut streamer = empty_streamer();
+        let root = Path::new(".");
+
+        let err = start_generic_units(&mut streamer, root, Vec::new()).unwrap_err();
+        assert!(err.contains("no unit"), "{err}");
+
+        let err = start_generic_units(&mut streamer, root, vec![test_unit("", Some("any"), false)]).unwrap_err();
+        assert!(err.contains("neither a particle program nor a model missile"), "{err}");
+        assert_eq!(modelmissile::drain_queued(), 0);
+
+        let err = start_generic_units(&mut streamer, root, vec![test_unit("", None, true)]).unwrap_err();
+        assert!(err.contains("no missile row"), "{err}");
+        assert_eq!(modelmissile::drain_queued(), 0);
+
+        let err = start_generic_units(&mut streamer, root, vec![test_unit("", Some("generic_unregistered_bolt"), true)]).unwrap_err();
+        assert!(err.contains("not registered"), "{err}");
+        assert_eq!(modelmissile::drain_queued(), 0);
+
+        register_test_model("generic_registered_bolt");
+        let count = start_generic_units(
+            &mut streamer,
+            root,
+            vec![
+                test_unit("", Some("generic_registered_bolt"), true),
+                test_unit("", Some("GENERIC_REGISTERED_BOLT"), true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        assert!(streamer.casts.is_empty());
+        assert_eq!(modelmissile::drain_queued(), 2);
+
+        let err = start_generic_units(
+            &mut streamer,
+            root,
+            vec![
+                test_unit("", Some("generic_registered_bolt"), true),
+                test_unit("missing/test.particles", Some("missing_fx"), false),
+            ],
+        )
+        .unwrap_err();
+        assert!(err.contains("missing/test.particles"), "{err}");
+        assert!(streamer.casts.is_empty());
+        assert_eq!(modelmissile::drain_queued(), 0);
+    }
+}
+

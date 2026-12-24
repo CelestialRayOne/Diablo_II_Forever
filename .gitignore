@@ -1,0 +1,8 @@
+/engine/target/
+/tools/rustup/
+/tools/cargo/
+__pycache__/
+/run/
+/mods/
+/reference/
+/d2rloader*/

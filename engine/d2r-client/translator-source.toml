@@ -1,0 +1,8 @@
+# The public source of the shipped dxbc-shader-translator.exe (docs/releases.md "Shader translator source").
+# The builds (tools/ci/windows-build.ps1, scripts/release_gate.py) build the translator in the
+# dxbc-shader-translator checkout at `rev`; scripts/package_licences.py bundles that commit as its corresponding source.
+# engine_rev: the d2r-engine revision the public commit was exported from (tools/translator_source.py check).
+[translator]
+repository = "https://github.com/5andr0/dxbc-shader-translator"
+rev = "0c8ffd5d1e5c2420f36023d4e804d65d97c6f210"
+engine_rev = "e30c4745b032cc169cc86d319557ccc80f9fb880"

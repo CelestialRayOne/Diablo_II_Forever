@@ -1,0 +1,67 @@
+"""Starts the ESR server and the graphical client on this PC, plays a scripted route and keeps screenshots.
+usage: esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
+The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home."""
+import os,subprocess,sys,time
+from pathlib import Path
+R=Path("E:/diablo 2 forever"); sys.path.insert(0,str(R/"engine/d2r-client/scripts"))
+from gpu_harness.serve_control import ServeControl
+from gpu_harness.common import base_env
+GAME=Path("F:/Diablo II Resurrected"); MODS=Path(os.environ.get("ESR_MODS",str(R/"mods"))); HOME=R/"run/client-home"
+cls=int(sys.argv[1]) if len(sys.argv)>1 else 0
+name=["Amy","Sory","Necky","Pally","Barby","Druey","Assy","Locky"][cls]; name=os.environ.get("ESR_NAME",name); port=4100+cls; cap=60; JOIN=int(os.environ.get('JOIN_S','60'))
+out=R/f"run/esr-client/{cls}"; saves=out/"d2r-saves"; frames=out/"frames"
+for d in(saves,frames,HOME): d.mkdir(parents=True,exist_ok=True)
+for f in [*frames.glob("*.png"),*saves.glob(f"{name}.d2s*")]: f.unlink()  # a backup of the last run's hero blocks the new one's save
+steps=out/"steps.txt"
+steps.write_text(Path(sys.argv[2]).read_text() if len(sys.argv)>2 else """town 600 AwaitLevel 1
+town_shot 4000 Shot
+bag 300 Panel 1
+bag_shot 1500 Shot
+bag_off 300 Panel 0
+walk 300 Walk 8 6
+walk_shot 2500 Shot
+report 500 Report
+leave 500 Leave
+""")
+exe=lambda repo,n: R/f"engine/target/{repo}/x86_64-pc-windows-msvc/debug/{n}.exe"
+class Server(ServeControl):
+    """ESR goes in as an extra argument; the helper has no option for it."""
+    def __init__(s,*a,**k):
+        real=subprocess.Popen
+        def popen(argv,*x,**y): return real([*argv,"--mods-dir",str(MODS)],*x,**y)
+        subprocess.Popen=popen
+        try: super().__init__(*a,**k)
+        finally: subprocess.Popen=real
+t0=time.time(); say=lambda *a: print(f"[{time.time()-t0:5.1f}]",*a,flush=True)
+CLIENT=exe("d2r-client","d2r-client")
+fast=Path(str(CLIENT).replace("debug","release"))
+if fast.exists(): CLIENT=fast  # the release build runs at game speed
+server=Server(exe("d2-server","d2-server"),GAME,out/"server"); client=None; rc=None
+try:
+    server.wait_ready(timeout_s=120); say("server ready")
+    if os.environ.get("ESR_SAVE"): (saves/f"{name}.d2s").write_bytes(Path(os.environ["ESR_SAVE"]).read_bytes())  # named like the class's character
+    else:
+        server.send({"cmd":"create-character","id":"new","name":name,"class":cls,"seed":7})
+        made=server.wait_event(lambda e:e.get("id")=="new",timeout_s=30,label="created")
+        (saves/f"{name}.d2s").write_bytes(bytes.fromhex(made["save"]))
+    server.host(port,game_name="Esr",difficulty="normal"); say("hosting")
+    env=base_env({"LOCALAPPDATA":HOME,"APPDATA":HOME,"D2R_GAME":GAME,"D2R_STABLE_PATH":"0","D2R_NO_STAR_PROMPT":"1",
+        "D2R_COOKIE_PATH":Path(os.environ["LOCALAPPDATA"])/"Blizzard Entertainment/ClientSdk/cookie.bin",
+        "D2R_DXC_DIR":R/"run/dxc","D2R_TRANSLATOR":R/"engine/target/dxbc-shader-translator/x86_64-pc-windows-msvc/release/dxbc-shader-translator.exe",
+        "D2R_TCPIP_SERVER_EXE":exe("d2-server","d2-server"),"D2R_WINDOW_SIZE":"1280x720","D2R_TCPIP_AUTO":f"join:{name}:127.0.0.1:{port}","D2R_TCPIP_AUTO_GAMES":"1",
+        "D2R_CLIENT_MOVE_SCRIPT":"steps","D2R_MOVE_STEPS":steps,"D2R_CLIENT_MOVE_SCRIPT_DUMP":frames,"D2R_MOVE_TRACE":"1","D2R_HAND":"up:0.1",
+        "D2R_MOVE_STEP_TIMEOUT_MS":"20000","D2R_MOVE_DEADLINE_MS":"150000","D2R_CLIENT_EXIT_AFTER_WORLD_S":cap,"RUST_BACKTRACE":"1"})
+    env.update({k:v for k,v in os.environ.items() if k.startswith("D2R_")})  # one-off switches from the caller
+    with open(out/"client.log","wb") as log:
+        client=subprocess.Popen([str(CLIENT),"--mods-dir",str(MODS),"--d2r","realm","--test-drivers"],cwd=out,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+        try:
+            deadline=time.time()+JOIN; joined=False
+            while time.time()<deadline and client.poll() is None and not joined:
+                try: server.wait_player_joined(name,timeout_s=2); joined=True; say("player joined")
+                except TimeoutError: pass
+            rc=client.wait(timeout=cap+30 if joined else 1)
+        except subprocess.TimeoutExpired: say("client did not end; stopping it")
+finally:
+    if client and client.poll() is None: client.kill(); client.wait()
+    server.shutdown()
+say("client exit",rc,"; shots:",*[p.name for p in sorted(frames.glob("*.png"))])

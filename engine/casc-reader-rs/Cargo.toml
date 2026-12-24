@@ -1,0 +1,21 @@
+[package]
+name = "casc-reader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+authors = ["5andr0"]
+repository = "https://github.com/5andr0/casc-reader-rs"
+description = "Read-only reader for local CASC storages: TVFS root, local indices, ENCODING and BLTE (raw and zlib)"
+readme = "README.md"
+keywords = ["casc", "blte", "tvfs"]
+categories = ["parser-implementations", "filesystem"]
+include = ["src/**/*.rs", "examples/**/*.rs", "Cargo.toml", "README.md", "LICENSE", "NOTICE.md"]
+
+[lib]
+name = "casc_reader"
+
+[dependencies]
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+md-5 = "0.10"
+sha2 = "0.10"

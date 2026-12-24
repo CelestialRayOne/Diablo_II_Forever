@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+# d2r-shader-iridia and d2r-iridia-terrain keep their own Cargo.lock files (their build scripts
+# hash them) and are built as path dependencies of the translator.
+exclude = ["crates/d2r-shader-iridia", "tools/iridia-terrain"]
+members = [
+    "crates/d2r-shader",
+    "crates/d2r-shader-client",
+    "crates/dxbc-shader-translator",
+]
+default-members = ["crates/dxbc-shader-translator"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Inherited by the shared MIT-compatible crates (d2r-shader, d2r-shader-client); the translator
+# crates declare AGPL-3.0-or-later explicitly.
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+thiserror = "=2.0.21"
+sha2 = "=0.10.9"
+libloading = "=0.8.9"
+naga = { version = "=30.0.1", features = ["spv-in", "spv-out", "wgsl-in", "wgsl-out", "msl-out", "hlsl-out"] }
+# Zstandard for the translator's result cache (pure Rust; NOTICES.md).
+structured-zstd = { version = "=0.4.4", default-features = false, features = [
+    "std",
+    "hash",
+    "ldm",
+    "kernel-scalar",
+    "kernel-sse",
+    "kernel-bmi2",
+    "kernel-avx2",
+    "kernel-neon",
+] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+codegen-units = 16
+lto = false
+
+# iter: release code generation with incremental workspace builds and without crate-local ThinLTO.
+[profile.iter]
+inherits = "release"
+incremental = true
+codegen-units = 256
+lto = "off"
+
+[profile.iter.package."*"]
+codegen-units = 16
+
+# Forked crates: public forks, pinned by commit (NOTICES.md). Each branch is the
+# upstream release (iridia 0.5.0, naga 30.0.1 from wgpu, primase-naga 30.0.1) plus the edit commits.
+# d2r-shader-iridia and tools/iridia-terrain repeat these pins for their own Cargo.lock files.
+[patch.crates-io]
+iridia = { git = "https://github.com/5andr0/iridia", rev = "703d49f9da1f276868b06e67c7e7ffc4c1ecaabd" }
+iridia-dxbc = { git = "https://github.com/5andr0/iridia", rev = "703d49f9da1f276868b06e67c7e7ffc4c1ecaabd" }
+iridia-ir = { git = "https://github.com/5andr0/iridia", rev = "703d49f9da1f276868b06e67c7e7ffc4c1ecaabd" }
+naga = { git = "https://github.com/5andr0/wgpu", rev = "3860a3c309e1bf0d5e2750df2e00018d006470e8" }
+naga-types = { git = "https://github.com/5andr0/wgpu", rev = "3860a3c309e1bf0d5e2750df2e00018d006470e8" }
+primase-naga = { git = "https://github.com/5andr0/primase-naga", rev = "daf648d48c185bffee2b619637166009022630a2" }
