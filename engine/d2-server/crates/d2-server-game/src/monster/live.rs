@@ -5607,6 +5607,9 @@ impl Ctx<'_> {
     /// bit already matches. Only a changed bit produces a delta.
     fn set_state(&mut self, unit: UnitId, state: u32, on: bool) {
         if self.st.rules.states.valid(state) {
+            if on {
+                self.reset_cooldowns_later(unit, state);
+            }
             self.link_player_for_update(unit);
             let st = &mut *self.st;
             let u = &mut st.units[unit as usize];
@@ -5776,6 +5779,7 @@ impl Ctx<'_> {
     /// change a unit's effective maximum life, mana or stamina.
     pub(crate) fn reconcile_state_vitals(&mut self, unit: UnitId) {
         self.st.reconcile_state_vitals(unit);
+        self.start_monster_regen(unit);
     }
 
     /// Remove active effects before filtering the state bits. A removal callback
@@ -5795,6 +5799,7 @@ impl Ctx<'_> {
 
     /// Event 12 removes lists whose expiry frame has arrived.
     fn remove_stat_lists_after_timeout(&mut self, unit: UnitId) {
+        self.reset_cooldowns(unit);
         let frame = self.now() as i32;
         while let Some(list) = self.um(unit).states.take_expired(frame) {
             self.reconcile_state_vitals(unit);
@@ -8230,6 +8235,9 @@ impl Ctx<'_> {
 }
 
 impl DamageHost for Ctx<'_> {
+    fn converted_poison_length(&mut self, unit: UnitId) -> Option<i32> {
+        self.skill_poison_length(unit)
+    }
     fn critical_percent(&self, unit: UnitId) -> i32 {
         Ctx::critical_percent(self, unit)
     }

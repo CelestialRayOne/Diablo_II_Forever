@@ -849,7 +849,7 @@ fn apply_timed_buff_stats(
         *event = Some(expire as u32);
     }
     let stat_count = data.tables.stat_save.len() as i32;
-    for i in 0..3 {
+    for i in 0..row.spell_slots() {
         let stat = i32::from(row.spell_stat(i));
         if stat < 0 || stat >= stat_count {
             continue;
@@ -923,7 +923,7 @@ fn consumable_on_monster(
         }
     }
     let mut applied = false;
-    for i in 0..3 {
+    for i in 0..row.spell_slots() {
         let stat = i32::from(row.spell_stat(i));
         if stat < 0 || stat >= stat_count {
             break;
@@ -1018,7 +1018,7 @@ fn percent_restoration_on_monster(data: &super::ground::LootData, row: &super::t
         return Err("ItemApplyPercentRestoration timed state list");
     }
     let mut applied = false;
-    for i in 0..3 {
+    for i in 0..row.spell_slots() {
         let stat = i32::from(row.spell_stat(i));
         if stat < 0 || stat >= stat_count || i32::from(tables.stat_save[stat as usize].max_stat) >= stat_count {
             continue;
@@ -1447,7 +1447,7 @@ fn apply_percent_restoration(
     }
     // Validate all slots before changing the player.
     let mut gains = Vec::new();
-    for i in 0..3 {
+    for i in 0..row.spell_slots() {
         let stat = i32::from(row.spell_stat(i));
         if stat < 0 || stat >= stat_count || i32::from(tables.stat_save[stat as usize].max_stat) >= stat_count {
             continue;
@@ -1544,7 +1544,7 @@ fn apply_consumable_effects(
     }
     let mut applied = false;
     let mut hp_modified = false;
-    for i in 0..3 {
+    for i in 0..row.spell_slots() {
         let stat = i32::from(row.spell_stat(i));
         if stat < 0 || stat >= stat_count {
             break;

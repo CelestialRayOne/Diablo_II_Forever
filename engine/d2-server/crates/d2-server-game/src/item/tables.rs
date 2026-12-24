@@ -224,13 +224,19 @@ impl ItemRow {
     pub(crate) fn cstate(&self, i: usize) -> i16 {
         i16_at(&self.0, 0x9A + 2 * i)
     }
-    /// Three affected stats at 0x9E, 0xA0 and 0xA2.
+    /// Three pairs of stat and formula, or ESR's six.
+    pub(crate) fn spell_slots(&self) -> usize {
+        if self.0.len() >= ITEMS_STRIDE + Self::EXTRA_SPELL_STATS { 6 } else { 3 }
+    }
+    /// Bytes behind the row for `stat4`-`stat6` (two each, then two unused) and `calc4`-`calc6`.
+    pub(crate) const EXTRA_SPELL_STATS: usize = 20;
+    /// Affected stats at 0x9E, 0xA0 and 0xA2, then behind the row.
     pub(crate) fn spell_stat(&self, i: usize) -> i16 {
-        i16_at(&self.0, 0x9E + 2 * i)
+        i16_at(&self.0, if i < 3 { 0x9E + 2 * i } else { ITEMS_STRIDE + 2 * (i - 3) })
     }
     /// Formula offsets into `itemscode.bin` at 0xA4, 0xA8 and 0xAC.
     pub(crate) fn spell_calc(&self, i: usize) -> u32 {
-        u32_at(&self.0, 0xA4 + 4 * i)
+        u32_at(&self.0, if i < 3 { 0xA4 + 4 * i } else { ITEMS_STRIDE + 8 + 4 * (i - 3) })
     }
     /// Duration formula offset (0xB0).
     pub(crate) fn spell_len(&self) -> u32 {

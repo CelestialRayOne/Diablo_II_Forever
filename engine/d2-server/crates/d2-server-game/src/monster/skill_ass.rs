@@ -589,7 +589,9 @@ impl Ctx<'_> {
             let stat_id = row.aurastat[0] as u32;
             let roll = self.u(unit).seed.clone().draw();
             let mut funcs = Vec::new();
-            if row.prgstack() {
+            // ESR: the lower stages also run when calc3 is above 0.
+            let stacks = row.prgstack() || self.esr_combat() && row.calc[2] != -1 && self.skill_calc_value(unit, row.calc[2], skill, level) > 0;
+            if stacks {
                 for j in 1..charges {
                     let func = row.srvprgfunc[(j - 1) as usize];
                     if func > 0 && func < SKILLSRVDOFUNCS_SIZE {

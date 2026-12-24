@@ -938,7 +938,73 @@ pub(crate) fn staff_mod(t: &ItemTables, item: &mut Item, ctx: &GenContext) {
         return;
     }
     let bonus = if ctx.flags & 0x20 != 0 { level } else { 0 };
+    if t.data_profile().is_d2rloader() {
+        return capped_staff_mods(t, item, level, usize::from(row.staff_mods()), bonus);
+    }
     roll_staff_mod_skills(t, item, level, first, bonus);
+}
+
+/// ESR's class skill bonuses. A tier holds the class skills of one required level, and no skill needs a higher level
+/// than the item itself.
+fn capped_staff_mods(t: &ItemTables, item: &mut Item, item_level: i32, class: usize, bonus: i32) {
+    const TIER_LEVELS: [i32; 6] = [1, 6, 12, 18, 24, 30];
+    let roll = bonus + item.item_seed.draw_below(100) as i32;
+    let count = match roll {
+        91.. => 3,
+        71..=90 => 2,
+        _ if roll > 30 || bonus != 0 => 1,
+        _ => return,
+    };
+    let expansion = item.version >= 100;
+    let base = match item_level {
+        ..=11 => 1,
+        12..=18 => 2,
+        19..=24 => 3,
+        25..=36 => 4,
+        _ => if expansion { 5 } else { 4 },
+    };
+    let anyone = super::equip::Wearer { class_id: -1, level: 0, strength: 0, dexterity: 0, weapon_req_percent: 0, expansion: true };
+    let cap = super::equip::required_level(t, item, &[], &anyone).max(1);
+    let required = |id: i32| t.affix.skill(id).map(|skill| i32::from(skill.req_level));
+    let tier_skills = |tier: i32| -> Vec<i32> {
+        t.affix.class_skills[class].iter().copied().filter(|&id| required(id) == Some(TIER_LEVELS[tier as usize - 1])).collect()
+    };
+    let highest = (1..=6).rev().find(|&tier| TIER_LEVELS[tier as usize - 1] <= cap && !tier_skills(tier).is_empty());
+    let mut chosen: Vec<i32> = Vec::new();
+    for _ in 0..count {
+        let tier = match item.item_seed.draw_below(100) {
+            81.. => base + 1,
+            31..=80 => base,
+            11..=30 => base - 1,
+            _ => base - 2,
+        };
+        let mut tier = tier.clamp(1, if item.quality == 1 { 4 } else { 6 });
+        if TIER_LEVELS[tier as usize - 1] > cap {
+            let Some(highest) = highest else { continue };
+            tier = highest;
+        }
+        let skills = tier_skills(tier);
+        if skills.is_empty() {
+            continue;
+        }
+        let pick = (0..6).find_map(|_| {
+            let id = skills[item.item_seed.draw_below(skills.len() as i32) as usize];
+            let fits = t.affix.skill(id).is_some_and(|skill| skill.itypea1 <= 0 || t.is_a(item.class_id, i32::from(skill.itypea1)));
+            (fits && !chosen.contains(&id)).then_some(id)
+        });
+        let Some(id) = pick else { continue };
+        chosen.push(id);
+        let value = if expansion && item.quality == 1 {
+            1
+        } else {
+            match bonus / 2 + item.item_seed.draw_below(100) as i32 {
+                90.. => 3,
+                60..=89 => 2,
+                _ => 1,
+            }
+        };
+        list_mut(item, 0, 0x40).set(st::ITEM_SINGLESKILL, id as u32, value);
+    }
 }
 
 /// Generate skill bonuses for the item.

@@ -28,6 +28,9 @@ impl Ctx<'_> {
         if event.queue != 1 || !self.u(unit).state(event.owner as u32) {
             return 0;
         }
+        if event.func == 40 && self.esr_combat() {
+            return i32::from(damage.is_some_and(|d| self.absorb_every_type(unit, d, event)));
+        }
         let applied = match (event.func, self.base_skill(event.skill_id()), other) {
             (36, BANE | SIPHON | PURGE, Other::Unit(target)) => {
                 // Melee attack events also fire for a miss. Explicit hex triggers can

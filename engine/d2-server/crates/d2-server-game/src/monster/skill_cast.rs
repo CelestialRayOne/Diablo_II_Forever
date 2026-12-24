@@ -742,6 +742,7 @@ impl Ctx<'_> {
                 } else {
                     record.speed * other / 100
                 };
+                let speed = self.frenzy_speed(player, skill_id, &table, speed);
                 (pmode::SEQUENCE, AnimState::init_sequence(record, table, speed), 0)
             }
             _ => {
@@ -2270,6 +2271,12 @@ impl Ctx<'_> {
                 let moved = apply_percent(phys, pct, 100).min(phys);
                 damage.phys = phys - moved;
                 add_elemental_bonus(damage, row.etype, moved);
+                if moved > 0 && row.etype == etype::POISON && self.esr_combat()
+                    && let Some(skill) = row.damage_skill(flight.skill).filter(|&skill| skill > 0)
+                {
+                    let level = flight.level;
+                    damage.pois_len = self.skill_calc(flight.owner, |c| c.elemental_length(skill, level));
+                }
             }
             2 => {
                 // Scale cold length by nonnegative `dParam1` percent into freeze length, then

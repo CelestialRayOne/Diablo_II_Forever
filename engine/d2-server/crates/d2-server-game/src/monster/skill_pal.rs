@@ -556,9 +556,21 @@ impl Ctx<'_> {
         true
     }
 
+    /// ESR's `calc5` is the number of hits of one Smite. A hit that finds no target ends it.
+    fn smite(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
+        let hits = if self.esr_combat() && row.calc[4] != -1 { self.pal_calc(player, row.calc[4], skill_id, level).clamp(1, 100) } else { 1 };
+        for hit in 0..hits {
+            let dead = |ctx: &Self| ctx.u(player).target.is_none_or(|target| ctx.mode_zero_death(target));
+            if hit > 0 && dead(self) || !self.smite_once(player, skill_id, level, row) {
+                return hit > 0;
+            }
+        }
+        true
+    }
+
     /// Smite requires melee reach. Monsters roll using Attack2 stats. Players require a shield
     /// and always hit, adding Holy Shield damage when active. Both apply stun and hit class 0x65.
-    fn smite(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
+    fn smite_once(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
         let Some(target) = self.pal_release_target(player) else { return false };
         if !HitHost::in_melee_range(self, player, target, 0) {
             return false;

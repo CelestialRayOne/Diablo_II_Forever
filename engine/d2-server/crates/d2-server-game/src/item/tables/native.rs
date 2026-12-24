@@ -69,7 +69,8 @@ impl ItemTables {
     }
 
     pub(crate) fn load_native_stash_flags(&mut self, read: &mut impl FnMut(&str) -> io::Result<Vec<u8>>) -> io::Result<()> {
-        const STRIDE: usize = 0x210;
+        const STRIDE: usize = crate::data_tables::ITEMS_EXT_STRIDE;
+        let extra_stats = self.runtime_profile.data_profile.is_d2rloader();
         let native = self.native.as_mut().ok_or_else(|| io::Error::other("missing native item tables"))?;
         let mut flags = Vec::with_capacity(self.items.len());
         for (name, expected) in [
@@ -81,6 +82,13 @@ impl ItemTables {
             let (count, records) = table_records(&bytes, name, STRIDE)?;
             if count as usize != expected {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name} has {count} rows for {expected} items")));
+            }
+            if extra_stats && name.contains("misc_ext") {
+                let misc = self.weapons + self.armor;
+                for (item, row) in self.items[misc..].iter_mut().zip(records.chunks_exact(STRIDE)) {
+                    item.0.truncate(super::ITEMS_STRIDE);
+                    item.0.extend_from_slice(&row[0x20c..][..super::ItemRow::EXTRA_SPELL_STATS]);
+                }
             }
             flags.extend(records.chunks_exact(STRIDE).map(|row| row[0x205] != 0));
         }

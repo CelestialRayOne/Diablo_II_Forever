@@ -124,3 +124,43 @@ fn esr_data_only_cows_drop_the_cow_set() {
         assert!(cow_items(generate::flag::RELOAD) > 0);
     }
 }
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_elixirs_carry_up_to_six_stats() {
+    let row = |code: &[u8; 4]| DATA.tables.item(DATA.tables.class_from_code(u32::from_le_bytes(*code)).unwrap()).unwrap();
+    let stats = |code| {
+        let row = row(code);
+        (0..row.spell_slots()).map(|i| row.spell_stat(i)).filter(|&stat| stat >= 0).collect::<Vec<_>>()
+    };
+    assert_eq!(stats(b"01p "), [0, 2, 3, 1], "strength, dexterity, vitality and energy");
+    assert_eq!(stats(b"13p ").len(), 6);
+    let formulas: Vec<u32> = (0..6).map(|i| row(b"13p ").spell_calc(i)).collect();
+    assert!(formulas.iter().all(|&at| (at as usize) < DATA.items_code.len()), "{formulas:?}");
+    assert_eq!(stats(b"hp1 ").len(), 1, "a potion keeps its one stat");
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_staff_skills_never_need_more_than_the_item() {
+    let data = Arc::clone(&DATA);
+    let mut loot = Loot::new(Arc::clone(&data), 1);
+    // A short staff needs no level, and a gnarled staff's upgrades do.
+    let mut highest = std::collections::BTreeMap::new();
+    for code in [b"sst ", b"8ss ", b"6ss "] {
+        let class = data.tables.class_from_code(u32::from_le_bytes(*code)).unwrap();
+        let limit = i32::from(data.tables.item(class).unwrap().level_req()).max(1);
+        let mut skills = 0;
+        for _ in 0..600 {
+            let item = generate::create_item_instance(&data.tables, &mut loot.rng, &GenContext { item_level: 99, ..context(class, quality::NORMAL) }).unwrap();
+            for (key, _) in item.mods.iter().flat_map(|list| &list.stats).filter(|(key, _)| key.stat() == 107) {
+                let needs = i32::from(data.tables.affix.skill(key.layer() as i32).unwrap().req_level);
+                assert!(needs <= limit, "{}: a level {needs} skill on a level {limit} item", String::from_utf8_lossy(code));
+                highest.entry(limit).and_modify(|h: &mut i32| *h = needs.max(*h)).or_insert(needs);
+                skills += 1;
+            }
+        }
+        assert!(skills > 100, "{skills}");
+    }
+    eprintln!("{highest:?}");
+}

@@ -86,7 +86,7 @@ impl DropRules {
 }
 
 fn conditions(bytes: &[u8], name: &str, count: usize, named: bool) -> io::Result<Vec<Condition>> {
-    let stride = if named { 0x118 } else { 0x210 };
+    let stride = if named { 0x118 } else { crate::data_tables::ITEMS_EXT_STRIDE };
     let (rows, records) = table_records(bytes, name, stride)?;
     if rows as usize != count {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name} has {rows} rows for {count} items")));

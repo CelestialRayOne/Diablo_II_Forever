@@ -449,3 +449,122 @@ fn a_burst_missile_bursts_on_a_wall() {
         });
     }
 }
+
+#[test]
+fn poison_made_from_a_hit_lasts_as_long_as_the_skill_says() {
+    use super::warlock_weapon::MIRROR;
+    for (profile, length) in [(VANILLA, None), (ESR, Some(75))] {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize].elen = 75;
+        area.with_ctx(|ctx| {
+            assert_eq!(ctx.skill_poison_length(PLAYER), None, "no skill in use");
+            ctx.st.combat.current_skill.insert(PLAYER, MIRROR);
+            assert_eq!(ctx.skill_poison_length(PLAYER), length, "{profile}");
+        });
+    }
+}
+
+#[test]
+fn gaining_the_reset_state_ends_every_cooldown() {
+    const RESET: u32 = 680;
+    for (profile, kept) in [(VANILLA, true), (ESR, false)] {
+        area(profile).with_ctx(|ctx| {
+            ctx.set_timeout_effect(PLAYER, 500);
+            let mut list = StatList::new(2, ctx.now() as i32 + 500, UNIT_PLAYER, ctx.u(PLAYER).guid);
+            (list.state, list.skill, list.expire) = (STATE_COOLDOWN, 3, Expire::ClearState);
+            ctx.um(PLAYER).states.attach(list);
+            state(ctx, PLAYER, PLAYER, RESET);
+            let running = |ctx: &Ctx<'_>| [STATE_COOLDOWN, STATE_SKILLDELAY].map(|s| ctx.u(PLAYER).states.by_state(s).is_some());
+            assert_eq!(running(ctx), [true; 2], "the cast that gave the state may still start its own");
+            ctx.reset_cooldowns(PLAYER);
+            assert_eq!(running(ctx), [kept; 2], "{profile}");
+            assert!(ctx.u(PLAYER).state(RESET));
+        });
+    }
+}
+
+#[test]
+fn a_monster_starts_to_regenerate_when_it_gains_regeneration() {
+    for (profile, starts) in [(VANILLA, false), (ESR, true)] {
+        let mut area = area(profile);
+        area.with_ctx(|ctx| {
+            ctx.remove_kind(ZOMBIE, EVENT_STAT_REGEN);
+            let mut arg = aura::AuraArg { skill: 1, level: 1, delay: 100, state: 25, ..Default::default() };
+            (arg.stats[0], arg.calcs[0]) = (stat::HPREGEN as i32, 500);
+            assert!(ctx.apply_aura_state_to_target(PLAYER, ZOMBIE, &mut arg));
+        });
+        assert_eq!(area.timers.pending_frame(crate::unit_timers::TimerFamily::Monster, &ZOMBIE, EVENT_STAT_REGEN) != 0, starts, "{profile}");
+    }
+}
+
+#[test]
+fn a_monster_immune_to_everything_loses_its_drains() {
+    const RESISTS: [u32; 6] = [36, 37, 39, 41, 43, 45];
+    let drained = |profile, resist: [i32; 6]| {
+        let mut area = area(profile);
+        area.with_ctx(|ctx| ctx.apply_poison(Some(PLAYER), 100, 50, ZOMBIE));
+        for (id, value) in RESISTS.into_iter().zip(resist) {
+            area.st.units[ZOMBIE as usize].set(id, value);
+        }
+        area.with_ctx(|ctx| {
+            assert!(ctx.u(ZOMBIE).states.by_state(2).is_some());
+            ctx.clear_drains_of_the_immune(ZOMBIE);
+            ctx.u(ZOMBIE).states.by_state(2).is_some()
+        })
+    };
+    assert!(!drained(ESR, [100; 6]));
+    assert!(drained(ESR, [100, 100, 100, 100, 100, 99]), "one weakness keeps them");
+    assert!(drained(VANILLA, [100; 6]));
+}
+
+#[test]
+fn event_40_absorbs_every_kind_of_damage() {
+    use super::warlock_weapon::MIRROR;
+    const POOL: i32 = 325;
+    const ACTIVE: i32 = 326;
+    let absorb = |pool: i32, active: i32, damage: Damage| {
+        let mut area = area(ESR);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize].aurastat[..2].copy_from_slice(&[POOL, ACTIVE]);
+        area.with_ctx(|ctx| {
+            state(ctx, PLAYER, PLAYER, 25);
+            let index = ctx.u(PLAYER).states.by_state(25).unwrap();
+            let list = &mut ctx.um(PLAYER).states.lists[index];
+            list.set_stat(POOL as u32, pool, 0);
+            list.set_stat(ACTIVE as u32, active, 0);
+            let event = skill_sor::UnitEvent { kind: 11, skill: MIRROR.into(), level: 1, func: 40, queue: 1, owner: 25 };
+            let mut damage = damage;
+            let used = ctx.absorb_every_type(PLAYER, &mut damage, event);
+            let left = ctx.u(PLAYER).states.by_state(25).map(|i| ctx.u(PLAYER).states.lists[i].base(POOL as u32));
+            (used, left, [damage.phys, damage.fire, damage.ltng, damage.cold, damage.mag, damage.pois])
+        })
+    };
+    let hit = Damage { phys: 10, fire: 20, ltng: 30, cold: 40, mag: 50, pois: 2, pois_len: 9, ..Default::default() };
+    assert_eq!(absorb(1000, 1, hit.clone()), (true, Some(830), [0; 6]), "poison costs its ten frames");
+    assert_eq!(absorb(45, 1, hit.clone()), (true, None, [0, 0, 15, 40, 50, 2]), "an empty pool ends");
+    assert_eq!(absorb(1000, 0, hit), (false, Some(1000), [10, 20, 30, 40, 50, 2]));
+}
+
+#[test]
+fn frenzy_saves_frames_until_a_swing_would_be_lost() {
+    use super::esr_combat::faster_sequence;
+    // ESR's Frenzy: 17 steps, swings on steps 4 and 9.
+    let events: Vec<bool> = (0..17).map(|step| step == 4 || step == 9).collect();
+    let frames = |rate: i32| (17 * 256 + rate - 1) / rate;
+    assert_eq!(frames(256), 17);
+    assert_eq!([0, 1, 2, 5, 7, 50].map(|save| frames(faster_sequence(&events, 17 << 8, 256, save))), [17, 15, 13, 7, 3, 3]);
+    assert_eq!(frames(faster_sequence(&events, 17 << 8, 256, -1)), 19);
+    assert_eq!(faster_sequence(&[false; 17], 17 << 8, 256, 3), 256, "nothing to speed up");
+}
+
+#[test]
+fn a_life_bonus_stops_at_the_end_of_the_range() {
+    use super::umod::increase_monster_hp;
+    let mut area = area(ESR);
+    let unit = &mut area.st.units[ZOMBIE as usize];
+    unit.set(stat::MAXHP, 2_000_000_000);
+    unit.set(stat::HITPOINTS, 2_000_000_000);
+    increase_monster_hp(unit, 400, 0);
+    assert_eq!((unit.stat(stat::MAXHP), unit.stat(stat::HITPOINTS)), (i32::MAX, i32::MAX));
+}

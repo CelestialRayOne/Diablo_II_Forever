@@ -116,6 +116,10 @@ pub(crate) struct Damage {
 }
 
 pub(crate) trait DamageHost {
+    /// How long poison made from physical damage lasts, where a mod takes it from the skill in use.
+    fn converted_poison_length(&mut self, _unit: UnitId) -> Option<i32> {
+        None
+    }
     /// Percent of physical damage a critical hit deals.
     fn critical_percent(&self, _unit: UnitId) -> i32 {
         200
@@ -618,7 +622,10 @@ fn apply_conversion(host: &mut impl DamageHost, unit: UnitId, damage: &mut Damag
         }
         elemental::POISON => {
             damage.pois = a.add(damage.pois, converted / 8);
-            damage.pois_len = damage.pois_len.max(50);
+            damage.pois_len = match host.converted_poison_length(unit) {
+                Some(length) => length,
+                None => damage.pois_len.max(50),
+            };
         }
         elemental::BURNING => {
             damage.fire = a.add(damage.fire, converted);

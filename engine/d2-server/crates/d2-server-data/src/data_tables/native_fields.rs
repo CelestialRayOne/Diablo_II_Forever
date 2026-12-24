@@ -2,7 +2,7 @@
 //! extra groups in parallel tables with the same row numbers as the primary table.
 
 mod extensions;
-pub use extensions::SKILLS_EXT_STRIDE;
+pub use extensions::{ITEMS_EXT_STRIDE, SKILLS_EXT_STRIDE};
 #[cfg(test)]
 mod tests;
 

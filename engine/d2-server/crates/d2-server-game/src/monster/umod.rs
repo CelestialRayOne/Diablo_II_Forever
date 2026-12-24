@@ -169,21 +169,22 @@ pub(crate) struct UmodSideEffects {
 /// life, leaving the equipped bonus attached to the new maximum.
 pub(crate) fn increase_monster_hp(stats: &mut impl UmodStats, constant: i32, damage_regen: i32) {
     let base = stats.current(ustat::MAXHP);
+    // Life past the end of its range stops there instead of turning negative.
     let bonus = if base > 0x10_0000 {
-        if base >> 4 < 100 { (i64::from(base) * i64::from(constant) / 100) as i32 } else { (base / 100).wrapping_mul(constant) }
+        if base >> 4 < 100 { (i64::from(base) * i64::from(constant) / 100) as i32 } else { (base / 100).saturating_mul(constant) }
     } else if constant > 0x1_0000 {
-        if constant >> 4 < 100 { (i64::from(base) * i64::from(constant) / 100) as i32 } else { (constant / 100).wrapping_mul(base) }
+        if constant >> 4 < 100 { (i64::from(base) * i64::from(constant) / 100) as i32 } else { (constant / 100).saturating_mul(base) }
     } else {
-        base.wrapping_mul(constant) / 100
+        (i64::from(base) * i64::from(constant) / 100).clamp(i32::MIN.into(), i32::MAX.into()) as i32
     };
-    stats.put(ustat::MAXHP, base.wrapping_add(bonus));
+    stats.put(ustat::MAXHP, base.saturating_add(bonus));
     // The max-life callback scales regeneration from whole life before the
     // modifier refills the monster. A leader's bonus then clears regeneration.
     let new = stats.current(ustat::MAXHP);
     if damage_regen != 0 && base > 0 && base != new && stats.current(ustat::HITPOINTS) > 0 {
         stats.put(ustat::HPREGEN, (new >> 8).wrapping_mul(damage_regen) >> 4);
     }
-    stats.put(ustat::HITPOINTS, base.wrapping_add(bonus));
+    stats.put(ustat::HITPOINTS, base.saturating_add(bonus));
 }
 
 /// Choose the difficulty-adjusted life multiplier for minions, champions or uniques. Clear

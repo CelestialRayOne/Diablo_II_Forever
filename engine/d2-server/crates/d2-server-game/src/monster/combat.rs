@@ -1048,6 +1048,10 @@ pub(crate) struct CombatState {
     pub(crate) do_done: BTreeSet<UnitId>,
     /// ESR: the frame from which a unit's chance to cast a skill works again.
     pub(crate) proc_cooldowns: BTreeMap<(UnitId, i32), u32>,
+    /// ESR: players whose skill cooldowns end on the next frame.
+    pub(crate) cooldown_resets: BTreeSet<UnitId>,
+    /// ESR: the life regeneration each monster had when it was last looked at.
+    pub(crate) last_regen: BTreeMap<UnitId, i32>,
     /// Current skill parameters for Strafe and Fend store remaining hits, target type and GUID.
     pub(crate) skill_params: BTreeMap<UnitId, [i32; 3]>,
     /// Whole sequence frame supplied by the attack event.
@@ -1277,6 +1281,8 @@ impl Default for CombatState {
             ranged: BTreeSet::new(),
             do_done: BTreeSet::new(),
             proc_cooldowns: BTreeMap::new(),
+            cooldown_resets: BTreeSet::new(),
+            last_regen: BTreeMap::new(),
             skill_params: BTreeMap::new(),
             seq_data: BTreeMap::new(),
             cast_to_owner: BTreeSet::new(),

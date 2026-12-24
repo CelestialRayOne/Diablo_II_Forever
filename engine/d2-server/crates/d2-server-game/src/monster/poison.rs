@@ -86,6 +86,7 @@ impl Ctx<'_> {
     /// outside a room. Credit the poison or fallback list's owner and defer death during
     /// uninterruptible actions.
     pub(crate) fn regen_and_poison_decreaser(&mut self, unit: UnitId) {
+        self.clear_drains_of_the_immune(unit);
         let mut regen = self.u(unit).stat(STAT_HPREGEN);
         if self.has_state_flag(unit, FLAG_LIFE) {
             regen = regen.wrapping_sub(self.u(unit).base_stats().get(&StatKey::from(STAT_HPREGEN)).copied().unwrap_or(0));
@@ -110,7 +111,8 @@ impl Ctx<'_> {
                 _ => return,
             }
         }
-        hp = hp.wrapping_add(regen);
+        // Life near the end of its range stops at the maximum.
+        hp = hp.saturating_add(regen);
         if hp > max {
             self.remove_kind(unit, EVENT_STAT_REGEN);
             hp = max;

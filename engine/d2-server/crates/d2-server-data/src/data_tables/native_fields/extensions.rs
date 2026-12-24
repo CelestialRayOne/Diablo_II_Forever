@@ -3,6 +3,8 @@
 
 use super::{Field, L, LinkId, Linker, T, byte, formula, int, lookup, short, string_id, text, treasure};
 
+/// Row size of `weapons_ext.bin`, `armor_ext.bin` and `misc_ext.bin`.
+pub const ITEMS_EXT_STRIDE: usize = 0x220;
 /// Row size of `skills_ext.bin`.
 pub const SKILLS_EXT_STRIDE: usize = 0x94;
 
@@ -19,9 +21,9 @@ pub(crate) fn extension(name: &str, stride: usize) -> Option<(&'static str, &'st
         "treasureclassex" => ("treasureclassex_ext", TREASURECLASSEX, 0x154),
         "uniqueitems" => ("uniqueitems_ext", DROP_RULES, 0x118),
         "setitems" => ("setitems_ext", DROP_RULES, 0x118),
-        "armor" => ("armor_ext", ITEMS, 0x210),
-        "weapons" => ("weapons_ext", ITEMS, 0x210),
-        "misc" => ("misc_ext", ITEMS, 0x210),
+        "armor" => ("armor_ext", ITEMS, ITEMS_EXT_STRIDE),
+        "weapons" => ("weapons_ext", ITEMS, ITEMS_EXT_STRIDE),
+        "misc" => ("misc_ext", ITEMS, ITEMS_EXT_STRIDE),
         "magicprefix" => ("magicprefix_ext", AFFIX_TYPES, 16),
         "magicsuffix" => ("magicsuffix_ext", AFFIX_TYPES, 16),
         "runes" => ("runes_ext", RUNES, 12),
@@ -163,6 +165,12 @@ const ITEMS: &[Field] = &[
     byte("EventItem", 0x206),
     byte("spelldesccolor", 0x207),
     string_id("spelldescstr2", 0x208),
+    lookup("stat4", 0x20c, LinkId::ItemStatCost),
+    lookup("stat5", 0x20e, LinkId::ItemStatCost),
+    lookup("stat6", 0x210, LinkId::ItemStatCost),
+    formula("calc4", 0x214, Linker::ItemCode),
+    formula("calc5", 0x218, Linker::ItemCode),
+    formula("calc6", 0x21c, Linker::ItemCode),
 ];
 
 // Item type lookups use four-byte codes. Also keep the longer spellings from

@@ -41,6 +41,41 @@ const CREDITED_TRAPS: [i32; 10] = [410, 411, 412, 413, 415, 416, 1141, 1142, 126
 
 /// finisher-state-protection: states a finishing move does not end.
 const FINISHER_KEEPS: [u32; 4] = [208, 223, 234, 250];
+/// cooldown-reset: gaining this state ends every skill cooldown of a player.
+const STATE_COOLDOWN_RESET: u32 = 680;
+/// frenzy-speed: ESR's Frenzy, and the stat that takes frames off each of its swings.
+const FRENZY: i32 = 574;
+const FRENZY_FRAMES: u32 = 920;
+
+/// The rate at which a sequence of `length` (in 1/256 steps) saves `per_swing` frames on each step with an event.
+/// Every event still has to land: a frame plays only the last event it enters, and the last frame none.
+pub(super) fn faster_sequence(events: &[bool], length: i32, rate: i32, per_swing: i32) -> i32 {
+    let swings = events.iter().filter(|&&event| event).count() as i32;
+    if swings == 0 || rate <= 0 || length <= 0 || per_swing == 0 {
+        return rate;
+    }
+    let frames_at = |rate: i32| (length + rate - 1) / rate;
+    let now = frames_at(rate);
+    let wanted = now.saturating_sub(per_swing.saturating_mul(swings)).clamp(1, 0x400);
+    if wanted >= now {
+        // The fastest rate that needs at least that many frames.
+        return if wanted == now { rate } else { ((length - 1) / (wanted - 1)).max(1) };
+    }
+    let slowest = |frames: i32| (length + frames - 1) / frames;
+    let lands = |frames: i32| {
+        let rate = slowest(frames);
+        let (mut at, mut hits) = (0, i32::from(events[0]));
+        while at + rate < length {
+            let next = at + rate;
+            let entered = (at >> 8) as usize + 1..=(next >> 8) as usize;
+            hits += i32::from(events.get(entered).is_some_and(|steps| steps.contains(&true)));
+            at = next;
+        }
+        hits == swings
+    };
+    (wanted..now).find(|&frames| lands(frames)).map_or(rate, slowest)
+}
+
 /// ally-ignore-list: monsters no ally picks as a target.
 pub(crate) const ALLIES_IGNORE: [i32; 1] = [1110];
 
@@ -181,6 +216,122 @@ impl Ctx<'_> {
     /// A proc that did not cast gives its cooldown back.
     pub(super) fn proc_failed(&mut self, unit: UnitId, skill: i32) {
         self.st.combat.proc_cooldowns.remove(&(unit, skill));
+    }
+
+    /// converted-poison: poison made from physical damage lasts as long as the skill in use says.
+    pub(crate) fn skill_poison_length(&mut self, unit: UnitId) -> Option<i32> {
+        if !self.esr_combat() {
+            return None;
+        }
+        let skill = *self.st.combat.current_skill.get(&unit)?;
+        let level = skill_level(self.st, self.u(unit), skill);
+        Some(self.skill_calc(unit, |c| c.elemental_length(skill, level)))
+    }
+
+    /// Remember that a player gained the state that ends cooldowns. The skill that gave it may still start its own.
+    pub(crate) fn reset_cooldowns_later(&mut self, unit: UnitId, state: u32) {
+        if state == STATE_COOLDOWN_RESET && self.esr_combat() && self.u(unit).kind == UNIT_PLAYER && !self.u(unit).state(state) {
+            self.st.combat.cooldown_resets.insert(unit);
+            let frame = self.now() + 1;
+            self.set_event_kind(unit, EVENT_REMOVE_STATE, frame, 0, 0);
+        }
+    }
+
+    pub(crate) fn reset_cooldowns(&mut self, unit: UnitId) {
+        if !self.st.combat.cooldown_resets.remove(&unit) {
+            return;
+        }
+        while let Some(index) = self.u(unit).states.lists.iter().position(|list| matches!(list.state, STATE_COOLDOWN | STATE_SKILLDELAY)) {
+            self.remove_stat_list(unit, index);
+        }
+    }
+
+    /// monster-regen-start: a living monster whose life changes over time starts at once, not after the next hit.
+    pub(crate) fn start_monster_regen(&mut self, unit: UnitId) {
+        if !self.esr_combat() {
+            return;
+        }
+        let u = self.u(unit);
+        let regen = u.stat(stat::HPREGEN);
+        if u.kind != UNIT_MONSTER || self.st.combat.last_regen.get(&unit).copied().unwrap_or(0) == regen {
+            return;
+        }
+        let starts = regen != 0 && u.stat(stat::HITPOINTS) > 0 && u.room.is_some();
+        self.st.combat.last_regen.insert(unit, regen);
+        if starts {
+            self.remove_kind(unit, EVENT_STAT_REGEN);
+            let frame = self.now() + 1;
+            self.set_event_kind(unit, EVENT_STAT_REGEN, frame, 0, 0);
+        }
+    }
+
+    /// immunity-dot-clear: a monster immune to all six damage types of the unit that drains its life loses that drain.
+    pub(crate) fn clear_drains_of_the_immune(&mut self, unit: UnitId) {
+        if !self.esr_combat() || self.u(unit).kind != UNIT_MONSTER {
+            return;
+        }
+        let drains: Vec<(u32, u32, u32)> = self.u(unit).states.lists.iter()
+            .filter(|list| list.flags & 2 != 0 && list.flags & 0xA000 == 0 && list.base(stat::HPREGEN) < 0)
+            .map(|list| (list.state, list.owner_type, list.owner_guid)).collect();
+        for (state, kind, guid) in drains {
+            let Some(owner) = self.st.actor_by_guid(kind, guid).map(|u| u.id) else { continue };
+            if crate::monster::defense::monster_immunities(self, owner, unit) != 0x3F {
+                continue;
+            }
+            let at = self.u(unit).states.lists.iter().position(|list| {
+                (list.state, list.owner_type, list.owner_guid) == (state, kind, guid) && list.base(stat::HPREGEN) < 0
+            });
+            if let Some(index) = at {
+                self.remove_stat_list(unit, index);
+            }
+        }
+    }
+
+    /// absorb-all-damage: event function 40 takes every kind of damage out of the pool on the skill's state. The pool
+    /// is `aurastat1`, and `aurastat2` has to be above 0. Poison costs all of its frames.
+    pub(super) fn absorb_every_type(&mut self, unit: UnitId, damage: &mut Damage, event: skill_sor::UnitEvent) -> bool {
+        let row = self.skill_row(event.skill_id());
+        let state = event.owner as u32;
+        let Some(index) = self.u(unit).states.by_state(state) else { return false };
+        let list = &self.u(unit).states.lists[index];
+        if row.aurastat[0] < 0 || row.aurastat[1] < 0 || list.base(row.aurastat[1] as u32) <= 0 {
+            return false;
+        }
+        let pool = list.base(row.aurastat[0] as u32);
+        let mut left = pool.max(0);
+        for field in [&mut damage.phys, &mut damage.fire, &mut damage.ltng, &mut damage.cold, &mut damage.mag] {
+            if *field > 0 && left > 0 {
+                left = skill_druid::absorb_field(field, left);
+            }
+        }
+        if damage.pois > 0 && left > 0 {
+            let frames = damage.pois_len.max(0).saturating_add(1);
+            let taken = damage.pois.min(left / frames);
+            damage.pois -= taken;
+            left -= taken * frames;
+            // What is left cannot pay for another point of poison on every frame.
+            if damage.pois > 0 {
+                left = 0;
+            }
+        }
+        if left == pool {
+            return false;
+        }
+        if left == 0 {
+            self.remove_stat_list(unit, index);
+        } else {
+            self.um(unit).states.lists[index].set_stat(row.aurastat[0] as u32, left, 0);
+            self.toggle_gfx(unit, state);
+        }
+        true
+    }
+
+    pub(super) fn frenzy_speed(&self, player: UnitId, skill: i32, table: &crate::monster::sequences::SeqTable, rate: i32) -> i32 {
+        if skill != FRENZY || !self.esr_combat() {
+            return rate;
+        }
+        let events: Vec<bool> = table.rows.iter().map(|row| row.event != 0).collect();
+        faster_sequence(&events, table.counter1 << 8, rate, self.u(player).stat(FRENZY_FRAMES))
     }
 
     /// The `petmax` formula of a summon skill allows none (petmax-lock).
