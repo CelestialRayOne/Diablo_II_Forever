@@ -868,6 +868,10 @@ fn run_attached(ticket: GameTicket, quic: Option<QuicTarget>, control: &mut Cont
     };
     // The realm route has no save sink to present a 0xB4 end; the window shows it.
     network.server_end_notice = open.is_none();
+    config.direct_address = match address.ip() {
+        std::net::IpAddr::V4(ip) if open.is_some() => Some(ip),
+        _ => None,
+    };
     if !game_name.trim().is_empty() {
         config.game_name = Some(game_name);
     }

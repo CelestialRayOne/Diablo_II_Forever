@@ -1549,11 +1549,13 @@ pub struct Config {
     pub world_casts: Option<crate::casts::CastFeed>,
     /// Confirmed game name for the top-right Automap info stack (`D2R_GAME_NAME` or `GameTicket::game_name`).
     pub game_name: Option<String>,
+    /// The host's address of a game joined by address (TCP/IP), for the automap. `None` for a listed game.
+    pub direct_address: Option<std::net::Ipv4Addr>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { title: "d2r-client".into(), size: [1280, 720], mode: GameMode::default(), ui_sounds: None, world_units: None, world_casts: None, game_name: None }
+        Self { title: "d2r-client".into(), size: [1280, 720], mode: GameMode::default(), ui_sounds: None, world_units: None, world_casts: None, game_name: None, direct_address: None }
     }
 }
 

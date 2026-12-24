@@ -26,13 +26,14 @@ for k in ["shared_stash_gold_per_tab", "personal_stash_gold_limit"]: state[G + k
 for k in ["aura_enchanted_selection", "bind_demon_curse_selection"]: state[G + k] = (N, "The engine reads the value but does nothing with it yet.")
 state[G + "retail_34_regeneration"] = (N, "")
 for k in default:
-    if k.startswith(A): state[k] = (N, "The engine reads the value but draws no such text yet.")
+    if k.startswith(A): state[k] = (W, "Shows this engine's own version." if k.endswith("version") else "")
+state[A + "show_game_id"] = (N, "Games here have no ID to show yet.")
 state[I + "show_ground_sockets"] = (W, "Not looked at on screen yet.")
 state[I + "floor_item_display_limit"] = (W, "Not looked at on screen yet.")
 state[I + "maximum_sockets"] = (W, "")
 for k in ["display_item_levels", "item_stat_ranges", "item_stat_ranges_always", "relocate_blocked_monster_drops"]: state[I + k] = (N, "")
 for k in ["enabled", "pickup_range_percent", "stationary_pickup", "stationary_just_dropped_delay_ms", "stationary_default_delay_ms", "direct_pickup_retry_cooldown_ms"]:
-    state["d2rcore.gold." + k] = (N, "The client has its own automatic gold pickup, which ignores this value.")
+    state["d2rcore.gold." + k] = (W, "ESR's gold-pickup-range plugin also sets this and wins." if k != "stationary_pickup" else "")
 state[P + "enable_respec"] = (W, "")
 state[P + "always_enable_rotw_legacy_graphics_keybind"] = (N, "")
 state[P + "drop_mercenary_equipment_on_hire"] = (W, "")

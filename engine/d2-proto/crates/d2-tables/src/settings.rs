@@ -124,12 +124,24 @@ impl StockRefresh {
 /// Gold goes to a hero who comes near it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GoldPickup {
-    /// Percent of the normal pickup range.
+    /// Percent of the largest pickup range, 50 subtiles. The game's own range of 4 is 8 percent.
     pub range: i32,
+    /// Also while the hero stands still or casts.
+    pub stationary: bool,
     /// Waits before a hero who stands still picks up gold that just dropped, and any other gold.
     pub just_dropped_delay_ms: u64,
     pub delay_ms: u64,
     pub retry_ms: u64,
+}
+
+impl GoldPickup {
+    /// The game's own pickup reach, in subtiles.
+    pub const GAME_REACH: i32 = 4;
+
+    /// The pickup reach in subtiles, never less than the game's own.
+    pub fn reach(self) -> i32 {
+        (self.range / 2).max(Self::GAME_REACH)
+    }
 }
 
 /// Every setting the engine uses.
@@ -350,6 +362,23 @@ impl GameSettings {
             s.int("stock_refresh_price_per_level", 0..=25_000, &mut refresh.price_per_level);
             self.stock_refresh = on.then_some(refresh);
         });
+        section("gold", &mut |s| {
+            let (mut on, mut stationary) = (false, true);
+            let (mut range, mut dropped, mut delay, mut retry) = (100, 150, 50, 150);
+            s.bool("enabled", &mut on);
+            s.int("pickup_range_percent", 1..=100, &mut range);
+            s.bool("stationary_pickup", &mut stationary);
+            s.int("stationary_just_dropped_delay_ms", 0..=2000, &mut dropped);
+            s.int("stationary_default_delay_ms", 0..=2000, &mut delay);
+            s.int("direct_pickup_retry_cooldown_ms", 25..=2000, &mut retry);
+            self.gold_pickup = on.then_some(GoldPickup {
+                range,
+                stationary,
+                just_dropped_delay_ms: dropped as u64,
+                delay_ms: delay as u64,
+                retry_ms: retry as u64,
+            });
+        });
         section("monster_hud", &mut |s| s.bool("enabled", &mut self.monster_hud));
     }
 
@@ -394,6 +423,7 @@ impl GameSettings {
             s.int("direct-pickup-retry-cooldown-ms", 0..=60_000, &mut retry);
             self.gold_pickup = Some(GoldPickup {
                 range,
+                stationary: true,
                 just_dropped_delay_ms: dropped as u64,
                 delay_ms: delay as u64,
                 retry_ms: retry as u64,
@@ -519,6 +549,18 @@ mod tests {
         assert_eq!([1, 99, 1_000_000].map(|level| refresh.cost(level)), [200, 10_000, StockRefresh::MAX_PRICE]);
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("hit_chance_max_percent = 101"));
+    }
+
+    #[test]
+    fn gold_pickup_follows_the_loader_and_its_plugin() {
+        assert_eq!(parse(&[("d2rloader", "[d2rcore.gold]\npickup_range_percent = 50\n")]).0.gold_pickup, None);
+        let loader = ("d2rloader", "[d2rcore.gold]\nenabled = true\nstationary_pickup = false\n");
+        let gold = parse(&[loader]).0.gold_pickup.unwrap();
+        assert_eq!((gold.reach(), gold.stationary, gold.just_dropped_delay_ms), (50, false, 150));
+        let plugin = ("gold-pickup-range", "[auto-gold-pickup]\nrange-percent = 15\n");
+        assert_eq!(parse(&[loader, plugin]).0.gold_pickup.unwrap().reach(), 7);
+        let reach = |range| GoldPickup { range, ..gold }.reach();
+        assert_eq!([1, 8, 9, 10].map(reach), [4, 4, 4, 5]);
     }
 
     #[test]

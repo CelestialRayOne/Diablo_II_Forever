@@ -535,7 +535,11 @@ impl Loot {
         if distance > 0x32 {
             return Status::BadTarget;
         }
-        if distance > 4 || blocked(map, picker.pos, item_pos) {
+        // D2RLoader's wider gold pickup takes a pile without a walk to it.
+        let gold = self.items[index].item.item_type == item_type::GOLD;
+        let wide = self.runtime_profile().data_profile.settings().gold_pickup.filter(|_| gold);
+        let reach = wide.map_or(4, |pickup| pickup.reach());
+        if distance > reach || blocked(map, picker.pos, item_pos) {
             // Walk to the item and retry the interaction on arrival.
             self.walk_requests.push(super::walk::WalkRequest::interact(client, UNIT_ITEM, guid, to_cursor));
             return Status::Ok;

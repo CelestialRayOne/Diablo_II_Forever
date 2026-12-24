@@ -1176,6 +1176,13 @@ fn declared_data_profile(manifests: &[ModManifest]) -> ModResult<Option<d2_table
     }
 }
 
+static ACTIVE_MOD_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The name of the enabled mod that sets the game's data profile.
+pub fn active_mod_name() -> Option<&'static str> {
+    ACTIVE_MOD_NAME.get().map(String::as_str)
+}
+
 /// Mounts the enabled mods' asset overlays onto the game files, opening them first, so every later reader sees them.
 fn mount_asset_overlays(manager: &ModManager) -> ModResult<()> {
     use std::sync::atomic::Ordering;
@@ -1189,6 +1196,9 @@ fn mount_asset_overlays(manager: &ModManager) -> ModResult<()> {
     let manifests: Vec<ModManifest> = packages.into_iter().map(|(manifest, _)| manifest).collect();
     if let Some(profile) = declared_data_profile(&manifests)? {
         crate::native_profile::set_data_profile(profile).map_err(ModError::Asset)?;
+        if let Some(main) = manifests.iter().find(|m| m.data_profile == Some(profile)) {
+            let _ = ACTIVE_MOD_NAME.set(main.name.clone());
+        }
         d2r_ui::ground_labels::set_visible_limit(profile.settings().items.ground_labels);
     }
     if ASSET_OVERLAYS_MOUNTED.load(Ordering::Acquire) {

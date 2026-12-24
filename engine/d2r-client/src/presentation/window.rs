@@ -669,44 +669,55 @@ fn hireling_unusable_item_ids(
         .collect()
 }
 
-/// Top-right Automap info lines in classic/D2R 1.14d order (Game Name, Difficulty, optional custom
-/// Players scaling, Area Name), with negotiated Terror Zone text drawn separately in its own installed style.
-#[cfg_attr(not(test), allow(dead_code))]
-fn automap_top_right_lines(
-    game_name: Option<&str>,
+/// What the top right corner of the automap can tell about the game.
+#[derive(Clone, Copy, Default)]
+struct AutomapInfo<'a> {
+    game_name: Option<&'a str>,
+    /// The host of a game joined by its address. A listed game never has one here.
+    address: Option<std::net::Ipv4Addr>,
     difficulty: Option<usize>,
-    level_name: Option<&str>,
-) -> Vec<String> {
+    game_type: Option<&'a str>,
+    /// Shown when custom player-count scaling (`1..=8`) is active.
+    custom_players: Option<u8>,
+    level_name: Option<&'a str>,
+    mod_name: Option<&'a str>,
+}
+
+impl AutomapInfo<'_> {
+    /// The lines from top to bottom. `difficulty_text` is the game's text with `%s` for the name.
+    fn lines(&self, show: &d2_tables::settings::AutomapSettings, difficulty_text: &str) -> Vec<String> {
+        let named = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let difficulty = self.difficulty.and_then(|d| ["Normal", "Nightmare", "Hell"].get(d).copied());
+        [
+            named(self.game_name).map(|name| format!("Game: {name}")),
+            self.address.filter(|a| show.address && !a.is_loopback() && !a.is_unspecified()).map(|a| a.to_string()),
+            show.version.then(|| concat!("v", env!("CARGO_PKG_VERSION")).to_owned()),
+            difficulty.filter(|_| show.difficulty).map(|name| difficulty_text.replacen("%s", name, 1)),
+            named(self.game_type.filter(|_| show.game_type)),
+            self.custom_players.filter(|n| (1..=8).contains(n)).map(|n| format!("Players: {n}")),
+            named(self.level_name.filter(|_| show.area)),
+            named(self.mod_name.filter(|_| show.mod_name)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+#[cfg(test)]
+fn automap_top_right_lines(game_name: Option<&str>, difficulty: Option<usize>, level_name: Option<&str>) -> Vec<String> {
     automap_top_right_lines_with_scaling(game_name, difficulty, level_name, None)
 }
 
-/// Top-right game description lines including a `Players: X` line when custom player-count
-/// scaling (`1..=8`) is active, and hiding it when automatic scaling is active (`None`).
+#[cfg(test)]
 fn automap_top_right_lines_with_scaling(
     game_name: Option<&str>,
     difficulty: Option<usize>,
     level_name: Option<&str>,
     custom_players: Option<u8>,
 ) -> Vec<String> {
-    let mut lines = Vec::new();
-    if let Some(name) = game_name.map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("Game: {name}"));
-    }
-    if let Some(diff) = difficulty.and_then(|d| match d {
-        0 => Some("Normal"),
-        1 => Some("Nightmare"),
-        2 => Some("Hell"),
-        _ => None,
-    }) {
-        lines.push(diff.to_string());
-    }
-    if let Some(players) = custom_players.filter(|n| (1..=8).contains(n)) {
-        lines.push(format!("Players: {players}"));
-    }
-    if let Some(area) = level_name.map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(area.to_string());
-    }
-    lines
+    let info = AutomapInfo { game_name, difficulty, level_name, custom_players, ..AutomapInfo::default() };
+    info.lines(&d2_tables::GameSettings::VANILLA.automap, "%s")
 }
 
 fn store_players_scaling(
@@ -6341,12 +6352,23 @@ impl App {
                         || store_players_scaling(&ui.overlay.options.store).custom_count(),
                         |s| s.custom,
                     );
-                automap_top_right_lines_with_scaling(
-                    config.game_name.as_deref(),
-                    ui.snapshot.difficulty,
-                    level_name,
+                let profile = crate::native_profile::data_profile();
+                let show = &profile.settings().automap;
+                let modded = profile.self_sized_stats();
+                let text = |key: &str| ui.overlay.assets.text(key);
+                // The texts of a mod's own tables; without them `text` gives the key back.
+                let difficulty_text = Some(text("@automapdif")).filter(|t| modded && t.contains("%s"));
+                let game_type = text("@strexpansionchar1");
+                AutomapInfo {
+                    game_name: config.game_name.as_deref(),
+                    address: config.direct_address,
+                    difficulty: ui.snapshot.difficulty,
+                    game_type: Some(game_type.as_str()).filter(|_| config.mode == super::GameMode::Expansion),
                     custom_players,
-                )
+                    level_name,
+                    mod_name: crate::mods::active_mod_name(),
+                }
+                .lines(show, difficulty_text.as_deref().unwrap_or("%s"))
             } else {
                 level_name.map(|s| vec![s.to_string()]).unwrap_or_default()
             }
@@ -10671,7 +10693,7 @@ impl App {
                 .snapshot
                 .gold
                 .zip(ui.snapshot.hud.attributes.get(&12).copied())
-                .is_some_and(|(g, lvl)| lvl > 0 && g >= lvl.saturating_mul(10_000));
+                .is_some_and(|(g, lvl)| lvl > 0 && i64::from(g) >= i64::from(crate::native_profile::data_profile().gold().carried(lvl as i32)));
             let player_pos = ui
                 .snapshot
                 .world_pointer
@@ -10679,6 +10701,10 @@ impl App {
                 .and_then(|p| p.player)
                 .map(|p| [f32::from(p.x), f32::from(p.y)]);
             let now_ms = now.saturating_duration_since(ui.auto_gold_epoch).as_millis() as u64;
+            ui.auto_gold.set_standing(ui.snapshot.movement.is_none_or(|m| {
+                use crate::play::movement::locomotion::Locomotion;
+                matches!(m.locomotion_at(now).0, Locomotion::Neutral | Locomotion::TownNeutral)
+            }));
             let gate = crate::ground_pick::AutoGoldGate {
                 enabled: auto_gold_enabled,
                 alive: !local_dead,
@@ -20197,6 +20223,34 @@ mod world_drop_tests {
 
         let no_game = automap_top_right_lines(None, Some(0), Some("Blood Moor"));
         assert_eq!(no_game, vec!["Normal", "Blood Moor"]);
+    }
+
+    #[test]
+    fn automap_info_follows_the_loader_settings() {
+        let info = AutomapInfo {
+            game_name: Some("Camp"),
+            address: Some(std::net::Ipv4Addr::new(192, 168, 1, 20)),
+            difficulty: Some(1),
+            game_type: Some("EXPANSION"),
+            custom_players: None,
+            level_name: Some("Blood Moor"),
+            mod_name: Some("Eastern Sun Resurrected"),
+        };
+        let mut show = d2_tables::GameSettings::D2RLOADER.automap;
+        let lines = |i: &AutomapInfo<'_>, show: &_| i.lines(show, "Difficulty: %s");
+        assert_eq!(
+            lines(&info, &show),
+            ["Game: Camp", "192.168.1.20", "Difficulty: Nightmare", "Blood Moor", "Eastern Sun Resurrected"]
+        );
+        // The host's own connection says nothing useful.
+        let host = AutomapInfo { address: Some(std::net::Ipv4Addr::LOCALHOST), ..info };
+        assert!(!lines(&host, &show).iter().any(|l| l.contains("127.")));
+        (show.game_type, show.version) = (true, true);
+        assert_eq!(lines(&info, &show).len(), 7);
+        (show.area, show.version, show.difficulty, show.address, show.game_type, show.mod_name) =
+            (false, false, false, false, false, false);
+        assert_eq!(lines(&info, &show), ["Game: Camp"]);
+        assert_eq!(info.lines(&d2_tables::GameSettings::VANILLA.automap, "%s"), ["Game: Camp", "Nightmare", "Blood Moor"]);
     }
 
     #[test]

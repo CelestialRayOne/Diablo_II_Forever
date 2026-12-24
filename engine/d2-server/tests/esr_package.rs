@@ -768,3 +768,28 @@ fn esr_a_replaced_mercenary_returns_the_equipment() {
     wire.settle(Duration::from_millis(500));
     assert!(wire.seen.iter().any(|m| matches!(m, Msg::Server(ServerMessage::ItemWorld(i)) if i.item_id == dropped[0])), "it can be picked up");
 }
+
+/// ESR widens gold pickup to 15 percent of 50 subtiles. The hero takes a pile 6 away without a step towards it.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_gold_is_picked_up_from_farther_away() {
+    let (_control, mut wire, tables) = rich_sorceress("Miser");
+    let owner = wire.seen.iter().find_map(|m| match m {
+        Msg::Server(ServerMessage::Reassign(p)) if p.unit_type == 0 => Some(p.unit_id),
+        _ => None,
+    }).expect("the hero's place");
+    let from = wire.position(owner).unwrap();
+    wire.seen.clear();
+    wire.send(ClientMessage::DropGold(c2s::DropGold { unit_id: owner, gold: 500 }));
+    wire.settle(Duration::from_millis(500));
+    let pile = wire.items(0).into_iter().chain(wire.items(2)).next().expect("a gold pile");
+    wire.send(ClientMessage::Move(MoveCommand::Walk(Position { x: from.0 + 6, y: from.1 })));
+    wire.settle(Duration::from_millis(2500));
+    let away = wire.position(owner).unwrap();
+    assert!(away.0.abs_diff(from.0).max(away.1.abs_diff(from.1)) >= 5, "{from:?} -> {away:?}");
+    wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: pile, to_cursor: 0 }));
+    wire.settle(Duration::from_millis(1500));
+    assert_eq!(wire.position(owner), Some(away), "no walk to the pile");
+    let saved = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
+    assert_eq!(saved_stat(&saved, 14), 100_000, "the dropped gold is back");
+}

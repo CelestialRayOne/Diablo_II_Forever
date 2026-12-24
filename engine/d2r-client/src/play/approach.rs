@@ -674,13 +674,15 @@ impl Network {
         self.movement.request_focus(now).map(cell).or_else(|| self.world.position.map(|p| [i32::from(p.x), i32::from(p.y)]))
     }
 
-    /// Whether the ground item `item_id` is in the 1.14d immediate pickup reach
-    /// ([`ITEM_RANGE`], free line) of the server-confirmed hero and of the hero's request focus (the drawn walk).
+    /// Whether the gold pile `item_id` is in the server's immediate pickup reach
+    /// ([`ITEM_RANGE`], or the mod's wider one for gold; free line) of the server-confirmed hero and of the hero's request focus (the drawn walk).
     pub(super) fn auto_gold_reach(&mut self, item_id: u32, now: u64) -> bool {
         let Some(crate::live_items::Place::Ground { x, y }) = self.world.items.get(item_id).map(|i| i.place) else { return false };
         let (Some(confirmed), Some(focus)) = (self.world.position.map(coords), self.approach_player(now)) else { return false };
         let (unit, at) = (Unit::Item { id: item_id }, [i32::from(x), i32::from(y)]);
-        unit.in_range(confirmed, at) && unit.in_range(focus, at) && self.free_line(unit, confirmed, at, now)
+        let reach = crate::ground_pick::gold_pickup().map_or(ITEM_RANGE, |g| g.reach());
+        let near = |from: [i32; 2]| crate::monster_motion::unit_range(at[0] - from[0], at[1] - from[1], ITEM_SIZE, PLAYER_SIZE) <= reach;
+        near(confirmed) && near(focus) && self.free_line(unit, confirmed, at, now)
     }
 
     /// The unit of a press and its position for the range check.

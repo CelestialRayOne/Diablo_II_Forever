@@ -725,6 +725,15 @@ pub const AUTO_GOLD_MAX_IN_FLIGHT: usize = 8;
 /// Per-gold-pile retry cooldown in case a pickup is still in flight or transiently refused.
 pub const AUTO_GOLD_ITEM_COOLDOWN_MS: u64 = 1200;
 
+/// The mod's settings for automatic gold pickup, if it changes them.
+pub fn gold_pickup() -> Option<d2_tables::settings::GoldPickup> {
+    crate::native_profile::data_profile().settings().gold_pickup
+}
+
+/// The shortest wait before a pile is asked for again. A mod may set less, but the answer to a request that is still
+/// on its way would only be asked for twice.
+const GOLD_RETRY_FLOOR_MS: u64 = 250;
+
 /// Frame safety gate for Auto-Gold Pickup (`AutoGoldPicker::poll`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AutoGoldGate {
@@ -781,8 +790,14 @@ pub struct AutoGoldPicker {
     gold_base: Option<u32>,
     /// Confirmed pile cues not yet played (one per frame).
     cues: std::collections::VecDeque<usize>,
+    /// The hero neither walks nor runs.
+    standing: bool,
+    /// When each gold pile on the ground was first seen, for the delays of a hero who stands still.
+    seen_ms: HashMap<GroundKey, u64>,
     /// Test seam: `Some` overrides [`auto_gold_overlap_on`].
     overlap: Option<bool>,
+    /// Test seam: `Some` overrides [`gold_pickup`].
+    pickup: Option<d2_tables::settings::GoldPickup>,
 }
 
 /// A sent Auto-Gold pickup the server has not answered within this time plays nothing.
@@ -848,6 +863,20 @@ impl AutoGoldPicker {
     #[cfg(test)]
     pub(crate) fn with_overlap(overlap: bool) -> Self {
         Self { overlap: Some(overlap), ..Self::default() }
+    }
+
+    pub fn set_standing(&mut self, standing: bool) {
+        self.standing = standing;
+    }
+
+    /// Whether the mod's settings let the hero take a pile now, whatever its distance.
+    fn standing_allows(&self, pickup: &d2_tables::settings::GoldPickup, now_ms: u64, pile: &GroundItemView) -> bool {
+        if !self.standing {
+            return true;
+        }
+        let dropped = matches!(pile.action, ItemAction::AddToGround | ItemAction::DropToGround);
+        let wait = if dropped { pickup.just_dropped_delay_ms } else { pickup.delay_ms };
+        pickup.stationary && self.seen_ms.get(&pile.key).is_some_and(|&seen| now_ms.saturating_sub(seen) >= wait)
     }
 
     /// How many gold pickups still wait for their answer.
@@ -994,6 +1023,13 @@ impl AutoGoldPicker {
     ) -> Option<Action> {
         // Prune stale per-item entries for piles no longer on the ground.
         self.per_item_ms.retain(|k, _| items.iter().any(|g| g.key == *k));
+        let pickup = self.pickup.or_else(gold_pickup);
+        if pickup.is_some() {
+            self.seen_ms.retain(|k, _| items.iter().any(|g| g.key == *k));
+            for g in items.iter().filter(|g| matches!(g.amount, GroundAmount::Gold(_) | GroundAmount::UnknownGold)) {
+                self.seen_ms.entry(g.key).or_insert(now_ms);
+            }
+        }
         // Correlation ignores already classified keys. Consume the reply before
         // marking all player drops, or the request can claim a second pile.
         self.match_own_drops(now_ms, items);
@@ -1034,7 +1070,11 @@ impl AutoGoldPicker {
             return None;
         }
         let p = player_pos?;
-        let r2_max = AUTO_GOLD_RADIUS_SUBTILES * AUTO_GOLD_RADIUS_SUBTILES;
+        // As far inside the mod's reach as the normal radius is inside the game's.
+        let margin = d2_tables::settings::GoldPickup::GAME_REACH as f32 - AUTO_GOLD_RADIUS_SUBTILES;
+        let radius = pickup.map_or(AUTO_GOLD_RADIUS_SUBTILES, |g| g.reach() as f32 - margin);
+        let r2_max = radius * radius;
+        let retry = pickup.map_or(AUTO_GOLD_ITEM_COOLDOWN_MS, |g| g.retry_ms.max(GOLD_RETRY_FLOOR_MS));
         let mut best: Option<(f32, GroundKey)> = None;
         for g in items {
             if !matches!(g.amount, GroundAmount::Gold(_) | GroundAmount::UnknownGold) {
@@ -1043,7 +1083,10 @@ impl AutoGoldPicker {
             if !visible(g.key) {
                 continue;
             }
-            if self.per_item_ms.get(&g.key).is_some_and(|&t| now_ms.saturating_sub(t) < AUTO_GOLD_ITEM_COOLDOWN_MS) {
+            if self.per_item_ms.get(&g.key).is_some_and(|&t| now_ms.saturating_sub(t) < retry) {
+                continue;
+            }
+            if pickup.is_some_and(|p| !self.standing_allows(&p, now_ms, g)) {
                 continue;
             }
             if auto_gold_skip_player_drop_on()
@@ -1956,6 +1999,21 @@ pub(crate) mod tests {
         let mut picker = AutoGoldPicker::with_overlap(false);
         let ok_gate = AutoGoldGate { enabled: true, alive: true, cursor_empty: true, modal_open: false, gold_full: false };
         let hero = Some([5000.0, 5000.0]);
+
+        // A mod's wider range and its delays for a hero who stands still.
+        let far = [gold(4, 5006, 5000, 10)];
+        let wide = d2_tables::settings::GoldPickup { range: 15, stationary: true, just_dropped_delay_ms: 150, delay_ms: 50, retry_ms: 25 };
+        let mut wider = AutoGoldPicker { pickup: Some(wide), ..AutoGoldPicker::with_overlap(true) };
+        assert!(AutoGoldPicker::with_overlap(true).poll(0, ok_gate, hero, &far).is_none(), "6 is out of the normal reach");
+        assert!(wider.clone().poll(0, ok_gate, hero, &far).is_some(), "a walking hero takes it at once");
+        wider.set_standing(true);
+        assert!(wider.poll(0, ok_gate, hero, &far).is_none() && wider.poll(149, ok_gate, hero, &far).is_none());
+        assert!(wider.poll(150, ok_gate, hero, &far).is_some());
+        assert!(wider.poll(300, ok_gate, hero, &far).is_none(), "the answer is still on its way");
+        assert!(wider.poll(400, ok_gate, hero, &far).is_some());
+        let mut off = AutoGoldPicker { pickup: Some(wide), standing: true, ..AutoGoldPicker::with_overlap(true) };
+        off.pickup.as_mut().unwrap().stationary = false;
+        assert!(off.poll(0, ok_gate, hero, &far).is_none() && off.poll(9000, ok_gate, hero, &far).is_none());
 
         // Safety gates block pickup cleanly without recording cooldowns.
         assert_eq!(picker.poll(1000, AutoGoldGate { enabled: false, ..ok_gate }, hero, &items), None);
