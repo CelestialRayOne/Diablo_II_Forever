@@ -2,6 +2,7 @@
 //! extra groups in parallel tables with the same row numbers as the primary table.
 
 mod extensions;
+pub use extensions::SKILLS_EXT_STRIDE;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +38,7 @@ pub(super) fn layout(name: &str, fields: &'static [Field], stride: usize) -> (&'
         "shrines" => &SHRINES,
         "difficultylevels" => &DIFFICULTY,
         "itemtypes" => &ITEMTYPES,
+        "qualityitems" => &QUALITYITEMS,
         "weapons" | "armor" | "misc" => &ITEMS,
         "uniqueitems" => &UNIQUEITEMS,
         "setitems" => &SETITEMS,
@@ -114,6 +116,26 @@ static MONPROP: LazyLock<Vec<Field>> = LazyLock::new(|| {
         }
     }
     fields
+});
+
+/// ESR's extra columns take the place of the two unused effect texts.
+static QUALITYITEMS: LazyLock<Vec<Field>> = LazyLock::new(|| {
+    let item_type = |name, at| Field::new(name, T::CodeShort, 0, at, L::Table(LinkId::ItemTypes));
+    revised(fields::QUALITYITEMS, &["effect1", "effect2"], &[
+        item_type("itype1", 0x2c),
+        item_type("itype2", 0x2e),
+        item_type("itype3", 0x30),
+        item_type("itype4", 0x32),
+        item_type("itype5", 0x34),
+        item_type("itype6", 0x36),
+        item_type("itype7", 0x38),
+        item_type("etype1", 0x3a),
+        item_type("etype2", 0x3c),
+        item_type("etype3", 0x3e),
+        item_type("etype4", 0x40),
+        item_type("etype5", 0x42),
+        short("frequency", 0x44),
+    ])
 });
 
 static CHARSTATS: LazyLock<Vec<Field>> = LazyLock::new(|| {

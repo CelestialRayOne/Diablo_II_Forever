@@ -3,12 +3,15 @@
 
 use super::{Field, L, LinkId, Linker, T, byte, formula, int, lookup, short, string_id, text, treasure};
 
+/// Row size of `skills_ext.bin`.
+pub const SKILLS_EXT_STRIDE: usize = 0x94;
+
 pub(crate) fn extension(name: &str, stride: usize) -> Option<(&'static str, &'static [Field], usize)> {
     if stride == 2 {
         return None;
     }
     Some(match name {
-        "skills" => ("skills_ext", SKILLS, 0x90),
+        "skills" => ("skills_ext", SKILLS, SKILLS_EXT_STRIDE),
         "skilldesc" => ("skilldesc_ext", SKILLDESC, 0x14),
         "missiles" => ("missiles_ext", MISSILES, 0x208),
         "monstats" => ("monstats_ext", MONSTATS, 0x20),
@@ -80,6 +83,7 @@ const SKILLS: &[Field] = &[
     byte("ContinueCastUnselected", 0x8e),
     Field::new("ClearSelectedOnHold", T::Bit, 0, 0x8f, L::None),
     Field::new("useServerMissilesOnRemoteClients", T::Bit, 1, 0x8f, L::None),
+    formula("ItemEffectCooldown", 0x90, Linker::SkillCode),
 ];
 
 const SKILLDESC: &[Field] = &[

@@ -794,6 +794,10 @@ impl DropHost for Host<'_> {
             self.game.difficulty,
         );
         ctx.closed_non_ladder = self.game.closed_non_ladder;
+        // ESR has more kinds of cows that drop the cow set.
+        if self.loot.data.tables.data_profile().is_d2rloader() && matches!(self.victim.class_id, 763..=772 | 902) {
+            ctx.flags |= generate::flag::RELOAD;
+        }
         if self.victim.object {
             ctx.flags = drop_flags as u32;
         }

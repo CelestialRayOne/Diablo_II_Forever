@@ -256,6 +256,7 @@ pub(crate) fn skill_rows(skills: &[u8], tables: &ItemTables) -> io::Result<Vec<S
                 line_of_sight: r[0x18F],
                 delay: i32_at(r, 0x190),
                 global_delay: -1,
+                proc_cooldown: -1,
                 to_hit: i32_at(r, 0x198),
                 lev_to_hit: i32_at(r, 0x19C),
                 to_hit_calc: i32_at(r, 0x1A0),
@@ -358,7 +359,7 @@ pub(crate) fn load_native_parameters(
     extra: &[u8],
     missiles: &[u8],
 ) -> io::Result<()> {
-    const EXTRA_STRIDE: usize = 0x90;
+    const EXTRA_STRIDE: usize = crate::data_tables::SKILLS_EXT_STRIDE;
     let (_, classes) = table_records(charstats, "charstats.bin", CHARSTATS_STRIDE)?;
     let (count, skills) = table_records(skills, "skills.bin", SKILLS_STRIDE)?;
     let (ext_count, extra) = table_records(extra, "skills_ext.bin", EXTRA_STRIDE)?;
@@ -375,6 +376,7 @@ pub(crate) fn load_native_parameters(
         row.always_hit = ext[0x8b] != 0;
         row.prgchargesconsumed = i32::from(r[0x45]);
         row.global_delay = i32_at(r, 0xb8);
+        row.proc_cooldown = i32_at(ext, 0x90);
         row.srvstopfunc = i32::from(i16_at(ext, 0x80));
         let event = i32::from(i16_at(r, 0x90));
         let func = i32::from(i16_at(r, 0x92));

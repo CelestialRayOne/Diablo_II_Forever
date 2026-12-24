@@ -298,3 +298,154 @@ fn hit_52_curses_an_enemy_with_the_owners_values() {
         });
     }
 }
+
+#[test]
+fn blood_magic_refuses_what_life_cannot_pay_and_stays() {
+    const BLOOD_MANA: u32 = 114;
+    let pay = |profile, cost| {
+        area(profile).with_ctx(|ctx| {
+            state(ctx, PLAYER, PLAYER, BLOOD_MANA);
+            let paid = ctx.pay_blood_mana(PLAYER, cost);
+            (paid, ctx.u(PLAYER).stat(stat::HITPOINTS), ctx.u(PLAYER).state(BLOOD_MANA))
+        })
+    };
+    assert_eq!(pay(ESR, 50 << 8), (true, 150 << 8, true));
+    assert_eq!(pay(ESR, LIFE), (true, 0, true));
+    assert_eq!(pay(ESR, LIFE + 1), (false, LIFE, true));
+    assert_ne!(pay(VANILLA, LIFE + 1), (false, LIFE, true));
+}
+
+#[test]
+fn a_finisher_leaves_the_protected_states() {
+    for state in [208, 223, 234, 250] {
+        area(ESR).with_ctx(|ctx| assert!(ctx.survives_finisher(state)));
+        area(VANILLA).with_ctx(|ctx| assert!(!ctx.survives_finisher(state)));
+    }
+    area(ESR).with_ctx(|ctx| assert!(!ctx.survives_finisher(209)));
+}
+
+#[test]
+fn restriction_four_refuses_a_listed_state() {
+    for (profile, blocked) in [(VANILLA, true), (ESR, false)] {
+        area(profile).with_ctx(|ctx| {
+            let mut row = ctx.skill_row(0);
+            row.restrict = 4;
+            row.restrict_states.fill(-1);
+            row.restrict_states[1] = 25;
+            assert!(ctx.check_restriction(PLAYER, &row), "{profile}");
+            state(ctx, PLAYER, PLAYER, 25);
+            assert_eq!(ctx.check_restriction(PLAYER, &row), blocked, "{profile}");
+        });
+    }
+}
+
+#[test]
+fn a_zero_pet_limit_locks_the_skill_for_players() {
+    use super::warlock_weapon::MIRROR;
+    for (profile, locked) in [(VANILLA, false), (ESR, true)] {
+        area(profile).with_ctx(|ctx| {
+            let mut row = ctx.skill_row(MIRROR);
+            // One formula answers 16, the other names no code and answers 0.
+            row.petmax = row.calc[7];
+            assert!(!ctx.summon_locked(PLAYER, MIRROR, 1, &row));
+            row.petmax = -1;
+            assert!(!ctx.summon_locked(PLAYER, MIRROR, 1, &row), "no formula, no limit");
+            row.petmax = i32::MAX;
+            assert_eq!(ctx.summon_locked(PLAYER, MIRROR, 1, &row), locked, "{profile}");
+            assert!(!ctx.summon_locked(ZOMBIE, MIRROR, 1, &row), "monsters keep it");
+        });
+    }
+}
+
+#[test]
+fn a_chance_to_cast_waits_for_its_cooldown() {
+    use super::warlock_weapon::{CLEAVE, MIRROR};
+    for (profile, again) in [(VANILLA, true), (ESR, false)] {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let rows = std::sync::Arc::make_mut(&mut rules.skills);
+        // Sixteen frames.
+        rows[MIRROR as usize].proc_cooldown = rows[MIRROR as usize].calc[7];
+        rows[CLEAVE as usize].proc_cooldown = -1;
+        area.with_ctx(|ctx| {
+            assert!(ctx.proc_ready(PLAYER, MIRROR, 1));
+            assert_eq!(ctx.proc_ready(PLAYER, MIRROR, 1), again, "{profile}");
+            assert!(ctx.proc_ready(ZOMBIE, MIRROR, 1), "each caster has its own");
+            assert!(ctx.proc_ready(PLAYER, CLEAVE, 1) && ctx.proc_ready(PLAYER, CLEAVE, 1));
+            ctx.proc_failed(PLAYER, MIRROR);
+            assert!(ctx.proc_ready(PLAYER, MIRROR, 1), "nothing was cast");
+            if profile == ESR {
+                let end = ctx.now() + 16;
+                assert_eq!(ctx.st.combat.proc_cooldowns[&(PLAYER, MIRROR)], end);
+            }
+        });
+    }
+}
+
+#[test]
+fn an_auras_share_of_life_raises_its_own_element() {
+    area(ESR).with_ctx(|ctx| {
+        let mut row = ctx.skill_row(0);
+        row.etype = 1;
+        let mut raise = |fire, percent| {
+            let mut damage = Damage { fire, cold: 7, ..Default::default() };
+            ctx.aura_life_damage(ZOMBIE, &mut damage, &row, percent);
+            (damage.fire, damage.cold)
+        };
+        assert_eq!(raise(5, 0), (5, 7));
+        assert_eq!(raise(5, 10), (20 << 8, 7));
+        assert_eq!(raise(30 << 8, 10), (30 << 8, 7), "the aura's own damage is larger");
+        assert_eq!(raise(5, 100), (199 << 8, 7), "one point is left");
+    });
+}
+
+#[test]
+fn a_monsters_percentage_lowers_the_defense_it_attacks() {
+    use crate::monster::hit::{self, HitHost};
+    for (profile, lowers) in [(VANILLA, false), (ESR, true)] {
+        let mut area = area(profile);
+        area.st.units[ZOMBIE as usize].set(hit::stat::ITEM_FRACTIONALTARGETAC, 100);
+        area.with_ctx(|ctx| assert_eq!(ctx.monsters_lower_defense(), lowers, "{profile}"));
+    }
+}
+
+#[test]
+fn an_aura_value_that_became_zero_replaces_the_last_one() {
+    const STRENGTH: i32 = 0;
+    const DAMAGE: i32 = 25;
+    for (profile, damage, strength) in [(VANILLA, 40, 0), (ESR, 0, 7)] {
+        area(profile).with_ctx(|ctx| {
+            let mut apply = |value| {
+                let mut arg = aura::AuraArg { skill: 1, level: 1, delay: 100, state: 25, ..Default::default() };
+                (arg.stats[0], arg.calcs[0]) = (DAMAGE, value);
+                (arg.stats[1], arg.calcs[1]) = (STRENGTH, 7);
+                assert!(ctx.apply_aura_state_to_target(PLAYER, PLAYER, &mut arg));
+                let list = &ctx.u(PLAYER).states.lists[arg.list.unwrap()];
+                (list.base(DAMAGE as u32), list.base(STRENGTH as u32))
+            };
+            assert_eq!(apply(40), (40, strength), "{profile}");
+            assert_eq!(apply(0), (damage, strength), "{profile}");
+        });
+    }
+}
+
+#[test]
+fn a_burst_missile_bursts_on_a_wall() {
+    const BANE: i32 = 385;
+    // Three asks for the damage and the end of the missile.
+    for (profile, wall) in [(VANILLA, (Some(2), 0)), (ESR, (Some(3), 4))] {
+        area(profile).with_ctx(|ctx| {
+            let args = skill_sor::missile_args(0, BANE, 1, Some((104, 100)), (104, 100));
+            let guid = ctx.creating_missile(PLAYER, &args).unwrap();
+            let row = &mut ctx.st.combat.rules.as_mut().unwrap().missiles[0];
+            (row.srv_hit_func, row.hit_par1, row.hit_sub_missile[0]) = (29, 16, 1);
+            assert!(ctx.st.combat.flights[&guid].remaining > 0);
+            let burst = |ctx: &mut Ctx<'_>, target| {
+                let before = ctx.st.combat.flights.len();
+                (ctx.missile_hit_function(guid, target), ctx.st.combat.flights.len() - before)
+            };
+            assert_eq!(burst(ctx, Some(ZOMBIE)), (Some(2), 0), "{profile}: a monster in flight");
+            assert_eq!(burst(ctx, None), wall, "{profile}");
+        });
+    }
+}

@@ -61,7 +61,7 @@ pub(crate) fn aura_stats(costs: &[StatCost]) -> Vec<AuraStat> {
 }
 
 /// Shared state for one aura application.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct AuraArg {
     pub(crate) skill: i32,
     pub(crate) level: i32,
@@ -79,6 +79,13 @@ pub(crate) struct AuraArg {
     pub(crate) expire: Option<Expire>,
     /// Area damage for offensive auras.
     pub(crate) damage: Option<Damage>,
+}
+
+impl Default for AuraArg {
+    fn default() -> Self {
+        // A slot without a stat holds -1: stat 0 is strength.
+        Self { skill: 0, level: 0, delay: 0, state: 0, stats: [-1; 6], calcs: [0; 6], flag: 0, applied: 0, list: None, expire: None, damage: None }
+    }
 }
 
 /// Raise a delay to at least five frames, or under ESR only one below 1. Use the next multiple after `frame - 1`, plus one.
@@ -337,8 +344,16 @@ impl Ctx<'_> {
     }
 
     /// The curse's skill sets the life threshold. Only a shortfall at payment forces one HP.
-    fn pay_blood_mana(&mut self, unit: UnitId, cost: i32) -> bool {
+    pub(super) fn pay_blood_mana(&mut self, unit: UnitId, cost: i32) -> bool {
         if self.u(unit).kind == UNIT_PLAYER && self.u(unit).god_mode {
+            return true;
+        }
+        // ESR's Blood Magic refuses what life cannot pay, and no payment ends it.
+        if self.esr_combat() {
+            if self.u(unit).stat(stat::HITPOINTS) < cost {
+                return false;
+            }
+            self.add_unit_stat(unit, stat::HITPOINTS, -cost);
             return true;
         }
         let curse = self.u(unit).states.by_state(can_use::STATE_BLOOD_MANA);
@@ -476,14 +491,15 @@ impl Ctx<'_> {
     /// The installed ItemStatCost row count and the aura columns of `stat`.
     fn aura_stat(&self, stat: i32) -> Option<AuraStat> {
         let count = self.st.rules.states.stats.len() as i32;
-        if !(stat > 0 && stat < count) {
+        if !(stat >= 0 && stat < count) {
             return None;
         }
         Some(self.combat_rules().and_then(|r| r.aura_stats.get(stat as usize)).copied().unwrap_or_default())
     }
 
     /// Apply the state for `delay` frames, then process nonzero stat pairs. Cleansing shortens
-    /// poison, cold limits speed penalties and direct gains respect `maxstat`.
+    /// poison, cold limits speed penalties and direct gains respect `maxstat`. ESR also writes a value that became 0,
+    /// so that the last one does not stay, and allows strength.
     pub(crate) fn apply_aura_state_to_target(&mut self, caster: UnitId, target: UnitId, arg: &mut AuraArg) -> bool {
         let expire = arg.expire.unwrap_or(if caster == target { Expire::Aura } else { Expire::Default });
         let state = arg.state as u32;
@@ -499,10 +515,11 @@ impl Ctx<'_> {
         };
         let Some(index) = self.set_state_with_expiry_list(args, expire) else { return false };
         arg.list = Some(index);
+        let esr = self.esr_combat();
         let count = self.st.rules.states.stats.len() as i32;
         for k in 0..6 {
             let (stat, value) = (arg.stats[k], arg.calcs[k]);
-            if value == 0 || !(stat > 0 && stat < count) {
+            if (value == 0 && !esr) || !(stat >= i32::from(!esr) && stat < count) {
                 continue;
             }
             if stat == ITEM_POISONLENGTHRESIST {
@@ -512,7 +529,8 @@ impl Ctx<'_> {
                 continue;
             }
             let mut value = self.clamp_resist_penalty(target, stat, value);
-            if value == 0 {
+            let counts = i32::from(value != 0);
+            if value == 0 && !esr {
                 continue;
             }
             let Some(cost) = self.aura_stat(stat) else { continue };
@@ -528,7 +546,7 @@ impl Ctx<'_> {
                 if stat == ATTACKRATE {
                     list.set_stat(OTHER_ANIMRATE, value, 0);
                 }
-                arg.applied += 1;
+                arg.applied += counts;
             } else {
                 let current = self.u(target).stat(stat as u32);
                 let mut result = value.wrapping_add(current);

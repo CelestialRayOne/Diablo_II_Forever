@@ -398,7 +398,7 @@ impl Ctx<'_> {
             12 => Some(self.chain_pierce_with_bounce(&flight, &row, target)),
             13 => Some(self.area_damage_with_duration(guid, &flight, &row)),
             14 => Some(self.area_damage_and_radial_burst(guid, &flight, &row, target)),
-            29 => Some(self.spread_on_first_frame(&flight, &row)),
+            29 => Some(self.spread_on_first_frame(&flight, &row, target.is_none())),
             38 => Some(self.spawn_missile_star_pattern(&flight, &row)),
             45 => Some(self.spawn_fixed_missile_star(&flight, &row)),
             // The colossal axe keeps its direct hit in addition to the bolt star.
@@ -524,13 +524,13 @@ impl Ctx<'_> {
         }
     }
 
-    /// Hit 29 fires the spread only when no flight frames remain.
-    fn spread_on_first_frame(&mut self, flight: &Flight, row: &MissileRow) -> u32 {
+    /// Hit 29 fires the spread only when no flight frames remain. Under ESR it also does on a wall.
+    fn spread_on_first_frame(&mut self, flight: &Flight, row: &MissileRow, wall: bool) -> u32 {
         let sub = row.hit_sub_missile[0];
         if sub < 0 {
             return 1;
         }
-        if flight.remaining != 0 {
+        if flight.remaining != 0 && !(wall && self.esr_combat()) {
             return 2;
         }
         if !self.missile_owner_present(flight.owner) {

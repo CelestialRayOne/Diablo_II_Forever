@@ -775,6 +775,37 @@ impl Ctx<'_> {
         true
     }
 
+    /// ESR's offensive auras: raise the aura's own element to `percent` of the target's life, by Static Field's rules.
+    pub(super) fn aura_life_damage(&mut self, target: UnitId, damage: &mut Damage, row: &SkillRow, percent: i32) {
+        if percent <= 0 {
+            return;
+        }
+        let floor = if self.st.rules.expansion { self.sorc_rules().static_field_min } else { 0 };
+        let (life, max) = (self.u(target).stat(stat::HITPOINTS), self.u(target).stat(stat::MAXHP));
+        let Some(mut drain) = static_drain(life, max, 0, percent, floor) else { return };
+        // A random element was settled by the roll.
+        let element = match row.etype {
+            10 => [(1, damage.fire), (2, damage.ltng), (4, damage.cold), (5, damage.pois)].into_iter().find(|&(_, v)| v > 0).map_or(0, |(e, _)| e),
+            12 => 4,
+            element => element,
+        };
+        let resist = resist_stat(element).map_or(0, |id| self.u(target).stat(id));
+        if resist < 0 {
+            drain = apply_percent(drain, 100, 100 - resist);
+        }
+        let slot = match element {
+            1 => &mut damage.fire,
+            2 => &mut damage.ltng,
+            3 => &mut damage.mag,
+            4 => &mut damage.cold,
+            5 => &mut damage.pois,
+            6..=9 => return,
+            11 => &mut damage.burn,
+            _ => &mut damage.phys,
+        };
+        *slot = (*slot).max(drain);
+    }
+
     /// Apply the calculated Static Field drain as damage.
     fn static_field_hit(&mut self, player: UnitId, victim: UnitId, drain: i32, length: i32, row: &SkillRow) {
         let mut drain = drain;

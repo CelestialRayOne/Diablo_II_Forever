@@ -17,6 +17,8 @@ pub(crate) mod cube;
 #[cfg(test)]
 mod cube_tests;
 #[cfg(test)]
+mod esr_data_tests;
+#[cfg(test)]
 mod cube_vectors;
 pub(crate) mod drop;
 pub(crate) mod drop_spot;

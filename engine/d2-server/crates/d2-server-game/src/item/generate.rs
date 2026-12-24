@@ -180,6 +180,7 @@ pub(crate) struct GenContext {
 }
 
 /// Monster drops use at least level 1, ground mode 3 and the reload flag for class 0x187.
+/// The reload flag marks a cow's drop, which alone can be the cow set.
 pub(crate) fn drop_context(class_id: i32, quality: i32, file_index: i32, drop_flags: i32, victim_class: i32, victim_level: i32, pos: (i32, i32), expansion: bool, difficulty: u8) -> GenContext {
     let mut flags = if victim_class == 0x187 { flag::RELOAD } else { 0 };
     flags |= drop_flags as u32;

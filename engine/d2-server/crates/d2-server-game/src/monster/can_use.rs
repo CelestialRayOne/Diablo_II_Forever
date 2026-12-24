@@ -101,6 +101,9 @@ impl Ctx<'_> {
         if !self.skill_delay_expired(unit, skill_id, &row, level) {
             return CANUSE_DELAY;
         }
+        if self.summon_locked(unit, skill_id, level, &row) {
+            return CANUSE_WEAPON;
+        }
         CANUSE_OK
     }
 

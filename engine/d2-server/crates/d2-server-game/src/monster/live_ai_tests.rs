@@ -595,6 +595,32 @@ fn player_proxy_rejects_a_lone_low_threat_target() {
 }
 
 #[test]
+fn allies_never_pick_a_monster_esr_lists() {
+    use crate::monster::ai_scan;
+
+    for (esr, picks) in [(false, true), (true, false)] {
+        let mut rules = crate::monster::live_tests::fixture_rules();
+        if esr {
+            rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+        }
+        let game = Game { clients: vec![client(0, (100, 100))], ..Game::default() };
+        let pet = SpawnSpec { guid: 32, x: 96, y: 100, seed: (1, 666), room: ROOM, class: None, creation_level: None };
+        let enemy = SpawnSpec { guid: 33, x: 104, ..pet };
+        let mut area = Area::new(rules, &game, &[player_spec(0)], &[pet, enemy]);
+        super::quest_hooks::set_alignment(&mut area.st, 1, 1, false);
+        let mut m = monster_ai(&mut area, 1).clone();
+        m.id = ai_id(1);
+        with_view(&mut area, 1, |v| {
+            let enemy = ai_id(2);
+            v.set_unit_flags(enemy, v.unit_flags(enemy) | 4);
+            assert!(ai_scan::is_valid_target(v, &m, enemy));
+        });
+        area.st.units[2].class_id = 1110;
+        with_view(&mut area, 1, |v| assert_eq!(ai_scan::is_valid_target(v, &m, ai_id(2)), picks));
+    }
+}
+
+#[test]
 fn walking_history_samples_only_steps_past_both_thresholds() {
     let game = Game { clients: vec![client(0, (100, 100)), client(1, (110, 110))], ..Game::default() };
     let mut area = Area::new(crate::monster::live_tests::fixture_rules(), &game, &[player_spec(0), player_spec(1)], &[]);

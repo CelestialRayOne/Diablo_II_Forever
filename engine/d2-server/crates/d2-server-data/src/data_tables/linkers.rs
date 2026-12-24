@@ -403,6 +403,8 @@ fn cube_output(ctx: &mut Ctx<'_>, text: &[u8], rec: &mut [u8], base: usize, at: 
         Some(0xff)
     } else if item == b"useitem" {
         Some(0xfe)
+    } else if ctx.uses_d2r_schema() && item == b"cloneitem" {
+        Some(0xfb)
     } else {
         None
     };

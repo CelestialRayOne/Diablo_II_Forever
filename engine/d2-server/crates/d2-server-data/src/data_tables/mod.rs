@@ -22,6 +22,7 @@ mod fields;
 mod link;
 mod linkers;
 mod native_fields;
+pub use native_fields::SKILLS_EXT_STRIDE;
 #[cfg(test)]
 mod native_tests;
 mod tables;

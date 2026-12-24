@@ -39,6 +39,11 @@ const SAFE_LEVELS: [i32; 19] = [141, 146, 149, 154, 159, 162, 175, 180, 181, 184
 /// trap-owner-credit: Assassin traps and the two ballistas.
 const CREDITED_TRAPS: [i32; 10] = [410, 411, 412, 413, 415, 416, 1141, 1142, 1267, 1485];
 
+/// finisher-state-protection: states a finishing move does not end.
+const FINISHER_KEEPS: [u32; 4] = [208, 223, 234, 250];
+/// ally-ignore-list: monsters no ally picks as a target.
+pub(crate) const ALLIES_IGNORE: [i32; 1] = [1110];
+
 /// attack-rating `[curve]`: the chance to hit in percent for a ratio of attack rating to defense.
 fn attack_curve(ratio: f64) -> f64 {
     const PIVOT: f64 = 5.0;
@@ -147,6 +152,40 @@ impl Ctx<'_> {
         }
         let player = if self.u(killer).kind == UNIT_PLAYER { Some(killer) } else { self.owning_player(killer) };
         player.map_or(0, |p| self.u(p).stat(EXTRA_ITEMS).max(0))
+    }
+
+    pub(super) fn survives_finisher(&self, state: u32) -> bool {
+        self.esr_combat() && FINISHER_KEEPS.contains(&state)
+    }
+
+    /// Start the cooldown of a chance to cast skill, or false while the last one still runs (proc-cooldowns).
+    pub(super) fn proc_ready(&mut self, unit: UnitId, skill: i32, level: i32) -> bool {
+        if !self.esr_combat() {
+            return true;
+        }
+        let row = self.skill_row(skill);
+        if row.proc_cooldown == -1 {
+            return true;
+        }
+        let now = self.now();
+        if self.st.combat.proc_cooldowns.get(&(unit, skill)).is_some_and(|&end| now < end) {
+            return false;
+        }
+        let frames = self.skill_calc_value(unit, row.proc_cooldown, skill, level);
+        if frames > 0 {
+            self.st.combat.proc_cooldowns.insert((unit, skill), now + frames as u32);
+        }
+        true
+    }
+
+    /// A proc that did not cast gives its cooldown back.
+    pub(super) fn proc_failed(&mut self, unit: UnitId, skill: i32) {
+        self.st.combat.proc_cooldowns.remove(&(unit, skill));
+    }
+
+    /// The `petmax` formula of a summon skill allows none (petmax-lock).
+    pub(super) fn summon_locked(&mut self, unit: UnitId, skill: i32, level: i32, row: &SkillRow) -> bool {
+        self.esr_combat() && self.u(unit).kind == UNIT_PLAYER && row.petmax != -1 && self.skill_calc_value(unit, row.petmax, skill, level) <= 0
     }
 
     pub(crate) fn poison_immune(&self, unit: UnitId) -> bool {

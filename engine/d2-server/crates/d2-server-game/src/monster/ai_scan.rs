@@ -75,9 +75,17 @@ pub(super) fn threat_level<H: AiHost>(h: &H, unit: UnitId) -> i32 {
     }
 }
 
+/// ESR: the player's side never picks these monsters.
+fn ignored_by_allies<H: AiHost>(h: &H, m: &AiMonster, other: UnitId) -> bool {
+    h.esr_rules()
+        && h.unit_type(other) == UNIT_MONSTER
+        && crate::monster::live::combat::esr_combat::ALLIES_IGNORE.contains(&h.unit_class(other))
+        && h.alignment(m.id) != 0
+}
+
 /// Checks whether a unit qualifies for targeting.
 pub(super) fn can_target_unit<H: AiHost>(h: &mut H, m: &mut AiMonster, target: UnitId) -> bool {
-    if !is_unit_or_monster(h, target) || h.is_dead(target) || h.is_dead(m.id) {
+    if !is_unit_or_monster(h, target) || h.is_dead(target) || h.is_dead(m.id) || ignored_by_allies(h, m, target) {
         return false;
     }
     let room = room_arg(h, target);
@@ -107,7 +115,7 @@ pub(super) fn can_target_unit<H: AiHost>(h: &mut H, m: &mut AiMonster, target: U
 
 /// Validates a potential target.
 pub(super) fn is_valid_target<H: AiHost>(h: &mut H, m: &AiMonster, other: UnitId) -> bool {
-    if !is_unit_or_monster(h, other) || h.is_dead(other) || flags_of(h, m, other) & UNITFLAG_CANBEATTACKED == 0 {
+    if !is_unit_or_monster(h, other) || h.is_dead(other) || flags_of(h, m, other) & UNITFLAG_CANBEATTACKED == 0 || ignored_by_allies(h, m, other) {
         return false;
     }
     can_attack(h, m.id, other)

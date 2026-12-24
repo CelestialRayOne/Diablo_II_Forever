@@ -478,6 +478,9 @@ impl Ctx<'_> {
         } else if res > 0 {
             crush -= apply_percent(crush, res, 100);
         }
+        if self.invincible(target) {
+            crush = 0;
+        }
         let new_hp = (hp - crush).max(0);
         self.um(target).set(stat::HITPOINTS, new_hp);
         if new_hp <= 0
@@ -608,14 +611,14 @@ impl Ctx<'_> {
         // Bit 29 controls self-targeting.
         if row.flags & (1 << 29) != 0 {
             if let Some(t) = target {
-                self.cast_on_target_unit(t, proc_skill, proc_level, t, 0);
+                self.cast_proc(t, proc_skill, proc_level, Some(t), 0);
                 return 1;
             }
         } else if let Some(t) = target {
-            self.cast_on_target_unit(unit, proc_skill, proc_level, t, 1);
+            self.cast_proc(unit, proc_skill, proc_level, Some(t), 1);
             return 1;
         } else {
-            self.cast_item_effect_at_path_target(unit, proc_skill, proc_level, 1);
+            self.cast_proc(unit, proc_skill, proc_level, None, 1);
         }
         1
     }
@@ -641,10 +644,10 @@ impl Ctx<'_> {
         }
         match other {
             Other::Unit(t) => {
-                self.cast_on_target_unit(unit, proc_skill, proc_level, t, 0);
+                self.cast_proc(unit, proc_skill, proc_level, Some(t), 0);
             }
             _ => {
-                self.cast_item_effect_at_path_target(unit, proc_skill, proc_level, 0);
+                self.cast_proc(unit, proc_skill, proc_level, None, 0);
             }
         }
         1
@@ -675,10 +678,10 @@ impl Ctx<'_> {
         }
         match other {
             Other::Unit(t) => {
-                self.cast_on_target_unit(unit, proc_skill, proc_level, t, 0);
+                self.cast_proc(unit, proc_skill, proc_level, Some(t), 0);
             }
             _ => {
-                self.cast_item_effect_at_path_target(unit, proc_skill, proc_level, 0);
+                self.cast_proc(unit, proc_skill, proc_level, None, 0);
             }
         }
         1
@@ -790,6 +793,20 @@ impl Ctx<'_> {
             item_effect: param as u8,
         });
         true
+    }
+
+    /// Cast a skill a chance to cast rolled, unless its cooldown still runs.
+    fn cast_proc(&mut self, caster: UnitId, skill: i32, level: i32, target: Option<UnitId>, param: i32) {
+        if !self.proc_ready(caster, skill, level) {
+            return;
+        }
+        let cast = match target {
+            Some(target) => self.cast_on_target_unit(caster, skill, level, target, param),
+            None => self.cast_item_effect_at_path_target(caster, skill, level, param),
+        };
+        if !cast {
+            self.proc_failed(caster, skill);
+        }
     }
 
     /// Targetless item events use the current path point, including a zero point.

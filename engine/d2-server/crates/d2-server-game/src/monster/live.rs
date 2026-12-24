@@ -7941,6 +7941,9 @@ impl Ctx<'_> {
 }
 
 impl HitHost for Ctx<'_> {
+    fn monsters_lower_defense(&self) -> bool {
+        self.esr_combat()
+    }
     fn modded_hit_chance(&self, attacker: UnitId, defender: UnitId, rating: i32, armor: i32) -> Option<i32> {
         self.esr_hit_chance(attacker, defender, rating, armor)
     }

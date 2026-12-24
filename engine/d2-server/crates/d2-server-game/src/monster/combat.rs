@@ -488,6 +488,8 @@ pub(crate) struct SkillRow {
     /// Classic shared delay or native per-skill cooldown.
     pub(crate) delay: i32,
     pub(crate) global_delay: i32,
+    /// ESR's `ItemEffectCooldown`: frames until a chance to cast this skill works again. -1 without one.
+    pub(crate) proc_cooldown: i32,
     pub(crate) to_hit: i32,
     pub(crate) lev_to_hit: i32,
     pub(crate) to_hit_calc: i32,
@@ -1044,6 +1046,8 @@ pub(crate) struct CombatState {
     ranged: BTreeSet<UnitId>,
     /// Whether the skill action already ran in this mode.
     pub(crate) do_done: BTreeSet<UnitId>,
+    /// ESR: the frame from which a unit's chance to cast a skill works again.
+    pub(crate) proc_cooldowns: BTreeMap<(UnitId, i32), u32>,
     /// Current skill parameters for Strafe and Fend store remaining hits, target type and GUID.
     pub(crate) skill_params: BTreeMap<UnitId, [i32; 3]>,
     /// Whole sequence frame supplied by the attack event.
@@ -1272,6 +1276,7 @@ impl Default for CombatState {
             current_owner: BTreeMap::new(),
             ranged: BTreeSet::new(),
             do_done: BTreeSet::new(),
+            proc_cooldowns: BTreeMap::new(),
             skill_params: BTreeMap::new(),
             seq_data: BTreeMap::new(),
             cast_to_owner: BTreeSet::new(),
@@ -4088,6 +4093,8 @@ impl Ctx<'_> {
                 }
                 return match self.missile_hit_function(guid, Some(t)) {
                     Some(r) if r & 4 != 0 || flight.separate_contacts() => (1, false),
+                    // ESR: a burst missile that misses flies on.
+                    Some(2) if row.srv_hit_func == 29 && self.esr_combat() => (1, false),
                     Some(_) => (2, false),
                     None => {
                         self.unported(owner, "Missile server hit function");

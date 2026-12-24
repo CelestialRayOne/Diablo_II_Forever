@@ -80,6 +80,8 @@ pub(crate) mod kind {
     pub(crate) const ITEM_TYPE: u8 = 0xFD;
     /// "useitem": the matched input itself.
     pub(crate) const USE_ITEM: u8 = 0xFE;
+    /// ESR's "cloneitem": a second, identical unit of input 1.
+    pub(crate) const CLONE_ITEM: u8 = 0xFB;
     /// "usetype": a new item of the matched input's class.
     pub(crate) const USE_TYPE: u8 = 0xFF;
 }
@@ -567,6 +569,9 @@ fn match_input(
                     entry.class_id = upgrade.unwrap_or(-1);
                 }
             }
+            for (entry, _) in entries.iter_mut().zip(&recipe.outputs).filter(|(_, out)| out.kind == kind::CLONE_ITEM) {
+                entry.unit = Some(item.guid);
+            }
         }
         if n < USED_FLAGS {
             used[n - 1] = true;
@@ -867,7 +872,7 @@ impl Loot {
                     item.mode = mode::CURSOR;
                     outputs[n] = Some(item);
                 }
-            } else if out.kind == kind::USE_ITEM {
+            } else if matches!(out.kind, kind::USE_ITEM | kind::CLONE_ITEM) {
                 let Some(guid) = entry.unit else { continue };
                 let Some(mut item) = self.clone_cube_input(client, guid, !remove_input, &mut steps, &cube_guids) else { continue };
                 ordinals[n] = units;

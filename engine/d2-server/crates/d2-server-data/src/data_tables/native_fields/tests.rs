@@ -42,7 +42,7 @@ fn eighth_class_and_extended_skill_slots_follow_the_sheet() {
     assert_eq!(skill[0xc], 7);
     assert_eq!(skill[0x45], 2);
     let ext = &bins["skills_ext.bin"][4..];
-    assert_eq!(ext.len(), 0x90);
+    assert_eq!(ext.len(), super::SKILLS_EXT_STRIDE);
     assert_eq!([number(ext, 0), number(ext, 0x2c)], [-81, 323]);
     assert_eq!(word(ext, 0x58), 1);
     let offsets = [number(skill, 0x190), number(skill, 0xb8), number(ext, 0x44), number(ext, 0x7c)];

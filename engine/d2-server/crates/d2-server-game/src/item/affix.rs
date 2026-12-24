@@ -1401,6 +1401,7 @@ pub(crate) fn generate_set(t: &ItemTables, item: &mut Item, ctx: &GenContext) ->
     let Some(row) = t.item(item.class_id) else { return false };
     let code = row.code();
     let force_named = ctx.file_index > 0 && ctx.flags & CTX_FORCE_NAMED_ROW != 0;
+    let cow_set = if t.data_profile().is_d2rloader() { 61 } else { 0x1D };
     let mut candidates: Vec<(usize, i32)> = Vec::new();
     let mut total = 0i32;
     let mut forced: i64 = -1;
@@ -1423,7 +1424,7 @@ pub(crate) fn generate_set(t: &ItemTables, item: &mut Item, ctx: &GenContext) ->
         };
         if !((version < 100 || item.version >= 100)
             && (force_named || i32::from(super::tables::i16_at(r, 0x30)) <= item.item_level)
-            && (force_named || super::tables::i16_at(r, 0x2C) != 0x1D || ctx.flags & flag::RELOAD != 0))
+            && (force_named || super::tables::i16_at(r, 0x2C) != cow_set || ctx.flags & flag::RELOAD != 0))
         {
             continue;
         }
@@ -1487,9 +1488,47 @@ fn matches_repair_type(t: &ItemTables, item: &Item, modes: &[u8]) -> bool {
     table.iter().any(|&(mode, t)| t == ty && mode != 0)
 }
 
+/// ESR's `frequency` column. A row without one never rolls.
+fn quality_frequency(row: &[u8]) -> u32 {
+    u32::from(super::tables::u16_at(row, 0x44))
+}
+
+/// Whether ESR's `itype1`-`itype7` and `etype1`-`etype5` columns allow the item. Without an `itype` the class columns do.
+fn quality_row_fits(t: &ItemTables, item: &Item, row: &[u8]) -> bool {
+    let is = |at: usize| Some(i32::from(super::tables::i16_at(row, at))).filter(|&ty| ty > 0);
+    let mut allowed = (0..7).filter_map(|k| is(0x2C + 2 * k)).peekable();
+    let fits = if allowed.peek().is_some() { allowed.any(|ty| t.is_a(item.class_id, ty)) } else { matches_repair_type(t, item, row) };
+    fits && !(0..5).filter_map(|k| is(0x3A + 2 * k)).any(|ty| t.is_a(item.class_id, ty))
+}
+
+/// ESR: one roll over the frequencies of every row that fits.
+fn weighted_superior(t: &ItemTables, item: &mut Item, ctx: &GenContext) -> bool {
+    let rows = &t.affix.quality_items;
+    let fits: Vec<usize> = (0..rows.len()).filter(|&i| quality_frequency(&rows[i]) != 0 && quality_row_fits(t, item, &rows[i])).collect();
+    let total: u32 = fits.iter().map(|&i| quality_frequency(&rows[i])).sum();
+    if total == 0 {
+        return false;
+    }
+    let mut roll = item.item_seed.draw_below(total as i32);
+    for index in fits {
+        let weight = quality_frequency(&rows[index]);
+        if roll < weight {
+            item.file_index = index as i32;
+            apply_affix_stats(t, item, 1, Some(&rows[index]));
+            staff_mod(t, item, ctx);
+            return true;
+        }
+        roll -= weight;
+    }
+    false
+}
+
 /// Generate superior quality bonuses.
 pub(crate) fn generate_superior(t: &ItemTables, item: &mut Item, ctx: &GenContext) -> bool {
     let Some(row) = t.item(item.class_id) else { return false };
+    if t.data_profile().is_d2rloader() && t.affix.quality_items.iter().any(|row| quality_frequency(row) != 0) {
+        return weighted_superior(t, item, ctx);
+    }
     let mut size = t.affix.quality_items.len() as i32;
     if t.item_type_row(item.item_type).is_some_and(|r| r.throwable()) || row.no_durability() {
         size = 4;

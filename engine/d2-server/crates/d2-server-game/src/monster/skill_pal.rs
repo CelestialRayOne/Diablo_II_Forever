@@ -640,7 +640,7 @@ impl Ctx<'_> {
                 for i in 0..5 {
                     let stat = row.passivestat[i];
                     let value = self.pal_calc(unit, row.passivecalc[i], skill_id, level);
-                    if value != 0 && stat > 0 && stat < count {
+                    if (value != 0 || self.esr_combat()) && stat > 0 && stat < count {
                         let list = &mut self.um(unit).states.lists[index];
                         list.set_stat(stat as u32, value, 0);
                     }
@@ -709,22 +709,26 @@ impl Ctx<'_> {
         }
         let range = self.pal_calc(caster, row.aurarangecalc, skill_id, level);
         let difficulty = usize::from(self.st.rules.difficulty).min(2);
+        let life_percent = if self.esr_combat() { self.pal_calc(caster, row.calc[3], skill_id, level) } else { 0 };
         let hits = self.apply_area_effect(caster, (0, 0), range, row.aurafilter as u32, false, |ctx, target| {
-            if freeze && ctx.u(target).kind == UNIT_MONSTER && ctx.st.class_rules(target).class.cold_effect[difficulty] >= 0 {
+            let chills = !freeze || ctx.u(target).kind != UNIT_MONSTER || ctx.st.class_rules(target).class.cold_effect[difficulty] < 0;
+            // ESR's Holy Freeze still damages a monster it cannot chill.
+            if !chills && !ctx.esr_combat() {
                 return false;
             }
-            if arg.flag != 0 {
+            if arg.flag != 0 && chills {
                 let mut copy = AuraArg { skill: arg.skill, level: arg.level, delay: arg.delay, state: arg.state, stats: arg.stats, calcs: arg.calcs, ..AuraArg::default() };
                 ctx.apply_aura_state_to_target(caster, target, &mut copy);
             }
             if let Some(damage) = arg.damage.as_ref() {
                 let mut damage = damage.clone();
+                ctx.aura_life_damage(target, &mut damage, row, life_percent);
                 ctx.apply_damage_to_unit(caster, target, &mut damage, true);
                 ctx.get_hit_calculation(caster, target, &mut damage);
                 let frame = ctx.now();
                 ctx.log(Event::Hit { frame, attacker: caster, victim: target, result: damage.result_flags, damage: damage.dmg_total, hit_class: damage.hit_class });
             }
-            if freeze {
+            if freeze && chills {
                 let on = ctx.um(target).seed.draw() % 100 < 0x14;
                 ctx.set_state(target, STATE_SHATTER, on);
                 let frame = ctx.now();

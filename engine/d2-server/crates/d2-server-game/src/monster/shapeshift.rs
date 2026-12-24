@@ -139,7 +139,7 @@ impl Ctx<'_> {
     }
 
     /// Restriction 0 requires no restricting state. Value 1 always passes. Value 2 requires a
-    /// restriction and a matching listed state. A negative entry ends the scan.
+    /// restriction and a matching listed state. A negative entry ends the scan. ESR's value 4 fails in a listed state.
     pub(crate) fn check_restriction(&self, unit: UnitId, row: &SkillRow) -> bool {
         match row.restrict as u8 {
             0 => !self.has_restrict_state(unit),
@@ -157,6 +157,7 @@ impl Ctx<'_> {
                 }
                 false
             }
+            4 if self.esr_combat() => !row.restrict_states.iter().any(|&state| state >= 0 && self.u(unit).state(state as u32)),
             _ => true,
         }
     }

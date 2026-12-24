@@ -572,6 +572,9 @@ impl Ctx<'_> {
             let Some(index) = self.u(unit).states.by_state(state) else { continue };
             let list = &self.u(unit).states.lists[index];
             let Some((skill, level, count, row)) = self.charge_details(unit, list) else {
+                if self.survives_finisher(state) {
+                    continue;
+                }
                 self.remove_stat_list(unit, index);
                 continue;
             };
@@ -625,7 +628,7 @@ impl Ctx<'_> {
                     list.set_stat(id, list_stat(list, id).wrapping_sub(step.wrapping_mul(spent)), 0);
                 }
                 self.toggle_gfx(unit, state);
-            } else {
+            } else if !self.survives_finisher(state) {
                 self.remove_stat_list(unit, index);
             }
         }

@@ -32,6 +32,8 @@ use crate::umod_init::{self as umod, UmodInit};
 use crate::free_coords::{FieldPath, FreeCells, get_free_coordinates_in};
 use std::{collections::BTreeMap, io, sync::Arc};
 
+/// ESR's uber bosses and the modifiers each gets in place of the original's (uber-affixes).
+const ESR_UBER_AFFIXES: [(i32, &[u8]); 6] = [(704, &[22, 30]), (705, &[22, 27]), (706, &[18]), (707, &[25]), (708, &[28]), (709, &[22, 8])];
 const TOWN: usize = 1;
 
 /// Group matching flag and group number for spawn types 0 through 13.
@@ -3286,6 +3288,14 @@ impl<'t> MoorPopulation<'t> {
         let mut base = if (0..size).contains(&class) { self.base_id(class) } else { class };
         if !(0..size).contains(&base) {
             base = -1;
+        }
+        if self.tables.data_profile().is_d2rloader()
+            && let Some((_, affixes)) = ESR_UBER_AFFIXES.iter().find(|(boss, _)| *boss == class)
+        {
+            for &affix in *affixes {
+                self.init_umods(unit, affix, true);
+            }
+            return;
         }
         let quest = |p: &mut Self, q: u8| p.hooks.push((guid, PopulationHook::QuestAttach(i32::from(q))));
         // Apply the extra boss modifiers.

@@ -211,7 +211,7 @@ impl std::fmt::Debug for SummonRules {
 pub(super) fn native_passives(bytes: &[u8]) -> io::Result<Vec<[(i32, i32); 9]>> {
     use crate::item::tables::{i16_at, i32_at};
 
-    const STRIDE: usize = 0x90;
+    const STRIDE: usize = crate::data_tables::SKILLS_EXT_STRIDE;
     let (_, rows) = crate::preset_resources::table_records(bytes, "skills_ext.bin", STRIDE)?;
     Ok(rows.chunks_exact(STRIDE).map(|row| {
         std::array::from_fn(|k| (i32::from(i16_at(row, 0x48 + k * 2)), i32_at(row, 0x5C + k * 4)))

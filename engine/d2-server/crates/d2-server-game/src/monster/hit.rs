@@ -69,6 +69,10 @@ pub(crate) trait HitHost {
     fn modded_hit_chance(&self, _attacker: UnitId, _defender: UnitId, _rating: i32, _armor: i32) -> Option<i32> {
         None
     }
+    /// Whether monsters, hirelings and summons use their own percentage off the target's defense.
+    fn monsters_lower_defense(&self) -> bool {
+        false
+    }
     /// The limits a mod sets.
     fn limits(&self) -> &'static RuleSettings {
         &DataProfile::Legacy114d.settings().rules
@@ -291,6 +295,9 @@ pub(crate) fn roll_attack_hit(
             .wrapping_add(tohit_extra)
             .wrapping_add(host.current_stat(attacker, stat::DEXTERITY).wrapping_mul(5));
         bonus = host.stat_unchecked(attacker, stat::ITEM_TOHIT_PERCENT);
+        if host.monsters_lower_defense() {
+            apply_fractional_ac(host, &mut armor, attacker, defender);
+        }
     }
 
     rating = rating.wrapping_add(apply_percent(rating, bonus, 100));
@@ -344,8 +351,23 @@ fn apply_ignore_and_fractional_ac(
         *armor = 0;
     }
 
+    apply_fractional_ac(host, armor, attacker, defender);
+
+    let demon = host.stat_unchecked(attacker, stat::ITEM_DEMON_TOHIT);
+    if demon != 0 && host.is_demon(defender) {
+        *rating = rating.wrapping_add(demon);
+    }
+    let undead = host.stat_unchecked(attacker, stat::ITEM_UNDEAD_TOHIT);
+    if undead != 0 && host.is_undead(defender) {
+        *rating = rating.wrapping_add(undead);
+    }
+}
+
+/// Lower the target's defense by the attacker's percentage. Players, bosses, super uniques and hirelings lose half.
+fn apply_fractional_ac(host: &mut impl HitHost, armor: &mut i32, attacker: UnitId, defender: UnitId) {
     let mut fraction = host.stat_unchecked(attacker, stat::ITEM_FRACTIONALTARGETAC);
     if fraction > 0 {
+        let defender_type = host.unit_type(defender);
         let halve = match defender_type {
             UNIT_PLAYER => true,
             UNIT_MONSTER => {
@@ -361,15 +383,6 @@ fn apply_ignore_and_fractional_ac(
         let reduction = fraction.clamp(0, 100);
         let value = *armor;
         *armor = value.wrapping_sub(apply_percent(value, reduction, 100));
-    }
-
-    let demon = host.stat_unchecked(attacker, stat::ITEM_DEMON_TOHIT);
-    if demon != 0 && host.is_demon(defender) {
-        *rating = rating.wrapping_add(demon);
-    }
-    let undead = host.stat_unchecked(attacker, stat::ITEM_UNDEAD_TOHIT);
-    if undead != 0 && host.is_undead(defender) {
-        *rating = rating.wrapping_add(undead);
     }
 }
 

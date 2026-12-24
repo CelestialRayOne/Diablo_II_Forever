@@ -24,13 +24,14 @@ fn native_parameters_follow_companion_rows_and_preserve_full_missile_offsets() {
     let mut classes = records(1, ctables::CHARSTATS_STRIDE);
     classes[4 + 0x3b] = 12;
     let mut skills = records(2, ctables::SKILLS_STRIDE);
-    let mut ext = records(2, 0x90);
-    ext[4 + 0x90 + 0x80..4 + 0x90 + 0x82].copy_from_slice(&1i16.to_le_bytes());
+    const EXT: usize = crate::data_tables::SKILLS_EXT_STRIDE;
+    let mut ext = records(2, EXT);
+    ext[4 + EXT + 0x80..4 + EXT + 0x82].copy_from_slice(&1i16.to_le_bytes());
     let mut missiles = records(1, ctables::MISSILES_STRIDE);
     let skill = &mut skills[4 + ctables::SKILLS_STRIDE..];
     skill[0x190..0x194].copy_from_slice(&21i32.to_le_bytes());
     skill[0xb8..0xbc].copy_from_slice(&45i32.to_le_bytes());
-    for (i, slot) in ext[4 + 0x90..][..0x48].chunks_exact_mut(4).enumerate() {
+    for (i, slot) in ext[4 + EXT..][..0x48].chunks_exact_mut(4).enumerate() {
         slot.copy_from_slice(&(i as i32 - 6).to_le_bytes());
     }
     missiles[4 + 0x96..4 + 0x9a].copy_from_slice(&0x12345i32.to_le_bytes());
@@ -46,7 +47,7 @@ fn native_parameters_follow_companion_rows_and_preserve_full_missile_offsets() {
     assert_eq!(rules.skills[1].global_delay, -1);
     assert_eq!(rules.skills[1].srvstopfunc, 0);
     assert_eq!(rules.skills[1].calc[4..], [-1; 6]);
-    assert!(ctables::load_native_parameters(&mut rules, &classes, &skills, &records(1, 0x90), &missiles).is_err());
+    assert!(ctables::load_native_parameters(&mut rules, &classes, &skills, &records(1, EXT), &missiles).is_err());
     ctables::load_native_parameters(&mut rules, &classes, &skills, &ext, &missiles).unwrap();
     assert_eq!(rules.classes[0].minimum_casting_delay, 12);
     let row = rules.skills[1];

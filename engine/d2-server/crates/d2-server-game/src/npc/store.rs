@@ -630,6 +630,10 @@ pub(crate) fn can_have_sockets(t: &ItemTables, item: &Item) -> bool {
     if gold_or_monster(t, item) || quest_item(t, item) {
         return false;
     }
+    // ESR's Larzuk refuses charms.
+    if t.data_profile().is_d2rloader() && t.is_charm(item.class_id) {
+        return false;
+    }
     if item.flags & FLAG_BROKEN != 0 || !item.socketed.is_empty() || item.flags & flag::SOCKETED != 0 {
         return false;
     }
