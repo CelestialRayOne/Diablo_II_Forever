@@ -801,6 +801,11 @@ fn prepare(state: &mut FrameState<'_>, area: &mut Area, game: &mut Game) -> io::
             }
         }
     }
+    for (index, slot) in state.slots.iter_mut().enumerate() {
+        if let Some(slot) = slot {
+            area.phase_through_monsters(index, &mut slot.walker.path.move_test_mask);
+        }
+    }
     area.relocate_monsters(game);
     // When a client reaches state 4, each player's pet list follows its 0x5B announcement.
     if game.clients.iter().any(|client| client.connection_state == STATE_JOINING) {
@@ -813,6 +818,7 @@ fn prepare(state: &mut FrameState<'_>, area: &mut Area, game: &mut Game) -> io::
     for slot in state.acts.iter_mut().flatten() {
         slot.world.frame = game.frame;
         slot.world.act_one_period = act_one_period;
+        slot.world.set_terror_levels(area.terror_levels());
         // The AI's room seeds go back to the world before its draws, and the rooms the pass
         // allocated reach the AI's room table at once.
         slot.world.pull_room_seeds(area);

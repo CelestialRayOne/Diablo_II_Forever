@@ -1975,6 +1975,13 @@ impl<'a> World<'a> {
         Ok((guid, spawns))
     }
 
+    /// The levels whose rooms fill as part of the terror zone.
+    pub(crate) fn set_terror_levels(&mut self, levels: &[u32]) {
+        if self.population.terror_levels != levels {
+            self.population.terror_levels = levels.to_vec();
+        }
+    }
+
     fn populate(
         &mut self,
         map: &mut CollisionMap,

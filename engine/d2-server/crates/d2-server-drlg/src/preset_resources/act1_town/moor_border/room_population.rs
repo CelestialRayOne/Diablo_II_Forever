@@ -134,6 +134,19 @@ struct LevelRow {
     quest: bool,
 }
 
+/// ESR's density and pack range of a level while it is a terror zone. `hell_level` is `MonLvlEx(H)`.
+fn terror_crowd(id: i32, hell_level: i32, own @ (density, min, max): (i32, i32, i32)) -> (i32, i32, i32) {
+    const DENSITY_CAP: i32 = 3000;
+    if (139..=212).contains(&id) {
+        return own;
+    }
+    // Added density and packs in halves.
+    let (add, halves) = if hell_level >= 92 || matches!(id, 115 | 214) { (500, 3) } else { (1500, 6) };
+    let density = if density == 0 { 0 } else { density.max((density + add).min(DENSITY_CAP)) };
+    let packs = |count: i32| ((count * halves + 1) / 2).min(255);
+    (density, packs(min), packs(max))
+}
+
 /// `percent` of a level's monster or pack number.
 fn scaled(value: i32, percent: i32) -> i32 {
     (i64::from(value) * i64::from(percent) / 100).min(i64::from(i32::MAX)) as i32
@@ -1451,6 +1464,8 @@ pub struct MoorPopulation<'t> {
     town_border: Vec<bool>,
     /// Once the near list exists, [`Self::town_border`] affects the level room count.
     near_initialized: Vec<bool>,
+    /// Levels of the current terror zone.
+    pub terror_levels: Vec<u32>,
     combined: bool,
     /// Rooms allocated during the search for a spawn location.
     external: Vec<usize>,
@@ -1676,6 +1691,7 @@ impl<'t> MoorPopulation<'t> {
             near: if combined { vec![Vec::new(); count] } else { Vec::new() },
             town_border: vec![false; stage.rooms.len()],
             near_initialized: vec![false; stage.rooms.len()],
+            terror_levels: Vec::new(),
             combined,
             external: Vec::new(),
             cain_start: None,
@@ -4099,6 +4115,7 @@ impl<'t> MoorPopulation<'t> {
         if self.wild[w].region.level_rooms < 0 {
             self.wild[w].region.level_rooms = self.level_room_count(w);
         }
+        self.crowd_terror_zone(w);
         if self.wild[w].region.density == 0 || self.wild[w].region.level_rooms == 0 {
             return Ok(());
         }
@@ -4220,6 +4237,21 @@ impl<'t> MoorPopulation<'t> {
         let pick = self.room_seed(room).draw_below(i32::from(count as u8)) as usize;
         let class = *umon.get(pick).ok_or_else(|| unsupported("umon pick past the 25 columns"))?;
         Ok(self.tables.monster(class).is_ok().then_some(class))
+    }
+
+    /// ESR puts more monsters and packs in terror zones. The numbers go back when the zone moves on.
+    fn crowd_terror_zone(&mut self, w: usize) {
+        if !self.tables.data_profile().is_d2rloader() {
+            return;
+        }
+        let id = self.wild[w].id;
+        let level = &self.tables.levels[id as usize];
+        let diff = usize::from(self.difficulty.min(2));
+        let own = (level.density[diff], level.boss_min[diff], level.boss_max[diff]);
+        let crowded = terror_crowd(id, level.monster_levels[1][2], own);
+        let terror = self.terror_levels.contains(&(id as u32));
+        let region = &mut self.wild[w].region;
+        (region.density, region.boss_min, region.boss_max) = if terror { crowded } else { own };
     }
 
     /// A density result of zero selects a unique pack.
@@ -5501,5 +5533,20 @@ impl FreeCells for MoorPopulation<'_> {
             Some(room) => self.cell_or_invalid(room, [x, y], mask),
             None => NO_ROOM,
         }
+    }
+}
+
+#[cfg(test)]
+mod terror_tests {
+    #[test]
+    fn esr_terror_zones_hold_more_monsters() {
+        let own = (600, 9, 10);
+        assert_eq!(super::terror_crowd(20, 68, own), (2100, 27, 30), "campaign level");
+        assert_eq!(super::terror_crowd(20, 92, own), (1100, 14, 15), "endgame level");
+        assert_eq!(super::terror_crowd(115, 80, own), (1100, 14, 15));
+        assert_eq!(super::terror_crowd(150, 99, own), own, "maps stay as they are");
+        assert_eq!(super::terror_crowd(20, 68, (2900, 1, 200)), (3000, 3, 255));
+        assert_eq!(super::terror_crowd(20, 68, (5000, 0, 0)), (5000, 0, 0), "above the cap already");
+        assert_eq!(super::terror_crowd(20, 68, (0, 0, 0)).0, 0);
     }
 }

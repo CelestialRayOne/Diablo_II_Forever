@@ -47,6 +47,16 @@ const STATE_COOLDOWN_RESET: u32 = 680;
 const FRENZY: i32 = 574;
 const FRENZY_FRAMES: u32 = 920;
 
+/// energy-shield-after-resistances: with this stat, Energy Shield also pays for poison, bleed and open wounds.
+const SHIELD_DRAINS: u32 = 1084;
+/// The Energy Shield skill, which a second cast turns off.
+const ENERGY_SHIELD: i32 = 469;
+/// ranged-attack-event: the item event of a ranged attack.
+const EVENT_RANGED_ATTACK: u8 = 17;
+/// weapon-block-rules: the item types of claws and swords.
+const CLAW: i32 = 68;
+const SWORD: i32 = 30;
+
 /// The rate at which a sequence of `length` (in 1/256 steps) saves `per_swing` frames on each step with an event.
 /// Every event still has to land: a frame plays only the last event it enters, and the last frame none.
 pub(super) fn faster_sequence(events: &[bool], length: i32, rate: i32, per_swing: i32) -> i32 {
@@ -326,6 +336,124 @@ impl Ctx<'_> {
         true
     }
 
+    fn energy_shields(&self, unit: UnitId) -> Vec<skill_sor::UnitEvent> {
+        let events = self.st.combat.sorc.unit_events.get(&unit);
+        events.into_iter().flatten().filter(|event| event.kind == 16 && event.func == 24).copied().collect()
+    }
+
+    /// Energy Shield takes its share from the damage that resistances and absorption left.
+    pub(crate) fn shield_resisted_damage(&mut self, attacker: UnitId, defender: UnitId, damage: &mut Damage) {
+        let shields = self.energy_shields(defender);
+        if shields.is_empty() {
+            return;
+        }
+        let plain_monster = self.u(attacker).kind == UNIT_MONSTER && !self.is_hireling(attacker);
+        // The total holds life drained by a monster.
+        let landed = |d: &Damage| {
+            let drained = if plain_monster { d.life_leech } else { 0 };
+            [d.phys, d.fire, d.ltng, d.cold, d.mag, drained].into_iter().fold(0, i32::wrapping_add)
+        };
+        let before = landed(damage);
+        for event in &shields {
+            self.sor_aura_mana_absorb(defender, skill_sor::Other::Unit(attacker), Some(&mut *damage), *event);
+        }
+        let mut taken = before.wrapping_sub(landed(damage));
+        if damage.pois > 0 && !self.poison_immune(defender) && self.u(defender).stat(SHIELD_DRAINS) > 0 {
+            // The poison itself stays. Its later frames are paid one by one.
+            taken = taken.wrapping_add(self.shield_share(defender, &shields, damage.pois));
+        }
+        damage.dmg_total = damage.dmg_total.wrapping_sub(taken).max(0);
+    }
+
+    /// Pay for `amount` of life with mana, and return how much was paid for.
+    fn shield_share(&mut self, unit: UnitId, shields: &[skill_sor::UnitEvent], amount: i32) -> i32 {
+        let mut left = amount;
+        for event in shields {
+            let row = self.skill_row(event.skill_id());
+            if row.aurastate < 0 || self.u(unit).states.by_state(row.aurastate as u32).is_none() {
+                continue;
+            }
+            let percent = self.skill_calc_value(unit, row.calc[0], event.skill_id(), event.level);
+            if percent <= 0 {
+                continue;
+            }
+            let ratio = self.skill_calc_value(unit, row.calc[1], event.skill_id(), event.level);
+            let mana = self.u(unit).stat(cstat::MANA);
+            let (_, mana) = skill_sor::mana_absorb(&mut [&mut left], mana, percent, ratio);
+            self.um(unit).set(cstat::MANA, mana);
+        }
+        amount - left
+    }
+
+    /// The life a player loses this frame to poison, bleed and open wounds, paid for in mana.
+    pub(super) fn shield_drain(&mut self, unit: UnitId) -> i32 {
+        let u = self.u(unit);
+        if u.god_mode || u.stat(SHIELD_DRAINS) <= 0 {
+            return 0;
+        }
+        let frame = self.st.frame as i32;
+        let drained: i32 = u.states.lists.iter()
+            .filter(|list| matches!(list.state, poison::STATE_POISON | STATE_BLEED))
+            .filter(|list| u.expiry_before_regen != frame || list.flags & 2 == 0 || list.timeout > frame)
+            .map(|list| list.base(stat::HPREGEN).min(0).saturating_neg())
+            .fold(0, i32::saturating_add);
+        let shields = self.energy_shields(unit);
+        if drained == 0 || shields.is_empty() { 0 } else { self.shield_share(unit, &shields, drained) }
+    }
+
+    /// A second cast of Energy Shield ends it, without costs. A chance to cast never does.
+    pub(super) fn shield_turned_off(&mut self, player: UnitId, skill: i32, row: &SkillRow) -> bool {
+        if skill != ENERGY_SHIELD || row.aurastate < 0 || !self.esr_combat() || self.st.combat.current_skill.get(&player) != Some(&skill) {
+            return false;
+        }
+        let Some(index) = self.u(player).states.by_state(row.aurastate as u32) else { return false };
+        if self.u(player).states.lists[index].base(aura::MODIFIERLIST_SKILL) != skill {
+            return false;
+        }
+        self.remove_stat_list(player, index);
+        true
+    }
+
+    /// weapon-block-rules: a claw in each hand, a sword in each hand, or one sword held with both hands.
+    /// Monsters and shapeshifted players keep the usual rule.
+    pub(crate) fn weapon_block_stance(&self, unit: UnitId) -> bool {
+        const TWO_CLAWS: u32 = 13;
+        let class = self.ass_weapon_class(unit);
+        if !self.esr_combat() || self.u(unit).kind != UNIT_PLAYER || self.active_form(unit).is_some() {
+            return class == TWO_CLAWS;
+        }
+        let Some(arms) = self.st.combat.arms.get(&unit) else { return false };
+        let held: Vec<&Equipped> = arms.weapon.iter().chain(&arms.other).filter(|item| !item.broken && !item.disabled).collect();
+        match held[..] {
+            [a, b] => [CLAW, SWORD].into_iter().any(|kind| a.profile.is_a(kind) && b.profile.is_a(kind)),
+            [sword] => sword.profile.is_a(SWORD) && WEAPON_CLASSES.get(class as usize).is_some_and(|name| name.starts_with("2H")),
+            _ => false,
+        }
+    }
+
+    /// ranged-attack-event: a player's or hireling's skill that shoots or throws a weapon. `mana` is what the unit had
+    /// before, as a skill that pays on release does nothing without it.
+    pub(super) fn ranged_attack_event(&mut self, unit: UnitId, skill: i32, mana: i32) {
+        const CASTS: [[u32; 2]; 2] = [[10, 14], [7, 9]];
+        let row = self.skill_row(skill);
+        let u = self.u(unit);
+        if !self.esr_combat() || CASTS[usize::from(u.kind == UNIT_MONSTER)].contains(&u.mode) {
+            return;
+        }
+        let bow = matches!(self.ass_weapon_class(unit), 1 | 7);
+        let unpaid = row.use_mana_on_do() && row.mana > 0 && u.stat(cstat::MANA) == mana;
+        if !unpaid && (row.ranged_weapon || row.range == 3 && bow) {
+            self.fire_ranged_attack_event(unit);
+        }
+    }
+
+    pub(super) fn fire_ranged_attack_event(&mut self, unit: UnitId) {
+        if self.esr_combat() {
+            let other = self.u(unit).target.map_or(skill_sor::Other::None, skill_sor::Other::Unit);
+            self.dispatch_sorc_events(EVENT_RANGED_ATTACK, unit, other, None);
+        }
+    }
+
     pub(super) fn frenzy_speed(&self, player: UnitId, skill: i32, table: &crate::monster::sequences::SeqTable, rate: i32) -> i32 {
         if skill != FRENZY || !self.esr_combat() {
             return rate;
@@ -491,5 +619,20 @@ mod tests {
     #[test]
     fn critical_damage_does_not_wrap() {
         assert_eq!([critical_damage(1000, 200), critical_damage(1000, 350), critical_damage(i32::MAX, 400)], [2000, 3500, i32::MAX]);
+    }
+}
+
+impl crate::monster::live::Area {
+    /// Once a frame, Energy Shield pays for the life its players are about to lose.
+    pub(crate) fn shield_player_drains(&mut self) {
+        let frame = self.st.frame;
+        let shielded: Vec<UnitId> = self.st.units.iter()
+            .filter(|u| u.client.is_some() && u.kind == UNIT_PLAYER && u.stat(SHIELD_DRAINS) > 0)
+            .filter(|u| self.st.combat.shielded_drains.get(&u.id).is_none_or(|(at, _)| *at != frame))
+            .map(|u| u.id).collect();
+        for unit in shielded {
+            let saved = self.with_ctx(|ctx| if ctx.esr_combat() { ctx.shield_drain(unit) } else { 0 });
+            self.st.combat.shielded_drains.insert(unit, (frame, saved));
+        }
     }
 }

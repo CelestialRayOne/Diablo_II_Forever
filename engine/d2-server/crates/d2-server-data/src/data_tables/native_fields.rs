@@ -379,7 +379,7 @@ static UNIQUEITEMS: LazyLock<Vec<Field>> = LazyLock::new(|| {
     revised(
         fields::UNIQUEITEMS,
         &["enabled", "ladder"],
-        &[Field::new("spawnable", T::Bit, 0, 0x2c, L::None), short("carry1", 0x32)],
+        &[Field::new("spawnable", T::Bit, 0, 0x2c, L::None), short("carry1", 0x32), short("equip1", 0x26)],
     )
 });
 

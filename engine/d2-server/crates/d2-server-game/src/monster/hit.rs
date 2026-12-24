@@ -109,6 +109,10 @@ pub(crate) trait HitHost {
     fn passive_weapon_block(&self, unit: UnitId) -> i32;
     /// Weapon class after applying the slot and transformation.
     fn weapon_class(&mut self, unit: UnitId, slot: i32, transform: i32) -> u32;
+    /// The weapons in hand allow a weapon block: a claw in each hand.
+    fn blocks_with_weapons(&mut self, unit: UnitId) -> bool {
+        self.weapon_class(unit, -1, 1) == WEAPON_CLASS_BLOCKING
+    }
     fn unit_state(&self, unit: UnitId, state: u32) -> bool;
     /// Test monster type equivalence bits.
     fn mon_type_equiv(&self, mon_type_a: u32, mon_type_b: i32) -> bool;
@@ -457,7 +461,7 @@ fn check_defense_evasion(host: &mut impl HitHost, missile: bool, unit: UnitId) -
     }
 
     let block = host.passive_weapon_block(unit);
-    if block > 0 && host.weapon_class(unit, -1, 1) == WEAPON_CLASS_BLOCKING {
+    if block > 0 && host.blocks_with_weapons(unit) {
         let roll = host.seed_mut(unit).draw_below(100) as i32;
         if roll < block {
             return 0x10;

@@ -164,3 +164,42 @@ fn esr_data_staff_skills_never_need_more_than_the_item() {
     }
     eprintln!("{highest:?}");
 }
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_only_one_aegis_and_one_grouped_charm_work() {
+    let data = Arc::clone(&DATA);
+    let t = &data.tables;
+    // The numbers the weapon block rule uses.
+    assert_eq!([b"h2h ", b"swor"].map(|code| t.type_from_code(code)), [Some(68), Some(30)]);
+
+    let mut loot = Loot::new(Arc::clone(&data), 1);
+    let mut unique = |name: &[u8]| {
+        let at = t.uniques.iter().position(|row| row.name == name).unwrap();
+        let class = t.class_from_code(t.uniques[at].code).unwrap();
+        // A drop names a unique by its row plus one.
+        let context = GenContext { item_level: 130, file_index: at as i32 + 1, ..context(class, quality::UNIQUE) };
+        let item = generate::create_item_instance(t, &mut loot.rng, &context).unwrap();
+        assert_eq!((item.quality, item.file_index), (quality::UNIQUE, at as i32), "{}", String::from_utf8_lossy(name));
+        item
+    };
+    for name in [b"Eternal Hourglass".as_slice(), b"Hellfire Torch"] {
+        unique(name);
+    }
+    let aegis = unique(b"Aegis");
+    let worn = Item { guid: 1, mode: mode::EQUIPMENT, body_loc: 5, ..aegis.clone() };
+    let new = Item { guid: 2, mode: mode::CONTAINER, ..aegis };
+    assert!(t.equip_once(&new));
+    assert!(super::socket::can_wear(t, &new, &[], &[]));
+    assert!(!super::socket::can_wear(t, &new, &[worn.clone()], &[]));
+    assert!(super::socket::can_wear(t, &new, &[worn], &[5]), "the new one replaces the old");
+
+    let mut charm = |code: &[u8; 4], guid| {
+        let class = t.class_from_code(u32::from_le_bytes(*code)).unwrap();
+        let item = generate::create_item_instance(t, &mut loot.rng, &context(class, quality::NORMAL)).unwrap();
+        Item { guid, mode: mode::CONTAINER, page: super::pickup::PAGE_INVENTORY, pos: (guid as i32, 0), flags: item.flags | generate::flag::IDENTIFIED, ..item }
+    };
+    let charms = [charm(b"c12 ", 5), charm(b"c11 ", 3), charm(b"cm1 ", 4)];
+    let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, weapon_req_percent: 0, expansion: true };
+    assert_eq!(super::stats::grouped_charms(t, &charms, &wearer), [5], "the older of the two works");
+}

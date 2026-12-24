@@ -1937,6 +1937,21 @@ fn try_with_dynamic_path<R>(st: &mut State, unit: UnitId, f: impl FnOnce(&mut Dy
 }
 
 impl Area {
+    pub(crate) fn terror_levels(&self) -> &[u32] {
+        self.st.terror_zone.as_ref().map_or(&[], |(zone, _)| &zone.levels)
+    }
+
+    /// ESR's stat 530 lets a player walk through monsters. Masks set by a skill stay as they are.
+    pub(crate) fn phase_through_monsters(&self, client: usize, mask: &mut u16) {
+        const PHASING: u32 = 530;
+        const THROUGH: u16 = crate::path::PLAYER_MOVE_MASK & !0x1000;
+        if !self.st.rules.data_profile().is_d2rloader() || !matches!(*mask, crate::path::PLAYER_MOVE_MASK | THROUGH) {
+            return;
+        }
+        let phasing = self.st.units.iter().any(|u| u.client == Some(client) && u.kind == UNIT_PLAYER && u.stat(PHASING) > 0);
+        *mask = if phasing { THROUGH } else { crate::path::PLAYER_MOVE_MASK };
+    }
+
     /// Only future spawns see the new zone and reference level.
     pub fn set_terror_zone(&mut self, zone: Option<&ActiveZone>, reference: i32) {
         if self.st.terror_zone.as_ref().map(|(zone, _)| zone) != zone {
@@ -3198,6 +3213,7 @@ impl Area {
     }
 
     pub(crate) fn sync_players_out(&mut self, game: &mut Game) {
+        self.shield_player_drains();
         for unit in &mut self.st.units {
             let Some(client) = unit.client else { continue };
             let client = &mut game.clients[client];
@@ -3215,6 +3231,10 @@ impl Area {
                             recovery = recovery.wrapping_sub(list.base(combat::cstat::MANARECOVERY));
                         }
                     }
+                }
+                // What Energy Shield pays for in mana does not reach life.
+                if let Some(&(_, saved)) = self.st.combat.shielded_drains.get(&unit.id).filter(|(at, _)| *at == self.st.frame) {
+                    regen = regen.wrapping_add(saved);
                 }
                 vitals.hpregen = vitals.hpregen.wrapping_sub(unit.synced_hpregen).wrapping_add(regen);
                 unit.synced_hpregen = regen;
@@ -6301,6 +6321,9 @@ impl Ctx<'_> {
             // Apply the path velocity percentage.
             self.set_velocity_percent(unit);
         }
+        if has_start && self.u(unit).mode == mode::DEATH {
+            self.boss_set_death(unit);
+        }
         if has_start {
             self.umod_dispatch(unit, combat::umod::UmodPhase::ModeChange);
         }
@@ -8043,6 +8066,9 @@ impl HitHost for Ctx<'_> {
     fn passive_weapon_block(&self, unit: UnitId) -> i32 {
         self.ass_passive_weapon_block(unit)
     }
+    fn blocks_with_weapons(&mut self, unit: UnitId) -> bool {
+        self.weapon_block_stance(unit)
+    }
     fn weapon_class(&mut self, unit: UnitId, _slot: i32, _transform: i32) -> u32 {
         self.ass_weapon_class(unit)
     }
@@ -8419,6 +8445,9 @@ impl DefenseHost for Ctx<'_> {
         if kind == defense::UNIT_EVENT_ABSORB_RESISTED_DAMAGE {
             if self.st.rules.runs_d2r_added_content() && self.u(defender).kind == UNIT_PLAYER && damage.dmg_total > 0 {
                 self.blood_oath_transfer(attacker, defender, damage);
+            }
+            if self.esr_combat() {
+                self.shield_resisted_damage(attacker, defender, damage);
             }
             return;
         }

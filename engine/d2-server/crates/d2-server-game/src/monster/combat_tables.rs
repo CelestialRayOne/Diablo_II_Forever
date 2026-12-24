@@ -215,6 +215,9 @@ pub(crate) fn skill_rows(skills: &[u8], tables: &ItemTables) -> io::Result<Vec<S
                 itypea1,
                 srvdofunc: i32::from(i16_at(r, 0x2E)),
                 etype: i32::from(r[0x1DC]),
+                ranged_weapon: range == 2 && tables.type_from_code(b"weap").is_some_and(|weapon| {
+                    [0x18, 0x1a, 0x1c].into_iter().map(|at| i32::from(i16_at(r, at))).any(|ty| ty > 0 && tables.equivalent(ty, weapon))
+                }),
                 thrown_gate: itypea1 > 0 && tables.equivalent(itypea1, itype::THROWN_WEAPON) && range == 2,
                 flags_hi: r[0x08],
                 anim: i32::from(r[0x10] as i8),

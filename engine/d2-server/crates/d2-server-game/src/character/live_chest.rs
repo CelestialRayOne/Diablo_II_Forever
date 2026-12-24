@@ -65,7 +65,7 @@ impl Chest<'_, '_> {
         let Some(class) = loot.data.tables.class_from_code(code) else { return };
         let Some(unit) = self.unit else { return };
         let seed = &mut self.world.population.units[unit].seed;
-        loot.spawn_object_drop(self.map, &self.game, &self.victim, seed, class, quality::INVALID);
+        loot.spawn_object_drop(self.map, &self.game, &self.victim, seed, class, quality::INVALID, 0);
     }
 
     /// Roll `count` times at the requested quality. If `retry_magic` is set and no roll qualified,

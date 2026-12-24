@@ -568,3 +568,96 @@ fn a_life_bonus_stops_at_the_end_of_the_range() {
     increase_monster_hp(unit, 400, 0);
     assert_eq!((unit.stat(stat::MAXHP), unit.stat(stat::HITPOINTS)), (i32::MAX, i32::MAX));
 }
+
+/// Energy Shield on the player: `calc1` 100 percent, `calc2` 16, and `mana` to pay with.
+fn shielded(ctx: &mut Ctx<'_>, mana: i32) -> skill_sor::UnitEvent {
+    use super::warlock_weapon::MIRROR;
+    let event = skill_sor::UnitEvent { kind: 16, skill: MIRROR.into(), level: 1, func: 24, queue: 1, owner: 26 };
+    ctx.st.combat.sorc.unit_events.insert(PLAYER, vec![event]);
+    state(ctx, PLAYER, PLAYER, 26);
+    ctx.um(PLAYER).set(cstat::MANA, mana);
+    event
+}
+
+/// An area whose Mirrored Blades row is an Energy Shield with both formulas answering 16.
+fn shield_area(profile: d2_tables::DataProfile) -> Area {
+    use super::warlock_weapon::MIRROR;
+    let mut area = area(profile);
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize];
+    row.aurastate = 26;
+    (row.calc[0], row.calc[1]) = (row.calc[7], row.calc[7]);
+    area
+}
+
+#[test]
+fn energy_shield_pays_for_what_resistances_left() {
+    for (profile, total, mana) in [(VANILLA, 1000, 5000), (ESR, 840, 4840)] {
+        shield_area(profile).with_ctx(|ctx| {
+            shielded(ctx, 5000);
+            let mut damage = Damage { phys: 600, fire: 400, dmg_total: 1000, ..Default::default() };
+            crate::monster::defense::DefenseHost::dispatch_unit_events(ctx, 16, PLAYER, ZOMBIE, &mut damage);
+            assert_eq!((damage.dmg_total, ctx.u(PLAYER).stat(cstat::MANA)), (total, mana), "{profile}");
+        });
+    }
+}
+
+#[test]
+fn energy_shield_pays_for_poison_and_bleed_only_with_the_stat() {
+    const SHIELD_DRAINS: u32 = 1084;
+    shield_area(ESR).with_ctx(|ctx| {
+        shielded(ctx, 5000);
+        ctx.apply_poison(Some(ZOMBIE), 100, 50, PLAYER);
+        assert_eq!(ctx.shield_drain(PLAYER), 0);
+        ctx.um(PLAYER).set(SHIELD_DRAINS, 1);
+        assert_eq!((ctx.shield_drain(PLAYER), ctx.u(PLAYER).stat(cstat::MANA)), (16, 4984));
+        ctx.um(PLAYER).set(cstat::MANA, 0);
+        assert_eq!(ctx.shield_drain(PLAYER), 0, "no mana left to pay with");
+    });
+}
+
+#[test]
+fn weapon_block_needs_two_claws_two_swords_or_one_big_sword() {
+    let held = |types: &[i32], broken: bool| Equipped {
+        guid: 1, quality: 2, broken, disabled: false, stats: Default::default(),
+        profile: WeaponProfile { types: types.to_vec(), ..Default::default() },
+    };
+    let (claw, sword, axe) = (held(&[68], false), held(&[30], false), held(&[28], false));
+    let class = |name: &str| WEAPON_CLASSES.iter().position(|c| *c == name).unwrap() as u32;
+    let cases = [
+        (Some(&claw), Some(&claw), "HT2", [true, true]),
+        (Some(&sword), Some(&sword), "1SS", [false, true]),
+        (Some(&sword), Some(&axe), "1SS", [false, false]),
+        (Some(&sword), None, "2HS", [false, true]),
+        (Some(&sword), None, "1HS", [false, false]),
+        (Some(&claw), None, "HT1", [false, false]),
+    ];
+    for (right, left, name, expected) in cases {
+        for (profile, expected) in [VANILLA, ESR].into_iter().zip(expected) {
+            let mut area = area(profile);
+            let arms = Arms { weapon: right.cloned(), other: left.cloned(), weapon_anim_class: class(name), ..Default::default() };
+            area.st.combat.arms.insert(PLAYER, arms);
+            assert_eq!(area.with_ctx(|ctx| ctx.weapon_block_stance(PLAYER)), expected, "{name} {profile}");
+        }
+    }
+}
+
+#[test]
+fn phasing_players_pass_monsters_but_not_walls() {
+    use crate::path::PLAYER_MOVE_MASK;
+    const PHASING: u32 = 530;
+    for (profile, through) in [(VANILLA, PLAYER_MOVE_MASK), (ESR, 0x0C09)] {
+        let mut area = area(profile);
+        area.st.units[PLAYER as usize].client = Some(0);
+        let mask = |area: &Area, mut mask: u16| {
+            area.phase_through_monsters(0, &mut mask);
+            mask
+        };
+        assert_eq!(mask(&area, PLAYER_MOVE_MASK), PLAYER_MOVE_MASK);
+        area.st.units[PLAYER as usize].set(PHASING, 1);
+        assert_eq!(mask(&area, PLAYER_MOVE_MASK), through, "{profile}");
+        assert_eq!(mask(&area, 0), 0, "a leap keeps its own mask");
+        area.st.units[PLAYER as usize].set(PHASING, 0);
+        assert_eq!(mask(&area, through), PLAYER_MOVE_MASK);
+    }
+}

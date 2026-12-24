@@ -289,6 +289,23 @@ pub(crate) fn active_charm(tables: &ItemTables, item: &Item, wearer: &Wearer) ->
         && check_equip_requirements(tables, item, &item.socketed, wearer, false)
 }
 
+/// ESR's charm groups: of all charms in a group, only the oldest one works.
+pub(crate) fn grouped_charms(tables: &ItemTables, items: &[Item], wearer: &Wearer) -> Vec<u32> {
+    const GROUPS: [&[&[u8; 4]]; 1] = [&[b"c11 ", b"c12 "]];
+    if !tables.data_profile().is_d2rloader() {
+        return Vec::new();
+    }
+    let mut inactive = Vec::new();
+    for codes in GROUPS {
+        let classes: Vec<i32> = codes.iter().filter_map(|code| tables.class_from_code(u32::from_le_bytes(**code))).collect();
+        let mut group: Vec<u32> = items.iter()
+            .filter(|item| classes.contains(&item.class_id) && active_charm(tables, item, wearer)).map(|item| item.guid).collect();
+        group.sort_unstable();
+        inactive.extend(group.into_iter().skip(1));
+    }
+    inactive
+}
+
 /// Equipment outside the swap slots and active charms attach, except the carry1 copies that are not the active one.
 fn attaches(tables: &ItemTables, item: &Item, wearer: &Wearer, duplicates: &[u32]) -> bool {
     match item.mode {
@@ -307,7 +324,8 @@ pub(crate) fn player_graph(tables: &ItemTables, items: &[Item], primary: Option<
         g.set_stat(costs, root, k.stat(), value, k.layer());
     }
     let equipped = equipped_weapon(tables, items, primary).map(|w| w.guid);
-    let duplicates = carry1::inactive_copies(tables, items);
+    let mut duplicates = carry1::inactive_copies(tables, items);
+    duplicates.extend(grouped_charms(tables, items, wearer));
     for item in items {
         if !attaches(tables, item, wearer, &duplicates) {
             continue;

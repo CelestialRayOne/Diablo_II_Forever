@@ -592,7 +592,11 @@ impl Ctx<'_> {
         let Some(skill) = self.st.combat.current_skill.get(&unit).copied() else { return };
         let level = self.mon_skill_level(unit, skill, true);
         if level > 0 {
+            let mana = self.u(unit).stat(cstat::MANA);
             self.spawn_missile_function_at(unit, skill, level);
+            if self.is_hireling(unit) {
+                self.ranged_attack_event(unit, skill, mana);
+            }
         }
         self.set_periodic_skill_timer(unit, skill, level, false);
     }
@@ -715,6 +719,7 @@ impl Ctx<'_> {
         let level = self.combat_rules().map_or(0, |r| r.monskill.bonus[d]) + 1;
         if self.mon_creating_a_missile(unit, missile, skill::ATTACK, level).is_some() {
             self.mon_spawn_from_maggot(unit, missile);
+            self.fire_ranged_attack_event(unit);
         }
         true
     }

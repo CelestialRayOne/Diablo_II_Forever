@@ -51,6 +51,13 @@ pub(super) fn can_insert(tables: &ItemTables, inventory: &Inventory, parent: &It
 /// Check the equipment that will remain after the move. Some arm swaps
 /// also return the opposite item to the cursor or the backpack.
 pub(super) fn can_wear(tables: &ItemTables, item: &Item, items: &[Item], replacing: &[u8]) -> bool {
+    // ESR's `equip1` uniques can only be worn once.
+    if tables.equip_once(item) && items.iter().any(|other| {
+        other.mode == mode::EQUIPMENT && other.guid != item.guid && !replacing.contains(&other.body_loc)
+            && other.file_index == item.file_index && tables.equip_once(other)
+    }) {
+        return false;
+    }
     match item.socketed.iter().filter(|child| tables.restricted_filler(child.item_type)).count() {
         0 => true,
         1 => !worn_restricted(tables, items, replacing),

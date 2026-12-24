@@ -676,6 +676,9 @@ impl Ctx<'_> {
         if row.aurastat[0] < -1 || row.aurastate < 0 {
             return false;
         }
+        if self.shield_turned_off(player, skill_id, row) {
+            return false;
+        }
         let hex = self.st.rules.runs_d2r_added_content() && skill_hex::is_hex(self.base_skill(skill_id));
         if hex {
             self.update_state_group(player, row.aurastate, false);
@@ -1440,7 +1443,7 @@ impl Ctx<'_> {
 
     /// Energy Shield absorbs a percentage of damage up to available mana. Include leech fields
     /// only against non-hireling monsters and remove the shield when mana runs out.
-    fn sor_aura_mana_absorb(&mut self, unit: UnitId, other: Other, damage: Option<&mut Damage>, event: UnitEvent) -> i32 {
+    pub(super) fn sor_aura_mana_absorb(&mut self, unit: UnitId, other: Other, damage: Option<&mut Damage>, event: UnitEvent) -> i32 {
         let Some(damage) = damage else { return 0 };
         let row = self.skill_row(event.skill_id());
         if row.aurastate < 0 {

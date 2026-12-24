@@ -604,9 +604,9 @@ impl Loot {
     }
 
     /// Drop the requested class beside the object without a file index or flags.
-    pub(crate) fn spawn_object_drop(&mut self, map: &mut CollisionMap, game: &DropGame, object: &Victim, seed: &mut Seed, class_id: i32, quality: i32) -> Option<usize> {
+    pub(crate) fn spawn_object_drop(&mut self, map: &mut CollisionMap, game: &DropGame, object: &Victim, seed: &mut Seed, class_id: i32, quality: i32, file_index: i32) -> Option<usize> {
         let mut host = Host { loot: self, map, seed, victim: object, game };
-        host.create_item(class_id, quality, 0, 0)
+        host.create_item(class_id, quality, file_index, 0)
     }
 
     /// Room membership survives the frame's update links. A pending placeholder update

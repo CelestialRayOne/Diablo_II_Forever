@@ -435,6 +435,8 @@ pub(crate) struct SkillRow {
     pub(crate) etype: i32,
     /// Apply thrown item bonuses when `itypea1` is a thrown type and `range` is 2.
     pub(crate) thrown_gate: bool,
+    /// A ranged skill (`range` 2) that needs a weapon in `itypea1`-`itypea3`.
+    pub(crate) ranged_weapon: bool,
     /// Flag byte 0x08 (`TgtPlaceCheck` .. `warp`; bit 5 `usemanaondo`).
     pub(crate) flags_hi: u8,
     pub(crate) anim: i32,
@@ -1052,6 +1054,10 @@ pub(crate) struct CombatState {
     pub(crate) cooldown_resets: BTreeSet<UnitId>,
     /// ESR: the life regeneration each monster had when it was last looked at.
     pub(crate) last_regen: BTreeMap<UnitId, i32>,
+    /// ESR: the frame and the life per frame that Energy Shield paid for in mana.
+    pub(crate) shielded_drains: BTreeMap<UnitId, (u32, i32)>,
+    /// ESR: which members of each boss set are dead.
+    pub(crate) boss_set_deaths: [[bool; 3]; 2],
     /// Current skill parameters for Strafe and Fend store remaining hits, target type and GUID.
     pub(crate) skill_params: BTreeMap<UnitId, [i32; 3]>,
     /// Whole sequence frame supplied by the attack event.
@@ -1283,6 +1289,8 @@ impl Default for CombatState {
             proc_cooldowns: BTreeMap::new(),
             cooldown_resets: BTreeSet::new(),
             last_regen: BTreeMap::new(),
+            shielded_drains: BTreeMap::new(),
+            boss_set_deaths: [[false; 3]; 2],
             skill_params: BTreeMap::new(),
             seq_data: BTreeMap::new(),
             cast_to_owner: BTreeSet::new(),
@@ -2975,7 +2983,9 @@ impl Ctx<'_> {
         // on a marker that would otherwise skip it.
         let forced = self.charge_movement(player) || self.leap_movement(player);
         if forced || (kind == 1 || kind == 2) && !self.st.combat.do_done.contains(&player) {
-            match self.st.combat.current_skill.get(&player).copied() {
+            let current = self.st.combat.current_skill.get(&player).copied();
+            let mana = self.u(player).stat(cstat::MANA);
+            match current {
                 Some(skill::ATTACK) => {
                     self.st.combat.do_done.insert(player);
                     self.shoot_arrow(player);
@@ -2994,6 +3004,9 @@ impl Ctx<'_> {
                     self.set_periodic_skill_timer(player, other, level, false);
                 }
                 None => {}
+            }
+            if let Some(skill) = current {
+                self.ranged_attack_event(player, skill, mana);
             }
         }
         true

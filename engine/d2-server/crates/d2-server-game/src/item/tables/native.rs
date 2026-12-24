@@ -96,6 +96,13 @@ impl ItemTables {
         Ok(())
     }
 
+    /// A unique whose `equip1` is set (ESR).
+    pub(crate) fn equip_once(&self, item: &crate::item::generate::Item) -> bool {
+        self.data_profile().is_d2rloader() && item.quality == crate::item::drop::quality::UNIQUE
+            && usize::try_from(item.file_index).ok().and_then(|at| self.uniques.get(at))
+                .is_some_and(|unique| unique.row.len() > 0x27 && super::u16_at(&unique.row, 0x26) != 0)
+    }
+
     /// Materials use a separate count even when the ordinary item cannot stack.
     pub(crate) fn advanced_stash_stackable(&self, class: i32) -> bool {
         self.native.as_ref().and_then(|native| native.stash_stackable.get(class as usize)).copied().unwrap_or(false)

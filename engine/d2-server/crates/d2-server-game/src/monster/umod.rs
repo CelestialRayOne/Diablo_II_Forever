@@ -1459,7 +1459,8 @@ impl Ctx<'_> {
         if !self.st.combat.summon.uber_deaths.iter().all(|&dead| dead) {
             return;
         }
-        if let Some(item) = self.reward_item_to_drop(unit, UBER_TORCH, crate::item::drop::quality::UNIQUE) {
+        // ESR has several unique large charms and names the one that drops.
+        if !self.esr_combat() && let Some(item) = self.reward_item_to_drop(unit, UBER_TORCH, crate::item::drop::quality::UNIQUE) {
             self.recharge_ground_item(item);
         }
         // Departed players retain their unit but lose the client link. Death keeps it.
@@ -1469,9 +1470,40 @@ impl Ctx<'_> {
         }
     }
 
+    /// boss-set-unique-drop: the last boss of a set to die drops the unique item the set names.
+    pub(crate) fn boss_set_death(&mut self, unit: UnitId) {
+        const SETS: [([i32; 3], &[u8]); 2] = [([704, 705, 709], b"Hellfire Torch"), ([976, 977, 978], b"Eternal Hourglass")];
+        if !self.esr_combat() || self.u(unit).kind != UNIT_MONSTER {
+            return;
+        }
+        let class = self.u(unit).class_id;
+        for (set, (bosses, name)) in SETS.into_iter().enumerate() {
+            let Some(boss) = bosses.iter().position(|&boss| boss == class) else { continue };
+            let deaths = &mut self.st.combat.boss_set_deaths[set];
+            deaths[boss] = true;
+            if *deaths != [true; 3] {
+                continue;
+            }
+            *deaths = [false; 3];
+            let row = self.st.loot.as_ref().and_then(|loot| {
+                let uniques = &loot.data.tables.uniques;
+                uniques.iter().position(|row| row.name == name).map(|at| (at as i32 + 1, uniques[at].code))
+            });
+            let Some((index, code)) = row else { continue };
+            if let Some(item) = self.reward_to_drop(unit, code, crate::item::drop::quality::UNIQUE, index) {
+                self.recharge_ground_item(item);
+            }
+        }
+    }
+
     /// Drop the requested reward beside the unit at its level, at least one. Return the ground
     /// item index.
     fn reward_item_to_drop(&mut self, unit: UnitId, code: u32, quality: i32) -> Option<usize> {
+        self.reward_to_drop(unit, code, quality, 0)
+    }
+
+    /// `file_index` is a unique or set row plus one, or 0 for any.
+    fn reward_to_drop(&mut self, unit: UnitId, code: u32, quality: i32, file_index: i32) -> Option<usize> {
         let mut loot = self.st.loot.take()?;
         let Some(class) = loot.data.tables.class_from_code(code) else {
             self.st.loot = Some(loot);
@@ -1503,7 +1535,7 @@ impl Ctx<'_> {
             object: true,
         };
         let mut seed = self.u(unit).seed.clone();
-        let item = loot.spawn_object_drop(&mut self.st.map, &game, &victim, &mut seed, class, quality);
+        let item = loot.spawn_object_drop(&mut self.st.map, &game, &victim, &mut seed, class, quality, file_index);
         self.um(unit).seed = seed;
         let frame = self.now();
         for (_, what) in loot.unported.drain(..) {
