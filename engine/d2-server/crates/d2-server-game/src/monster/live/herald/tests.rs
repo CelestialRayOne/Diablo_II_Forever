@@ -10,7 +10,7 @@ use crate::{
 fn zone() -> ActiveZone {
     let tier = HeraldTier {
         curve: Some(HeraldCurve { asymptote: 200.0, slope: 0.0, midpoint: 0.0, vertical_shift: 0.0 }),
-        health_percent: 100, damage_percent: 50, treasure_level: 3,
+        health_percent: 100, damage_percent: 50, treasure_level: 3, ..Default::default()
     };
     ActiveZone {
         id: "test".into(),
@@ -18,6 +18,7 @@ fn zone() -> ActiveZone {
         expires_at: 3600,
         rules: ZoneRules { min: 1, max: 90, boost_level: 2, boost_experience_percent: 25, difficulty_scale: 1 },
         herald_tiers: vec![tier; 6],
+        umod_boosts: Vec::new(),
         herald_levels: [(2, "a", 1.0), (3, "a", 3.0), (4, "b", 1.0)].into_iter().map(|(level_id, group, weight)| {
             HeraldLevel { level_id, zone_data_id: group.into(), zone_completion_weight: weight }
         }).collect(),
@@ -163,6 +164,28 @@ fn restored_leader_retains_its_name_and_stays_out_of_population_counts() {
 }
 
 #[test]
+fn a_heralds_minion_keeps_its_boost_when_the_room_comes_back() {
+    let (mut area, game) = fixture();
+    area.add_spawns(&game, &[spawn(1)], 1);
+    let before = area.st.units[1].stat(stat::MAXHP);
+    let damage = |unit: &Unit| MONSTER_DAMAGE.map(|id| unit.stat(id));
+    let plain = damage(&area.st.units[1]);
+    let tier = HeraldTier { minion_health_boost_percent: 150, minion_damage_boost_percent: 10, ..Default::default() };
+    area.with_ctx(|ctx| ctx.boost_herald_minion(1, &tier));
+    let check = |unit: &Unit| {
+        assert_eq!((unit.stat(stat::MAXHP), unit.stat(stat::HITPOINTS)), (before * 5 / 2, before * 5 / 2));
+        assert_eq!((damage(unit), unit.stat(stat::HPREGEN)), (plain.map(|value| value + 10), 0));
+    };
+    check(&area.st.units[1]);
+    let save = inactive::SaveRules { save_monsters: true, restore: 1 };
+    let record = area.save_or_free_monster(1, &save, &mut || 0).unwrap();
+    let spec = SpawnSpec { x: record.pos.0, y: record.pos.1, ..spawn(record.guid) };
+    area.add_spawns_with_restores(&game, &[spec], 1, std::slice::from_ref(&record));
+    area.restore_monster(&record, &|_| false);
+    check(area.st.units.last().unwrap());
+}
+
+#[test]
 fn global_tier_survives_rotation_and_caps_at_five_even_with_living_leaders() {
     let (mut area, game) = fixture();
     for index in 1..=6 {
@@ -286,4 +309,94 @@ fn installed_ordinary_kill_spawns_a_new_unique_on_frame_125() {
         let output = MonsterOutput { st: &mut area.st };
         assert_ne!(output.umod_block(2).unwrap().monster_type & montype::UNIQUE, 0);
     }
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_a_herald_brings_its_modifiers_auras_and_pack() {
+    const AURA_ENCHANTED: u8 = 30;
+    let mut source = crate::item::esr_data_tests::source();
+    let calendar = Calendar::load(&mut source).unwrap().unwrap();
+    let real = calendar.active(1_790_000_000, "rotw", 2, false).unwrap();
+    let tables = std::sync::Arc::new(PopulationTables::read(&mut source).unwrap());
+
+    let (mut area, game) = fixture();
+    let mut active = zone();
+    for (own, tier) in active.herald_tiers.iter_mut().zip(&real.herald_tiers) {
+        *own = HeraldTier { curve: own.curve, ..tier.clone() };
+    }
+    active.umod_boosts = real.umod_boosts.clone();
+    area.set_terror_zone(Some(&active), 79);
+    area.st.population = Some(tables.clone());
+    area.add_spawns(&game, &[spawn(1)], 1);
+    assert!(area.kill_scripted(1, 0));
+    // The fixture knows only the class of the victim.
+    area.st.heralds.pending.as_mut().unwrap().class = 5;
+    let before = area.st.units.len();
+    for class in tables.minion_classes(5) {
+        let mut rules = area.st.rules.clone();
+        rules.class.id = class;
+        area.st.classes.push(rules);
+    }
+    let ordinary = area.st.units[before - 1].stat(stat::MAXHP);
+    deliver(&mut area);
+
+    let herald = before as UnitId;
+    let umods = area.st.combat.summon.umods[&herald].clone();
+    assert_eq!(umods.len(), 4, "{umods:?}");
+    assert!(umods.contains(&AURA_ENCHANTED), "{umods:?}");
+    let pack: Vec<UnitId> = (herald + 1..area.st.units.len() as UnitId).collect();
+    assert_eq!(pack.len(), 6);
+    let guid = area.st.units[herald as usize].guid;
+    for &minion in &pack {
+        assert_ne!(area.monster_type_flags(minion) & montype::MINION, 0);
+        let unit = &area.st.units[minion as usize];
+        assert_eq!(unit.ai.as_ref().unwrap().ai.owner_ex_guid, guid);
+        assert_eq!(MONSTER_DAMAGE.map(|id| unit.stat(id) >= 10), [true; 6]);
+        assert!(unit.stat(stat::MAXHP) > ordinary * 2, "{} {ordinary}", unit.stat(stat::MAXHP));
+        assert!(!unit.state(HERALD));
+    }
+    assert_eq!(area.st.combat.summon.minions[&herald].len(), 6);
+    assert!(area.st.units[herald as usize].stat(330) >= 50);
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_terror_zones_change_the_modifier_chances() {
+    use crate::terror_zone::UmodBoost;
+    const AURA_ENCHANTED: i32 = 30;
+    let tables = PopulationTables::read(&mut crate::item::esr_data_tests::source()).unwrap();
+    let count = |boost, behavior| {
+        let boosts = [UmodBoost { unique_mod: AURA_ENCHANTED, boost, behavior }];
+        (0..1000).filter(|&seed| {
+            let mut umods = [0; 9];
+            tables.roll_herald_umods(&mut Seed::from_initial(seed), 5, 2, true, &mut umods, (3, 3), &boosts);
+            assert_eq!(umods.iter().filter(|&&umod| umod != 0).count(), 3);
+            umods.contains(&(AURA_ENCHANTED as u8))
+        }).count()
+    };
+    let (own, more) = (count(0, 0), count(6, 0));
+    assert!(own > 0 && more > own * 3 / 2, "{own} {more}");
+    assert_eq!((count(1, 1), count(1, 2)), (1000, 0));
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_the_last_boss_of_a_set_drops_its_unique() {
+    let data = std::sync::Arc::new(crate::item::ground::LootData::load(&mut crate::item::esr_data_tests::source()).unwrap());
+    let (mut area, game) = fixture();
+    area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(crate::DataProfile::D2rLoader);
+    area.st.loot = Some(crate::item::ground::Loot::new(data, 1));
+    area.add_spawns(&game, &[spawn(1)], 1);
+    area.with_ctx(|ctx| {
+        ctx.um(1).set(stat::LEVEL, 110);
+        for class in [976, 977, 978] {
+            ctx.um(1).class_id = class;
+            ctx.boss_set_death(1);
+        }
+    });
+    let loot = area.st.loot.as_ref().unwrap();
+    let [drop] = loot.items.as_slice() else { panic!("{} items", loot.items.len()) };
+    assert_eq!(drop.item.quality, crate::item::drop::quality::UNIQUE);
+    assert_eq!(loot.data.tables.uniques[drop.item.file_index as usize].name, b"Eternal Hourglass");
 }

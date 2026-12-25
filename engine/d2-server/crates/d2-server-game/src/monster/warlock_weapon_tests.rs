@@ -225,6 +225,48 @@ fn echoes_pierce_independently_and_return_once() {
     assert!(area.st.units[1].state(199) && area.st.units[2].state(199));
 }
 
+/// An echo flies back to where its owner is by then, for as long as that takes.
+#[test]
+fn an_echo_returns_to_its_owner() {
+    let mut area = field(synthetic(), &[]);
+    area.with_ctx(|ctx| {
+        ctx.dispatch_srvdofunc(0, 385, 1, 23);
+        ctx.spawn_missile_function(0, ECHO);
+        ctx.um(0).pos = (100, 90);
+        let mut turned = false;
+        for _ in 0..200 {
+            ctx.st.frame += 1;
+            let before = ctx.st.combat.flights.get(&1).cloned();
+            ctx.missile_step(1);
+            let Some(flight) = ctx.st.combat.flights.get(&1) else {
+                let at = cell(before.unwrap().fixed);
+                assert!(turned && (at.0 - 100).abs() <= 2 && (at.1 - 90).abs() <= 2, "{at:?}");
+                return;
+            };
+            turned |= before.is_some_and(|b| b.direction != flight.direction);
+        }
+        panic!("the echo never ended");
+    });
+}
+
+#[test]
+fn an_echo_does_not_turn_in_town() {
+    let mut area = field(synthetic(), &[]);
+    area.with_ctx(|ctx| {
+        ctx.dispatch_srvdofunc(0, 385, 1, 23);
+        ctx.spawn_missile_function(0, ECHO);
+        ctx.st.map.rooms.iter_mut().for_each(|room| room.town = true);
+        let direction = ctx.st.combat.flights[&1].direction;
+        for _ in 0..200 {
+            ctx.st.frame += 1;
+            ctx.missile_step(1);
+            let Some(flight) = ctx.st.combat.flights.get(&1) else { return };
+            assert_eq!(flight.direction, direction);
+        }
+        panic!("the echo never ended");
+    });
+}
+
 #[test]
 fn warp_resolves_at_impact_with_one_cooldown_and_one_area_roll() {
     let mut area = field(synthetic(), &[(110, 103), (110, 106)]);

@@ -610,7 +610,7 @@ mod tests {
             let mut restored = loot.restore_loaded(0, &records, 0, 1);
             assert!(loot.prepare_restored_player(0, &mut restored, &records, &list, false, Some(&wearer)));
             let items = &loot.inventory(0).items;
-            let (graph, root) = player_graph(tables, items, None, &wearer, owner, &Default::default(), Default::default());
+            let (graph, root) = player_graph(tables, items, None, &[], &wearer, owner, &Default::default(), Default::default());
             assert_eq!(loaded_grant_updates(&data.skill_rules, 0, &[], &graph, root, &restored), [(items[0].guid, 54, expected)]);
             loot.end_frame();
             list = loot.carried_item_list(0);

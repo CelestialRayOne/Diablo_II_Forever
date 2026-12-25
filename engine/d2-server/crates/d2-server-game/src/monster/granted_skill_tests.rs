@@ -422,7 +422,7 @@ fn reload_exchanged_scepter(area: &mut Area, opposite: bool) {
     assert_eq!(scepter.pos, (cursor.x as i32, cursor.y as i32));
     let bonus = StatKey::new(cstat::ITEM_SINGLESKILL, SACRIFICE as u32);
     assert!(scepter.mods.iter().any(|m| m.stats.contains(&(bonus.into(), 1))));
-    let (graph, root) = player_graph(&data.tables, &inv.items, inv.primary_weapon, &wearer, owner, &Default::default(), Default::default());
+    let (graph, root) = player_graph(&data.tables, &inv.items, inv.primary_weapon, &[], &wearer, owner, &Default::default(), Default::default());
     assert!(skill_select::loaded_grant_updates(&data.skill_rules, 3, &[], &graph, root, &placed).is_empty());
 
     // The cursor keeps its own coordinates even when it remembers the old arm.

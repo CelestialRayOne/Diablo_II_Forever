@@ -307,21 +307,21 @@ pub(crate) fn active_charm(tables: &ItemTables, item: &Item, wearer: &Wearer) ->
         && check_equip_requirements(tables, item, &item.socketed, wearer, false)
 }
 
-/// ESR's charm groups: of all charms in a group, only the oldest one works.
-pub(crate) fn grouped_charms(tables: &ItemTables, items: &[Item], wearer: &Wearer) -> Vec<u32> {
-    const GROUPS: [&[&[u8; 4]]; 1] = [&[b"c11 ", b"c12 "]];
-    if !tables.data_profile().is_d2rloader() {
-        return Vec::new();
-    }
-    let mut inactive = Vec::new();
-    for codes in GROUPS {
-        let classes: Vec<i32> = codes.iter().filter_map(|code| tables.class_from_code(u32::from_le_bytes(**code))).collect();
+/// ESR's charm groups (charm-dedup): only one charm of a group works. That is the one of `working` that already
+/// did, or else the oldest. Returns the charms that work and those that do not.
+pub(crate) fn grouped_charms(tables: &ItemTables, items: &[Item], wearer: &Wearer, working: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let groups = tables.data_profile().settings().plugin("charm-dedup", "").and_then(|file| file.get("groups")?.as_array());
+    let (mut active, mut inactive) = (Vec::new(), Vec::new());
+    for codes in groups.into_iter().flatten().filter_map(|group| group.as_array()) {
+        let codes: Vec<u32> = codes.iter().filter_map(|code| d2_tables::conversions::code(code.as_str()?)).map(u32::from_le_bytes).collect();
         let mut group: Vec<u32> = items.iter()
-            .filter(|item| classes.contains(&item.class_id) && active_charm(tables, item, wearer)).map(|item| item.guid).collect();
-        group.sort_unstable();
-        inactive.extend(group.into_iter().skip(1));
+            .filter(|item| codes.contains(&item.code) && active_charm(tables, item, wearer)).map(|item| item.guid).collect();
+        group.sort_unstable_by_key(|guid| (!working.contains(guid), *guid));
+        let mut group = group.into_iter();
+        active.extend(group.next());
+        inactive.extend(group);
     }
-    inactive
+    (active, inactive)
 }
 
 /// Equipment outside the swap slots and active charms attach, except the carry1 copies that are not the active one.
@@ -334,7 +334,8 @@ fn attaches(tables: &ItemTables, item: &Item, wearer: &Wearer, duplicates: &[u32
 
 /// The player's stat graph: its extended list seeded with `base` (`stat -> value`, layer 0)
 /// and the attached item lists.
-pub(crate) fn player_graph(tables: &ItemTables, items: &[Item], primary: Option<u32>, wearer: &Wearer, player: UnitRef, base: &BTreeMap<StatKey, i32>, env: Env) -> (Graph, usize) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn player_graph(tables: &ItemTables, items: &[Item], primary: Option<u32>, working: &[u32], wearer: &Wearer, player: UnitRef, base: &BTreeMap<StatKey, i32>, env: Env) -> (Graph, usize) {
     let costs = &tables.stat_costs;
     let mut g = Graph::new(env);
     let root = g.alloc_ex(player, 0);
@@ -343,7 +344,7 @@ pub(crate) fn player_graph(tables: &ItemTables, items: &[Item], primary: Option<
     }
     let equipped = equipped_weapon(tables, items, primary).map(|w| w.guid);
     let mut duplicates = carry1::inactive_copies(tables, items);
-    duplicates.extend(grouped_charms(tables, items, wearer));
+    duplicates.extend(grouped_charms(tables, items, wearer, working).1);
     // Perks raise the worn items that do not count, too, such as the other weapon set.
     let worn: Vec<(&Item, bool)> = items.iter().map(|item| (item, attaches(tables, item, wearer, &duplicates)))
         .filter(|(item, counts)| *counts || wearer.perks != 0 && item.mode == mode::EQUIPMENT).collect();
@@ -362,10 +363,15 @@ pub(crate) fn player_graph(tables: &ItemTables, items: &[Item], primary: Option<
 }
 
 /// Return the player's nonzero item bonuses by packed stat key as full minus base.
+#[cfg(test)]
 pub(crate) fn player_item_stats(tables: &ItemTables, items: &[Item], primary: Option<u32>, wearer: &Wearer) -> BTreeMap<StatKey, i32> {
+    item_stats(tables, items, primary, &[], wearer)
+}
+
+fn item_stats(tables: &ItemTables, items: &[Item], primary: Option<u32>, working: &[u32], wearer: &Wearer) -> BTreeMap<StatKey, i32> {
     let player = UnitRef { kind: unit_type::PLAYER, guid: 0, class_id: wearer.class_id };
     let base = BTreeMap::from([(LEVEL.into(), wearer.level), (STRENGTH.into(), wearer.strength), (DEXTERITY.into(), wearer.dexterity)]);
-    let (g, root) = player_graph(tables, items, primary, wearer, player, &base, Env::default());
+    let (g, root) = player_graph(tables, items, primary, working, wearer, player, &base, Env::default());
     g.bonuses(&tables.stat_costs, root)
 }
 
@@ -503,6 +509,8 @@ fn sync_inventory(
     combat: &mut CombatState,
 ) {
     let (mut g, root) = equipment_graph(data, inventory, unit, expansion);
+    let wearer = equipment_wearer(unit, data.tables.data_profile(), expansion, 0);
+    inventory.working_charms = grouped_charms(&data.tables, &inventory.items, &wearer, &inventory.working_charms).0;
     super::esr_crafting::show(inventory, std::mem::take(&mut g.shown));
     inventory.item_stats = g.bonuses(&data.tables.stat_costs, root);
     unit.bleed_sources = g.sources(root, crate::monster::live::combat::esr_combat::BLEED_LENGTH);
@@ -659,7 +667,7 @@ pub(super) fn recheck_saved_equipment(loot: &mut super::ground::Loot, client: us
 
 /// The supplied attributes exclude equipment and active charms.
 pub(super) fn live_wearer(tables: &ItemTables, inventory: &Inventory, other: &Wearer) -> Wearer {
-    let stats = player_item_stats(tables, &inventory.items, inventory.primary_weapon, other);
+    let stats = item_stats(tables, &inventory.items, inventory.primary_weapon, &inventory.working_charms, other);
     Wearer {
         strength: other.strength + stats.get(&StatKey::from(STRENGTH)).copied().unwrap_or(0),
         dexterity: other.dexterity + stats.get(&StatKey::from(DEXTERITY)).copied().unwrap_or(0),
@@ -724,7 +732,7 @@ pub(super) fn equipment_graph(
     let player = UnitRef { kind: unit_type::PLAYER, guid: unit.guid, class_id: unit.class_id };
     // No environment clock in the area: the time-of-day ops (6, 7) add nothing.
     let env = Env { charstats: charstats_env(&data.charstats), time: None };
-    let (mut graph, root) = player_graph(&data.tables, &inventory.items, inventory.primary_weapon, &wearer, player, unit.base_stats(), env);
+    let (mut graph, root) = player_graph(&data.tables, &inventory.items, inventory.primary_weapon, &inventory.working_charms, &wearer, player, unit.base_stats(), env);
     // The final removal affects the player's set list, not the remaining pieces' own states.
     if let Some(set) = inventory.removed_set_bonus {
         let costs = &data.tables.stat_costs;

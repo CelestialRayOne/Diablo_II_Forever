@@ -141,6 +141,8 @@ pub(crate) struct Inventory {
     pub(crate) item_stats: std::collections::BTreeMap<StatKey, i32>,
     /// Breaking a set piece detaches the shared bonus until the next equipment recalculation.
     pub(crate) removed_set_bonus: Option<i16>,
+    /// The charms of ESR's groups that work now. They keep working when an older one comes in.
+    pub(crate) working_charms: Vec<u32>,
     /// The selected skills (`crate::item::skill_select`).
     pub(crate) hands: super::skill_select::Hands,
     /// Area monster ID of the player's hireling.
