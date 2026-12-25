@@ -171,6 +171,18 @@ impl ObjectLabelCatalog {
         }
     }
 
+    /// The door out of The Edge of Eternity says where it leads, as every other exit does.
+    pub(crate) fn guarded_door(meta: ObjectLabelMeta, record: u16, level: Option<u16>, exit: impl FnOnce(u16) -> Option<String>) -> ObjectLabelMeta {
+        const EDGE_OF_ETERNITY: u16 = 203;
+        if record != crate::door_pick::SUMMIT_DOOR || level != Some(EDGE_OF_ETERNITY) {
+            return meta;
+        }
+        match exit(EDGE_OF_ETERNITY) {
+            Some(text) => ObjectLabelMeta { text: text.into(), ..meta },
+            None => meta,
+        }
+    }
+
     pub(crate) fn resolve(&self, row: &ObjectRow) -> Option<ObjectLabelMeta> {
         let text = if row.record == SEWER_CHEST_RECORD && row.name == SEWER_CHEST_KEY {
             self.sewer_chest.as_ref()?
@@ -335,6 +347,15 @@ mod namespaced_tests {
 
     use super::ObjectLabelCatalog;
     use crate::stash_pick::ObjectRow;
+
+    #[test]
+    fn the_guarded_door_says_where_it_leads() {
+        let meta = |text: &str| super::ObjectLabelMeta { text: text.into(), name_offset: -30 };
+        let label = |record, level| ObjectLabelCatalog::guarded_door(meta("The Ancients' Way"), record, level, |level| (level == 203).then(|| "To The Citadel".into()));
+        assert_eq!(label(564, Some(203)), meta("To The Citadel"));
+        assert_eq!(label(564, Some(120)), meta("The Ancients' Way"));
+        assert_eq!(label(1, Some(203)), meta("The Ancients' Way"));
+    }
 
     struct MemFiles {
         files: HashMap<&'static str, &'static str>,

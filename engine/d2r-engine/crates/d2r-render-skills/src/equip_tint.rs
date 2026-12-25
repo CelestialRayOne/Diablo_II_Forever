@@ -270,7 +270,7 @@ mod gpu {
         Ok((StandardProgram { vertex, fragment, receipt: receipt.clone() }, receipt))
     }
 
-    /// Builds full-body unit-state colour blocks (`freeze`, `cold`, `holywindcold`, `blue`, `poison`) from installed `states.txt`
+    /// Builds the full-body colour block of every coloured state from the active `states.txt`
     /// and `transforms.json` (`map_cold`), sorted by descending `colorpri`. Each entry is
     /// `(state_id, colorpri, colorshift, cb2_0x150)` with `mask_floor = 1.0` at `+0x148`.
     fn load_state_cb2(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Vec<(u32, i32, u32, Vec<u8>)> {
@@ -281,16 +281,12 @@ mod gpu {
         let Some(head) = lines.next() else { return Vec::new() };
         let cols: Vec<&str> = head.split('\t').map(str::trim).collect();
         let col = |name: &str| cols.iter().position(|c| c.eq_ignore_ascii_case(name));
-        let (Some(i_state), Some(i_id), Some(i_pri), Some(i_shift)) = (col("state"), col("*ID"), col("colorpri"), col("colorshift")) else {
+        let (Some(i_id), Some(i_pri), Some(i_shift)) = (col("*ID"), col("colorpri"), col("colorshift")) else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for line in lines {
             let f: Vec<&str> = line.split('\t').collect();
-            let name = f.get(i_state).map(|s| s.trim()).unwrap_or("");
-            if !matches!(name, "freeze" | "cold" | "holywindcold" | "blue" | "poison") {
-                continue;
-            }
             let (Some(id), Some(pri), Some(shift)) = (
                 f.get(i_id).and_then(|s| s.trim().parse::<u32>().ok()),
                 f.get(i_pri).and_then(|s| s.trim().parse::<i32>().ok()),
@@ -307,6 +303,15 @@ mod gpu {
         }
         out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         out
+    }
+
+    #[test]
+    fn every_coloured_state_tints_the_body_by_its_priority() {
+        let states = "state\t*ID\tcolorpri\tcolorshift\nnone\t0\t\t\nred\t91\t70\t1\nzeal\t274\t99\t2\ndemon\t207\t70\t130\n";
+        let row: Value = crate::map_cold::TRANSFORM_FIELDS.iter().map(|f| (f.to_string(), json!({"x": 0, "y": 0, "z": 0, "w": 1}))).collect::<serde_json::Map<_, _>>().into();
+        let transforms = json!({"transforms": vec![row; 128]}).to_string().into_bytes();
+        let rows = load_state_cb2(&mut |path| Ok(if path == crate::map_cold::STATES_TXT { states.as_bytes().to_vec() } else { transforms.clone() }));
+        assert_eq!(rows.iter().map(|r| (r.0, r.2)).collect::<Vec<_>>(), [(274, 2), (91, 1)], "130 colours monsters only");
     }
 
     #[test]
@@ -356,7 +361,7 @@ mod gpu {
         const HERO_ID: u32 = 9901;
         // Cold and freeze states must produce full-body mask_floor=1.0 tint even when no gear is worn.
         for state in [11u8, 1u8] {
-            crate::shapeshift::set_player_states(&[((0, HERO_ID), vec![state])]);
+            crate::shapeshift::set_player_states(&[((0, HERO_ID), vec![state.into()])]);
             let (shift, block) = tint.unit_state_cb2(HERO_ID).expect("whole-body cold/freeze tint");
             assert_eq!(shift, 108);
             assert_eq!(&block[MASK_FLOOR_AT..MASK_FLOOR_AT + 4], &1.0f32.to_le_bytes());
@@ -576,7 +581,7 @@ mod gpu {
         }
 
         /// Batch 16A: highest-priority active
-        /// whole-unit colour state (`freeze`, `cold`, `holywindcold`, `blue`, `poison` from `states.txt` + `transforms.json`)
+        /// whole-unit colour state (`states.txt` + `transforms.json`)
         /// for player `id`, applying `mask_floor = 1.0` across ALL hero meshes including skin.
         /// Off: `D2R_HERO_STATE_SKIN_TINT=0`.
         pub fn unit_state_cb2(&self, id: u32) -> Option<(u32, Vec<u8>)> {

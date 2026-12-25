@@ -8,6 +8,8 @@ pub struct EntityVfx {
     pub scale: f32,
     pub track: Option<f32>,
     pub hard_kill: bool,
+    /// The entity has colour variants. A missile takes the first one of the difficulty levels, index 2.
+    pub variant: bool,
 }
 
 fn transform(t: &Value, path: &str) -> Result<([f32; 3], f32), String> {
@@ -50,11 +52,17 @@ fn transform(t: &Value, path: &str) -> Result<([f32; 3], f32), String> {
     ))
 }
 
+fn has_variants(def: &Value) -> bool {
+    let components = |e: &Value| e["components"].as_array().is_some_and(|c| c.iter().any(|c| c["type"] == "VariantDefinitionComponent"));
+    def["entities"].as_array().is_some_and(|e| e.iter().any(components))
+}
+
 pub(crate) fn resolve(
     def: &Value,
     path: &str,
     source_skill: Option<&str>,
 ) -> Result<Vec<EntityVfx>, String> {
+    let variant = has_variants(def);
     let mut picks = Vec::new();
     for e in def["entities"].as_array().into_iter().flatten() {
         let components = || e["components"].as_array().into_iter().flatten();
@@ -90,6 +98,7 @@ pub(crate) fn resolve(
                 .as_f64()
                 .map(|v| v as f32),
             hard_kill: vfx["hardKillOnDestroy"].as_bool().unwrap_or(false),
+            variant,
         });
     }
     Ok(picks)
@@ -186,7 +195,8 @@ mod tests {
                 offset: [0.0; 3],
                 scale: 1.0,
                 track: None,
-                hard_kill: false
+                hard_kill: false,
+                variant: false,
             }
         );
         assert_eq!(
@@ -208,6 +218,14 @@ mod tests {
                 ..default
             }
         );
+    }
+
+    #[test]
+    fn an_entity_with_variants_marks_its_programs() {
+        let plain = json!({"entities": [entity("a")]});
+        assert!(!resolve(&plain, PATH, None).unwrap()[0].variant);
+        let tinted = json!({"entities": [{"components": [{"type": "VariantDefinitionComponent", "filename": "x_variant.json"}]}, entity("a")]});
+        assert!(resolve(&tinted, PATH, None).unwrap()[0].variant);
     }
 
     #[test]

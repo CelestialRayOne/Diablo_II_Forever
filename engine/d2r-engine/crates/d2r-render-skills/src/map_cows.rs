@@ -1201,7 +1201,7 @@ struct KindPalette {
     receipt: Value,
 }
 
-fn variant_table(entity: &[u8], read: &dyn Fn(&str) -> std::result::Result<Vec<u8>, String>)
+pub(crate) fn variant_table(entity: &[u8], read: &dyn Fn(&str) -> std::result::Result<Vec<u8>, String>)
     -> std::result::Result<Option<(String, Value)>, String>
 {
     let def: Value = serde_json::from_slice(entity).map_err(|e| e.to_string())?;

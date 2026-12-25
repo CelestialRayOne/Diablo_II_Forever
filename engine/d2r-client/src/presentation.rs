@@ -279,6 +279,8 @@ pub struct Snapshot {
     /// Global skill delay cooldown (`STATE_SKILLDELAY` 121 or active local delay timer) is running;
     /// `ui::skill_use` tints every delayed skill red on the HUD and active skill bar.
     pub skill_delay_active: bool,
+    /// A mod's skills whose cooldown runs, red as well.
+    pub cooling_skills: Vec<u16>,
     /// The connected cast guard's equipment result, published with the confirmed hand skills.
     pub weapon_skills: Option<crate::casts::WeaponSkillAvailability>,
     /// The local hero placed by the server in this act.
@@ -2167,6 +2169,7 @@ pub fn offline_snapshot() -> Snapshot {
         den_of_evil_available: None,
         hero_town: false,
         skill_delay_active: false,
+        cooling_skills: Vec::new(),
         weapon_skills: None,
         world_hero: None,
         world_rooms: Vec::new(),

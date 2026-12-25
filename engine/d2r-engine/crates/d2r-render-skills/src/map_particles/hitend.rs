@@ -852,7 +852,21 @@ impl UnitFlight {
             contact.frame0 = frame0;
             // The missile cell after this tick (`CLIENTS_GetUnitX/Y` of the hit function) and the end of the flight.
             let at_cell: [i64; 2];
+            if row.overlap && self.ticks == 0 {
+                let start = match &self.mode {
+                    Mode::Tracer { tracer, .. } => cell_of(tracer.pos),
+                    Mode::Path { .. } | Mode::Steps { .. } => {
+                        let at = pos_at(0.0);
+                        cell_of(world_to_q16(at[0], at[2]))
+                    }
+                };
+                contact.probe(UnitQuery { tick: 0, cell: start, size: row.size, mode_mask: row.move_test_mask() });
+            }
             let (ended, range_end) = match &mut self.mode {
+                _ if let Some(o) = contact.outcomes.last().filter(|o| o.removed) => {
+                    at_cell = o.cell;
+                    (true, false)
+                }
                 Mode::Tracer { tracer, grid } => {
                     contact.frames_left = tracer.frame - 1;
                     let r = {
@@ -1116,6 +1130,18 @@ mod tests {
         b.extend(vec![0u8; n]);
         b.extend(vec![1u8; n]);
         Arc::new(CollisionGrid::from_bmcol(&b).unwrap())
+    }
+    #[test]
+    fn overlap_hits_a_unit_on_the_starting_cell() {
+        let strikes = |overlap| {
+            let row = MissileRow { overlap, ..bolt_row() };
+            let mut units = List(vec![TargetUnit::monster(2, [10, 10], 1)], Vec::new(), false);
+            let mut f = UnitFlight::straight(Arc::new(row), open_grid(64, 64), [21.0, 0.0, 21.0], [1.0, 0.0, 0.0], "t", 9_999);
+            let hits = f.advance(0.04, 0, &mut units, &|_| [21.0, 0.0, 21.0]);
+            (hits.len(), f.done)
+        };
+        assert_eq!(strikes(true), (1, true));
+        assert_eq!(strikes(false), (0, false));
     }
     /// A plain unit list with a damage log (the Units contract without the registry).
     struct List(Vec<TargetUnit>, Vec<u32>, bool);

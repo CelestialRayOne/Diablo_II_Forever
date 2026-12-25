@@ -787,6 +787,11 @@ pub struct SkillCosts {
 }
 
 impl SkillCosts {
+    /// The skills with a cooldown all of them share.
+    pub fn shared_delay_skills(&self) -> impl Iterator<Item = u16> + '_ {
+        self.global_delays.keys().copied()
+    }
+
     /// The formula of the cooldown all skills share.
     pub fn global_delay(&self, skill: u16) -> Option<&str> {
         self.global_delays.get(&skill).map(String::as_str)
@@ -1446,6 +1451,8 @@ pub struct CastGuard {
     effective_levels: std::collections::BTreeMap<u16, u16>,
     /// The ready bolts of a held crossbow.
     bolts: Option<u32>,
+    /// The running cooldowns of a mod's skills.
+    pub cooldowns: crate::skill_cooldowns::SkillCooldowns,
 }
 
 /// What one held frame does ([`CastGuard::plan_held`]).
@@ -1629,6 +1636,10 @@ impl CastGuard {
         self.row(skill).map_or(0, |r| r.delay_ticks)
     }
 
+    pub fn costs(&self) -> Option<&SkillCosts> {
+        self.costs.as_ref()
+    }
+
     pub fn has_delay(&self, skill: u16) -> bool {
         self.row(skill).is_some_and(|r| r.has_delay)
     }
@@ -1745,6 +1756,9 @@ impl CastGuard {
         }
         let bolts = self.bolts.filter(|_| self.costs.as_ref().is_some_and(|costs| costs.global_delay(skill).is_some()));
         if bolts == Some(0) {
+            return Err(CastRefusal::SkillDelay(skill));
+        }
+        if self.cooldowns.holds(skill) {
             return Err(CastRefusal::SkillDelay(skill));
         }
         if bolts.is_none() && f.skill_delay && row.is_some_and(|r| r.has_delay) && skill_delay_on() {

@@ -91,6 +91,7 @@ pub mod wire; // Consumers of the typed 1.14d server messages (HOOK)
 pub mod attack_miss;
 pub mod fixed_skills; // Skills with rules of their own, on tables that moved them
 pub mod casts; // Local player skill casts (guard, skills.txt costs, presentation feed)
+pub mod skill_cooldowns; // Per-skill and shared cooldowns of a mod
 pub mod server_delay; // cast-guard 1212: the 1.14d skills.txt `delay` the server refuses by (state 121)
 pub mod cast_sounds; // Cast start sounds of the local hero, every class
 pub mod cast_script; // Unattended live cast run (D2R_CLIENT_CAST_SCRIPT)

@@ -1026,6 +1026,9 @@ impl Network {
     /// True while either server `STATE_SKILLDELAY` (121) or the local
     /// `skills.txt` `delay`/`localdelay` timer is running.
     fn skill_delay_active(&self, now: u64) -> bool {
+        if crate::native_profile::data_profile().is_d2rloader() {
+            return false; // `sync_cooldowns` holds each skill on its own
+        }
         let server = self.world.resistance.player_state(crate::casts::STATE_SKILLDELAY) == Some(true);
         // cast-guard 1212: before the server's 121 the local timer holds only within the confirm window.
         server
@@ -1039,10 +1042,77 @@ impl Network {
                 ))
     }
 
+    /// Drop the cooldowns that are over and take over a shared one the server started.
+    fn sync_cooldowns(&mut self, now: u64) {
+        if !crate::native_profile::data_profile().is_d2rloader() || !crate::casts::skill_delay_on() {
+            return;
+        }
+        let state = |state| self.world.resistance.player_state(state);
+        let (own, shared) = (state(crate::skill_cooldowns::STATE_COOLDOWN), state(crate::casts::STATE_SKILLDELAY));
+        let mut cooldowns = std::mem::take(&mut self.casts.cooldowns);
+        cooldowns.sync(now, own, shared, || self.shared_delay_skills());
+        self.casts.cooldowns = cooldowns;
+    }
+
+    /// The skills a running shared cooldown holds back now.
+    fn shared_delay_skills(&self) -> Arc<[u16]> {
+        let Some(costs) = self.casts.costs() else { return [].into() };
+        costs.shared_delay_skills().filter(|&skill| self.delay_frames(skill, "globaldelay") > 0).collect()
+    }
+
+    /// The formula of a cooldown column of `skill`, in frames.
+    #[cfg(feature = "world")]
+    fn delay_frames(&self, skill: u16, column: &str) -> u64 {
+        let level = crate::casts::exact_level(&self.world.skills, skill).map_or(1, u32::from);
+        d2r_render::map_particles::castapi::skill_formula(u32::from(skill), level, column).map_or(0, |v| v.max(0) as u64)
+    }
+
+    #[cfg(not(feature = "world"))]
+    fn delay_frames(&self, _skill: u16, _column: &str) -> u64 {
+        0
+    }
+
+    /// The formulas of a mod's skills read the caster's other skills and stats.
+    fn note_formula_caster(&self) {
+        #[cfg(feature = "world")]
+        {
+            let world = &self.world;
+            let ranks: Vec<_> = world.skills.skills().filter_map(|(id, s)| {
+                let d2_gs::skill_packets::HardRank::Known(rank) = s.hard else { return None };
+                Some((u32::from(id), i32::from(rank), i32::from(crate::casts::exact_level(&world.skills, id).unwrap_or(rank))))
+            }).collect();
+            let stats = world.resistance.stat_totals(&world.hud.attributes, &world.items, world.hud.class);
+            d2r_render::map_particles::castapi::note_local_caster(&ranks, &stats);
+        }
+    }
+
+    /// Start the cooldowns of a cast sent at `sent_at`. The server starts them on the frame the skill acts.
+    fn start_cooldowns(&mut self, skill: u16, sent_at: u64, fcr: Option<u32>) {
+        self.note_formula_caster();
+        let family = active_weapon_family(&self.world.items, self.world.hud.class);
+        let cycle = cast_cycle_ms(skill, self.world.hud.class, family, fcr, self.player_ias(), true);
+        let confirm_by = sent_at.saturating_add(crate::server_delay::confirm_window_ms(cycle));
+        let acts_at = sent_at + cast_action_ms(skill, self.world.hud.class, family, fcr);
+        let own = self.delay_frames(skill, "localdelay");
+        if own > 0 {
+            self.casts.cooldowns.start(skill, acts_at + own * crate::casts::HELD_FRAME_MS, confirm_by);
+        }
+        // A crossbow spends a bolt instead of the shared cooldown.
+        let shared = self.delay_frames(skill, "globaldelay");
+        if shared > 0 && self.ready_bolts().is_none() {
+            let skills = self.shared_delay_skills();
+            self.casts.cooldowns.start_shared(skills, acts_at + shared * crate::casts::HELD_FRAME_MS, confirm_by);
+        }
+    }
+
     /// local delay timer of a written delayed cast; cast-guard 1212: from the 1.14d `delay`
     /// (`server_delay`), with the confirm window for the server's 121, on the press and the held paths alike.
     fn start_skill_delay(&mut self, skill: u16, sent_at: u64, fcr: Option<u32>) {
         if !crate::casts::skill_delay_on() {
+            return;
+        }
+        if crate::native_profile::data_profile().is_d2rloader() {
+            self.start_cooldowns(skill, sent_at, fcr);
             return;
         }
         let delay_ticks = self.casts.delay_ticks(skill);
@@ -1243,6 +1313,20 @@ fn pointer_hold_cycle_ms(kind: crate::casts::PointerHoldKind, class: Option<u8>,
         matches!(kind, PointerHoldKind::RightGeneric { .. } | PointerHoldKind::LeftGeneric { .. })
             .then_some(crate::casts::HELD_FALLBACK_MS)
     })
+}
+
+/// How long after its send a cast acts.
+#[cfg(feature = "world")]
+fn cast_action_ms(skill: u16, class: Option<u8>, family: &str, fcr: Option<u32>) -> u64 {
+    let Some((modes, class)) = installed_mode_tables().zip(class) else { return 0 };
+    let skill = d2r_assets::skill_identity::look(u32::from(skill));
+    let timing = modes.skill_attack_timing(class, skill, family).or_else(|| modes.spell_timing(class, skill, family, fcr));
+    timing.map_or(0, |t| u64::from(t.action_ticks) * crate::casts::HELD_FRAME_MS)
+}
+
+#[cfg(not(feature = "world"))]
+fn cast_action_ms(_skill: u16, _class: Option<u8>, _family: &str, _fcr: Option<u32>) -> u64 {
+    0
 }
 
 #[cfg(not(feature = "world"))]
@@ -4012,7 +4096,7 @@ impl Network {
                                         until.max(self.skill_delay_until)
                                     } else {
                                         until
-                                    };
+                                    }.max(self.casts.cooldowns.until(gesture.kind.skill()).unwrap_or(0));
                                     self.fire_bolt_hold = Some(crate::casts::ActiveFireBoltHold {
                                         gesture,
                                         weapons: self.fire_bolt_weapons(),
@@ -4346,6 +4430,14 @@ impl Network {
             let [own, others] = [more, 0].map(|more| (rules.attack_frames + more).max(0) as u32);
             d2r_render::attack::note_crossbow_frames(own, others);
         }
+        #[cfg(feature = "world")]
+        if crate::native_profile::data_profile().is_d2rloader() {
+            const FRENZY: u16 = 147;
+            const FRAMES_OFF_A_SWING: u16 = 920;
+            let w = &self.world;
+            let fewer = w.resistance.stat_totals(&w.hud.attributes, &w.items, w.hud.class).iter().find(|(id, _)| *id == FRAMES_OFF_A_SWING).map_or(0, |&(_, v)| v);
+            d2r_render::attack::note_frenzy_frames(d2r_assets::skill_identity::look(u32::from(crate::fixed_skills::own(FRENZY))), fewer);
+        }
     }
 
     fn presented_cast(&self, planned: &crate::casts::PlannedCast, _from_hold: bool) -> crate::casts::PresentedCast {
@@ -4366,6 +4458,11 @@ impl Network {
         // and blade counts depend on it.
         #[cfg(feature = "world")]
         d2r_render::world_frame::note_local_skill_level(d2r_assets::skill_identity::look(u32::from(planned.skill)), crate::casts::exact_level(&world.skills, planned.skill));
+        // The formulas of a changed or added skill also read the caster's other skills and stats.
+        #[cfg(feature = "world")]
+        if !d2r_assets::skill_identity::retail(d2r_assets::skill_identity::look(u32::from(planned.skill))) {
+            self.note_formula_caster();
+        }
         // Echoing Strike (388) calc5 scales projectile count from Mirrored Blades (392) hard points.
         #[cfg(feature = "world")]
         if crate::fixed_skills::base(planned.skill) == 388 {
@@ -4919,7 +5016,8 @@ impl Network {
                     });
                 }
             }
-            if self.casts.has_delay(kind.skill()) && self.skill_delay_active(now) {
+            self.sync_cooldowns(now);
+            if self.casts.cooldowns.holds(kind.skill()) || self.casts.has_delay(kind.skill()) && self.skill_delay_active(now) {
                 // Cooldown still active: hold quietly until STATE_SKILLDELAY / local delay timer expires.
                 self.fire_bolt_hold = Some(hold);
                 return;
@@ -5091,6 +5189,7 @@ impl Network {
             return None;
         }
         self.casts.set_bolts(self.ready_bolts());
+        self.sync_cooldowns(self.now_ms());
         self.casts.set_effective_levels(crate::skill_ui_bonus::levels(&self.world).ranks);
         let unit_at = |t: u8, id: u32| self.cast_unit_at(aim, t, id);
         let granted = self.granted_hand_skills();
@@ -5223,6 +5322,7 @@ impl Network {
             }
         };
         self.casts.set_bolts(self.ready_bolts());
+        self.sync_cooldowns(self.now_ms());
         self.casts.set_effective_levels(crate::skill_ui_bonus::levels(&self.world).ranks);
         let monsters = &self.world.monsters;
         let unit_at = |t: u8, id: u32| (t == crate::casts::UNIT_MONSTER).then(|| monsters.get(d2_gs::monsters::ServerUnitId(id)).map(|u| u.position)).flatten();
@@ -9275,7 +9375,19 @@ impl Network {
                     );
                 }
             }
-            // The local player's server skill events (0xA3: Thunder Storm strikes).
+            if let WorldEvent::Cast(cast) = event {
+                let place = |p: d2_gs::d2gs::Position| [f32::from(p.x), f32::from(p.y)];
+                let at = |kind: u8, id: u32| match kind {
+                    1 => monsters.get(d2_gs::monsters::ServerUnitId(id)).map(|m| place(m.position)),
+                    0 if player.0 == Some(id) => player.1.map(place),
+                    0 => self.movement.players.units.get(&id).map(|p| place(p.confirmed)),
+                    _ => None,
+                };
+                if let Some(fact) = crate::hydra::item_cast(cast, at, player.0) {
+                    feed.push_skill_event(fact);
+                }
+            }
+            // The server's skill events (0xA3).
             if let WorldEvent::Message(d2_gs::d2gs_messages::ServerMessage::QueueSkillEvent(m)) = event {
                 let fact = crate::hydra::skill_event(m, &unit, player);
                 if script {
@@ -10671,6 +10783,8 @@ impl PlayNetwork {
                 let den_of_evil_available = net.area_voice.picks().map(|p| p[crate::presentation::level_banner::DEN_QUEST_PICK] != 0);
                 let hero_town = crate::casts::hero_in_town_at(&net.world, net.movement.request_focus(now_ms)); // Use the drawn town boundary.
                 let skill_delay_active = net.skill_delay_active(now_ms);
+                net.sync_cooldowns(now_ms);
+                let cooling_skills = net.casts.cooldowns.waiting();
                 let world_hero = crate::connected_movement::ConfirmedHero::read(&net.world, world_identity);
                 #[cfg(feature = "world")]
                 let world_rooms = net.world.revealed_world_rooms();
@@ -10764,7 +10878,7 @@ impl PlayNetwork {
                     (quests.as_ref().map(Arc::as_ptr), party_view.as_ref().map(Arc::as_ptr), party_automap.clone(), net.altar_display.line()),
                     (waypoint.as_ref().map(Arc::as_ptr), (pets.clone(), allies.clone())), // + summon portraits, party players
                     (vendor.as_ref().map(Arc::as_ptr), Arc::as_ptr(&town_npcs), npc_menu.as_ref().map(Arc::as_ptr),
-                     Arc::as_ptr(&world_pointer), (world_key, net.pointer.object_input.clone()), (world_level, hero_level, hero_town, skill_delay_active), world_rooms.clone(), world_hero, movement_view),
+                     Arc::as_ptr(&world_pointer), (world_key, net.pointer.object_input.clone()), (world_level, hero_level, hero_town, (skill_delay_active, cooling_skills.clone())), world_rooms.clone(), world_hero, movement_view),
                     (Arc::as_ptr(&wire_view), Arc::as_ptr(&others_view), (ping_ms, corrections, silent_s), net.difficulty_scaling),
                 );
                 if published.as_ref() != Some(&key) {
@@ -10882,11 +10996,19 @@ impl PlayNetwork {
                         den_of_evil_available,
                         hero_town,
                         skill_delay_active,
+                        cooling_skills,
                         weapon_skills: Some(weapon_skills),
                         world_hero,
                         world_rooms,
                         // The colour inputs of the local and the other players' worn items (before `others` moves the view).
                         worn_colours: Some(Arc::new({
+                            #[cfg(feature = "world")]
+                            if let Some(rows) = crate::wire::state_cues::StateRows::installed() {
+                                let others = others_view.units.iter().map(|(u, _)| (u.id, rows.player_weapon_state(Some(u.class),
+                                    |s| wire_view.unit_states.iter().any(|(unit, states)| *unit == (0, u.id) && states.contains(&s)))));
+                                let own = world.player_id.map(|id| (id, rows.player_weapon_state(world.hud.class, |s| player_states.contains(&u32::from(s)))));
+                                d2r_render::map_particles::cast::note_weapon_states(world.player_id, others.chain(own).collect());
+                            }
                             let mut wc = crate::worn_colour::worn_colours(&world.items, &|l| net.price_wire.header(l),
                                 &|id| if world.player_id == Some(id) { player_states.clone() } else { crate::worn_colour::unit_states(&wire_view.unit_states, id) }, // round 5 HOOK: states (others: clientwire's unit state store)
                                 world.player_id.into_iter().chain(others_view.units.iter().map(|(u, _)| u.id)));

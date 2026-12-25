@@ -112,6 +112,7 @@ impl Overlay {
             scale: 1.0,
             track: None,
             hard_kill: self.hard_kill,
+            variant: false,
         }]
     }
 }
@@ -621,6 +622,7 @@ mod tests {
                 scale: 1.0,
                 track: None,
                 hard_kill: hard,
+                variant: false,
             }],
         }
     }
@@ -654,7 +656,7 @@ mod tests {
         ].into_iter().collect();
         let read = |p: &str| files.get(p).map(|s| s.as_bytes().to_vec()).ok_or_else(|| p.to_string());
         let t = item_states(&read).unwrap();
-        let names: Vec<(u8, &str)> = t.iter().map(|s| (s.state, s.name.as_str())).collect();
+        let names: Vec<(u16, &str)> = t.iter().map(|s| (s.state, s.name.as_str())).collect();
         assert_eq!(names, vec![(1, "fullsetgeneric"), (4, "hidden"), (2, "monsterset")]);
         let full = &t[0];
         assert!(full.cast.is_none() && full.remove.is_none());
@@ -722,8 +724,8 @@ mod tests {
             hard_kill: true,
             anim_s: 0.4,
             programs: vec![
-                EntityVfx { entity: "hard".into(), program: "p/hard.particles".into(), offset: [0.0; 3], scale: 1.0, track: None, hard_kill: true },
-                EntityVfx { entity: "soft".into(), program: "p/soft.particles".into(), offset: [0.0; 3], scale: 1.0, track: None, hard_kill: false },
+                EntityVfx { entity: "hard".into(), program: "p/hard.particles".into(), offset: [0.0; 3], scale: 1.0, track: None, hard_kill: true, variant: false },
+                EntityVfx { entity: "soft".into(), program: "p/soft.particles".into(), offset: [0.0; 3], scale: 1.0, track: None, hard_kill: false, variant: false },
             ],
         };
         let t = vec![ItemState { state: 77, name: "mixed".into(), sources: vec![], cast: None, loops: vec![mixed], remove: None, missing: vec![] }];
@@ -751,7 +753,7 @@ mod tests {
     fn starts(a: &[Act]) -> Vec<(u32, u16, Slot)> {
         a.iter().filter_map(|a| match a { Act::Start { player, state, slot, .. } => Some((*player, *state, *slot)), _ => None }).collect()
     }
-    fn ends(a: &[Act]) -> Vec<(u32, u8, Slot, bool)> {
+    fn ends(a: &[Act]) -> Vec<(u32, u16, Slot, bool)> {
         a.iter().filter_map(|a| match a { Act::End { player, state, slot, cut } => Some((*player, *state, *slot, *cut)), _ => None }).collect()
     }
 
@@ -837,7 +839,7 @@ mod tests {
         let read = move |rel: &str| d2r_assets::gamefiles::read_under(&legacy, rel).map_err(|e| format!("{rel}: {e}"));
         let t = item_states(&read).unwrap();
         println!("{t:#?}");
-        let names: Vec<(u8, &str)> = t.iter().map(|s| (s.state, s.name.as_str())).collect();
+        let names: Vec<(u16, &str)> = t.iter().map(|s| (s.state, s.name.as_str())).collect();
         assert_eq!(names, vec![(175, "fullsetgeneric"), (176, "monsterset")]);
         let full = &t[0];
         assert_eq!(full.sources.len(), 6, "{:?}", full.sources);

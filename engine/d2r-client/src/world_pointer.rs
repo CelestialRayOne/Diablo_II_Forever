@@ -604,7 +604,11 @@ impl PointerProducer {
                 return Some((key, crate::object_labels::ObjectLabelCatalog::titled(meta, self.portals.level_name(level))));
             }
             let row = self.doors.chest_label_row(key)?;
-            Some((key, self.object_label_catalog.resolve(row)?))
+            let mut label = self.object_label_catalog.resolve(row)?;
+            if crate::native_profile::data_profile().is_d2rloader() {
+                label = crate::object_labels::ObjectLabelCatalog::guarded_door(label, row.record, level, |level| self.portals.exit_label(level));
+            }
+            Some((key, label))
         }).collect();
         now.objects.extend(self.portals.pickables()); // Warps, portals, shrines
         self.portals.publish(); // Their click areas and labels for the window

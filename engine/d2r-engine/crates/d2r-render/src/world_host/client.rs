@@ -2797,7 +2797,7 @@ impl WorldFrameHost for WorldScene {
             };
             let release_s = avatar_timing.as_ref().map_or(0.0, |t| t.action_s);
             let root = self.scene.args.root.clone();
-            let handled = other_casts::dispatch(&mut self.scene.p_streamer, &root, cast.skill, || other_casts::cast_input(origin, target, "", 0.0, release_s));
+            let handled = other_casts::dispatch(&mut self.scene.p_streamer, &root, cast.skill, other_casts::By::Local(None), None, || other_casts::cast_input(origin, target, "", 0.0, release_s));
             if let other_casts::Handled::Done(Some(line)) = &handled {
                 println!("world player cast (generic) {line}");
             }
@@ -3036,7 +3036,16 @@ impl WorldFrameHost for WorldScene {
     fn player_held(&mut self, held: Option<crate::world_frame::PlayerHeld>) {
         self.local_held_whirlwind = held.is_some_and(|h| d2r_assets::skill_identity::retail(h.skill) && h.skill == 151);
         let origin = self.plan_origin_tiles;
-        self.player.held(held.map(|h| crate::world_frame::PlayerHeld { aim_xz: act_to_plan_hd(h.aim_xz, origin), ..h }));
+        let held = held.map(|h| crate::world_frame::PlayerHeld { aim_xz: act_to_plan_hd(h.aim_xz, origin), ..h });
+        if let Some(hero) = self.local_hero.filter(|_| other_casts::local_on()) {
+            let floorless = self.src.as_ref().is_some_and(|s| active_floorless_ground(self.floorless_ground, &s.floor));
+            let ground = |[x, z]: [f32; 2]| crate::unit_ray::feet([x, z], resolve_terrain_unit_ground(&self.terrain_frame, x, z, floorless).unwrap_or(0.0));
+            let at = self.scene.others.as_ref().and_then(|o| o.cast_anchor(hero.player)).map_or_else(|| ground(hero.ground_hd), |a| a.at);
+            let target = held.map_or(at, |h| ground(h.aim_xz));
+            let root = self.scene.args.root.clone();
+            self.other_casts.held(&mut self.scene.p_streamer, &root, held.map(|h| h.skill), at, target);
+        }
+        self.player.held(held);
     }
 
     fn revealed_missile(&mut self, wall: Option<crate::world_frame::RevealedMissile>) {
@@ -3059,10 +3068,23 @@ impl WorldFrameHost for WorldScene {
     fn skill_event(&mut self, event: crate::world_frame::SkillEvent) -> Option<String> {
         use crate::map_particles::castapi::storm_server as storm;
         let skill_retail = d2r_assets::skill_identity::retail(event.skill);
-        if skill_retail && let Some(xz) = event.at_xz {
+        let ground = |xz: [f32; 2]| {
             let p = act_to_plan_hd(xz, self.plan_origin_tiles);
             let y = self.src.as_ref().and_then(|s| s.floor.unit_height(p[0], p[1])).unwrap_or(0.0);
-            let world_at = crate::unit_ray::feet(p, y);
+            crate::unit_ray::feet(p, y)
+        };
+        if (!skill_retail || event.from_xz.is_some()) && let Some(xz) = event.at_xz {
+            let (from, at) = (event.from_xz.map(ground), ground(xz));
+            let root = self.scene.args.root.clone();
+            let started = crate::map_particles::castapi::start_event(&mut self.scene.p_streamer, &root, &event, from, at);
+            return started.err().and_then(|e| crate::map_particles::castapi::withhold_once(event.skill, &format!("server event of skill {}: {e}", event.skill)));
+        }
+        if !event.own {
+            return None;
+        }
+        if skill_retail && let Some(xz) = event.at_xz {
+            let p = act_to_plan_hd(xz, self.plan_origin_tiles);
+            let world_at = ground(xz);
             if let Some(units) = crate::classfx::assassin::ma_release_units(event.skill, event.param, world_at) {
                 let total = units.len();
                 let mut started = 0usize;

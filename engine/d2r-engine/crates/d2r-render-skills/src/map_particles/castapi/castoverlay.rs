@@ -830,8 +830,8 @@ mod tests {
             hard_kill_on_destroy: false,
         });
         player.add_caster_layers(vec![
-            EntityVfx { entity: "primary".into(), program: "data/hd/vfx/test/shared_primary.particles".into(), offset: [0.0; 3], scale: 1.0, track: None, hard_kill: false },
-            EntityVfx { entity: "secondary".into(), program: "data/hd/vfx/test/shared_secondary.particles".into(), offset: [0.0; 3], scale: 1.0, track: None, hard_kill: false },
+            EntityVfx { entity: "primary".into(), program: "data/hd/vfx/test/shared_primary.particles".into(), offset: [0.0; 3], scale: 1.0, track: None, hard_kill: false, variant: false },
+            EntityVfx { entity: "secondary".into(), program: "data/hd/vfx/test/shared_secondary.particles".into(), offset: [0.0; 3], scale: 1.0, track: None, hard_kill: false, variant: false },
         ]);
         let packed = pack_plans(&read, &[player], false);
         assert_eq!(packed.len(), 1);

@@ -465,6 +465,9 @@ impl UnitDescent {
     }
 }
 
+/// The highest drawn action rate: an Extra Fast monster of a mod saves frames past the game's own 175%.
+const FASTEST: u32 = 600;
+
 #[derive(Clone, Debug)]
 struct Tracked {
     unit: WorldUnit,
@@ -622,11 +625,11 @@ impl Tracked {
         use crate::map_units::UnitMode as M;
         let pct = match mode {
             M::Attack1 | M::Attack2 => self.attack_rate_pct,
-            M::HirelingJab if self.jab_receipt() => self.attack_rate_pct,
+            M::HirelingJab if self.jab_receipt() => self.attack_rate_pct.map(|p| p.min(175)),
             M::Cast => self.cast_rate_pct,
             _ => None,
         };
-        pct.map_or(1.0, |p| f64::from(p.clamp(15, 175)) / 100.0)
+        pct.map_or(1.0, |p| f64::from(p) / 100.0)
     }
 
     fn current_rate_scale(&self) -> f64 {
@@ -935,8 +938,8 @@ impl WorldUnits {
                         continue;
                     };
                     let old_scale = t.current_rate_scale();
-                    t.attack_rate_pct = attack_rate_pct.map(|p| p.clamp(15, 175));
-                    t.cast_rate_pct = cast_rate_pct.map(|p| p.clamp(15, 175));
+                    t.attack_rate_pct = attack_rate_pct.map(|p| p.clamp(15, FASTEST));
+                    t.cast_rate_pct = cast_rate_pct.map(|p| p.clamp(15, FASTEST));
                     let new_scale = t.current_rate_scale();
                     if (old_scale - new_scale).abs() > f64::EPSILON {
                         t.mode_clip_base += (now_s - t.mode_rate_since).max(0.0) * old_scale;
@@ -1345,7 +1348,7 @@ pub struct DruidState {
     pub meteors_xz: Vec<[f32; 2]>,
 }
 
-/// A server skill event (`0xA3`, `SUNITMSG_QueueSkillEvent`) of the local player
+/// A server skill event (`0xA3`, `SUNITMSG_QueueSkillEvent`)
 /// ([`WorldFrameHost::skill_event`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkillEvent {
@@ -1353,10 +1356,15 @@ pub struct SkillEvent {
     pub skill: u32,
     /// 0xA3 `param` byte (charge tier 1..=3).
     pub param: u8,
+    pub level: u32,
+    /// Whether the local player caused it. The hand-coded presenters draw only these.
+    pub own: bool,
     /// The target unit's id (None: the event has none).
     pub target: Option<u32>,
     /// HD ground (x, z) of the target unit, else of the event's point (None: unknown).
     pub at_xz: Option<[f32; 2]>,
+    /// HD ground (x, z) of the caster when an item casts the skill; None for a `0xA3`.
+    pub from_xz: Option<[f32; 2]>,
 }
 
 /// A server fact about a hydra unit ([`WorldFrameHost::hydra`]).

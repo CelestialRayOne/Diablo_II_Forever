@@ -252,7 +252,13 @@ fn every_mod_missile_skill_is_ported_or_accounted_for() {
             retail += 1;
             continue;
         }
-        match plan(&read, id, 1) {
+        let found = Kit::new(&read, id, false).map(|(kit, low, _)| {
+            for gap in &kit.gaps {
+                *table.entry(classify(gap)).or_default() += 1;
+            }
+            low
+        });
+        match found {
             Ok(p) if p.has_visible_presentation() => {
                 ported += 1;
                 *by_class.entry(row.get("charclass").filter(|c| !c.is_empty()).cloned().unwrap_or_else(|| "none".into())).or_default() += 1;

@@ -49,7 +49,7 @@ fn level_speed_on() -> bool {
 }
 
 /// The connected client's noted level of a local skill (None: not noted).
-pub(crate) fn local_level(skill: u32) -> Option<u8> {
+pub fn local_level(skill: u32) -> Option<u8> {
     LOCAL_LEVELS.lock().ok().and_then(|levels| levels.get(&skill).copied())
 }
 
