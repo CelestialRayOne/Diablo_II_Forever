@@ -585,6 +585,7 @@ pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &
 }
 
 /// The numbers of the monster last pointed at, from its [`d2_gs::d2r::MonsterDetails`].
+#[derive(Clone)]
 pub struct LastEnemy {
     name: String,
     defense: i32,
