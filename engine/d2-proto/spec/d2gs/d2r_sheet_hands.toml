@@ -1,0 +1,22 @@
+doc = """Server event for sessions with CAP_D2RLOADER: what the character panel shows of the player's two active skills
+and of the weapon in use. Sent on joining and whenever a value changes."""
+seq = [
+  { id = "opcode", contents = [0xee] },
+  { id = "left", type = "hand" },
+  { id = "right", type = "hand" },
+  { id = "min_element", type = "u4", doc = "Sum of the elemental damage of a hit, without poison." },
+  { id = "max_element", type = "u4" },
+]
+
+[meta]
+id = "d2r_sheet_hands"
+endian = "le"
+
+[types.hand]
+seq = [
+  { id = "rating", type = "u4" },
+  { id = "min", type = "u4", doc = "Physical damage before percentages, in 256ths. A shield bash has the shield's." },
+  { id = "max", type = "u4" },
+  { id = "min_percent", type = "s4" },
+  { id = "max_percent", type = "s4" },
+]

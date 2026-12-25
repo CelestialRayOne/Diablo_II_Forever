@@ -146,6 +146,25 @@ pub struct StatText {
     socket_damage: HashMap<&'static str, String>,
     /// `ModStre9u` ("Repairs 1 durability in %d seconds") for `descfunc 11` when value < 100.
     repair_in_seconds: Option<String>,
+    skill_merge: Option<SkillMerge>,
+    bleed: Option<Bleed>,
+    /// The descfunc whose values are frames, worded as seconds.
+    pub seconds_func: Option<u8>,
+}
+
+/// A skill's plain line and its class-only line shown as one line with their sum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SkillMerge {
+    plain: u16,
+    class_only: u16,
+    text: String,
+}
+
+/// The stats that share the bleed line: lowest and highest percent and the length in frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Bleed {
+    stats: [u16; 3],
+    text: String,
 }
 
 const COLUMNS: [&str; 14] = [
@@ -240,7 +259,21 @@ impl StatText {
             );
         }
         let socket_damage = SOCKET_TEMPLATES.into_iter().filter_map(|key| text(key).map(|value| (key, value))).collect();
-        Ok(Self { rows, stat_id_by_name, enhanced_damage: text("strModEnhancedDamage"), socket_damage, repair_in_seconds: text("ModStre9u") })
+        Ok(Self { rows, stat_id_by_name, enhanced_damage: text("strModEnhancedDamage"), socket_damage, repair_in_seconds: text("ModStre9u"), ..Self::default() })
+    }
+
+    /// Show the line of `plain` and the line of `class_only` for the same skill as one with `text`. Refused when `text`
+    /// is no number followed by a name, or a row does not show its value as it is.
+    pub fn merge_skill_lines(&mut self, plain: u16, class_only: u16, text: &str) -> bool {
+        let as_is = |id: u16| self.get(id).is_some_and(|row| !matches!(row.op, Some(2..=5)));
+        let fits = as_is(plain) && as_is(class_only) && sprintf(text, &[Arg::Int(1), Arg::Str("")]).is_some();
+        self.skill_merge = fits.then(|| SkillMerge { plain, class_only, text: text.to_owned() });
+        fits
+    }
+
+    /// Show the bleed stats (lowest percent, highest percent, frames) as one line with `text`.
+    pub fn join_bleed(&mut self, stats: [u16; 3], text: &str) {
+        self.bleed = Some(Bleed { stats, text: text.to_owned() });
     }
 
     pub fn get(&self, id: u16) -> Option<&StatTextRow> {
@@ -490,11 +523,45 @@ pub fn fill_number(template: &str, number: impl Fn(NumberPlace) -> String) -> Op
     Some(out)
 }
 
+/// Fills number places in order with `value / per`: whole numbers cut off, `%f` without closing zeros. `%2$d` takes the
+/// second value.
+fn fill_in_order(template: &str, values: &[(i64, i64)]) -> Option<String> {
+    let mut out = String::new();
+    let (mut rest, mut next) = (template, 0);
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('%') {
+            out.push('%');
+            rest = after;
+            continue;
+        }
+        let mut place = next;
+        if let Some((number, after)) = rest.split_once('$')
+            && let Ok(number) = number.parse::<usize>()
+        {
+            (place, rest) = (number.checked_sub(1)?, after);
+        } else {
+            next += 1;
+        }
+        let end = rest.find(|c: char| c.is_ascii_alphabetic())? + 1;
+        let &(value, per) = values.get(place)?;
+        out.push_str(&fill_number(&format!("%{}", &rest[..end]), |place| quotient(value, per, place))?);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 /// Frames as the seconds of a stat line: whole ones for `%d`, else exact ones without closing zeros.
 fn seconds(frames: i64, place: NumberPlace) -> String {
-    let sign = if place.plus && frames >= 0 { "+" } else { "" };
-    let Some(decimals) = place.decimals else { return format!("{sign}{}", frames / 25) };
-    let text = format!("{sign}{:.decimals$}", frames as f64 / 25.);
+    quotient(frames, 25, place)
+}
+
+fn quotient(value: i64, per: i64, place: NumberPlace) -> String {
+    let sign = if place.plus && value >= 0 { "+" } else { "" };
+    let Some(decimals) = place.decimals else { return format!("{sign}{}", value / per) };
+    let text = format!("{sign}{:.decimals$}", value as f64 / per as f64);
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text }
 }
 
@@ -690,14 +757,51 @@ fn format_stat_lines_inner(
     poison_sources: Option<usize>, viewer: StatViewer<'_>, extended: bool,
 ) -> Vec<StatLine> {
     let mut merged = merge(stats);
+    let mut skill_sums: Vec<(u32, StatLine)> = Vec::new();
     let range = |id: u16, param: u32| viewer.ranges.and_then(|r| r.get(&(id, param)).copied());
     let note = |id: u16, value: i64| range(id, 0).map_or_else(String::new, |r| range_note(value, r));
     let prio = |id: u16| text.get(id).map_or(0, |r| r.priority);
     let mut keyed: Vec<(i32, u16, StatLine)> = Vec::new();
+    if let Some(m) = &text.skill_merge {
+        let plain: Vec<_> = merged.range((m.plain, 0)..=(m.plain, u32::MAX)).map(|(&(_, skill), &value)| (skill, value)).collect();
+        for (skill, plain) in plain {
+            let Some(&own) = merged.get(&(m.class_only, skill)) else { continue };
+            let Some(name) = u16::try_from(skill).ok().and_then(|id| names.skill(id)?.name.as_deref()) else { continue };
+            merged.remove(&(m.plain, skill));
+            merged.remove(&(m.class_only, skill));
+            if let sum @ 1.. | sum @ ..=-1 = plain + own
+                && let Some(line) = sprintf(&m.text, &[Arg::Int(sum), Arg::Str(name)])
+            {
+                skill_sums.push((skill, StatLine::Text { ids: vec![m.class_only, m.plain], text: line }));
+            }
+        }
+    }
+    if let Some(Bleed { stats: [low, high, frames], text }) = &text.bleed {
+        let value = |id: u16| merged.get(&(id, 0)).copied().unwrap_or(0);
+        let (min, max, length) = (value(*low), value(*high), value(*frames));
+        if min > 0 && max > 0 {
+            if let Some(line) = fill_in_order(text, &[(min, 1), (max, 1), (length, 25)]) {
+                keyed.push((prio(*low), *low, StatLine::Text { ids: vec![*low, *high, *frames], text: line }));
+            }
+            merged.retain(|(id, _), _| ![*low, *high, *frames].contains(id));
+        }
+    }
     let unknown = |keyed: &mut Vec<(i32, u16, StatLine)>, (id, param): (u16, u32), value: i64, why: Why| {
         keyed.push((prio(id), id, StatLine::Unknown { id, param, value, why }));
     };
+    if extended && complete {
+        for (anchor, ids, mut line) in damage_lines(text, &merged) {
+            let mut notes: Vec<String> = ids.iter().filter_map(|&id| merged.remove(&(id, 0)).map(|value| note(id, value))).collect();
+            notes.truncate(2);
+            notes.dedup();
+            line.extend(notes);
+            keyed.push((prio(anchor), anchor, StatLine::Text { ids: ids.to_vec(), text: line }));
+        }
+    }
     for (a, b) in DAMAGE_PAIRS {
+        if extended && complete {
+            break;
+        }
         let (va, vb) = (merged.get(&(a, 0)).copied(), merged.get(&(b, 0)).copied());
         if (a, b) == (17, 18)
             && complete
@@ -734,11 +838,20 @@ fn format_stat_lines_inner(
             }
         }
     }
-    if complete && let Some(line) = poison_sources.and_then(|count| socket_poison(text, &merged, count)) {
+    let count = poison_sources.or_else(|| {
+        // The item counts its poison sources itself; a list without the count has one.
+        let counted = merged.get(&(POISON_COUNT, 0)).and_then(|&n| usize::try_from(n).ok());
+        (extended && !socketed).then(|| counted.unwrap_or(1).max(1))
+    });
+    let poison_known = count.is_some();
+    if complete && let Some(line) = count.and_then(|count| socket_poison(text, &merged, count)) {
         for id in POISON { merged.remove(&(id, 0)); }
-        keyed.push((prio(57).max(prio(58)), 57, StatLine::Text { ids: POISON.to_vec(), text: line }));
+        keyed.push((if extended { prio(57) } else { prio(57).max(prio(58)) }, 57, StatLine::Text { ids: POISON.to_vec(), text: line }));
     }
     for id in POISON {
+        if extended && complete && poison_known {
+            break;
+        }
         let keys: Vec<(u16, u32)> = merged.range((id, 0)..=(id, u32::MAX)).map(|(k, _)| *k).collect();
         for k in keys {
             let v = merged.remove(&k).unwrap_or(0);
@@ -791,6 +904,8 @@ fn format_stat_lines_inner(
     // One stat's params in descending order (module note); the stable sort below keeps it.
     let mut rest: Vec<((u16, u32), i64)> = merged.into_iter().collect();
     rest.sort_by(|((a, pa), _), ((b, pb), _)| a.cmp(b).then(pb.cmp(pa)));
+    let mut skill_lines: Vec<(u32, StatLine)> = Vec::new();
+    let class_only = text.skill_merge.as_ref().map(|m| m.class_only);
     for ((id, param), value) in rest {
         let Some(row) = text.get(id) else {
             unknown(&mut keyed, (id, param), value, Why::NoRow);
@@ -808,10 +923,17 @@ fn format_stat_lines_inner(
                 {
                     t.push_str(&range_note(now, (lo, hi)));
                 }
-                keyed.push((row.priority, id, StatLine::Text { ids: vec![id], text: t }));
+                let t = StatLine::Text { ids: vec![id], text: t };
+                if Some(id) == class_only { skill_lines.push((param, t)) } else { keyed.push((row.priority, id, t)) }
             }
             Err(why) => unknown(&mut keyed, (id, param), value, why),
         }
+    }
+    if let Some(id) = class_only {
+        // A sum stands where the class-only line of its skill stood.
+        skill_lines.extend(skill_sums);
+        skill_lines.sort_by(|(a, _), (b, _)| b.cmp(a));
+        keyed.extend(skill_lines.into_iter().map(|(_, line)| (prio(id), id, line)));
     }
     keyed.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut out: Vec<StatLine> = keyed.into_iter().map(|k| k.2).collect();
@@ -821,11 +943,52 @@ fn format_stat_lines_inner(
     out
 }
 
-const SOCKET_TEMPLATES: [&str; 11] = [
+/// The stat that counts the poison sources of an item.
+const POISON_COUNT: u16 = 326;
+
+const SOCKET_TEMPLATES: [&str; 13] = [
+    "strModEnhancedDamage", "strModEnhancedDamageRange",
     "strModMinDamageRange", "strModFireDamage", "strModFireDamageRange", "strModLightningDamage",
     "strModLightningDamageRange", "strModMagicDamage", "strModMagicDamageRange", "strModColdDamage",
     "strModColdDamageRange", "strModPoisonDamage", "strModPoisonDamageRange",
 ];
+
+/// The lines the game joins from damage stats: the stat whose place a line takes, the stats it speaks for, its text. A
+/// pair with both ends above 0 is a range, or the high end alone when the low one is not below it. Weapon damage joins
+/// only as a range and speaks for the one-handed and the two-handed stats. Every other stat keeps its own line.
+fn damage_lines(text: &StatText, stats: &BTreeMap<(u16, u32), i64>) -> Vec<(u16, &'static [u16], String)> {
+    let value = |id: u16| stats.get(&(id, 0)).copied().unwrap_or(0);
+    let or = |a: u16, b: u16| if value(a) != 0 { value(a) } else { value(b) };
+    let mut out = Vec::new();
+    for (ids, single, range) in [
+        (&[18, 17][..], "strModEnhancedDamage", "strModEnhancedDamageRange"),
+        (&[48, 49], "strModFireDamage", "strModFireDamageRange"),
+        (&[50, 51], "strModLightningDamage", "strModLightningDamageRange"),
+        (&[52, 53], "strModMagicDamage", "strModMagicDamageRange"),
+        (&[54, 55], "strModColdDamage", "strModColdDamageRange"),
+    ] {
+        let (min, max) = (value(ids[0]), value(ids[1]));
+        if min <= 0 || max <= 0 {
+            continue;
+        }
+        let template = |key| text.socket_damage.get(key);
+        let line = if min < max {
+            template(range).and_then(|t| sprintf(t, &[Arg::Int(min), Arg::Int(max)]))
+        } else {
+            template(single).and_then(|t| sprintf(t, &[Arg::Int(max)]))
+        };
+        out.extend(line.map(|line| (ids[0], ids, line)));
+    }
+    let (min, max) = (or(21, 23), or(22, 24));
+    const WEAPON: &[u16] = &[21, 22, 23, 24];
+    if min > 0 && min < max
+        && let Some(line) = text.socket_damage.get("strModMinDamageRange").and_then(|t| sprintf(t, &[Arg::Int(min), Arg::Int(max)]))
+        && let Some(&first) = WEAPON.iter().filter(|&&id| value(id) != 0).max_by_key(|&&id| (text.get(id).map_or(0, |r| r.priority), std::cmp::Reverse(id)))
+    {
+        out.push((first, WEAPON, line));
+    }
+    out
+}
 
 fn socket_pair(text: &StatText, id: u16, min: i64, max: i64) -> Option<String> {
     if min <= 0 || max < min { return None; }
@@ -897,8 +1060,8 @@ fn classic_value(func: u8, value: i32) -> Option<(String, bool)> {
         7 => Some((format!("{value}%"), true)),
         8 => Some((format!("{value:+}%"), true)),
         9 => Some((value.to_string(), true)),
-        20 => Some((format!("{}%", value.saturating_neg()), false)),
-        21 => Some((value.saturating_neg().to_string(), false)),
+        20 => Some((format!("{:+}%", value.saturating_neg()), false)),
+        21 => Some((format!("{:+}%", value.saturating_neg()), true)),
         _ => None,
     }
 }
@@ -910,10 +1073,10 @@ fn format_classic(
         return Err(Why::Template);
     }
     let (num, append_str2) = classic_value(func, value).ok_or(Why::Func(func))?;
-    let body = match desc_val.unwrap_or(1) {
-        0 => template.to_owned(),
+    let body = match desc_val.unwrap_or(0) {
+        1 => format!("{num} {template}"),
         2 => format!("{template} {num}"),
-        _ => format!("{num} {template}"),
+        _ => template.to_owned(),
     };
     if append_str2 { with_str2(str2_key, str2, body) } else { Ok(body) }
 }
@@ -1081,8 +1244,12 @@ fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, valu
         format_value(t.ok_or(Why::NoName)?, int(value)?).ok_or(Why::Template)
     };
     match row.func {
+        Some(f) if Some(f) == text.seconds_func => {
+            let line = fill_number(template(true)?, |place| seconds(value, place)).ok_or(Why::Template)?;
+            with_str2(&row.str2_key, row.str2.as_ref(), line)
+        }
         Some(f @ (1..=4 | 6..=9 | 20 | 21)) => {
-            if row.param_bits > 0 {
+            if row.param_bits > 0 && !extended {
                 return Err(Why::ParamNotWorded);
             }
             format_classic(f, row.desc_val, template(true)?, int(value)?, &row.str2_key, row.str2.as_ref())
@@ -1099,21 +1266,15 @@ fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, valu
             if row.param_bits > 0 {
                 return Err(Why::ParamNotWorded);
             }
-            // D2MOO D2Client: value < 100 prints "Repairs 1 durability in (100 / value) seconds" (`ModStre9u`),
-            // value >= 100 prints "Repairs (value / 100) durability per second" (`ModStre9t` / descstrpos).
-            // Installed D2R `ModStre9u` has two `%d` placeholders ("Repairs %d durability in %d seconds").
-            if value < 100 {
-                let secs = int(100 / value)?;
+            // One point takes 2500 / value frames: up to 30 of them read as one point per second.
+            let frames = 2500 / value;
+            if frames > 30 {
+                let secs = int((frames + 12) / 25)?;
                 let tmpl = text.repair_in_seconds.as_deref().unwrap_or(template(false)?);
-                sprintf(tmpl, &[Arg::Int(1), Arg::Int(i64::from(secs))])
-                    .or_else(|| format_value(tmpl, secs))
-                    .ok_or(Why::Template)
+                sprintf(tmpl, &[Arg::Int(1), Arg::Int(i64::from(secs))]).or_else(|| format_value(tmpl, secs)).ok_or(Why::Template)
             } else {
-                let per_sec = int(value / 100)?;
                 let tmpl = template(false)?;
-                sprintf(tmpl, &[Arg::Int(i64::from(per_sec)), Arg::Int(1)])
-                    .or_else(|| format_value(tmpl, per_sec))
-                    .ok_or(Why::Template)
+                sprintf(tmpl, &[Arg::Int(1), Arg::Int(1)]).or_else(|| format_value(tmpl, 1)).ok_or(Why::Template)
             }
         }
         Some(12) if extended => {
@@ -1128,10 +1289,10 @@ fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, valu
             // source example of the minus sign surviving the choice of negative key.
             let life_regeneration = row.stat == "hpregen";
             let fire_elem_skill = extended && row.stat == "item_elemskill" && param == 1;
-            if (row.param_bits > 0 && !fire_elem_skill) || (life_regeneration && param != 0) {
+            if (row.param_bits > 0 && !fire_elem_skill && !(extended && row.stat != "item_elemskill")) || (life_regeneration && param != 0) {
                 return Err(Why::ParamNotWorded);
             }
-            let line = format_value(template(life_regeneration)?, int(value)?).ok_or(Why::Template)?;
+            let line = format_value(template(life_regeneration || extended)?, int(value)?).ok_or(Why::Template)?;
             with_str2(&row.str2_key, row.str2.as_ref(), line)
         }
         Some(29) => {
@@ -1178,13 +1339,6 @@ fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, valu
             let name = names.monsters.get(&param).ok_or(Why::NoName)?;
             positional(template(false)?, &[Arg::Int(value), Arg::Str(name)]).ok_or(Why::Template)
         }
-        Some(26) => {
-            if row.param_bits > 0 {
-                return Err(Why::ParamNotWorded);
-            }
-            let line = fill_number(template(true)?, |place| seconds(value, place)).ok_or(Why::Template)?;
-            with_str2(&row.str2_key, row.str2.as_ref(), line)
-        }
         Some(f) => Err(Why::Func(f)),
         None => Err(Why::Template),
     }
@@ -1203,12 +1357,24 @@ pub fn tooltip_lines(text: Option<&StatText>, lines: &[StatLine]) -> Vec<Line<'s
     lines
         .iter()
         .map(|l| match l {
-            StatLine::Text { text, .. } => Line::new(text.clone(), Tint::Magic),
+            StatLine::Text { text, .. } => Line::new(codes_over_breaks(text), Tint::Magic),
             StatLine::Unknown { id, param, value, .. } => Line::new(unknown_marker(text, *id, *param, *value), Tint::Red),
             StatLine::Incomplete => Line::new("...", Tint::Red),
             StatLine::NotDecoded => Line::new("?", Tint::Red),
         })
         .collect()
+}
+
+/// Each row of a text is coloured on its own: repeat the colour a break left behind. The next stat starts in the
+/// colour of its block again.
+fn codes_over_breaks(text: &str) -> String {
+    let mut code = None;
+    let rows = text.split('\n').map(|row| {
+        let start = code.map_or_else(String::new, |c| format!("ÿc{c}"));
+        code = row.rfind("ÿc").and_then(|at| row[at..].chars().nth(2)).or(code);
+        start + row
+    });
+    rows.collect::<Vec<_>>().join("\n")
 }
 
 /// A plain text snapshot of the lines (tests and integration notes): worded text as is, `?<marker> (<why>)` for an
@@ -1264,6 +1430,74 @@ mod tests {
         // One resistance rolled apart from the others: the common line cannot speak for it.
         ranges.insert((39, 0), (12, 20));
         assert!(shown(&ranges).iter().any(|l| l == "All Resistances +15"));
+    }
+
+    /// What the game writes for ESR's rows: a blank descval is the text alone, params do not stop a number line.
+    #[test]
+    fn number_lines_follow_descval() {
+        let isc = "Stat\t*ID\tSave Param Bits\top\tdescpriority\tdescfunc\tdescval\tdescstrpos\tdescstrneg\tdescstr2\tdgrp\tdgrpfunc\tdgrpstrpos\tdgrpstrneg\tdgrpstr2
+sanctified\t234\t\t\t9\t20\t\tMark\tMark\t\t\t\t\t\t
+cold\t498\t4\t\t8\t1\t1\tCold\tCold\t\t\t\t\t\t
+stun\t66\t\t\t7\t26\t\tStun\tStun\t\t\t\t\t\t
+";
+        let strings = [("Mark", "ÿc@Sanctified"), ("Cold", "to Cold Skills"), ("Stun", "Stuns for %.1f seconds")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+        let mut text = StatText::parse(isc, &strings).unwrap();
+        let stats = [s(234, 0, 1), s(498, 3, 2), s(66, 0, 30)];
+        let shown = |text: &StatText| snapshot(Some(text), &stat_lines_with_viewer(text, &SkillNames::default(), &stats, true, StatViewer::default()));
+        assert_eq!(shown(&text), ["ÿc@Sanctified", "+2 to Cold Skills", "?stun 30 (Func(26))"]);
+        text.seconds_func = Some(26);
+        assert_eq!(shown(&text)[2], "Stuns for 1.2 seconds");
+    }
+
+    #[test]
+    fn plain_and_class_only_lines_of_a_skill_merge() {
+        let mut text = text();
+        assert!(!text.merge_skill_lines(97, 107, "%s of %d"));
+        assert!(text.merge_skill_lines(97, 107, "%+d to %s (All Classes)"));
+        let shown = |stats: &[StatValue]| snapshot(Some(&text), &stat_lines(&text, &names(), stats, true));
+        assert_eq!(
+            shown(&[s(97, 54, 3), s(107, 54, 27), s(107, 36, 1), s(97, 98, 2)]),
+            ["+2 to Might", "+30 to Teleport (All Classes)", "+1 to Fire Bolt (Sorceress Only)"]
+        );
+        assert!(shown(&[s(97, 54, -3), s(107, 54, 3)]).is_empty());
+    }
+
+    #[test]
+    fn bleed_is_one_line() {
+        let mut text = text();
+        text.join_bleed([0, 2, 3], "Adds %d%%-%d%% Bleed over %.2f seconds");
+        let shown = |stats: &[StatValue]| snapshot(Some(&text), &stat_lines(&text, &names(), stats, true));
+        assert_eq!(shown(&[s(0, 0, 5), s(2, 0, 9), s(3, 0, 80)]), ["Adds 5%-9% Bleed over 3.2 seconds"]);
+        assert_eq!(shown(&[s(0, 0, 5)]), ["+5 to Strength"]);
+        assert_eq!(fill_in_order("%3$d s: %1$d", &[(5, 1), (9, 1), (80, 25)]).as_deref(), Some("3 s: 5"));
+    }
+
+    /// A pair with both ends joins, the high end alone unless it is above the low one; weapon damage joins as a range.
+    #[test]
+    fn damage_pairs_join_like_the_game() {
+        let mut strings = strings();
+        strings.extend([
+            ("strModEnhancedDamage", "%+d%% ED"), ("strModEnhancedDamageRange", "%d-%d%% ED"), ("strModFireDamage", "%d Fire"),
+            ("strModFireDamageRange", "%d-%d Fire"), ("strModMinDamageRange", "%d-%d Damage"),
+            ("strModPoisonDamage", "%d Poison over %d"), ("Min", "%+d Min"), ("Max", "%+d Max"),
+        ].map(|(k, v)| (k.to_owned(), v.to_owned())));
+        let isc = format!("{ISC}mindamage\t21\t\t\t\t127\t19\t\tMin\tMin\t\t\t\t\t\t\t\nmaxdamage\t22\t\t\t\t126\t19\t\tMax\tMax\t\t\t\t\t\t\t\n");
+        let text = StatText::parse(&isc, &strings).unwrap();
+        let shown = |stats: &[StatValue]| snapshot(Some(&text), &stat_lines_with_viewer(&text, &names(), stats, true, StatViewer::default()));
+        assert_eq!(shown(&[s(17, 0, 50), s(18, 0, 50)]), ["+50% ED"]);
+        assert_eq!(shown(&[s(17, 0, 60), s(18, 0, 50)]), ["50-60% ED"]);
+        assert_eq!(shown(&[s(17, 0, 40), s(18, 0, 50)]), ["+40% ED"]);
+        assert_eq!(shown(&[s(48, 0, 9), s(49, 0, 4)]), ["4 Fire"]);
+        assert_eq!(shown(&[s(21, 0, 5), s(22, 0, 9), s(23, 0, 5), s(24, 0, 9)]), ["5-9 Damage"]);
+        assert_eq!(shown(&[s(21, 0, 9), s(22, 0, 9)]), ["+9 Min", "+9 Max"]);
+        assert_eq!(shown(&[s(57, 0, 256), s(58, 0, 256), s(59, 0, 50)]), ["50 Poison over 2"]);
+    }
+
+    /// A code holds over the breaks of its own text and ends with it.
+    #[test]
+    fn colour_codes_stay_in_their_stat() {
+        assert_eq!(codes_over_breaks("ÿc6a\nbÿc@c\nd"), "ÿc6a\nÿc6bÿc@c\nÿc@d");
+        assert_eq!(codes_over_breaks("a\nb"), "a\nb");
     }
 
     const ISC: &str = "Stat\t*ID\tSave Param Bits\top\top param\tdescpriority\tdescfunc\tdescval\tdescstrpos\tdescstrneg\tdescstr2\tdgrp\tdgrpfunc\tdgrpval\tdgrpstrpos\tdgrpstrneg\tdgrpstr2
@@ -1786,27 +2020,28 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
         assert_eq!(ranged_line(&t, s(112, 0, 90), true), ranged_line(&t, s(112, 0, 90), true), "min == max: one line");
     }
 
-    /// descfunc 11 (repair): below 100 "1 durability in 100 / value seconds", from 100 "value / 100 per second"; a
+    /// descfunc 11 (repair): a point takes 2500 / value frames, up to 30 of them read as one per second; a
     /// non-positive value and the plain path stay unknown.
     #[test]
-    fn descfunc_11_switches_between_seconds_and_per_second_at_100() {
+    fn descfunc_11_gives_the_time_of_one_point() {
         let t = ranged_fixture();
         for (value, expected) in [
             (1, "Repairs 1 durability in 100 seconds"),
             (3, "Repairs 1 durability in 33 seconds"),
             (50, "Repairs 1 durability in 2 seconds"),
-            (99, "Repairs 1 durability in 1 seconds"),
+            (80, "Repairs 1 durability in 1 seconds"),
+            (81, "Repairs 1 durability per second"),
             (100, "Repairs 1 durability per second"),
             (199, "Repairs 1 durability per second"),
-            (250, "Repairs 2 durability per second"),
+            (250, "Repairs 1 durability per second"),
         ] {
             assert_eq!(ranged_line(&t, s(252, 0, value), true), [expected], "value {value}");
         }
         assert_eq!(ranged_line(&t, s(252, 0, -5), true), ["?item_replenish_durability -5 (Func(11))"]);
         assert_eq!(ranged_line(&t, s(252, 0, 5), false), ["?item_replenish_durability 5 (Func(11))"]);
         let line = |v| ranged_line(&t, s(252, 0, v), true).remove(0);
-        assert_eq!(skeleton(&line(3)), skeleton(&line(50)), "both below 100: mergeable pair");
-        assert_ne!(skeleton(&line(50)), skeleton(&line(250)), "across 100 the texts differ: no merge");
+        assert_eq!(skeleton(&line(3)), skeleton(&line(50)), "both in seconds: mergeable pair");
+        assert_ne!(skeleton(&line(50)), skeleton(&line(250)), "the texts differ: no merge");
         assert_eq!(line(50), line(50), "min == max: one line");
     }
 
@@ -1819,9 +2054,9 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
             (300, 0, -7, "?fx_ten -7 (Func(10))"),
             (305, 0, 20, "?fx_montype 20 (Func(22))"),
             (305, 5, 20, "?fx_montype[5] 20 (Func(22))"),
-            (306, 0, 5, "?item_reanimate 5 (Func(23))"),
-            (306, 12, 5, "?item_reanimate[12] 5 (Func(23))"),
-            (306, 12, 3, "?item_reanimate[12] 3 (Func(23))"),
+            (306, 0, 5, "?item_reanimate 5 (NoName)"),
+            (306, 12, 5, "?item_reanimate[12] 5 (NoName)"),
+            (306, 12, 3, "?item_reanimate[12] 3 (NoName)"),
         ] {
             for extended in [false, true] {
                 let out = ranged_line(&t, s(id, param, value), extended);
@@ -1830,7 +2065,7 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
             }
         }
         let src = StatSource::Lists { stats: vec![s(306, 12, 5), s(306, 12, 3)], complete: true };
-        assert_eq!(snapshot(Some(&t), &property_lines(Some(&t), &names(), &src)), ["?item_reanimate[12] 8 (Func(23))"], "equal (id, param) summed");
+        assert_eq!(snapshot(Some(&t), &property_lines(Some(&t), &names(), &src)), ["?item_reanimate[12] 8 (NoName)"], "equal (id, param) summed");
     }
 
     /// descfuncs 17 and 18: the by-time ops (6, 7) are untraced; without such an op the descfunc itself is not worded.
@@ -1869,7 +2104,7 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
                 "?fx_plain17 5 (Func(17))",
                 "?fx_plain18 5 (Func(18))",
                 "?fx_montype[1] 5 (Func(22))",
-                "?item_reanimate[1] 5 (Func(23))",
+                "?item_reanimate[1] 5 (NoName)",
             ]
         );
         assert!(out.iter().all(|l| !l.trim().is_empty()));
@@ -2223,14 +2458,14 @@ param_df5\t24\t3\t\t\t\t10\t5\t2\tFleePlain\tFleePlain\t\t\t\t\t\t
         assert_eq!(text.format_stat_line(8, 3).as_deref(), Some("Hit Blinds Target +3"));
         assert_eq!(text.format_stat_line(9, 30).as_deref(), Some("+30% Faster Cast Rate"));
         assert_eq!(text.format_stat_line(10, 15).as_deref(), Some("-15% to Enemy Fire Resistance"));
-        assert_eq!(text.format_stat_line(11, 50).as_deref(), Some("-50 to Monster Defense Per Hit"));
+        assert_eq!(text.format_stat_line(11, 50).as_deref(), Some("-50% to Monster Defense Per Hit"));
         assert_eq!(text.format_stat_line(12, 10).as_deref(), Some("Damage Reduced by 10%"));
         assert_eq!(text.format_stat_line(12, -10).as_deref(), Some("Damage Increased by 10%"));
         assert_eq!(text.format_stat_line(17, 5).as_deref(), Some("+5 Damage (10% cap)"));
         assert_eq!(text.format_stat_line(18, 64).as_deref(), Some("100%% Chance to Flee 50%"));
         assert_eq!(text.format_stat_line(19, 2).as_deref(), Some("Damage (10% cap) +2"));
         assert_eq!(text.format_stat_line(20, 5), None);
-        assert_eq!(text.format_stat_line(21, 5).as_deref(), Some("+5 to Strength"));
+        assert_eq!(text.format_stat_line(21, 5).as_deref(), Some("to Strength"));
         assert_eq!(text.format_stat_line(22, 5), None);
         assert_eq!(text.format_stat_line(23, 5), None);
         assert_eq!(scan_printf_spec("%+%d"), PrintfSpec::Int);

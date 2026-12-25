@@ -95,9 +95,10 @@ impl DamageRow {
         }
     }
 
-    /// Physical Resistance from the total of stat 36; no difficulty penalty. `None` while that total is unknown.
-    pub fn physical(damage_resist: Option<i32>) -> Option<Self> {
-        Some(Self::clamp(damage_resist?, PHYSICAL_MAX))
+    /// Physical Resistance from the total of stat 36; no difficulty penalty. `more` raises the ceiling up to
+    /// [`ABSOLUTE_MAX`]. `None` while that total is unknown.
+    pub fn physical(damage_resist: Option<i32>, more: i32) -> Option<Self> {
+        Some(Self::clamp(damage_resist?, PHYSICAL_MAX.saturating_add(more).min(ABSOLUTE_MAX)))
     }
 
     /// Magic Resistance from stats 37 and 38 (ceiling `min(95, 75 + stat 38)`), no difficulty penalty; `None` if either is unknown.
@@ -249,10 +250,11 @@ mod tests {
     #[test]
     fn physical_and_magic_rows_follow_the_sheet_rules() {
         let row = |value, cap| Some(DamageRow { value, cap });
-        assert_eq!(DamageRow::physical(Some(20)), row(20, 50));
-        assert_eq!(DamageRow::physical(Some(80)), row(50, 50), "no max stat: the ceiling is 50");
-        assert_eq!(DamageRow::physical(Some(-250)), row(-100, 50));
-        assert_eq!(DamageRow::physical(None), None);
+        assert_eq!(DamageRow::physical(Some(20), 0), row(20, 50));
+        assert_eq!(DamageRow::physical(Some(80), 0), row(50, 50), "no max stat: the ceiling is 50");
+        assert_eq!([10, 80].map(|more| DamageRow::physical(Some(99), more)), [row(60, 60), row(95, 95)], "a mod's stat raises it to 95");
+        assert_eq!(DamageRow::physical(Some(-250), 0), row(-100, 50));
+        assert_eq!(DamageRow::physical(None, 0), None);
         assert_eq!(DamageRow::magic(Some(30), Some(0)), row(30, 75));
         assert_eq!(DamageRow::magic(Some(90), Some(10)), row(85, 85));
         assert_eq!(DamageRow::magic(Some(99), Some(40)), row(95, 95), "held to 95");
@@ -260,7 +262,7 @@ mod tests {
         assert_eq!(DamageRow::magic(Some(-300), Some(0)), row(-100, 75));
         assert_eq!(DamageRow::magic(Some(30), None), None);
         assert_eq!(DamageRow::magic(None, Some(0)), None);
-        assert_eq!([DamageRow::physical(Some(50)), DamageRow::physical(Some(-1)), DamageRow::physical(Some(0))].map(|r| r.unwrap().tone()), [Tone::Capped, Tone::Negative, Tone::Normal]);
+        assert_eq!([DamageRow::physical(Some(50), 0), DamageRow::physical(Some(-1), 0), DamageRow::physical(Some(0), 0)].map(|r| r.unwrap().tone()), [Tone::Capped, Tone::Negative, Tone::Normal]);
     }
 
     #[test]

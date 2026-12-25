@@ -1,5 +1,6 @@
 use crate::stat_key::StatKey;
 use super::*;
+use d2_gs::d2r::SheetHand;
 use crate::egress::vitals::PlayerVitals;
 use crate::monster::live_tests::fixture_rules;
 
@@ -251,7 +252,7 @@ fn hireling_speeds_follow_assignment_and_gear_without_buffs() {
     }
 
     // Non-speed item stat changes (e.g. strength) emit nothing.
-    area.st.units[0].item_stats.insert(StatKey::from(stat::STRENGTH), 15);
+    area.st.units[0].item_stats.insert(StatKey::from(damage::stat::STRENGTH), 15);
     area.sync_monster_statuses(&mut game).unwrap();
     for client in &mut game.clients {
         assert!(std::mem::take(&mut client.queue).chain().is_empty());
@@ -325,4 +326,66 @@ fn classic_hireling_never_emits_hireling_speeds() {
         assert!(added.iter().all(|&b| b != d2_gs::d2r::HIRELING_SPEEDS));
     }
     assert!(area.st.monster_views.is_empty());
+}
+
+#[test]
+fn a_loader_session_gets_life_resistances_and_auras() {
+    let (mut area, mut game) = fixture(true);
+    let sent = |area: &mut Area, game: &mut Game| {
+        game.clients.iter_mut().for_each(|c| c.queue = Default::default());
+        area.sync_monster_statuses(game).unwrap();
+        let bytes = game.clients[0].queue.chain().concat();
+        let start = [&[d2_gs::d2r::MONSTER_DETAILS][..], &SPAWN.guid.to_le_bytes()].concat();
+        let at = bytes.windows(5).position(|bytes| bytes == start)?;
+        match NativeEvent::decode(&bytes[at..]).unwrap() {
+            NativeEvent::MonsterDetails(details) => Some(details),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(sent(&mut area, &mut game), None, "the base game has no such numbers");
+    crate::rules::use_esr_settings();
+    area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+    let monster = &mut area.st.units[0];
+    for (id, value) in [(stat::HITPOINTS, 60 << 8), (stat::MAXHP, 80 << 8), (39, 60), (41, 20), (36, 55)] {
+        monster.set(id, value);
+    }
+    let unit = monster.id;
+    area.st.units[1].item_stats.insert(StatKey::from(333), 25);
+    area.st.combat.summon.umods.insert(unit, vec![AURA_ENCHANTED]);
+    area.st.units[0].item_stats.insert(StatKey::new(super::super::combat::aura::STAT_ITEM_AURA, 98), 4);
+    let first = sent(&mut area, &mut game).expect("sent once assigned");
+    assert_eq!(first, MonsterDetails { unit_id: SPAWN.guid, life: [60, 80], resistances: [35, 20, 0, 0, 0, 55], auras: vec![(98, 4)], ..first.clone() });
+    assert!(first.hits_you <= 100, "{first:?}");
+    area.st.units[0].set(stat::HITPOINTS, 10 << 8);
+    assert_eq!(sent(&mut area, &mut game), None, "a few times a second at most");
+    area.st.frame += DETAILS_FRAMES;
+    assert_eq!(sent(&mut area, &mut game).map(|d| d.life), Some([10, 80]));
+}
+
+#[test]
+fn a_loader_session_gets_the_rating_and_damage_of_a_hit() {
+    let (mut area, mut game) = fixture(true);
+    crate::rules::use_esr_settings();
+    area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+    let player = area.st.units.iter().position(|unit| unit.kind == UNIT_PLAYER).unwrap();
+    for (id, value) in [
+        (hit::stat::TOHIT, 100), (hit::stat::DEXTERITY, 27), (hit::stat::ITEM_TOHIT_PERCENT, 50),
+        (damage::stat::MINDAMAGE, 5), (damage::stat::MAXDAMAGE, 9), (damage::stat::STRENGTH, 40), (damage::stat::DAMAGEPERCENT, 60),
+        (damage::stat::FIREMINDAM, 10), (damage::stat::FIREMAXDAM, 20), (damage::stat::PASSIVE_FIRE_MASTERY, 10),
+    ] {
+        area.st.units[player].set(id, value);
+    }
+    let hands = |area: &mut Area, game: &mut Game| {
+        game.clients.iter_mut().for_each(|c| c.queue = Default::default());
+        area.sync_monster_statuses(game).unwrap();
+        let bytes = game.clients[0].queue.chain().concat();
+        (bytes.first() == Some(&d2_gs::d2r::SHEET_HANDS)).then(|| NativeEvent::decode(&bytes[..49]).unwrap())
+    };
+    // 100 + 5 * 20 + 5 of the class, half as much again; bare hands add the strength in percent.
+    let expected = SheetHands {
+        sides: [SheetHand { rating: 307, physical: [5 << 8, 9 << 8], percent: [100, 100] }; 2],
+        elements: [11, 22],
+    };
+    assert_eq!(hands(&mut area, &mut game), Some(NativeEvent::SheetHands(expected)));
+    assert_eq!(hands(&mut area, &mut game), None, "only when it changes");
 }

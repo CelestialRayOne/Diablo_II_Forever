@@ -10867,6 +10867,7 @@ impl PlayNetwork {
                     skills.as_ref().map(|s| s.effective_ranks.as_slice()),
                 );
                 let (attack_ratings, attack_damages) = (sheet_hands.ratings, sheet_hands.damages);
+                let sheet_hands = wire_view.native.sheet_hands;
                 // The local player's confirmed states (the worn colours' colour states:
                 // enchant, venomclaws, ...); in the key so a state change republishes the worn colours.
                 let player_states = world.resistance.player_states();
@@ -10876,7 +10877,7 @@ impl PlayNetwork {
                 let (corrections, silent_s) = (net.movement.corrections(), net.movement.silent_s(net.started.elapsed().as_millis() as u64));
                 let cooling = net.item_cooldowns.items(&world.items, |stat| world.hud.attributes.get(&stat).copied().unwrap_or(0), Instant::now());
                 let key = (
-                    (resistance_totals, (stat_totals.clone(), cooling.clone()), defense_total, vital_maxima, vital_max_stamina_q8, attack_ratings, attack_damages),
+                    (resistance_totals, (stat_totals.clone(), cooling.clone()), defense_total, vital_maxima, vital_max_stamina_q8, attack_ratings, (attack_damages, sheet_hands)),
                     (hud.clone(), fury_form.as_ref().map(|form| form.ordinal), requirement_totals),
                     (world.items.revision(), confirmed_cursor, net.inventory.targeting(), net.inventory.targeting_cursor(), player_states.clone()), // + states + R51 targeting key
                     (weapon_set, weapon_skills),
@@ -10967,6 +10968,7 @@ impl PlayNetwork {
                         vital_maxima,
                         vital_max_stamina_q8,
                         attack_ratings,
+                        sheet_hands,
                         attack_damages,
                         hireling: hireling.map(Arc::new),
                         hireling_dead,

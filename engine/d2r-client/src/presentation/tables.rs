@@ -193,7 +193,10 @@ impl Tables {
             Err(e) => self.missing.push(format!("{ITEMSTATCOST}: {e}")),
         }
         match StatText::parse(&isc, &self.item_modifiers) {
-            Ok(s) => self.item_stat_text = Some(s),
+            Ok(mut s) => {
+                self.missing.extend(join_stat_lines(&mut s, &self.item_modifiers));
+                self.item_stat_text = Some(s);
+            }
             Err(e) => self.missing.push(format!("item property lines ({ITEMSTATCOST}): {e}")),
         }
     }
@@ -506,6 +509,25 @@ pub(super) fn overlay_namespaced_strings(dst: &mut HashMap<String, String>, file
 }
 
 /// skill id -> the enUS text of its attack title key (`AttackDesc::title_key`).
+/// The lines the mod joins from several stats, and its descfunc for seconds. Returns what could not be set up.
+fn join_stat_lines(text: &mut StatText, strings: &HashMap<String, String>) -> Option<String> {
+    let settings = crate::native_profile::data_profile().settings();
+    if let Some(func) = settings.plugin_int("descfunc-seconds", "descfunc-seconds", "descfunc") {
+        text.seconds_func = u8::try_from(func).ok();
+    }
+    let stat = |key| settings.plugin_int("bleed", "bleed", key).and_then(|id| u16::try_from(id).ok());
+    if let (Some(low), Some(high), Some(length)) = (stat("min_damage_stat"), stat("max_damage_stat"), stat("length_stat"))
+        && let Some(line) = settings.plugin("bleed", "tooltip").and_then(|t| strings.get(t.get("string_key")?.as_str()?))
+    {
+        text.join_bleed([low, high, length], line);
+    }
+    settings.plugin("skill-line-merge", "skill-line-merge")?;
+    let id = |name| text.stat_id_by_name(name);
+    let (plain, own) = (id("item_nonclassskill_display").or_else(|| id("item_nonclassskill"))?, id("item_singleskill")?);
+    let merged = strings.get("allclasses").is_some_and(|line| text.merge_skill_lines(plain, own, line));
+    (!merged).then(|| "skill line merge: no `allclasses` text of a number and a name".to_owned())
+}
+
 fn captions_of(attack: &AttackTable, strings: &HashMap<String, String>) -> HashMap<u16, String> {
     attack.skills.iter().filter_map(|(&id, d)| Some((id, strings.get(d.title_key()?)?.clone()))).collect()
 }

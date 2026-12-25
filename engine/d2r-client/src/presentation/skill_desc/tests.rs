@@ -141,7 +141,7 @@ fn unlearned_skill_shows_required_level_and_next_level() {
     let text = texts(&lines);
     assert!(text.contains(&"Required Level: 30"), "{text:?}");
     assert!(!text.iter().any(|t| t.starts_with("Current Skill Level")), "{text:?}");
-    let next = text.iter().position(|t| *t == "Next Level").expect("next level block");
+    let next = text.iter().position(|t| *t == "First Level").expect("first level block");
     assert!(text[next + 1..].iter().any(|t| t.starts_with("Cold Damage: ")), "{text:?}");
     assert!(lines.iter().skip(1).all(|l| l.tint != Tint::Red), "learnable at level 99: white body");
 }
@@ -470,6 +470,7 @@ fn string_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 fn base_ui_strings() -> HashMap<String, String> {
     string_map(&[
         ("StrSkill1", "Next Level"),
+        ("StrSkill17", "First Level"),
         ("StrSkill2", "Current Skill Level: %d"),
         ("StrSkill3", "Mana Cost: %d"),
         ("StrSkill4", "Damage: %d-%d"),
@@ -1237,7 +1238,7 @@ fn synthetic_summon_aura_section_ordering_learned_and_unlearned() {
     assert_eq!(ut[0], "Spirit Pack");
     assert_eq!(ut[2], "Required Level: 6");
     assert!(!ut.iter().any(|l| l.starts_with("Current Skill Level")), "{ut:?}");
-    let next_idx = ut.iter().position(|&l| l == "Next Level").expect("Next Level header");
+    let next_idx = ut.iter().position(|&l| l == "First Level").expect("First Level header");
     assert_eq!(ut[next_idx + 1], "Maximum Minions: 1");
     assert!(ut[next_idx + 1..].contains(&"Mana Cost: 15"), "{ut:?}");
     assert!(ut.contains(&"Spirit Pack Receives Bonuses From:"), "{ut:?}");
@@ -1300,7 +1301,14 @@ fn data_dir_skill_tooltip_sweep() {
         );
     }
 
-    let table = SkillDescTable::parse(&skills_tsv, &desc_tsv, &missiles_tsv, strings);
+    let mut table = SkillDescTable::parse(&skills_tsv, &desc_tsv, &missiles_tsv, strings);
+    let monster_table = |name: &str| {
+        let roots = std::iter::once(&data_dir).chain(base_dir.as_ref());
+        roots.map(|dir| dir.join("global/excel").join(name)).find(|path| path.exists()).map(|path| Tsv::parse(&read_bytes(&path)))
+    };
+    if let (Some(monstats), Some(monlvl)) = (monster_table("monstats.txt"), monster_table("monlvl.txt")) {
+        table.read_summons(&skills_tsv, &monstats, &monlvl);
+    }
 
     let mut stat_ids = HashMap::new();
     for row in &isc_tsv.rows {
@@ -1344,7 +1352,7 @@ fn data_dir_skill_tooltip_sweep() {
             let r = if active_id == Some(s.id) { slvl } else { 0 };
             ranks.insert(s.id, DescRank { hard: Some(r as u8), effective: Some(r) });
         }
-        SkillDescInputs { ranks, mastery: [Some(0); 4], level: Some(6), stats: stats.clone() }
+        SkillDescInputs { ranks, mastery: [Some(0); 4], level: Some(6), stats: stats.clone(), difficulty: 0 }
     };
 
     if let Some(target_name) = dump_skill.as_deref() {
@@ -1500,4 +1508,40 @@ fn data_dir_skill_tooltip_sweep() {
         }
     }
     assert_eq!(p_blank, 0, "expected 0 blank player skills");
+}
+
+/// Lines a mod relies on: 74, 75 and 36 of nothing are left out, 25 joins its two texts, 13 is the life of the
+/// summoned monster in this difficulty.
+#[test]
+fn lines_without_a_value_are_hidden_and_summons_show_their_life() {
+    let skills = make_tsv(&["*Id", "skill", "skilldesc", "summon", "Param1"], &[&["1", "golem", "golem_d", "golem", "50"]]);
+    let line = |n: usize| ["descline", "desctexta", "desctextb", "desccalca", "desccalcb"].map(|c| format!("{c}{n}"));
+    let head: Vec<String> = ["skilldesc".to_owned(), "str name".to_owned()].into_iter().chain((1..=6).flat_map(line)).collect();
+    let rows = [
+        ["74", "one", "", "0", ""], ["75", "two", "", "0", ""], ["36", "one", "two", "0", "2"],
+        ["25", "one", "two", "", ""], ["13", "life", "", "par1", ""], ["75", "two", "", "0", "3"],
+    ];
+    let row: Vec<&str> = ["golem_d", "name"].into_iter().chain(rows.into_iter().flatten()).collect();
+    let desc = make_tsv(&head.iter().map(String::as_str).collect::<Vec<_>>(), &[&row]);
+    let strings = string_map(&[("name", "Golem"), ("one", "One: %d"), ("two", "Two: %d-%d"), ("life", "Life: %d")]);
+    let mut table = SkillDescTable::parse(&skills, &desc, &make_tsv(&["Missile"], &[]), strings);
+    let monstats = |fixed| make_tsv(
+        &["Id", "Level", "Level(N)", "Level(H)", "minHP", "maxHP", "MinHP(N)", "MaxHP(N)", "MinHP(H)", "MaxHP(H)", "noRatio"],
+        &[&["golem", "1", "2", "9", "10", "20", "10", "30", "100", "300", fixed]],
+    );
+    let monlvl = make_tsv(&["Level", "HP", "HP(N)", "HP(H)"], &[&["0", "1", "1", "1"], &["1", "200", "1", "1"], &["2", "1", "300", "400"]]);
+    let outcomes = |table: &SkillDescTable, difficulty| {
+        let inputs = SkillDescInputs { difficulty, ..Default::default() };
+        let eval = Eval { t: table, inputs: &inputs, depth: 0 };
+        let desc = table.skills[0].desc.unwrap();
+        table.descs[desc].desc.iter().map(|line| match table.line_outcome(&eval, 0, 1, line, Tint::Default) {
+            LineOutcome::Shown(line) => line.text,
+            other => format!("{other:?}"),
+        }).collect::<Vec<_>>()
+    };
+    table.read_summons(&skills, &monstats(""), &monlvl);
+    assert_eq!(outcomes(&table, 0), ["Hidden", "Hidden", "Hidden", "One: %dTwo: %d-%d", "Life: 45", "Two: 0-3"]);
+    assert_eq!([outcomes(&table, 1)[4].as_str(), outcomes(&table, 2)[4].as_str()], ["Life: 90", "Life: 1200"]);
+    table.read_summons(&skills, &monstats("1"), &monlvl);
+    assert_eq!(outcomes(&table, 2)[4], "Life: 300");
 }

@@ -32,7 +32,7 @@ fn pet_label_and_enemy_bar_agree_when_a_corpse_overlaps_the_cursor() {
             rank: TargetRank::Normal,
             corpse,
             descriptor: None,
-            immunity_masks: [0; 3],
+            immunity_masks: [0; 3], bar: Default::default(),
         }),
     };
     let mut wire = WireView::default();

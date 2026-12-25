@@ -34,8 +34,9 @@
 //! - Colour codes (`ÿc` + code) inside a text start a coloured run. HYPOTHESIS mapping to the profile colours
 //!   ([`code_tint`]): 0 Default, 1 red, 2 Set, 3 Magic, 4 Unique, 5 Socketed, 8 Crafted, 9 Rare (orange 8 and
 //!   yellow 9 = rare: public D2R colour text guide, vhpg.com/?p=18753; the others: classic modding community
-//!   knowledge, citation pending). UNRESOLVED codes (6, 7, `:`, `;`, letters such as `U` in `ItemStats1hRange`)
-//!   keep the current colour; they are listed in `assets.missing` once per draw.
+//!   knowledge, citation pending). 6, 7, `:`, `;` and `<` come from the palette of
+//!   `globaldatahd.json`, `=` to `V` from [`STYLE_CODES`] and [`FIXED_CODES`]. Any other code keeps the current
+//!   colour; it is listed in `assets.missing` once per draw.
 //! - Item card ([`Card`], [`draw_card`]; retail screenshots of 2026-12-11, wiki `UI/Item tooltips`): a 1 px
 //!   `borderColor` outline, the item rows, then a divider and the hint block (quick action prompts, compare prompt,
 //!   "Currently Equipped") in `substringColor`, each block padded on its own. The durability line keeps the default
@@ -1004,8 +1005,10 @@ mod tests {
         assert_eq!(r[1].1, look.color(Tint::Magic));
         assert_eq!(r[2].1, look.color(Tint::Default));
         let r = runs("Defense: ÿcU(1-2)ÿc3", look.color(Tint::Default), &look, &mut bad);
+        assert_eq!(r, vec![("Defense: ".to_string(), look.color(Tint::Default)), ("(1-2)".to_string(), [130. / 255., 197. / 255., 1., 1.])]);
+        let r = runs("Defense: ÿc!(1-2)ÿc3", look.color(Tint::Default), &look, &mut bad);
         assert_eq!(r, vec![("Defense: (1-2)".to_string(), look.color(Tint::Default))]);
-        assert_eq!(bad, ['U']);
+        assert_eq!(bad, ['!']);
     }
 
     #[test]
@@ -1020,12 +1023,15 @@ mod tests {
         let mut bad = Vec::new();
         assert_eq!(
             chat_runs("|c00FF0000aÿc7bÿc6cÿcAdÿcUeÿc=fÿc<g|rh", base, &look, &mut bad),
-            vec![("a".to_string(), [1., 0., 0., 1.]), ("bcdefg".to_string(), look.color(Tint::Rare)), ("h".to_string(), base)]
+            vec![
+                ("a".to_string(), [1., 0., 0., 1.]), ("bc".to_string(), look.color(Tint::Rare)), ("d".to_string(), look.color(Tint::Tempered)),
+                ("e".to_string(), [130. / 255., 197. / 255., 1., 1.]), ("fg".to_string(), look.color(Tint::Default)), ("h".to_string(), base),
+            ]
         );
-        assert_eq!(bad, ['6', 'A', 'U', '=', '<']);
+        assert_eq!(bad, ['6', '<']);
         bad.clear();
-        assert_eq!(runs("ÿc6aÿc7bÿc:cÿc;dÿc<e", base, &look, &mut bad), vec![("abcde".to_string(), base)]);
-        assert_eq!(bad, ['6', '7', ':', ';', '<']);
+        assert_eq!(runs("ÿc6aÿc7bÿc:cÿc;dÿc<e", base, &look, &mut bad), vec![("a".to_string(), base), ("bcde".to_string(), look.color(Tint::Rare))]);
+        assert_eq!(bad, ['6', ':', ';', '<'], "the exe reads the palette for every text, not for chat alone");
     }
 
     /// A sample PvPGN MOTD line (PvPGN `w3motd.txt` with `%s`/`%v` filled in).

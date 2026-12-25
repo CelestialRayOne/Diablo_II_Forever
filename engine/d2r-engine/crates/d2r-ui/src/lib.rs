@@ -30,6 +30,7 @@ pub mod party_panel; // The multiplayer Party screen (partypanelhd.json)
 pub mod inventory;
 pub mod inventory_layout;
 pub mod mods_panel;
+pub mod monster_bar;
 pub mod monster_target;
 pub mod npc_dialog_panel; // Installed NPC menu and scrolling speech.
 #[cfg(feature = "gpu")]

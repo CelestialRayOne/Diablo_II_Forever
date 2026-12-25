@@ -1369,6 +1369,8 @@ struct UiState {
     hand_force: Option<u16>,
     #[cfg(feature = "world")]
     fury_candidate: Option<crate::monster_view::ActorKey>,
+    /// The monster the character panel measures the player against: the one last pointed at.
+    last_enemy: Option<model::LastEnemy>,
     #[cfg(feature = "world")]
     fury_display: Option<super::fury_observer::Displayed>,
     presented_players: PresentedPlayers,
@@ -4701,6 +4703,7 @@ impl App {
             hand_force: None,
             #[cfg(feature = "world")]
             fury_candidate: None,
+            last_enemy: None,
             #[cfg(feature = "world")]
             fury_display: None,
             presented_players: Default::default(),
@@ -6413,6 +6416,8 @@ impl App {
         let binds = crate::ui::skill_keys::bind_row(crate::ui::skill_keys::binds_shown(&ui.overlay.options.store), &ui.snapshot,
             |id| ui.tables.skill(id).and_then(|s| s.icon.as_ref()).map(|i| d2r_ui::playtest_hud::Icon { sheet: &i.sheet, frame: i.frame }), |id, source| skill_red.unusable(id, source), |id| ui.tables.bolts_of(&ui.snapshot, id), &ui.skill_keys);
         let mut sheet = skills.as_ref().map_or_else(d2r_ui::character_panel::CharacterSheet::default, |s| model::character_sheet(&ui.snapshot, &ui.tables, s));
+        let last_enemy = ui.last_enemy.clone();
+        sheet.fight = last_enemy.as_ref().map(|enemy| enemy.fight(&sheet));
         sheet.mod_buttons = ui.mod_windows.buttons(&ui.snapshot.hud.attributes);
         if char_open && model::running_defense_on() {
             let at = Instant::now();
@@ -7531,16 +7536,30 @@ impl App {
                 {
                     ui.fury_candidate = Some(*hit);
                 }
-                let imm_line = hovered.as_mut().and_then(|title| {
-                    monster_hover_line(
-                        title, hovered_key, wire_view.as_deref(), native_caps, title_difficulty, &|k| u.assets.strings.get(k).cloned(),
-                    )
-                });
-                target_layout.draw_ui(
-                    u,
-                    target_strings,
-                    model::monster_target_with_additional(hovered.as_ref(), imm_line.as_deref()).as_ref(),
-                );
+                if let (Some(bar), Some(settings)) = (&target_layout.bar, super::monster_bar::BarSettings::active()) {
+                    let details = hovered_key.zip(wire_view.as_deref()).zip(native_caps)
+                        .and_then(|((key, wire), caps)| crate::monster_view::native_hover_details(key, wire, caps));
+                    if let (Some(title), Some((details, _))) = (&hovered, details) && let Some(enemy) = model::LastEnemy::new(&title.name, details) {
+                        ui.last_enemy = Some(enemy);
+                    }
+                    if let (Some(title), Some(target)) = (hovered.as_ref(), model::monster_target(hovered.as_ref())) {
+                        let text = super::monster_bar::bar_text(
+                            settings, title, details, &|k| u.assets.strings.get(k).cloned(), &|id| tables.skill_name(id),
+                        );
+                        bar.draw(u, target_layout, target_strings, &settings.sizes, &target, &text);
+                    }
+                } else {
+                    let imm_line = hovered.as_mut().and_then(|title| {
+                        monster_hover_line(
+                            title, hovered_key, wire_view.as_deref(), native_caps, title_difficulty, &|k| u.assets.strings.get(k).cloned(),
+                        )
+                    });
+                    target_layout.draw_ui(
+                        u,
+                        target_strings,
+                        model::monster_target_with_additional(hovered.as_ref(), imm_line.as_deref()).as_ref(),
+                    );
+                }
                 // Ground hover name banner for other players and player corpses (suppressed while dead).
                 let local_dead = ui.snapshot.movement.is_some_and(|m| matches!(m.life, crate::play::movement::LifeState::Dead | crate::play::movement::LifeState::Resurrecting));
                 if !has_object_title
@@ -20838,7 +20857,7 @@ mod slot_tests {
         let mut wire = WireView::default();
         let base = TargetView {
             name: "The Countess".into(), rank: TargetRank::SuperUnique, life: 0.75, corpse: false,
-            descriptor: Some("Demon Fire Enchanted".into()), immunity_masks: [0, 0, 3],
+            descriptor: Some("Demon Fire Enchanted".into()), immunity_masks: [0, 0, 3], bar: Default::default(),
         };
         let lookup = |k: &str| Some(if k == "strChatLevel" { "%d livello" } else { k }.to_owned());
         let draw = |wire: Option<&WireView>, actor, caps| {
@@ -20903,7 +20922,7 @@ mod slot_tests {
             rank: crate::presentation::TargetRank::SuperUnique,
             corpse: false,
             descriptor: Some("Demon Fire Enchanted Magic Resistant".into()),
-            immunity_masks: [0b00_0001, 0b00_0001, 0b00_0011],
+            immunity_masks: [0b00_0001, 0b00_0001, 0b00_0011], bar: Default::default(),
         };
         assert_eq!(t.immunity_mask(Some(0)), 0b00_0001);
         assert_eq!(t.immunity_mask(Some(2)), 0b00_0011);

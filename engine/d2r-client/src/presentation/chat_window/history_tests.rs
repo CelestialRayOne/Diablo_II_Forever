@@ -143,7 +143,7 @@ fn check_other_lines(window: &mut ChatWindow, realm: &mut RealmLink, a: &Assets)
     let added = &window.history[start..];
     assert_eq!(added.len(), 5);
     let red = Look::from_assets(a).color(Tint::Red);
-    let literal = line(None, &[("red ", red), ("ink |c00123456text|r", rgb(0, 0, 0))]);
+    let literal = line(None, &[("red ", red), ("ink |c00123456text|r", [0., 0., 0., 1.])]);
     assert_eq!(added[0].1, literal);
     assert_eq!(added[1].1, literal);
     // An unsupported packet base still falls back to white, even for a known inline slot.

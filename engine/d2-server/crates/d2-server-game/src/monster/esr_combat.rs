@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::monster::anim;
-use crate::monster::hit::StateArgs;
+use crate::monster::damage::{self, physical_bounds};
+use crate::monster::hit::{self, HitHost, StateArgs, apply_percent};
+use d2_gs::d2r::{SheetHand, SheetHands};
+use d2_tables::attack_rating::hit_chance;
 use summon::montype;
 
 /// critical-strike-damage: this stat adds to the 200 percent of a critical hit.
@@ -94,43 +97,6 @@ pub(super) fn faster_sequence(events: &[bool], length: i32, rate: i32, per_swing
 
 /// ally-ignore-list: monsters no ally picks as a target.
 pub(crate) const ALLIES_IGNORE: [i32; 1] = [1110];
-
-/// attack-rating `[curve]`: the chance to hit in percent for a ratio of attack rating to defense.
-fn attack_curve(ratio: f64) -> f64 {
-    const PIVOT: f64 = 5.0;
-    const STEEPNESS: i32 = 5;
-    const TAIL: f64 = 3.0;
-    const LATE_TAIL: f64 = 1.0;
-    const BLEND: (f64, f64) = (30.0, 100.0);
-    const SNAP: f64 = 99.5;
-    if ratio < PIVOT {
-        return 100.0 / (1.0 + (PIVOT / ratio).powi(STEEPNESS));
-    }
-    let above = ratio - PIVOT;
-    let early = 50.0 + 50.0 * above / (above + TAIL);
-    let late = 50.0 + 50.0 * above / (above + LATE_TAIL);
-    let t = ((ratio - BLEND.0) / (BLEND.1 - BLEND.0)).clamp(0.0, 1.0);
-    let value = early + t * t * (3.0 - 2.0 * t) * (late - early);
-    if value >= SNAP { 100.0 } else { value }
-}
-
-/// attack-rating `[defense_curve]`: a hostile monster against a player, a hireling or a summon.
-fn defense_curve(ratio: f64) -> f64 {
-    100.0 / (1.0 + (5.0 / ratio).powf(0.75))
-}
-
-/// The chance to hit in percent. `rating` and `armor` are not negative.
-fn hit_chance(rating: i32, armor: i32, on_player_side: bool) -> i32 {
-    if armor <= 0 {
-        return 100;
-    }
-    if rating <= 0 {
-        return 0;
-    }
-    let ratio = f64::from(rating) / f64::from(armor);
-    let value = if on_player_side { defense_curve(ratio) } else { attack_curve(ratio) };
-    (value + 1e-11).floor().clamp(0.0, 100.0) as i32
-}
 
 /// The percent the cast animation runs at.
 fn cast_rate(faster: i32) -> i32 {
@@ -420,6 +386,39 @@ impl Ctx<'_> {
         true
     }
 
+    /// What a hit of `player` does now, for the character panel.
+    pub(crate) fn sheet_hands(&mut self, player: UnitId) -> SheetHands {
+        let combat = &self.st.combat;
+        let skills = [&combat.left_skill, &combat.right_skill].map(|side| side.get(&player).copied().unwrap_or(0));
+        let rating = HitHost::attack_rate(self, player);
+        let weapon = HitHost::active_weapon_tohit_bonus(self, player).unwrap_or(0) + self.u(player).stat(hit::stat::ITEM_TOHIT_PERCENT);
+        let sides = skills.map(|skill| {
+            let level = super::skill_level(self.st, self.u(player), skill);
+            let own = self.skill_calc(player, |c| c.calc_to_hit(skill, level));
+            let bounds = self.shield_bash_bounds(player, skill, level).unwrap_or_else(|| physical_bounds(self, player, true, None, (0, 0), 0));
+            SheetHand {
+                rating: rating.wrapping_add(apply_percent(rating, weapon.wrapping_add(own), 100)).max(0) as u32,
+                physical: [bounds.min, bounds.max].map(|bound| bound.max(0) as u32),
+                percent: [bounds.min_percent, bounds.max_percent].map(|own| own.wrapping_add(bounds.percent)),
+            }
+        });
+        let unit = self.u(player);
+        let element = |bound: u32, mastery: u32| {
+            let bound = unit.stat(bound).max(0);
+            bound.wrapping_add(apply_percent(bound, unit.stat(mastery), 100)).max(0) as u32
+        };
+        use damage::stat::*;
+        let elements = [
+            (FIREMINDAM, FIREMAXDAM, PASSIVE_FIRE_MASTERY),
+            (LIGHTMINDAM, LIGHTMAXDAM, PASSIVE_LTNG_MASTERY),
+            (COLDMINDAM, COLDMAXDAM, PASSIVE_COLD_MASTERY),
+            (MAGICMINDAM, MAGICMAXDAM, PASSIVE_MAG_MASTERY),
+        ].into_iter().filter(|&(_, max, _)| unit.stat(max) > 0).fold([0u32; 2], |[low, high], (min, max, mastery)| {
+            [low.saturating_add(element(min, mastery)), high.saturating_add(element(max, mastery))]
+        });
+        SheetHands { sides, elements }
+    }
+
     /// weapon-block-rules: a claw in each hand, a sword in each hand, or one sword held with both hands.
     /// Monsters and shapeshifted players keep the usual rule.
     pub(crate) fn weapon_block_stance(&self, unit: UnitId) -> bool {
@@ -648,23 +647,6 @@ impl Ctx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_attack_curve_matches_the_plugin() {
-        // Ratio 5 is the pivot; 1:1 is 100 / (1 + 5^5); defense 0 always hits, attack rating 0 never.
-        for (rating, armor, want) in [(5000, 1000, 50), (1000, 1000, 0), (4000, 1000, 24), (8000, 1000, 75), (30_000, 1000, 94), (1000, 0, 100), (0, 10, 0)] {
-            assert_eq!(hit_chance(rating, armor, false), want, "{rating}:{armor}");
-        }
-        // Past the end of the blend only the late tail counts, and 99.5 becomes 100.
-        assert_eq!((hit_chance(100_000, 1000, false), hit_chance(106_000, 1000, false)), (99, 100));
-        let chances: Vec<_> = (1..2000).map(|r| hit_chance(r * 100, 1000, false)).collect();
-        assert!(chances.is_sorted());
-    }
-
-    #[test]
-    fn the_defense_curve_is_flatter() {
-        assert_eq!([1000, 5000, 20_000].map(|r| hit_chance(r, 1000, true)), [23, 50, 73]);
-    }
 
     #[test]
     fn cast_rate_follows_the_raised_cap_and_the_mirrored_penalty() {

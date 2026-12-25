@@ -1,6 +1,6 @@
 use super::damage;
 use super::{
-    Arg, DescLine, Eval, LineOutcome, SkillDescTable, Tint, TipKind, TipLine, Unresolved, fill,
+    Arg, DescLine, Eval, LineOutcome, SkillDescTable, Tint, TipKind, TipLine, Unresolved, coloured, fill,
     number, parse_conversion, ratio, shl_clamped,
 };
 
@@ -27,7 +27,7 @@ pub(super) fn line_outcome(
         27 => return from_damage(damage::line_avg_elem_dps(eval, skill, level, line, 3, true), tint),
         29 => return from_damage(damage::line_missile_range_yards(eval, skill, level, line), tint),
         30 => return from_damage(damage::line_missile_duration(eval, skill, level, line, true), tint),
-        13 | 34 | 39 | 45 => return LineOutcome::Unresolved,
+        34 | 39 | 45 => return LineOutcome::Unresolved,
         _ => {}
     }
 
@@ -60,7 +60,7 @@ pub(super) fn diagnose_line(
         27 => return dmg_err(damage::line_avg_elem_dps(eval, skill, level, line, 3, true)),
         29 => return dmg_err(damage::line_missile_range_yards(eval, skill, level, line)),
         30 => return dmg_err(damage::line_missile_duration(eval, skill, level, line, true)),
-        13 | 34 | 39 | 45 => return Some(format!("unsupported monster-table func {}", line.func)),
+        34 | 39 | 45 => return Some(format!("unsupported monster-table func {}", line.func)),
         _ => {}
     }
     match eval_line(eval, skill, level, line, kind, tint) {
@@ -207,6 +207,16 @@ fn eval_line(
             let b = cut_prefix(opt_text(&line.textb)?);
             shown(format!("{b}{a}{sec}"))
         }
+        13 => {
+            let average = eval.t.skill_row(skill).summon_life.ok_or_else(|| Unresolved::Missing("summon".into()))?
+                [usize::from(eval.inputs.difficulty.min(2))];
+            let percent = eval.formula(&line.calca, skill, level)?;
+            let life = average + average * percent / 100 + eval.formula(&line.calcb, skill, level)?;
+            if life == 0 {
+                return Ok(LineOutcome::Hidden);
+            }
+            shown(fill(opt_text(&line.texta)?, &[Arg::Num(life as f64)]))
+        }
         16 => {
             let ca = eval.formula(&line.calca, skill, level)?;
             let cb = eval.formula(&line.calcb, skill, level)?;
@@ -242,10 +252,12 @@ fn eval_line(
                 return Ok(LineOutcome::Hidden);
             }
             let a = opt_text(&line.texta)?;
-            if a.is_empty() {
+            let text = format!("{a}{}", opt_text(&line.textb)?);
+            if text.is_empty() {
                 return Ok(LineOutcome::Hidden);
             }
-            shown(a.to_owned())
+            let tint = coloured(eval.formula(&line.calca, skill, level)?, tint);
+            Ok(LineOutcome::Shown(TipLine { text, tint }))
         }
         28 => {
             let label = cut_prefix(eval.t.text("StrSkill18").unwrap_or("Radius: "));
@@ -337,7 +349,10 @@ fn eval_line(
                 Some(e) => eval.expr(e, skill, level)?,
                 None => 1,
             };
-            let v = ratio(ca, cb);
+            if ca == 0 {
+                return Ok(LineOutcome::Hidden);
+            }
+            let v = ratio(ca, if cb == 0 { 1 } else { cb });
             let key = if v == 1.0 || line.textb.is_empty() { &line.texta } else { &line.textb };
             let tmpl = eval
                 .t
@@ -1056,7 +1071,7 @@ mod tests {
         let table = test_table();
         let inputs = SkillDescInputs::default();
 
-        for code in [13, 34, 39, 45] {
+        for code in [34, 39, 45] {
             assert_eq!(
                 run(&table, &inputs, 1, 1, &mk_line(code, "PrefixA", "", "10", ""), TipKind::Tree),
                 LineOutcome::Unresolved,

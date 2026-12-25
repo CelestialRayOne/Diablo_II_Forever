@@ -40,6 +40,7 @@ pub mod terror_shake;
 pub mod level_banner; // the level entry title (hudlevelnameshd.json)
 pub mod level_up;
 pub mod model;
+pub mod monster_bar; // The rows of a mod's bar over a monster (monster-display.toml)
 #[cfg(feature = "world")]
 pub mod npc_body_frame;
 pub mod fury_observer;
@@ -200,6 +201,8 @@ pub struct Snapshot {
     /// controls visibility. Leave the rating blank if inputs are missing or a rule is unsupported, including
     /// dual wielding, weapon masteries, skill formulas and uncertain skill levels.
     pub attack_ratings: [Option<u32>; 2],
+    /// A mod's server tells these itself; they fill what is blank above and in `attack_damages`.
+    pub sheet_hands: Option<d2_gs::d2r::SheetHands>,
     /// Character sheet damage ranges include elemental bonuses for Attack and `descdam` 7 skills with a
     /// plain level formula in `ddam calc` (Jab, Impale and Fend). The skill's `descdam` controls visibility.
     /// Leave the range blank for unknown inputs, other skills, dual wielding, masteries, poison or
@@ -344,8 +347,8 @@ pub struct HirelingView {
     /// 0, 1 or 2 ranges (min, max): missing, one weapon, two.
     pub damage: Vec<[u32; 2]>,
     pub defense: Option<i32>,
-    /// fire, cold, lightning, poison as shown (penalty and caps applied by the owner).
-    pub resistances: [Option<i32>; 4],
+    /// fire, cold, lightning, poison, magic, physical as shown (penalty and caps applied by the owner).
+    pub resistances: [Option<i32>; 6],
     /// skills.txt ids of the hireling's skills in the installed hireling.txt `Skill1..6` order, only when every
     /// installed row of its class (and the game's Version) lists the same skills; otherwise empty
     /// (`crate::hireling_feed::HirelingTables::skills`).
@@ -381,7 +384,7 @@ impl HirelingView {
         [Option<u32>; 2],
         Vec<[u32; 2]>,
         Option<i32>,
-        [Option<i32>; 4],
+        [Option<i32>; 6],
         Vec<u16>,
         (Option<String>, Option<u16>, Option<bool>, bool),
     ) {
@@ -808,6 +811,20 @@ pub struct TargetView {
     /// Precomputed 6-bit immunity masks per difficulty (`[Normal, Nightmare, Hell]`) from
     /// installed `monstats.txt` resistances + unique modifiers (`umods`).
     pub immunity_masks: [u8; 3],
+    /// What a mod's bar says beside the name.
+    pub bar: BarFacts,
+}
+
+/// The parts of a monster's description, apart from the single line [`TargetView::descriptor`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BarFacts {
+    pub boss: bool,
+    /// "Demon" or "Undead".
+    pub kind: Option<String>,
+    /// monstats `DescStr`.
+    pub description: Option<String>,
+    /// Modifier number and word.
+    pub modifiers: Vec<(u8, String)>,
 }
 
 impl TargetView {
@@ -1961,7 +1978,7 @@ pub fn offline_snapshot() -> Snapshot {
         rank: TargetRank::Normal,
         corpse: false,
         descriptor: None,
-        immunity_masks: [0; 3],
+        immunity_masks: [0; 3], bar: Default::default(),
     });
     let gold = 1234;
     let level = hud.attributes.get(&12).copied().unwrap_or(1);
@@ -2080,6 +2097,7 @@ pub fn offline_snapshot() -> Snapshot {
         vital_maxima: [None; 3],
         vital_max_stamina_q8: None,
         attack_ratings: [None; 2],
+        sheet_hands: None,
         attack_damages: [None; 2],
         // AUTHORED offline hireling (D2R_CLIENT_OFFLINE_HIRELING=1): a Rogue Scout (installed hireling.txt Class 271),
         // level 9, life 120 / 150, no name, skills or items.
