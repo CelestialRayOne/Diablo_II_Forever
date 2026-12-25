@@ -490,7 +490,8 @@ impl SkillDescTable {
             let id_cell = if id_cell.is_empty() { skills.get(row, "Id") } else { id_cell };
             let Ok(id) = id_cell.parse::<u16>() else { continue };
             let name = skills.get(row, "skill");
-            if id == FIRE_WALL {
+            // A mod may have another skill under this number.
+            if id == FIRE_WALL && name.eq_ignore_ascii_case("Fire Wall") {
                 t.fire_wall_synergy = fire_wall_synergy(skills, row);
             }
             let params = std::array::from_fn(|i| num(skills.get(row, &format!("Param{}", i + 1))));

@@ -342,8 +342,8 @@ pub struct HirelingView {
     /// 0, 1 or 2 ranges (min, max): missing, one weapon, two.
     pub damage: Vec<[u32; 2]>,
     pub defense: Option<i32>,
-    /// fire, cold, lightning, poison as shown (penalty and caps applied by the owner).
-    pub resistances: [Option<i32>; 4],
+    /// fire, cold, lightning, poison, magic, physical as shown (penalty and caps applied by the owner).
+    pub resistances: [Option<i32>; 6],
     /// skills.txt ids of the hireling's skills in the installed hireling.txt `Skill1..6` order, only when every
     /// installed row of its class (and the game's Version) lists the same skills; otherwise empty
     /// (`crate::hireling_feed::HirelingTables::skills`).

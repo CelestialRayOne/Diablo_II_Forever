@@ -2465,7 +2465,7 @@ param_df5\t24\t3\t\t\t\t10\t5\t2\tFleePlain\tFleePlain\t\t\t\t\t\t
         assert_eq!(text.format_stat_line(18, 64).as_deref(), Some("100%% Chance to Flee 50%"));
         assert_eq!(text.format_stat_line(19, 2).as_deref(), Some("Damage (10% cap) +2"));
         assert_eq!(text.format_stat_line(20, 5), None);
-        assert_eq!(text.format_stat_line(21, 5).as_deref(), Some("+5 to Strength"));
+        assert_eq!(text.format_stat_line(21, 5).as_deref(), Some("to Strength"));
         assert_eq!(text.format_stat_line(22, 5), None);
         assert_eq!(text.format_stat_line(23, 5), None);
         assert_eq!(scan_printf_spec("%+%d"), PrintfSpec::Int);

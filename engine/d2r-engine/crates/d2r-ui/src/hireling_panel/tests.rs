@@ -146,7 +146,7 @@ fn supplied_values_use_the_character_sheet_formats() {
         dexterity: Some(89),
         damage: Measured::One([7, 9]),
         defense: Some(147),
-        resistances: [Some(44), Some(-10), None, Some(0)],
+        resistances: [Some(44), Some(-10), None, Some(0), Some(12), Some(50)],
         experience: Some(150),
         level_bounds: Some([100, 300]),
         ..Default::default()
@@ -164,6 +164,7 @@ fn supplied_values_use_the_character_sheet_formats() {
     assert_eq!(content("ColdText", &sheet, &text), t("-10%"));
     assert_eq!(content("LightningText", &sheet, &text), Content::Hidden);
     assert_eq!(content("PoisonText", &sheet, &text), t("0%"));
+    assert_eq!([content("MagicText", &sheet, &text), content("PhysicalText", &sheet, &text)], [t("12%"), t("50%")]);
     assert_eq!(sheet.level_progress(), Some(0.25));
     let two = HirelingSheet { damage: Measured::Two([1, 2], [3, 4]), ..Default::default() };
     assert_eq!(content("Damage/DamageStat", &two, &text), Content::Hidden);

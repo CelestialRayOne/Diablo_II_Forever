@@ -252,6 +252,7 @@ mod tests {
         let row = |value, cap| Some(DamageRow { value, cap });
         assert_eq!(DamageRow::physical(Some(20), 0), row(20, 50));
         assert_eq!(DamageRow::physical(Some(80), 0), row(50, 50), "no max stat: the ceiling is 50");
+        assert_eq!([10, 80].map(|more| DamageRow::physical(Some(99), more)), [row(60, 60), row(95, 95)], "a mod's stat raises it to 95");
         assert_eq!(DamageRow::physical(Some(-250), 0), row(-100, 50));
         assert_eq!(DamageRow::physical(None, 0), None);
         assert_eq!(DamageRow::magic(Some(30), Some(0)), row(30, 75));

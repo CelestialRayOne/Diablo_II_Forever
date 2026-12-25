@@ -618,15 +618,16 @@ impl ResistanceFeed {
         base_resists: [Option<i32>; 4],
         difficulty: Option<usize>,
         expansion: Option<bool>,
-    ) -> (Option<u32>, Option<u32>, Option<u32>, [Option<i32>; 4]) {
+        base_magic_physical: [i32; 2],
+    ) -> (Option<u32>, Option<u32>, Option<u32>, [Option<i32>; 6]) {
         if matches!(
             std::env::var("D2R_HIRELING_STATS").ok().as_deref().map(str::trim),
             Some("0" | "false" | "FALSE" | "off" | "OFF")
         ) {
-            return (None, None, None, [None; 4]);
+            return (None, None, None, [None; 6]);
         }
         let Some(ops) = self.all_ops.as_ref() else {
-            return (None, None, None, [None; 4]);
+            return (None, None, None, [None; 6]);
         };
         const UNIT_MONSTER: u8 = 1;
         let worn = |h: &Holder| *h == Holder::Unit { unit_type: UNIT_MONSTER, unit_id: unit };
@@ -720,8 +721,10 @@ impl ResistanceFeed {
         let strength = boosted_attr(0, base_str);
         let dexterity = boosted_attr(2, base_dex);
 
-        // 3. Four Resistances in HirelingView order: [Fire (39/40), Cold (43/44), Lightning (41/42), Poison (45/46)]
-        const ELEMENTS: [(u16, u16); 4] = [(39, 40), (43, 44), (41, 42), (45, 46)];
+        // 3. Resistances in HirelingView order: [Fire (39/40), Cold (43/44), Lightning (41/42), Poison (45/46)], then
+        // Magic (37/38) and Physical (36, no maximum stat), which know no difficulty penalty.
+        const NO_MAX: u16 = u16::MAX;
+        const ELEMENTS: [(u16, u16); 6] = [(39, 40), (43, 44), (41, 42), (45, 46), (37, 38), (36, NO_MAX)];
         let penalty = difficulty.zip(expansion).and_then(|(d, exp)| {
             if let Some(rules) = &self.difficulty_rules {
                 let row = rules.difficulties.get(d)?;
@@ -731,7 +734,10 @@ impl ResistanceFeed {
             row.get(d).map(|&penalty| (penalty, -100))
         });
         let resists = std::array::from_fn(|i| {
-            let (base_r, (pen, floor)) = (base_resists[i]?, penalty?);
+            let (base_r, (pen, floor)) = match i {
+                0..4 => (base_resists[i]?, penalty?),
+                _ => (base_magic_physical[i - 4], (0, -100)),
+            };
             let (res_id, max_id) = ELEMENTS[i];
             let relevant = |id: u16| {
                 id == res_id
@@ -747,7 +753,7 @@ impl ResistanceFeed {
             let reduced = src.reduce_stats(Some(ops), &[res_id, max_id]);
             let total_r = reduced.get(&res_id).copied().flatten()?;
             let max_bonus = reduced.get(&max_id).copied().flatten()?;
-            let cap = (75 + max_bonus).min(95);
+            let cap = if max_id == NO_MAX { 50 } else { (75 + max_bonus).min(95) };
             Some((total_r + pen).min(cap).max(floor))
         });
 
@@ -2324,12 +2330,12 @@ MaxLvl	99	99
         // Life: base 2287 + (98 * 12 << 8) >> 3 >> 8 = 2287 + 147 = 2434!
         let (max_hp, str_val, dex_val, resists) = feed.hireling_stats(
             &items, 99, Some(98), Some(2287 << 8), Some(209), Some(169),
-            [Some(164), Some(164), Some(164), Some(164)], Some(2), Some(true),
+            [Some(164), Some(164), Some(164), Some(164)], Some(2), Some(true), [70, 55],
         );
         assert_eq!(max_hp, Some(2434));
         assert_eq!(str_val, Some(239));
         assert_eq!(dex_val, Some(169));
-        assert_eq!(resists, [Some(59), Some(75), Some(75), Some(85)]);
+        assert_eq!(resists, [Some(59), Some(75), Some(75), Some(85), Some(70), Some(50)]);
     }
 
     /// `0x94`-only learned spells (`HardOnly` without `0x21`) resolve exact `descdam 5`
