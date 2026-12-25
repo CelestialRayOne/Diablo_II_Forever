@@ -19,6 +19,14 @@ fn shared_item_allowed(item: &ItemView, dest: &StashView) -> bool {
     shared_stash_item_allowed(item.hover.base_code.as_deref(), is_unique, &existing).is_ok()
 }
 
+/// Whether Transfer to Stash finds something to send.
+pub(super) fn transfers<'a>(mut items: impl Iterator<Item = &'a ItemView>, tabs: &StashTabs, everything: bool) -> bool {
+    items.any(|item| {
+        let code = item.hover.base_code.as_deref().map_or("", str::trim);
+        matches!(item.location, Location::Bag { .. }) && !matches!(code, "tbk" | "ibk" | "box") && (everything || tabs.has_material_slot(code))
+    })
+}
+
 /// A personal open exists independently of projection success, including in classic.
 fn epoch(snapshot: &Snapshot) -> Option<(u32, bool, Option<(u64, bool)>)> {
     let image = snapshot.shared_bank.as_ref().map(|bank| (bank.generation, bank.pending));
@@ -178,6 +186,11 @@ impl Target {
 
     pub(super) fn deposit_all(self, snapshot: &Snapshot) -> Option<Action> {
         self.wrap(snapshot, Request::DepositAll)
+    }
+
+    /// ESR's Transfer to Stash.
+    pub(super) fn transfer(self, snapshot: &Snapshot, everything: bool) -> Option<Action> {
+        self.wrap(snapshot, Request::Transfer { everything })
     }
 
     pub(super) fn gold(self, snapshot: &Snapshot, direction: GoldTransfer, amount: u32) -> Option<Action> {
@@ -366,7 +379,7 @@ impl Target {
         let bank = snapshot.shared_bank.as_deref()?;
         let stack = bank.materials.iter().find(|(code, _, _)| code.trim().eq_ignore_ascii_case(click.code.trim()));
         let answer = match (rules(), stack) {
-            (Some(rules), Some((code, class, have))) => meaning(rules, code, *class, *have, keys),
+            (Some(rules), Some((code, class, have))) => meaning(rules, code, *class, *have, keys, bank.cube),
             _ => Click::Usual,
         };
         match answer {
@@ -485,6 +498,26 @@ mod tests {
             generation: 77,
             action,
         })
+    }
+
+    #[test]
+    fn a_transfer_waits_for_the_last_answer() {
+        let (mut snapshot, panel) = fixture();
+        let target = Target::current(&snapshot, &panel).unwrap();
+        for everything in [false, true] {
+            assert_eq!(target.transfer(&snapshot, everything), expected(Request::Transfer { everything }));
+        }
+        let bank = snapshot.shared_bank.as_deref().unwrap().clone();
+        snapshot.shared_bank = Some(SharedBank { pending: true, ..bank }.into());
+        assert_eq!(target.transfer(&snapshot, true), None);
+
+        let with = |code: &str| {
+            let mut item = item(5, 0, 0);
+            item.hover.base_code = Some(code.to_owned());
+            item
+        };
+        let sends = |code, everything| transfers([with(code)].iter(), &panel.tabs, everything);
+        assert_eq!(["xyz", "rin", "box"].map(|code| (sends(code, false), sends(code, true))), [(true, true), (false, true), (false, false)]);
     }
 
     #[test]

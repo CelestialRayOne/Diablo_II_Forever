@@ -52,6 +52,7 @@ pub mod waypoints_panel; // ui: gameplay waypoint destination list (waypointspan
 pub mod skill_binds; // OP5: the HUD row of bound skills (hudpanelhd.json SkillBindTemplate)
 pub mod skill_tree_panel;
 pub mod stash_panel;
+pub mod stash_search;
 pub mod stash_tabs; // Shared / Gems / Materials / Runes stash tabs behind a server capability
 pub mod horadric_cube_panel; // Horadric Cube panel and host-armed requests
 pub mod style;

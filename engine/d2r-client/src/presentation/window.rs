@@ -216,6 +216,7 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/.workspace/private/src/presentati
 mod loot_card_tests;
 mod stat_spend_press;
 mod shared_bank;
+mod stash_search;
 mod assign_all; // The assign-all stat spend confirmation
 mod ascendancies;
 mod mod_windows;
@@ -1343,6 +1344,8 @@ struct UiState {
     mod_keys: crate::ui::mod_keys::ModKeys,
     /// ESR's Stance Dance key went down since the last frame.
     stance_press: bool,
+    esr_keys: crate::ui::esr_keys::EsrKeys,
+    stash_finder: stash_search::Finder,
     mod_pad: Option<crate::ui::gamepad::GamepadLayer>,
     mod_pad_bindings: d2r_ui::bindings::PadBindings,
     mod_state: mod_layer::ModLayerState,
@@ -1657,8 +1660,10 @@ impl UiState {
         }
         let input = mod_key_input(vk, self.ctrl, self.shift);
         let was_held = self.mod_keys.is_held("esr", "stance-dance");
+        let before = crate::ui::esr_keys::EsrKeys::held(&self.mod_keys);
         let consumed = self.mod_keys.on_input(d2_mod::global_hooks(), self.overlay.options.mod_bindings(), input, pressed);
         self.stance_press |= !was_held && self.mod_keys.is_held("esr", "stance-dance");
+        self.esr_keys.event(before, crate::ui::esr_keys::EsrKeys::held(&self.mod_keys));
         consumed
     }
 
@@ -4677,6 +4682,8 @@ impl App {
             mod_overlays: None,
             mod_keys: Default::default(),
             stance_press: false,
+            esr_keys: Default::default(),
+            stash_finder: Default::default(),
             mod_pad: None,
             mod_pad_bindings: Default::default(),
             mod_state: Default::default(),
@@ -5950,6 +5957,10 @@ impl App {
             tabs.sync();
             shared_bank::named::sync_named_tabs(&mut ui.stash.tabs, tabs.tabs());
         }
+        if let Some(rows) = ui.stash_layout.as_ref().filter(|_| stash_was).and_then(|l| l.search.as_ref()).map(|search| search.rows()) {
+            let assets = &ui.overlay.assets;
+            ui.stash_finder.update(&ui.snapshot, &mut ui.stash, rows, |code| super::panels::bank_slot_label(code, assets));
+        }
         let target = shared_bank::Target::current(&ui.snapshot, &ui.stash);
         let named_route = match shared_bank::named::MoveRoute::current(&ui.snapshot, &ui.stash) {
             Some(shared_bank::named::MoveRoute::Named(named)) => Some(named),
@@ -6159,6 +6170,7 @@ impl App {
             ui.stash.tabs.strip_tabs().iter().position(|tab| matches!(tab, d2r_ui::stash_tabs::StripTab::Named(_))),
         );
         ui.panel.set_ctrl(item_ctrl);
+        ui.panel.set_transfer_available(extended && transfer_to_stash_on());
         ui.panel.block_input(
             gold_was_open
                 || notice_modal
@@ -8099,7 +8111,15 @@ impl App {
                 }
                 let look = item_tooltip::Look::from_assets(u.assets);
                 let hints = material_upgrades::rules().filter(|_| count > 0).map_or_else(Vec::new, |rules| {
-                    material_upgrades::lines(rules, code, count, |key| Some(u.assets.text(&format!("@{key}"))).filter(|text| text != key))
+                    let size = super::panels::bank_item_size(code);
+                    let fits = |items: &[super::ItemView], grid| size.is_some_and(|size| item_hints::has_room(items, grid, size));
+                    let room = material_upgrades::Room {
+                        belt: size == Some([1, 1]) && ui.snapshot.belt.as_deref().is_some_and(|belt| tables.belt_takes(code, belt)),
+                        backpack: inv_view.is_some_and(|inv| fits(&inv.items, inv.size)),
+                        cube: ui.snapshot.shared_bank.as_deref().is_some_and(|bank| bank.cube)
+                            && ui.snapshot.cube.as_deref().is_none_or(|cube| fits(&cube.items, cube.size)),
+                    };
+                    material_upgrades::lines(rules, code, count, room, |key| Some(u.assets.text(&format!("@{key}"))).filter(|text| text != key))
                         .into_iter().map(|line| item_tooltip::Line::new(line, Tint::Default)).collect()
                 });
                 let card = item_tooltip::Card::new(lines, hints);
@@ -8432,6 +8452,10 @@ impl App {
             && (ui.panel.hovered_item().is_some() || ui.stash.hovered_item().is_some());
         if let Some(event) = navigation {
             ui.page_carry = selected.or(ui.page_carry).and_then(|c| c.navigate(&ui.snapshot, &ui.stash, event));
+        }
+        if let Some(row) = ui.stash.search.take_chosen() {
+            ui.stash_finder.open(row, &mut ui.stash);
+            ui.page_carry = None;
         }
         let advanced_drop_click = ui.stash.take_advanced_drop_click();
         let mut bank_action = None;
@@ -9224,6 +9248,18 @@ impl App {
                 }
             }
         }
+        let transfer_key = ui.esr_keys.take_transfer() && extended && transfer_to_stash_on();
+        if let Some(everything) = ui.panel.take_transfer().or(transfer_key.then_some(false))
+            && navigation.is_none()
+            && let Some(t) = target
+        {
+            bank_action = t.transfer(&ui.snapshot, everything);
+            let bag = ui.snapshot.inventory.as_deref().map_or(&[][..], |inv| &inv.items);
+            let cube = ui.snapshot.cube.as_deref().map_or(&[][..], |cube| &cube.items);
+            if bank_action.is_some() && shared_bank::transfers(bag.iter().chain(cube), &ui.stash.tabs, everything) {
+                out.sounds.push("cursor_error".to_owned()); // the game's own quick move sound
+            }
+        }
         if ui.panel.take_send_all_to_stash() {
             if ui.snapshot.shared_negotiated {
                 ui.stash.ensure_expansion_tabs_loaded_for(&ui.overlay.assets, ui_mode);
@@ -9501,12 +9537,16 @@ impl App {
         if let Some(e) = stash_cube_event {
             match e {
                 d2r_ui::horadric_cube_panel::CubeEvent::Move(m) => sent.push(Action::MoveCubeItem(m)),
-                d2r_ui::horadric_cube_panel::CubeEvent::Transmute => sent.push(Action::CubeTransmute),
+                d2r_ui::horadric_cube_panel::CubeEvent::Transmute => sent.push(Action::CubeTransmute { key: false }),
                 d2r_ui::horadric_cube_panel::CubeEvent::Close => {}
             }
         }
         if let Some(p) = stash_cube_cursor_place {
             sent.push(Action::PlaceCursorInCube { item_id: p.item_id, column: p.column, row: p.row });
+        }
+        let transmute_held = crate::ui::esr_keys::EsrKeys::held(&ui.mod_keys)[1];
+        if ui.esr_keys.transmute(crate::native_profile::data_profile().settings(), transmute_held, Instant::now()) {
+            sent.push(Action::CubeTransmute { key: true });
         }
         if std::mem::take(&mut ui.stance_press) {
             sent.extend(crate::wire::chat_input::server_command("/stance").map(Action::Wire));
@@ -9966,9 +10006,41 @@ impl App {
             let quick_left = quick.press == Some(crate::presentation::SkillSide::Left);
             let force_move_enabled = crate::casts::force_move_on();
             let force_move = force_move_enabled && ui.moves.force_moving(&ui.keys, ui.ctrl, press_shift);
+            let resumed = crate::play::swap_queue_on()
+                .then(|| ui.sorc.after_swap(ui.snapshot.weapon_set, ui.down, Instant::now()))
+                .flatten()
+                .filter(|_| pointer.is_none());
+            let resumed_hand = resumed.map(|held| held.kind.hand());
+            let left_walks = only_walks(CastHand::Left, ui.snapshot.hud.left_skill);
+            let right_walks = only_walks(CastHand::Right, ui.snapshot.hud.right_skill);
+            if input.pressed || !ui.down {
+                ui.sorc.walks_to_unit = false;
+            }
+            // A click without a skill: toward a monster, and Shift does nothing. The left button's other clicks
+            // are the ordinary ones; the right button talks and trades, and does nothing on the ground.
+            if free && !press_shift && (secondary_pressed && right_walks || input.pressed && left_walks && !left_taken && !force_move) {
+                let run = ui.moves.press_runs(&ui.keys, ui.ctrl, press_shift, ui.snapshot.hud.stamina == Some(0));
+                let npc = picks.as_deref().filter(|_| secondary_pressed).and_then(|picks| {
+                    match crate::world_pointer::ordinary_target_with_snapshot(world_pointer.as_deref(), picks, &ui.snapshot.town_npcs, Some(input.cursor))? {
+                        crate::stash_pick::WorldPick::Monster(npc) => Some(npc),
+                        crate::stash_pick::WorldPick::Object(_) => None,
+                    }
+                });
+                let monster = world_pointer.as_deref().zip(picks.as_deref())
+                    .and_then(|(snapshot, picks)| crate::world_pointer::cast_target(snapshot, picks, input.cursor, false));
+                if let Some(npc) = npc {
+                    sent.push(Action::ApproachRun { run });
+                    ui.npc_menu.interact(npc);
+                } else if let Some(monster) = monster {
+                    ui.sorc.walks_to_unit = input.pressed;
+                    sent.push(Action::MoveToUnit { unit_type: u32::from(crate::casts::UNIT_MONSTER), unit_id: monster.id.0, run });
+                } else if secondary_pressed && let Some(action) = rendered_player_interaction(current_player, &ui.snapshot) {
+                    sent.extend([Action::ApproachRun { run }, action]);
+                }
+            }
             let press = CastPress {
-                right: secondary_pressed || quick.press == Some(crate::presentation::SkillSide::Right),
-                left: input.pressed || quick_left,
+                right: !right_walks && (secondary_pressed || quick.press == Some(crate::presentation::SkillSide::Right) || resumed_hand == Some(CastHand::Right)),
+                left: !left_walks && (input.pressed || quick_left || resumed_hand == Some(CastHand::Left)),
                 shift: press_shift,
                 free,
                 left_taken,
@@ -10032,7 +10104,7 @@ impl App {
                 if crate::casts::all_skills_hold_on() {
                     return None;
                 }
-                if !pointer_free || !window_focused || !input.down || !ui.shift || left_taken
+                if !pointer_free || !window_focused || !input.down || !ui.shift || left_taken || left_walks
                     || press.right || quick_left || ui.chat_box.is_open() || ui.picker.open.is_some()
                     || ui.trade.gold_open() || ui.snapshot.hud.left_skill_source.is_some()
                     || (force_move_enabled && ui.moves.force_moving(&ui.keys, ui.ctrl, ui.shift))
@@ -10072,6 +10144,10 @@ impl App {
                 let item_target = targets_item(active_skill_costs(), skill);
                 let hovered = world_pointer.as_deref().zip(picks.as_deref())
                     .and_then(|(snapshot, picks)| crate::world_pointer::cast_target(snapshot, picks, input.cursor, corpse));
+                let hovered = resumed
+                    .filter(|held| hold_target_live(held.kind, world_pointer.as_deref()))
+                    .and_then(|held| held.kind.unit_bound())
+                    .or(hovered);
                 let tk_object = (skill == Some(crate::casts::TELEKINESIS)
                     && crate::casts::telekinesis_object_on()
                     && hovered.is_none())
@@ -10158,7 +10234,7 @@ impl App {
                         cast.ground = None;
                         cast.walk = None;
                     }
-                    if let Some(edge) = pointer.and_then(|p| p.edge)
+                    if let Some(edge) = pointer.and_then(|p| p.edge).or(resumed.map(|held| held.edge))
                         && let Some(kind) = kind
                         && let Some(gesture) = hold_context(kind, edge, false, None)
                     {
@@ -10203,7 +10279,7 @@ impl App {
                     press_trace::finish(&mut disposition, "right-no-unit-or-floor");
                 }
                 if let Some(gesture) = hold
-                    && ui.sorc.left_ground_hold.is_none() && pointer.is_none() && quick.press.is_none()
+                    && ui.sorc.left_ground_hold.is_none() && pointer.is_none() && quick.press.is_none() && resumed.is_none()
                     && {
                         let name_locked_left = matches!(
                             gesture.kind,
@@ -10306,6 +10382,7 @@ impl App {
                     .is_some_and(|snapshot| snapshot.units.iter().any(|u| u.key == key && !u.corpse)),
                 crate::stash_pick::WorldPick::Object(o) => o.generation >= crate::portal_pick::WARP_GENERATION_BASE,
             }) || move_input::player_under(drawn_players, input.cursor).is_some(); // Another player
+            let over_world = over_world && !(ui.sorc.walks_to_unit && over_unit);
             let same_down = !input.pressed || (free_press && pressed_edge == ui.ground_down_edge);
             let pickup_no_walk = pickup_no_walk_on();
             let cursor_free_for_walk = !pickup_no_walk
@@ -11867,7 +11944,7 @@ impl App {
                         let before: Vec<_> = ui.snapshot.cube.as_deref().map(|c| c.items.iter().map(|i| (i.id, i.label.as_str())).collect()).unwrap_or_default();
                         let ready = ui.snapshot.cube.as_deref().is_some_and(|c| c.transmute_ready);
                         eprintln!("hand: R40 Transmute ready={ready} before={before:?}");
-                        let _ = self.actions.send(Action::CubeTransmute);
+                        let _ = self.actions.send(Action::CubeTransmute { key: false });
                     }
                     AuditAction::DropBag { kind } => {
                         if let Some(inv) = ui.snapshot.inventory.as_deref() {
@@ -14694,6 +14771,23 @@ impl App {
                         return;
                     }
                     if crate::ui::menu::key(&mut ui.overlay, &event) { // Menu, Options, Bestiary keys; Esc steps back
+                        self.redraw();
+                    }
+                    return;
+                }
+                // The stash search takes every key but Escape, which closes the stash.
+                if ui.stash.is_open() && ui.stash.search.captures_keyboard()
+                    && ui.key_modals().owner().is_none()
+                    && !matches!(event.logical_key.as_ref(), Key::Named(NamedKey::Escape))
+                {
+                    let paste = ui.ctrl && matches!(event.logical_key.as_ref(), Key::Character(c) if c.eq_ignore_ascii_case("v"));
+                    let key = if paste {
+                        crate::loot::store::clipboard_text().map(d2r_ui::search_list::Key::Paste)
+                    } else {
+                        overlay_key(&event, ui.ctrl)
+                    };
+                    if let Some(key) = key {
+                        ui.stash.search.key(&key);
                         self.redraw();
                     }
                     return;
@@ -17613,6 +17707,10 @@ fn gold_dialog_keys(key: Key<&str>) -> Option<Vec<GoldDropKey>> {
     })
 }
 
+fn transfer_to_stash_on() -> bool {
+    crate::native_profile::data_profile().settings().plugin("transfer-to-stash", "transfer_to_stash").is_some()
+}
+
 fn mod_key_input(vk: u16, ctrl: bool, shift: bool) -> KeyInput {
     if ctrl && !d2r_ui::bindings::VK_CTRLS.contains(&vk) {
         KeyInput::CtrlKey(vk)
@@ -17646,6 +17744,7 @@ fn non_mod_text_input_owns_keys(ui: &UiState) -> bool {
         || ui.trade.gold_open()
         || (ui.overlay.screen == Screen::Bestiary && ui.overlay.bestiary.search_owns_keys())
         || (ui.char_panel.is_open() && ui.stat_book.captures_keyboard())
+        || (ui.stash.is_open() && ui.stash.search.captures_keyboard())
         || crate::mods::with_reference_panels(|host| host.any_open())
 }
 
@@ -21548,6 +21647,20 @@ mod extra_page_summary_tests {
 #[cfg(test)]
 #[path = "window/character_advanced_hover_tests.rs"]
 mod character_advanced_hover_tests;
+
+#[cfg(test)]
+thread_local! {
+    /// The button whose skill only walks, for the window tests.
+    static TEST_WALKS: std::cell::Cell<Option<d2_gs::skill_casts::CastHand>> = const { std::cell::Cell::new(None) };
+}
+
+fn only_walks(hand: d2_gs::skill_casts::CastHand, skill: Option<u16>) -> bool {
+    #[cfg(test)]
+    if TEST_WALKS.get() == Some(hand) {
+        return true;
+    }
+    crate::casts::only_walks(hand, skill)
+}
 
 #[cfg(test)]
 #[path = "window/fire_bolt_gesture_tests.rs"]

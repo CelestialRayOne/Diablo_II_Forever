@@ -368,7 +368,7 @@ impl Network {
                 }
             }
             ItemOp::Transmute(code) => match self.cube.opened() {
-                Some(_) => Start::Send(Action::CubeTransmute, Expect::CubeOutput(code), format!("transmute (Cube holds {})", self.parity_cube_codes())),
+                Some(_) => Start::Send(Action::CubeTransmute { key: false }, Expect::CubeOutput(code), format!("transmute (Cube holds {})", self.parity_cube_codes())),
                 None => miss("the Cube is not open".into()),
             },
             ItemOp::CubeClose => match self.cube.opened() {

@@ -26,6 +26,7 @@ pub mod boot;
 pub mod char_bindings; // OP5.character-bindings persisted hotkeys & hands
 pub mod corner_logo; // the Loading Screen row's corner
 pub mod cursor; // the HD hand cursor
+pub mod esr_keys;
 pub mod gamepad;
 pub mod hud;
 pub mod intro;

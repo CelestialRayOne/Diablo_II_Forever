@@ -865,7 +865,7 @@ fn translate_hit(
             }
         }
         LegacyPanelsHit::CubeTransmute => {
-            actions.push(Action::CubeTransmute);
+            actions.push(Action::CubeTransmute { key: false });
         }
         LegacyPanelsHit::VendorTab(tab) => {
             ui_events.push(LegacyUiEvent::SelectVendorTab(tab));

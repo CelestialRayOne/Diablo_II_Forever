@@ -249,6 +249,8 @@ pub struct StashLayout {
     pub grid: GridLayout,
     /// Expansion only
     pub tabs: Option<TabBarLayout>,
+    /// ESR's search box, in its layout only.
+    pub search: Option<crate::stash_search::SearchLayout>,
 }
 
 impl StashLayout {
@@ -271,6 +273,7 @@ impl StashLayout {
         if let Some(tabs) = &self.tabs {
             out.push(&tabs.sheet);
         }
+        out.extend(self.search.iter().flat_map(|search| search.sheets()));
         out.retain(|f| !f.is_empty());
         out.sort_unstable();
         out.dedup();
@@ -389,6 +392,7 @@ impl StashLayout {
             close: button(at_root("close")),
             grid,
             tabs,
+            search: crate::stash_search::SearchLayout::from_tree(tree, profile),
         })
     }
 }
@@ -702,6 +706,7 @@ pub struct StashPanel {
     embedded_cube: EmbeddedCubeState,
     /// The Shared / Gems / Materials / Runes tabs behind a server capability (`stash_tabs`).
     pub tabs: crate::stash_tabs::StashTabs,
+    pub search: crate::stash_search::StashSearch,
 }
 
 impl StashPanel {
@@ -718,6 +723,7 @@ impl StashPanel {
     pub fn set_open(&mut self, open: bool) {
         if self.open != open {
             self.open = open;
+            self.search.close();
             self.selected = None;
             self.embedded_cube.clear_all();
             self.clear_grid_input();
@@ -1093,7 +1099,15 @@ impl StashPanel {
         let was = ui.blocked;
         ui.blocked |= self.blocked;
         let transform = layout.transform_for_ui(ui);
-        let event = transform.paint(ui, |ui| self.draw_panel(ui, layout, frame, embedded_cube, transform, modifiers));
+        let event = transform.paint(ui, |ui| {
+            // The result rows lie over the grid and take the pointer from it.
+            let covered = self.search.covers(ui.input.cursor);
+            let event = ui.with_pointer_blocked(covered, |ui| self.draw_panel(ui, layout, frame, embedded_cube, transform, modifiers));
+            if let Some(search) = layout.search.as_ref().filter(|_| self.open) {
+                self.search.draw(ui, search, transform);
+            }
+            event
+        });
         if ui.st.active != previous {
             self.active_widget = ui.st.active;
         }
@@ -1222,7 +1236,7 @@ impl StashPanel {
             fills: self.palette_fills,
             feedback_style: self.feedback_style.or(self.palette_style),
         });
-        let slots_out = self.tabs.draw_slots(ui, transform, modifiers, cube_ctx);
+        let slots_out = self.tabs.draw_slots(ui, transform, modifiers, cube_ctx, Some(&mut self.search));
         self.advanced_click = slots_out.click;
         if let Some(request) = slots_out.event {
             self.navigate(ui, request);
@@ -1404,7 +1418,13 @@ impl StashPanel {
             } else if let Some(fills) = self.palette_fills {
                 ui.fill(area, if self.red_items.contains(&item.id) { fills.unusable } else { fills.stored });
             }
+            self.search.draw_glow(ui, &crate::stash_search::Glow::Item(item.id), area);
+            let start = ui.mark();
             inventory::draw_item_scaled(ui, item, area, false, self.item_visual(item.id), grid.scale);
+            let opacity = self.search.item_opacity(item.id);
+            for quad in &mut ui.list.quads[start..] {
+                quad.tint[3] *= opacity;
+            }
         }
         if let Some((hit, area)) = hovered_cell {
             let (column, row) = carried_size.map_or(hit, |size| inventory::footprint_from_hit(ui.input.cursor, hit, area, size, count));

@@ -1,5 +1,5 @@
 //! Ordinary connected cast input, driven with authored mouse and terrain samples.
-use super::{App, MousePress, PresentedPlayers};
+use super::{App, MousePress, PresentedPlayers, TEST_WALKS};
 use crate::casts::{
     ActiveFireBoltHold, CastAim, CastFeed, CastPress, FIRE_BALL, FIRE_BOLT, FireBoltCadence, PointerHoldGesture, PointerHoldKind,
     FireBoltHoldInput, LeftGroundSample, PointerCast, PointerDispatch, UNIT_MONSTER,
@@ -257,6 +257,59 @@ fn fire_ball47_right_frame(window: &mut WindowFixture, key: Option<ActorKey>) ->
         Action::Move { .. } | Action::MoveInPlacement { .. } => panic!("right skill offered movement"),
         _ => None,
     }).collect()
+}
+
+#[test]
+#[ignore = "requires pinned offline English assets and authored mouse state"]
+fn a_skill_that_only_walks_moves_to_monsters_and_never_casts() {
+    let monster = ActorKey { id: ServerUnitId(17), spawn: 2 };
+    let mut window = WindowFixture::new();
+    let mut frame = |button, shift: bool, down: Option<bool>, over: bool| {
+        fire_ball47_shift(&mut window, shift);
+        if let Some(down) = down {
+            window.app.dispatch_window_event(winit::event::WindowEvent::MouseInput {
+                device_id: winit::event::DeviceId::dummy(),
+                button,
+                state: if down { winit::event::ElementState::Pressed } else { winit::event::ElementState::Released },
+            });
+        }
+        let ui = window.app.ui.as_mut().unwrap();
+        (ui.snapshot.hud.left_skill, ui.snapshot.hud.right_skill) = (Some(36), Some(36));
+        ui.snapshot.world_pointer = Some(Arc::new(PointerSnapshot {
+            player: Some(OLD),
+            units: vec![PointerUnit {
+                key: monster, depth: 0., hoverable: true, corpse: false,
+                allied_pet: false, owned_pet_assignment: None, pet: false, interact: false, title: None,
+            }],
+            ..Default::default()
+        }));
+        let x = if over { 940. } else { 100. };
+        let units = [(u64::from(monster.spawn) << 32 | u64::from(monster.id.0), [x, 420., 40., 40.])];
+        let bounds = FrameBounds { units: units.into_iter().collect(), ..Default::default() };
+        let actions = window.draw(Some(bounds), true, FRESH, false);
+        assert!(!actions.iter().any(|a| matches!(a, Action::PointerCast(_))), "{actions:?}");
+        // The fixture has no floor, so a walk to the ground ends at asking for it.
+        let moves = &window.app.ui.as_ref().unwrap().moves;
+        (actions.iter().any(|a| matches!(a, Action::MoveToUnit { unit_type: 1, unit_id: 17, .. })),
+            moves.mouse_walk_active() && moves.frame_reason == "missing-floor")
+    };
+    let (to_monster, to_ground, nothing) = ((true, false), (false, true), (false, false));
+
+    TEST_WALKS.set(Some(CastHand::Left));
+    let left = MouseButton::Left;
+    assert_eq!(frame(left, false, Some(true), true), to_monster);
+    assert_eq!(frame(left, false, None, true), nothing, "held over the monster");
+    assert_eq!(frame(left, false, None, false), to_ground, "held, the monster is gone");
+    frame(left, false, Some(false), false);
+    assert_eq!(frame(left, true, Some(true), true), nothing, "Shift");
+    frame(left, false, Some(false), false);
+
+    TEST_WALKS.set(Some(CastHand::Right));
+    let right = MouseButton::Right;
+    assert_eq!(frame(right, false, Some(true), true), to_monster);
+    frame(right, false, Some(false), false);
+    assert_eq!(frame(right, false, Some(true), false), nothing, "the right button does not walk to the ground");
+    TEST_WALKS.set(None);
 }
 
 fn fire_ball47_right_button(window: &mut WindowFixture, down: bool) {

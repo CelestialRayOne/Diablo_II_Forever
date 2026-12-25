@@ -108,6 +108,8 @@ pub struct Tables {
     belts: Option<BeltTable>,
     /// armor.txt `code` -> `belt` (belts.txt row)
     belt_types: HashMap<String, usize>,
+    /// The items a belt takes: `code` -> its type and `autobelt`.
+    belt_items: HashMap<String, (String, bool)>,
     /// Weapons.txt `code` -> required quiver item code (`aqv` / `cqv`).
     weapon_quivers: HashMap<String, String>,
     /// Base item `code` (`armor.txt` / `weapons.txt` / `misc.txt`) ->
@@ -239,6 +241,7 @@ impl Tables {
             let m_tsv = misc_bytes.as_deref().map(Tsv::parse);
             t.item_body_locs = item_body_locs_of(&it_tsv, a_tsv.as_ref(), w_tsv.as_ref(), m_tsv.as_ref());
             t.item_type_chains = item_type_chains_of(&it_tsv, a_tsv.as_ref(), w_tsv.as_ref(), m_tsv.as_ref());
+            t.belt_items = m_tsv.as_ref().map(|misc| belt_items_of(&it_tsv, misc)).unwrap_or_default();
         }
         match shield_tooltip::Shields::load(files) {
             Ok(shields) => t.shields = shields,
@@ -478,6 +481,32 @@ impl Tables {
         Some(table.boxes(belt_type)).filter(|&b| b > 0)
     }
 
+    /// Whether the belt has a cell for one more `code`: on top of its own kind, else an empty column if it goes there
+    /// by itself.
+    pub fn belt_takes(&self, code: &str, belt: &super::BeltView) -> bool {
+        let Some((kind, auto)) = self.belt_items.get(code.trim()) else { return false };
+        let boxes = self.belt_boxes(belt.equipped.as_deref()).unwrap_or(0);
+        let held = |slot: u8| belt.items.iter().any(|item| item.slot == slot);
+        let settings = crate::native_profile::data_profile().settings();
+        let bytes = |code: &str| {
+            let mut out = *b"    ";
+            out.iter_mut().zip(code.bytes()).for_each(|(to, from)| *to = from);
+            out
+        };
+        let same = |other: &str| {
+            let shared = settings.belts.as_ref().and_then(|belts| belts.share_column(bytes(code.trim()), bytes(other)));
+            other == code.trim() || shared.unwrap_or_else(|| {
+                !matches!(kind.as_str(), "book" | "scro") && self.belt_items.get(other).is_some_and(|(other, _)| other == kind)
+            })
+        };
+        let bottom = |column: u8| {
+            let id = belt.items.iter().find(|item| item.slot == column)?.id;
+            belt.tips.iter().find(|item| item.id == id)?.hover.base_code.as_deref().map(str::trim)
+        };
+        (0..4).any(|column| bottom(column).is_some_and(same) && (column..boxes).step_by(4).any(|slot| !held(slot)))
+            || *auto && (0..4).any(|slot| !held(slot))
+    }
+
     /// The equipped belt's extra slots above the default row, for the item description.
     pub fn belt_bonus_slots(&self, code: &str) -> Option<u8> {
         self.belt_boxes(Some(code))?.checked_sub(self.belt_boxes(None)?).filter(|&extra| extra > 0)
@@ -591,6 +620,18 @@ fn belt_types_of(t: &Tsv) -> HashMap<String, usize> {
         .filter(|r| r.get(ty).is_some_and(|value| value.trim() == "belt"))
         .filter_map(|r| Some((r.get(code)?.trim().to_owned(), r.get(belt)?.trim().parse::<usize>().ok()?)))
         .filter(|(c, _)| !c.is_empty())
+        .collect()
+}
+
+fn belt_items_of(types: &Tsv, misc: &Tsv) -> HashMap<String, (String, bool)> {
+    let set = |row: &[String], column: Option<usize>| column.and_then(|c| row.get(c)).is_some_and(|v| v.trim() == "1");
+    let (Some(kind), Some(code), Some(ty)) = (types.col("Code"), misc.col("code"), misc.col("type")) else { return HashMap::new() };
+    let kinds: HashSet<&str> = types.rows.iter().filter(|r| set(r, types.col("Beltable"))).filter_map(|r| Some(r.get(kind)?.trim())).collect();
+    misc.rows
+        .iter()
+        .filter_map(|r| Some((r.get(code)?.trim(), r.get(ty)?.trim(), set(r, misc.col("autobelt")))))
+        .filter(|(code, ty, _)| !code.is_empty() && kinds.contains(ty))
+        .map(|(code, ty, auto)| (code.to_owned(), (ty.to_owned(), auto)))
         .collect()
 }
 
@@ -930,6 +971,33 @@ mod tests {
         let mut t = t;
         t.localize_classes(&HashMap::from([("Sorceress".to_owned(), "Zauberin".to_owned())]));
         assert_eq!(t.level_bounds(1, 2), Some([500, 1500]));
+    }
+
+    #[test]
+    fn the_belt_takes_its_own_kind_and_what_belongs_there() {
+        let mut t = sample();
+        t.belt_items = belt_items_of(
+            &Tsv::parse(b"ItemType\tCode\tBeltable\nRejuv\trpot\t1\nUtility\tupot\t1\nRune\trune\t0\n"),
+            &Tsv::parse(b"name\tcode\ttype\tautobelt\nA\trvs\trpot\t1\nB\trvl\trpot\t1\nC\t01p\tupot\t0\nD\tr01\trune\t0\n"),
+        );
+        let belt = |held: &[(u8, &str)]| {
+            let mut belt = crate::presentation::BeltView::default();
+            for &(slot, code) in held {
+                let hover = crate::presentation::ItemHover { base_code: Some(code.to_owned()), ..Default::default() };
+                belt.items.push(crate::presentation::BeltItemView { id: slot.into(), slot, label: String::new(), art: None, classic_art: None });
+                belt.tips.push(crate::presentation::ItemView {
+                    id: slot.into(), label: String::new(), size: [1, 1], location: d2r_ui::inventory::Location::Bag { column: slot, row: 0 },
+                    art: None, classic_art: None, usable: true, hover,
+                });
+            }
+            belt
+        };
+        let codes = ["rvs", "01p", "r01"];
+        assert_eq!(codes.map(|code| t.belt_takes(code, &belt(&[]))), [true, false, false]);
+        let full = [(0, "rvl"), (1, "rvl"), (2, "01p"), (3, "rvl")];
+        assert_eq!(codes.map(|code| t.belt_takes(code, &belt(&full))), [false; 3]);
+        let sash = crate::presentation::BeltView { equipped: Some("lbl".into()), ..belt(&full) };
+        assert_eq!(codes.map(|code| t.belt_takes(code, &sash)), [true, true, false], "a second row");
     }
 
     #[test]

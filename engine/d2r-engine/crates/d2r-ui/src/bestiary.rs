@@ -2156,7 +2156,7 @@ fn draw_tooltip(ui: &mut Ui, anchor: Rect, text: &str, field: &Value, max_width:
 }
 
 /// The text cut to `w` pixels with "..." (one line).
-fn fit(ui: &Ui, text: &str, s: &Style, w: f32) -> String {
+pub(crate) fn fit(ui: &Ui, text: &str, s: &Style, w: f32) -> String {
     fit_with(ui, text, s, w, "...")
 }
 

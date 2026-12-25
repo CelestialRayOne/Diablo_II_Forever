@@ -313,6 +313,32 @@ pub struct Window {
     pub left_ground_hold: Option<LeftGroundGesture>,
     /// The tile the open hand picker hovered in the last drawn frame: (picker side, skill, owner item).
     pub picker_hover: Option<(crate::presentation::SkillSide, u16, Option<u32>)>,
+    swapped_hold: Option<(PointerHoldGesture, std::time::Instant)>,
+    /// The held left press walks to a monster ([`only_walks`]). Over a unit it asks for nothing more.
+    pub walks_to_unit: bool,
+}
+
+/// The new weapon set's skills arrive with the swap, but maybe one frame later.
+const SWAP_SETTLE: std::time::Duration = std::time::Duration::from_millis(40);
+
+impl Window {
+    /// ESR: a button held through a weapon swap goes on with the new weapons. Gives the old hold once, when its button
+    /// counts as pressed again.
+    pub fn after_swap(&mut self, set: Option<crate::presentation::WeaponSet>, left_down: bool, now: std::time::Instant) -> Option<PointerHoldGesture> {
+        if let Some(held) = self.fire_bolt_hold.filter(|held| held.quick_vk.is_none() && set.is_some_and(|set| set != held.weapon_set)) {
+            self.swapped_hold = Some((held, now + SWAP_SETTLE));
+        }
+        let (held, at) = self.swapped_hold?;
+        let button = match held.kind.hand() {
+            CastHand::Left => (left_down, self.left_edge),
+            CastHand::Right => (self.right_down, self.right_edge),
+        };
+        let kept = button == (true, held.edge);
+        if !kept || now >= at {
+            self.swapped_hold = None;
+        }
+        (kept && now >= at).then_some(held)
+    }
 }
 
 /// The ground subtile under `cursor` (output pixels): the inverse of `GameplayView::project` at height 0.
@@ -784,9 +810,29 @@ pub struct SkillCosts {
     friendly: FriendlyTargets,
     /// The `globaldelay` cells that are not empty.
     global_delays: HashMap<u16, String>,
+    walks: Walks,
+}
+
+/// ESR's skills whose clicks never cast (left-click-auras, move-only-skill).
+#[derive(Clone, Copy, Debug, Default)]
+struct Walks {
+    left_auras: bool,
+    skill: Option<u16>,
 }
 
 impl SkillCosts {
+    /// `auras`: an aura on the left button; `name`: the `skill` cell of the skill that only moves.
+    fn with_walks(mut self, text: &str, auras: bool, name: Option<&str>) -> Self {
+        let named = |row: &str| row.split('\t').next().is_some_and(|cell| name.is_some_and(|name| cell.trim().eq_ignore_ascii_case(name.trim())));
+        self.walks = Walks { left_auras: auras, skill: text.lines().skip(1).position(named).and_then(|row| row.try_into().ok()) };
+        self
+    }
+
+    /// Whether a click with `skill` on this button moves and uses things as a click without a skill does.
+    pub fn only_walks(&self, hand: CastHand, skill: u16) -> bool {
+        self.walks.skill == Some(skill) || self.walks.left_auras && hand == CastHand::Left && self.row(skill).is_some_and(|row| row.aura)
+    }
+
     /// The formula of the cooldown all skills share.
     pub fn global_delay(&self, skill: u16) -> Option<&str> {
         self.global_delays.get(&skill).map(String::as_str)
@@ -909,7 +955,14 @@ pub fn active_skill_costs() -> Option<&'static SkillCosts> {
         let read = |rel: &str| CatalogFiles::read(files, rel);
         SkillCosts::load(read)
             .map(|costs| match read(SKILLS) {
-                Ok(text) => costs.with_friendly_targets(&String::from_utf8_lossy(&text)),
+                Ok(text) => {
+                    let text = String::from_utf8_lossy(&text);
+                    let settings = crate::native_profile::data_profile().settings();
+                    let auras = settings.plugin("left-click-auras", "")
+                        .is_some_and(|t| t.get("move_only_clicks").and_then(|v| v.as_bool()) != Some(false));
+                    let name = settings.plugin("move-only-skill", "").and_then(|t| t.get("skill")?.as_str());
+                    costs.with_friendly_targets(&text).with_walks(&text, auras, name)
+                }
                 Err(_) => costs,
             })
             // cast-guard 1212: the 1.14d `delay` the server refuses by (state 121), not the D2R columns.
@@ -920,6 +973,11 @@ pub fn active_skill_costs() -> Option<&'static SkillCosts> {
             .inspect_err(|e| eprintln!("casts: could not read installed skill costs and targeting flags: {e}"))
             .ok()
     }).as_ref()
+}
+
+/// [`SkillCosts::only_walks`] by the installed tables.
+pub fn only_walks(hand: CastHand, skill: Option<u16>) -> bool {
+    active_skill_costs().zip(skill).is_some_and(|(costs, skill)| costs.only_walks(hand, skill))
 }
 
 /// Whether a corpse skill press needs a valid corpse (no ground fallback). Default ON.
@@ -2392,6 +2450,14 @@ mod tests {
         assert_eq!(c.cost256(54, 30), Some(256), "never below minmana 1");
         assert!(c.row(36).unwrap().leftskill && !c.row(54).unwrap().leftskill && c.row(37).unwrap().passive);
         assert!(c.row(41).unwrap().repeat && !c.row(36).unwrap().repeat, "Inferno is the repeat skill");
+        let text = "skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\taura\nAttack\t0\t1\t\t\t\t\t\t\t\nMight\t1\t1\t\t\t\t\t\t\t1\nMove Only\t2\t1\t\t\t\t\t\t\t\n";
+        let walks = |auras, name| {
+            let costs = SkillCosts::parse(text).unwrap().with_walks(text, auras, name);
+            [CastHand::Left, CastHand::Right].map(|hand| [0, 1, 2].map(|skill| costs.only_walks(hand, skill)))
+        };
+        assert_eq!(walks(false, None), [[false; 3]; 2]);
+        assert_eq!(walks(true, None), [[false, true, false], [false; 3]], "auras on the left button");
+        assert_eq!(walks(false, Some("move only")), [[false, false, true]; 2]);
         assert!(SkillCosts::parse("skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\na\t3\t\t\t\t\t\t\t\n").is_err(), "*Id must be the row");
     }
 
@@ -3500,6 +3566,20 @@ mod tests {
             PointerDispatch::Cast(CastAim::Unit { unit_type: UNIT_MONSTER, unit_id: m1.id.0 }),
         );
         assert_eq!(shift_other_skill.route_hold_repeat(gesture, |k| k == m1), PointerDispatch::Ignore);
+
+        // ESR: the held button goes on after a weapon swap, once.
+        use crate::presentation::WeaponSet;
+        let start = std::time::Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let mut window = Window { left_edge: 1, fire_bolt_hold: Some(gesture), ..Default::default() };
+        assert_eq!(window.after_swap(Some(WeaponSet::One), true, at(0)), None);
+        assert_eq!(window.after_swap(Some(WeaponSet::Two), true, at(0)), None);
+        window.fire_bolt_hold = None;
+        let mut released = window;
+        assert_eq!(window.after_swap(Some(WeaponSet::Two), true, at(40)), Some(gesture));
+        assert_eq!(window.after_swap(Some(WeaponSet::Two), true, at(80)), None);
+        assert_eq!(released.after_swap(Some(WeaponSet::Two), false, at(20)), None);
+        assert_eq!(released.after_swap(Some(WeaponSet::Two), true, at(80)), None);
     }
 
     #[test]

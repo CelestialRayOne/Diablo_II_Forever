@@ -105,6 +105,8 @@ pub(crate) use d2r_client_core::play::movement;
 pub(crate) use d2r_client_core::play::taunt_chat; // Monster taunt chat line ("Andariel says: Die, maggot!")
 pub(crate) use d2r_client_core::play::owner_whirlwind;
 mod held_spin;
+mod swap_queue;
+pub(crate) use swap_queue::on as swap_queue_on;
 mod whirlwind_intake;
 mod whirlwind_sound;
 #[cfg(all(test, windows, any(feature = "world", feature = "private-whirlwind-owner-fixture")))]
@@ -194,7 +196,7 @@ fn competes_with_shared(action: Action) -> bool {
         | Action::AutoGoldPickup { .. }
         | Action::UseItem(_) | Action::UseItemOnItem { .. } | Action::SelectWeaponSet(_)
         | Action::BeltCell { .. } | Action::MoveBagToBelt { .. } | Action::StoredToBelt(_) | Action::UseBelt { .. }
-        | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::CubeTransmute
+        | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::CubeTransmute { .. }
         | Action::TradeItem(_) | Action::VendorSellCursor { .. } | Action::VendorSell { .. } | Action::VendorBuy { .. }
         | Action::StashWithdraw { .. } | Action::StashDeposit { .. } | Action::DropGold { .. }
         | Action::Wire(Wire::MercItem { .. } | Wire::MercSlot { .. } | Wire::StackItem { .. }
@@ -1455,6 +1457,8 @@ struct Network {
     cube_views: CubeViews,
     /// ui: the cube's close and Transmute buttons (client 0x4F 23 / 24; `crate::cube_actions::CubeButtons`).
     cube_buttons: CubeButtons,
+    /// The waiting transmute comes from ESR's key, so the cube may be closed.
+    transmute_key: bool,
     /// The pending stash withdraw or deposit (the close waits for nothing; module note).
     stash_guard: StashGuard,
     /// The server's stash grid (`stash_panel::server_grid` of the game mode) for the stash move planner.
@@ -1554,6 +1558,7 @@ struct Network {
     /// so rapid clicks cannot overlap cast animations/sounds before the server finishes the active cast.
     /// Queued weapon-set swap and in-flight retry tracking for `0x60` responsiveness.
     weapon_swap: WeaponSwapState,
+    swap_queue: swap_queue::SwapQueue,
     /// Tracks paired `STAT_GOLD` / `STAT_GOLDBANK` confirmation during personal stash gold transfers.
     stash_gold_pair: StashGoldPairState,
     /// An assign-all stat spend in progress: (attribute, unspent points before the last
@@ -3286,6 +3291,7 @@ impl Network {
                     Err(why) => eprintln!("ui: stat points ({count}) not sent: {why:?}"),
                 }
             }
+            Action::SelectWeaponSet(set) if swap_queue::on() => self.press_weapon_swap(WeaponSwapState::target(set), now),
             Action::SelectWeaponSet(set) => {
                 self.fire_bolt_hold = None;
                 self.melee.clear_rmb_ground_walk();
@@ -3735,7 +3741,7 @@ impl Network {
                     let busy = self.inventory.busy() || self.belt.busy() || self.wire.item_use.waiting(now)
                         || self.inventory.cursor() != d2_gs::item_commands::Cursor::Empty
                         || self.world.items.cursor().is_some() || self.inventory.targeting().is_some()
-                        || self.pending_onto_item.is_some() || self.weapon_swap.is_queued()
+                        || self.pending_onto_item.is_some() || self.weapon_swap.is_queued() || self.swap_queue.waits()
                         || self.ui.trading() || self.ui.pending().is_some() || self.trade.pending().is_some()
                         || self.cube_buttons.pending() || self.stash_guard.pending().is_some();
                     if shared_enabled(self.session.d2r_profile())
@@ -3787,8 +3793,13 @@ impl Network {
             }
             // Transmute sends 0x4F with action 24. `CubeButtons::tick` checks the cube page for completion.
             // Retail D2R parity remains unverified.
-            Action::CubeTransmute => {
-                let facts = self.transmute_facts();
+            Action::CubeTransmute { key } => {
+                let mut facts = self.transmute_facts();
+                facts.open |= key && self.has_cube_item();
+                if key && !self.cube_buttons.transmute_ready(&facts) {
+                    return Ok(true);
+                }
+                self.transmute_key = key;
                 match self.cube_buttons.transmute_polished(&facts, &self.world.items, now, cube_belt_polish_on()) {
                     Ok(command) => {
                         if let Err(e) = self.session.send_cube(&command) {
@@ -4869,6 +4880,10 @@ impl Network {
     fn tick_fire_bolt(&mut self, now: u64) {
         use crate::casts::{CastAim, FireBoltCadence, PointerDispatch, PointerHoldKind, UNIT_MONSTER};
         use d2_gs::skill_casts::{CastHand, CastRepeat};
+        if self.swap_queue.waits() {
+            self.held_spin_released(now);
+            return;
+        }
         let Some(mut hold) = self.fire_bolt_hold.take() else {
             self.held_spin_released(now);
             return;
@@ -5202,6 +5217,10 @@ impl Network {
     /// `CastGuard::plan_held`; a repeat skill keeps the feed's held channel, any other skill presents a new cast.
     fn cast_held(&mut self, step: crate::casts::HeldStep, now: u64) {
         use crate::casts::{HeldPlan, HeldStep};
+        let step = match step {
+            HeldStep::Hold { hand, .. } if self.swap_queue.waits() => HeldStep::Release { hand },
+            step => step,
+        };
         let (hand, aim, stand, busy) = match step {
             HeldStep::Hold { hand, aim, stand, busy } => (hand, aim, stand, busy),
             HeldStep::Release { hand } => {
@@ -9479,6 +9498,7 @@ impl Network {
         if previous_skill_owner.is_some() && !selection_owner_is_current(&self.world, previous_skill_owner) {
             self.ui.retire_weapon_set();
             self.weapon_swap.clear();
+            self.swap_queue = Default::default();
         }
         if self.world.player_id != self.player {
             if let Some(id) = self.world.player_id {
@@ -9740,14 +9760,16 @@ impl Network {
         self.belt_done(done);
         Self::ui_done(self.ui.tick(now));
         self.flush_pending_weapon_swap(now);
+        self.tick_swap_queue(now);
         let stash_tick = self.stash_guard.tick(now);
         self.stash_done(stash_tick, now);
         self.stash_gold_pair.tick(now);
         // ui: a waiting transmute ends by the cube page's item updates, a timeout or the cube's close.
-        let transmute_open = self.cube.is_open() || self.embedded_stash_cube_open();
+        let transmute_open = self.cube.is_open() || self.embedded_stash_cube_open() || (self.transmute_key && self.has_cube_item());
         match self.cube_buttons.tick(transmute_open, &self.world.items, now) {
             // The original's feedback is the server's own: the items, and its 0x2C event 4 (`item_sounds`).
             Some(TransmuteEnd::Transmuted) | None => {}
+            Some(TransmuteEnd::NoRecipe) if self.transmute_key => {}
             Some(TransmuteEnd::NoRecipe) if cube_belt_polish_on() => {
                 eprintln!("cube: transmute ended without an item update (NoRecipe) -> playing refusal voice & notice");
                 if let Some(own) = self.world.player_id {
@@ -9972,6 +9994,7 @@ impl PlayNetwork {
                 cube: CubeSession::default(),
                 cube_views: CubeViews::default(),
                 cube_buttons: CubeButtons::default(),
+                transmute_key: false,
                 stash_guard: StashGuard::new(),
                 stash_grid,
                 quest_views: QuestViews::default(),
@@ -10031,6 +10054,7 @@ impl PlayNetwork {
                 state_holds: Default::default(),
                 teleport_lock_until: 0,
                 weapon_swap: Default::default(),
+                swap_queue: Default::default(),
                 stash_gold_pair: Default::default(),
                 spend_all: None,
                 pending_onto_item: None,
@@ -11736,6 +11760,7 @@ mod melee_hold_tests {
                 cube: CubeSession::default(),
                 cube_views: CubeViews::default(),
                 cube_buttons: CubeButtons::default(),
+                transmute_key: false,
                 stash_guard: StashGuard::new(),
                 stash_grid: [10, 10],
                 quest_views: QuestViews::default(),
@@ -11786,6 +11811,7 @@ mod melee_hold_tests {
                 state_holds: Default::default(),
                 teleport_lock_until: 0,
                 weapon_swap: Default::default(),
+                swap_queue: Default::default(),
                 stash_gold_pair: Default::default(),
                 spend_all: None,
                 pending_onto_item: None,
