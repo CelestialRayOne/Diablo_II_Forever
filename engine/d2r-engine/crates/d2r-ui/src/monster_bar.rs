@@ -92,10 +92,11 @@ impl BarLayout {
             Some(frame)
         };
         let panel = get("HUDMonsterHealth")?;
-        let area = rect(&get("ScreenAnchored")?);
+        // The controller layouts hold the widgets in a container of their own.
+        let area = get("ScreenAnchored").map_or(Rect::new(0., 0., 0., 0.), |v| rect(&v));
         Some(Self {
             anchor_x: num(panel.get("anchor").and_then(|a| a.get("x"))).unwrap_or(0.5),
-            origin: [area.x, rect(&panel).y + area.y],
+            origin: [rect(&panel).x + area.x, rect(&panel).y + area.y],
             name: rect(&get("Name")?),
             health: rect(&get("Health")?),
             frames: FRAMES.map(|name| framed(name, "BottomCap")),
@@ -199,6 +200,27 @@ fn draw_frame(ui: &mut Ui, frame: &Frame, r: Rect, scale: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The widgets stand in the panel itself, or in a container inside it.
+    #[test]
+    fn both_shapes_of_the_layout_load() {
+        let at = |y: i32| serde_json::json!({ "rect": { "x": 0, "y": y, "width": 1000, "height": 30 } });
+        let widget = |(i, name): (usize, &str)| serde_json::json!({ "type": "TextBoxWidget", "name": name, "fields": at(i as i32 * 30) });
+        let widgets: Vec<_> = ["Name", "Health", "HPValue", "HPPercent", "LevelType"].into_iter().enumerate().map(widget).collect();
+        let panel = |rect: Value, children: Value| serde_json::json!({
+            "type": "MonsterHealthPanel", "name": "HUDMonsterHealth", "fields": { "anchor": { "x": 0.5 }, "rect": rect }, "children": children
+        });
+        let boxed = serde_json::json!([{ "type": "Widget", "name": "ScreenAnchored", "fields": { "rect": { "x": -500, "y": 5 } }, "children": widgets }]);
+        for (layout, origin) in [
+            (panel(serde_json::json!({ "x": -500, "y": 40 }), serde_json::json!(widgets)), [-500., 40.]),
+            (panel(serde_json::json!({ "y": 40 }), boxed), [-500., 45.]),
+        ] {
+            let assets = Assets::synthetic(crate::jsonc::Profile::from_value(serde_json::json!({})), Vec::new(), Default::default());
+            assets.put_layout(LAYOUT, layout);
+            let bar = BarLayout::load(&assets).expect("a layout with rows has the bar");
+            assert_eq!((bar.anchor_x, bar.origin, bar.health.y), (0.5, origin, 30.));
+        }
+    }
 
     #[test]
     fn rows_close_up_and_a_boss_bar_grows() {
