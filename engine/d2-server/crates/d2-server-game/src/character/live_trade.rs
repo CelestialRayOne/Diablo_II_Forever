@@ -16,7 +16,7 @@ use crate::{
 };
 use d2_gs::d2gs_messages::{ServerMessage, s2c};
 
-use super::{LiveWorld, Slot, live_world_cmds::LiveHotkeys};
+use super::{LiveWorld, Slot, live_world_cmds::LiveHotkeys, pmode};
 use crate::{
     character::paired_trade::{DEFAULT_TICK_ORIGIN, PairedTrade, TradeItems, Trader},
     item::{
@@ -307,6 +307,15 @@ impl LiveWorld {
         allow_stash_cube_transmute(object_class, has_cube)
     }
 
+    /// ESR's transmute key needs no open cube: a living owner of a cube with an empty hand is enough.
+    fn transmutes_with_the_cube_closed(&self, index: usize) -> bool {
+        self.area.st.rules.data_profile().settings().plugin("transmute-hotkey", "").is_some()
+            && self.area.st.units.iter().any(|unit| unit.client == Some(index) && !matches!(unit.mode, pmode::DEATH | pmode::DEAD))
+            && self.area.st.loot.as_ref()
+                .and_then(|loot| loot.inventories.iter().find(|inventory| inventory.client == index))
+                .is_some_and(|inventory| inventory_has_horadric_cube(inventory) && inventory.items.iter().all(|item| item.mode != crate::item::generate::mode::CURSOR))
+    }
+
     /// Handle 0x4F before the next frame. The button precedes the gold amount, high word first.
     /// Stash buttons require an object and cube buttons require an item or an open stash with a cube.
     pub(super) fn click_button(&mut self, index: usize, packet: &[u8]) {
@@ -314,6 +323,9 @@ impl LiveWorld {
         let button = half(1) as u16;
         let gold = half(5) | (half(3) << 16);
         let target = self.interaction_target(index);
+        if button == 0x18 && !matches!(target, Some((UNIT_PLAYER, _))) && self.transmutes_with_the_cube_closed(index) {
+            return self.cube_transmute(index);
+        }
         let stash_cube_ready = matches!(target, Some((UNIT_OBJECT, guid)) if button == 0x18 && self.stash_cube_ready(index, guid));
         match classify_button(target, button, gold, stash_cube_ready) {
             ButtonAction::StashGold { button, amount, guid } => self.stash_gold(index, button, amount, guid),

@@ -27,6 +27,8 @@ use crate::{
 #[path = "stash_materials.rs"]
 mod materials;
 use materials::{LootWorkshop, Workshop};
+#[path = "stash_transfer.rs"]
+mod transfer;
 
 pub(super) struct Source {
     pub(super) tables: Arc<TxtSaveTables>,
@@ -121,10 +123,12 @@ fn shared_grid_bounds() -> (u8, u8) {
     (10, 10)
 }
 
-fn local_grid_bounds(tables: &ItemTables, inv: &Inventory, class: u8) -> ((u8, u8), (u8, u8)) {
+/// The backpack, the personal stash and the cube.
+fn local_grid_bounds(tables: &ItemTables, inv: &Inventory, class: u8) -> [(u8, u8); 3] {
     let backpack = inv.page_grid(tables, i32::from(class), 0).unwrap_or((10, 4));
     let personal = inv.page_grid(tables, i32::from(class), 4).unwrap_or(if inv.expansion { (10, 10) } else { (6, 4) });
-    (backpack, personal)
+    let cube = inv.page_grid(tables, i32::from(class), 3).unwrap_or((3, 4));
+    [backpack, personal, cube]
 }
 
 fn material(tables: &ItemTables, r: &Record) -> io::Result<Option<u16>> {
@@ -140,12 +144,13 @@ fn material_limit(tables: &ItemTables) -> u32 {
     tables.data_profile().settings().stash.materials
 }
 
-/// The shared tabs an action reads or writes, by index. The materials always count as touched.
+/// The shared tabs an action names, by index. The materials always count as touched, and [`Action::Transfer`] finds
+/// its tabs by itself.
 pub fn touched_pages(action: Action) -> Vec<usize> {
     let tabs = match action {
         Action::Move { from, to, .. } => [Some(from.tab), Some(to.tab)],
         Action::Sort { tab } | Action::Gold { tab, .. } => [Some(tab), None],
-        Action::Deposit { .. } | Action::DepositAll | Action::Reward { .. } | Action::Convert { .. } | Action::ToBelt { .. } => [None, None],
+        Action::Deposit { .. } | Action::DepositAll | Action::Reward { .. } | Action::Convert { .. } | Action::ToBelt { .. } | Action::ToCube { .. } | Action::Transfer { .. } => [None, None],
     };
     tabs.into_iter().flatten().filter_map(|tab| if let Tab::Shared(page) = tab { Some(usize::from(page)) } else { None }).collect()
 }
@@ -630,6 +635,8 @@ pub trait AccountStash {
 struct Draft {
     backpack: Vec<Record>,
     personal: Vec<Record>,
+    cube: Vec<Record>,
+    cube_bounds: (u8, u8),
     backpack_bounds: (u8, u8),
     personal_bounds: (u8, u8),
     stash: Stash,
@@ -813,7 +820,8 @@ impl Draft {
                 self.convert(tables, recipes, shop, (class.into(), down, all))
             }
             Action::ToBelt { class, count } => self.to_belt(tables, shop, class, count.into()),
-            Action::Gold { .. } | Action::Reward { .. } => Ok(false),
+            Action::ToCube { class, count } => self.to_cube(tables, shop, class, count.into()),
+            Action::Transfer { .. } | Action::Gold { .. } | Action::Reward { .. } => Ok(false),
         }
     }
 
@@ -877,12 +885,19 @@ fn keep_draws(rng: &mut crate::seed::streams::GameRng, mut drawn: crate::seed::s
 fn local_items(inv: &Inventory, tables: &ItemTables, save: &TxtSaveTables) -> io::Result<Vec<(u32, Record)>> {
     inv.items
         .iter()
-        .filter(|item| item.mode == mode::CONTAINER && matches!(item.page, 0 | 4))
+        .filter(|item| item.mode == mode::CONTAINER && matches!(item.page, 0 | 3 | 4))
         .map(|item| {
             let saved = native::snapshot(tables, item).map_err(invalid)?;
             Ok((item.guid, record(&saved, save)?))
         })
         .collect()
+}
+
+/// The items of the backpack, the cube and the personal stash.
+fn by_page(items: &[(u32, Record)]) -> [Vec<Record>; 3] {
+    [1, 4, 5].map(|page| {
+        items.iter().map(|(_, r)| r).filter(|r| r.item.stored.as_ref().is_some_and(|p| p.page == page)).cloned().collect()
+    })
 }
 
 impl LiveWorld {
@@ -907,10 +922,9 @@ impl LiveWorld {
     pub fn validate_shared_stash(&self, peer: Peer, stash: &Stash) -> io::Result<()> {
         let (index, inv, save) = self.stash_owner(peer)?;
         let loot = self.area.st.loot.as_ref().expect("checked stash inventory");
-        let (backpack_bounds, personal_bounds) =
+        let [backpack_bounds, personal_bounds, _] =
             local_grid_bounds(&loot.data.tables, inv, self.game.clients[index].class);
-        let (backpack, personal): (Vec<_>, Vec<_>) =
-            local_items(inv, &loot.data.tables, save)?.into_iter().map(|(_, r)| r).partition(|r| r.item.stored.as_ref().is_some_and(|p| p.page == 1));
+        let [backpack, _, personal] = by_page(&local_items(inv, &loot.data.tables, save)?);
         Grid::load(&loot.data.tables, &backpack, Tab::Backpack, backpack_bounds)?;
         Grid::load(&loot.data.tables, &personal, Tab::Personal, personal_bounds)?;
         validate(&loot.data.tables, save, stash)
@@ -1012,7 +1026,15 @@ impl LiveWorld {
         };
         let loot = self.area.st.loot.as_ref().expect("checked stash inventory");
         let tables = &loot.data.tables;
-        let pages = touched_pages(action);
+        let haul = match action {
+            Action::Transfer { everything } => {
+                let [backpack, cube, _] = by_page(&local_items(inv, tables, save)?);
+                transfer::plan(tables, &self.stash_filters, stash, [backpack, cube], everything)?
+            }
+            _ => Vec::new(),
+        };
+        let mut pages = touched_pages(action);
+        pages.extend(transfer::pages(&haul));
         if !pages.iter().all(|&page| stash.reach(page)) {
             return Ok(false);
         }
@@ -1051,13 +1073,15 @@ impl LiveWorld {
             return Ok(true);
         }
 
-        let (backpack_bounds, personal_bounds) =
+        let [backpack_bounds, personal_bounds, cube_bounds] =
             local_grid_bounds(tables, inv, self.game.clients[index].class);
         let old = local_items(inv, tables, save)?;
-        let (backpack, personal_items) = old.iter().map(|(_, r)| r.clone()).partition(|r| r.item.stored.as_ref().is_some_and(|p| p.page == 1));
+        let [backpack, cube, personal_items] = by_page(&old);
         let mut draft = Draft {
             backpack,
             personal: personal_items,
+            cube,
+            cube_bounds,
             backpack_bounds,
             personal_bounds,
             stash: stash.excerpt(&pages),
@@ -1075,11 +1099,15 @@ impl LiveWorld {
         probe.inventories.push(inv.clone());
         probe.inventory(index).player_guid = owner;
         let mut shop = LootWorkshop { loot: &mut probe, save, client: index };
-        if !draft.edit(tables, &self.stash_filters, &mut shop, action)? {
+        let edited = match action {
+            Action::Transfer { .. } => draft.carry_out(tables, haul)?,
+            _ => draft.edit(tables, &self.stash_filters, &mut shop, action)?,
+        };
+        if !edited {
             return Ok(false);
         }
         validate_pages(tables, save, &draft.stash, &pages)?;
-        let next: Vec<_> = draft.backpack.iter().chain(&draft.personal).collect();
+        let next: Vec<_> = draft.backpack.iter().chain(&draft.cube).chain(&draft.personal).collect();
         let mut staged = probe.inventories.pop().expect("staged inventory");
         let mut removed = Vec::new();
         let mut added = Vec::new();
@@ -1109,10 +1137,10 @@ impl LiveWorld {
 
         probe.inventories.push(staged);
         for &guid in &removed {
-            // Stashed books and scrolls do not contribute to the carried skill count.
+            // Books and scrolls in the stash or the cube do not contribute to the carried skill count.
             let staged = probe.inventory(index);
-            let personal = staged.items.iter().any(|i| i.guid == guid && i.page == 4);
-            let previous = personal.then(|| std::mem::take(&mut staged.skills));
+            let stored = staged.items.iter().any(|i| i.guid == guid && matches!(i.page, 3 | 4));
+            let previous = stored.then(|| std::mem::take(&mut staged.skills));
             if probe.take_item_to_cursor(index, guid, true, true, false).is_err() {
                 return Ok(false);
             }
@@ -1211,6 +1239,8 @@ mod tests {
             backpack_bounds: (4, 4),
             personal_bounds: (10, 10),
             stash: Stash::empty(),
+            cube: Vec::new(),
+            cube_bounds: (3, 4),
             local_moves: Vec::new(),
             belt: Vec::new(),
         };
@@ -1228,6 +1258,15 @@ mod tests {
         assert_eq!((left(&draft), draft.belt.len(), draft.backpack.len()), (2, 2, 4));
         assert!(draft.to_belt(&tables, shelf, 2, 9).unwrap());
         assert_eq!((left(&draft), draft.belt.len()), (0, 4));
+        // The cube has to be there and takes what fits.
+        draft.stash.materials.items = vec![stack(20)];
+        assert!(!draft.to_cube(&tables, shelf, 2, 1).unwrap());
+        draft.personal = vec![stored(b"box ", 5, 0)];
+        assert!(draft.to_cube(&tables, shelf, 2, 1).unwrap());
+        assert_eq!((left(&draft), draft.cube.len(), draft.cube[0].item.stored.as_ref().unwrap().page), (19, 1, 4));
+        assert!(draft.to_cube(&tables, shelf, 2, 19).unwrap());
+        assert_eq!((left(&draft), draft.cube.len()), (8, 12));
+        assert!(!draft.to_cube(&tables, shelf, 2, 1).unwrap(), "it is full");
     }
     use crate::item::tables::{ITEMS_STRIDE, ItemRow};
 
@@ -1260,7 +1299,7 @@ mod tests {
         assert!(classic.reserve((4, 2), (2, 2), (6, 4)));
     }
 
-    fn fixtures() -> ItemTables {
+    pub(super) fn fixtures() -> ItemTables {
         let row = |code: &[u8; 4], w, h| {
             let mut bytes = vec![0; ITEMS_STRIDE];
             bytes[0x80..0x84].copy_from_slice(code);
@@ -1316,6 +1355,8 @@ mod tests {
                 backpack_bounds: (10, 4),
                 personal_bounds: (10, 10),
                 stash,
+                cube: Vec::new(),
+                cube_bounds: (3, 4),
                 local_moves: Vec::new(),
             belt: Vec::new(),
             };
@@ -1335,6 +1376,8 @@ mod tests {
             backpack_bounds: (10, 4),
             personal_bounds: (10, 10),
             stash: Stash::empty(),
+            cube: Vec::new(),
+            cube_bounds: (3, 4),
             local_moves: Vec::new(),
             belt: Vec::new(),
         };
@@ -1377,6 +1420,8 @@ mod tests {
             backpack_bounds: (10, 4),
             personal_bounds: (10, 10),
             stash,
+            cube: Vec::new(),
+            cube_bounds: (3, 4),
             local_moves: Vec::new(),
             belt: Vec::new(),
         };
@@ -1555,6 +1600,8 @@ mod tests {
             let mut moved = Draft {
                 backpack: vec![],
                 personal: vec![],
+                cube: vec![],
+                cube_bounds: (3, 4),
                 backpack_bounds: (10, 4),
                 personal_bounds: (10, 10),
                 stash: Stash::empty(),
@@ -1776,6 +1823,8 @@ mod named_tab_tests {
             backpack_bounds: (10, 4),
             personal_bounds: (10, 10),
             stash: Stash::empty(),
+            cube: Vec::new(),
+            cube_bounds: (3, 4),
             local_moves: Vec::new(),
             belt: Vec::new(),
         };

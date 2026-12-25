@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use d2_gs::stash::{Request, Snapshot};
+use d2_gs::stash::{Action, Request, Snapshot};
 use d2_save::stash::Stash;
 
 use crate::{
@@ -135,9 +135,13 @@ impl SharedStash {
         }
         let mut edited = touched_pages(request.action);
         let pages = self.value.pages.len();
+        let transfer = matches!(request.action, Action::Transfer { .. });
+        let held: Vec<usize> = self.value.pages.iter().filter(|_| transfer).map(|tab| tab.items.len()).collect();
         let accepted = request.generation == self.generation && !self.due
             && world.apply_shared_stash(peer, &mut self.value, request.action)?;
         edited.extend(pages..self.value.pages.len());
+        // A transfer only adds items.
+        edited.extend((0..held.len()).filter(|&i| self.value.pages[i].items.len() != held[i]));
         self.value.trim();
         if accepted {
             self.encode(&edited, tables)?;
@@ -245,7 +249,7 @@ impl AccountStash for ModStash<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use d2_gs::stash::{Action, Inbox, Tab, Update};
+    use d2_gs::stash::{Inbox, Tab, Update};
 
     fn session() -> SharedStash {
         SharedStash {

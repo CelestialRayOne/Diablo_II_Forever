@@ -180,7 +180,7 @@ impl Request {
         {
             let e = r.int(1)? as u8;
             if !((e as i64) >= 1i64) { return Err(Error::new(ErrorKind::Invalid, "action: not valid (min)")); }
-            if !((e as i64) <= 8i64) { return Err(Error::new(ErrorKind::Invalid, "action: not valid (max)")); }
+            if !((e as i64) <= 10i64) { return Err(Error::new(ErrorKind::Invalid, "action: not valid (max)")); }
             v_action = e;
         }
         let mut v_source: Slot = Default::default();
