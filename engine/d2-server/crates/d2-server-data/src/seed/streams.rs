@@ -203,6 +203,27 @@ impl GameStream {
     }
 }
 
+/// How a game gets its seeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeedChoice {
+    /// Every seed of the game, or [`FORCED_SEED_SENTINEL`] to sample the clock.
+    pub forced: u32,
+    /// The map of an earlier game. Everything else, such as monsters and drops, is still rolled.
+    pub map: Option<u32>,
+}
+
+impl SeedChoice {
+    pub fn new(forced: Option<u32>, map: Option<u32>) -> Self {
+        Self { forced: forced.unwrap_or(FORCED_SEED_SENTINEL), map }
+    }
+}
+
+impl From<u32> for SeedChoice {
+    fn from(forced: u32) -> Self {
+        Self { forced, map: None }
+    }
+}
+
 /// Seeds and GUID counters for one game. Cloning copies the stream state,
 /// while [`GameRng::share_game`] shares the live stream.
 #[derive(Clone, Debug)]
@@ -224,16 +245,21 @@ impl GameRng {
     /// Initialize the map seed, game stream and four child streams. Pass
     /// [`FORCED_SEED_SENTINEL`] to sample the clock.
     pub fn create(configured: u32, clock: &mut impl CreationClock) -> Self {
-        Self::create_inner(configured, clock, None)
+        Self::create_inner(configured.into(), clock, None)
+    }
+
+    /// Same as `create`, with the map seed of an earlier game where `seeds` names one.
+    pub fn create_with(seeds: SeedChoice, clock: &mut impl CreationClock) -> Self {
+        Self::create_inner(seeds, clock, None)
     }
 
     /// Same as `create`, recording each game-stream draw.
     pub fn create_traced(configured: u32, clock: &mut impl CreationClock) -> Self {
-        Self::create_inner(configured, clock, Some(Vec::new()))
+        Self::create_inner(configured.into(), clock, Some(Vec::new()))
     }
 
     fn create_inner(
-        configured: u32,
+        SeedChoice { forced: configured, map }: SeedChoice,
         clock: &mut impl CreationClock,
         trace: Option<Vec<DrawRecord>>,
     ) -> Self {
@@ -261,6 +287,7 @@ impl GameRng {
             rng.game = GameStream::new(Seed::from_initial(configured));
         }
 
+        rng.map_seed = map.unwrap_or(rng.map_seed);
         rng.monster_seed = rng.game_draw(Consumer::MonsterRegionFork);
         rng.monster_region = Seed::from_initial(rng.monster_seed);
         rng.object_seed = rng.game_draw(Consumer::ObjectControlFork);

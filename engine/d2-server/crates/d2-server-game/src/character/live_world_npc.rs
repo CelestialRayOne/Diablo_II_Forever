@@ -357,6 +357,18 @@ impl LiveWorld {
         true
     }
 
+    /// A payment of `peer` in a test of the saves around it. The gold may come from the shared stash.
+    #[cfg(feature = "test-support")]
+    pub fn pay_in_test(&mut self, peer: crate::multi_peer::Peer, cost: i32) -> bool {
+        self.index(peer).is_some_and(|index| self.npc_pay(index, 1, cost))
+    }
+
+    /// Lets payments of a test use shared gold.
+    #[cfg(feature = "test-support")]
+    pub fn use_shared_gold_in_test(&mut self) {
+        self.area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(crate::DataProfile::D2rLoader);
+    }
+
     /// Find the NPC in the player's current interaction.
     fn interacted_npc(&mut self, index: usize) -> Option<NpcView> {
         let (kind, guid) = self.area.st.loot.as_mut()?.inventory(index).interact?;

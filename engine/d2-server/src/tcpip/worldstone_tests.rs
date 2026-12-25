@@ -127,6 +127,7 @@ fn worldstone_downloads_precede_cinematic_and_leave_saves_step10() {
     let session = Session {
         seats: 2,
         game_seed: Some(3),
+        map_seed: None,
         hosted: Some(HostedGame {
             name: b"Worldstone".to_vec(), difficulty: 0, expansion: true, hardcore: false,
             edition: 3, terror_zones: true, terror_creator: None,

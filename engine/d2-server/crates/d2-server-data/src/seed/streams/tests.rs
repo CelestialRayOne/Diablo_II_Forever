@@ -353,3 +353,14 @@ fn object_timers_draw_the_object_control_fork_not_the_game_stream() {
     assert_eq!(rng.object_control().low(), 0xFB7D_7F61);
     assert_eq!(rng.game().words(), game);
 }
+
+#[test]
+fn a_kept_map_leaves_the_rest_of_the_game_to_the_dice() {
+    let mut clock = HostClock;
+    let first = GameRng::create_with(SeedChoice::new(None, Some(77)), &mut clock);
+    let second = GameRng::create_with(SeedChoice::new(None, Some(77)), &mut clock);
+    assert_eq!((first.map_seed(), second.map_seed()), (77, 77));
+    assert_ne!(first.object_seed(), second.object_seed());
+    let forced = GameRng::create_with(SeedChoice::new(Some(5), Some(77)), &mut clock);
+    assert_eq!((forced.map_seed(), forced.object_seed()), (77, GameRng::create(5, &mut clock).object_seed()));
+}
