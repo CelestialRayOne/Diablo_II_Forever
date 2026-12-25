@@ -49,6 +49,8 @@ pub struct StateRow {
     pub colorpri: i32,
     pub colorshift: Option<u32>,
     pub mon_stay_death: bool,
+    /// states.txt `vfxweaponstate`: the hex it puts on the weapon.
+    pub weapon_state: u32,
     /// clientwire round 25: the overlay columns (`super::state_overlays`).
     pub overlay: super::state_overlays::OverlayColumns,
 }
@@ -86,6 +88,7 @@ impl StateRows {
                         None
                     },
                     mon_stay_death: if has_monstaydeath { t.get(r, "monstaydeath").trim() == "1" } else { false },
+                    weapon_state: if t.has("vfxweaponstate") { t.get(r, "vfxweaponstate").trim().parse().unwrap_or(0) } else { 0 },
                     overlay: super::state_overlays::OverlayColumns::read(&t, r),
                 })
                 .collect(),
@@ -97,8 +100,12 @@ impl StateRows {
         static ROWS: OnceLock<Option<StateRows>> = OnceLock::new();
         let files = d2r_assets::gamefiles::active()?;
         ROWS.get_or_init(|| {
-            match files.read(STATES_TXT).map_err(|e| format!("{STATES_TXT}: {e}")).and_then(|b| Self::parse(&b)) {
-                Ok(rows) => Some(rows),
+            match files.read(STATES_TXT).map_err(|e| format!("{STATES_TXT}: {e}")).and_then(|b| Ok((Self::parse(&b)?, b))) {
+                Ok((rows, bytes)) => Some(rows.with_progress(
+                    &bytes,
+                    super::state_overlays::OverlayRows::installed(),
+                    files.read("data/global/excel/itemstatcost.txt").ok().as_deref(),
+                )),
                 Err(e) => {
                     eprintln!("clientwire: state sounds silent: {e}");
                     None
@@ -106,6 +113,25 @@ impl StateRows {
             }
         })
         .as_ref()
+    }
+
+    /// The charge overlays of the `setfunc` 1 rows, which need overlay.txt and itemstatcost.txt.
+    pub fn with_progress(mut self, states: &[u8], overlays: Option<&super::state_overlays::OverlayRows>, statcost: Option<&[u8]>) -> Self {
+        let (Some(overlays), Some(statcost)) = (overlays, statcost) else { return self };
+        let (t, stats) = (d2r_audio::tables::Tsv::parse(states), d2r_audio::tables::Tsv::parse(statcost));
+        let stat_id = |name: &str| stats.rows.iter().find(|r| !name.is_empty() && stats.get(r, "Stat").trim().eq_ignore_ascii_case(name)).and_then(|r| stats.get(r, "*ID").trim().parse().ok());
+        for (row, cells) in self.0.iter_mut().zip(&t.rows) {
+            row.overlay = std::mem::take(&mut row.overlay).with_progress(&t, cells, overlays, stat_id);
+        }
+        self
+    }
+
+    /// The weapon state of a player of `class` with the states `has` answers for: its hexes, else 8 on a Warlock.
+    pub fn player_weapon_state(&self, class: Option<u8>, has: impl Fn(u16) -> bool) -> u32 {
+        const WARLOCK: u8 = 7;
+        let rows = self.0.iter().enumerate().filter(|(_, row)| row.weapon_state != 0);
+        let hexes = rows.filter(|(id, _)| has(*id as u16)).fold(0, |all, (_, row)| all | row.weapon_state);
+        if hexes == 0 && class == Some(WARLOCK) { 8 } else { hexes }
     }
 
     pub fn row(&self, state: u16) -> Option<&StateRow> {
@@ -133,6 +159,8 @@ pub struct StateCues {
     pub unreadable: u32,
     /// Overlay cues by the classic rule (`super::state_overlays`), oldest first (`Wire::take_state_overlays`).
     pub overlays: Vec<super::state_overlays::StateOverlay>,
+    /// (unit, state, stat) -> charges: a `setfunc` 1 state may count a stat that another state of the unit carries.
+    charges: BTreeMap<((u8, u32), u16, u16), i32>,
     /// Units that got an overlay cue (a removal or an act load ends theirs).
     overlaid: BTreeSet<(u8, u32)>,
     /// `D2R_CLIENT_STATE_OVERLAYS=0` sets this (no cues).
@@ -404,6 +432,15 @@ impl StateCues {
             // Refresh overlays on every set except a bit-only update.
             if !dead_bit_only && !no_overlays && !cues.overlays_off {
                 if let Some(r) = row(state) {
+                    cues.charges.retain(|&(unit, s, _), _| (unit, s) != (key, state));
+                    let counted = |stat: u16| rows.is_some_and(|rows| rows.0.iter().any(|r| r.overlay.progress.as_ref().is_some_and(|p| p.0 == stat)));
+                    cues.charges.extend(stats.into_iter().flatten().filter(|s| counted(s.stat)).map(|s| ((key, state, s.stat), s.value)));
+                    let borrowed = r.overlay.progress.as_ref().map(|p| p.0).filter(|&stat| stats.is_some_and(|l| l.iter().all(|s| s.stat != stat)));
+                    let borrowed = borrowed.map(|stat| {
+                        let value = cues.charges.iter().filter(|((unit, _, s), _)| *unit == key && *s == stat).map(|(_, v)| v).sum();
+                        [d2_gs::unit_states::StateStat { stat, param: 0, value }]
+                    });
+                    let stats = borrowed.as_ref().map_or(stats, |b| Some(b));
                     let others_aura = cues.units.get(&key).is_some_and(|set| {
                         set.iter().any(|&s| s != state && row(s).is_some_and(|o| o.overlay.aura))
                     });
@@ -429,6 +466,7 @@ impl StateCues {
                     return false;
                 }
                 let had = self.units.get_mut(&key).is_some_and(|set| set.remove(state));
+                self.charges.retain(|&(unit, s, _), _| (unit, s) != (key, *state));
                 let keep_own_aura_played = known != Known::Dead
                     && self.own_auras.as_ref().is_some_and(|own| own.is_own_selected(key, *state));
                 if !keep_own_aura_played && self.own_auras.as_ref().is_none_or(|own| own.own == key) {
@@ -505,6 +543,7 @@ impl StateCues {
         if self.overlaid.remove(&(unit_type, unit_id)) {
             self.overlays.push(super::state_overlays::StateOverlay::Clear { unit: (unit_type, unit_id) });
         }
+        self.charges.retain(|&(unit, _, _), _| unit != (unit_type, unit_id));
         let auras = self.auras.values_mut().fold(false, |any, p| p.remove((unit_type, unit_id)) || any);
         let retired = self.meditation.remove((unit_type, unit_id)) || auras;
         self.units.remove(&(unit_type, unit_id)).is_some() || retired
@@ -516,6 +555,7 @@ impl StateCues {
             self.overlays.push(super::state_overlays::StateOverlay::ClearAll);
         }
         self.units.clear();
+        self.charges.clear();
         self.meditation.clear();
         self.auras.clear();
         self.own_aura_played.clear();

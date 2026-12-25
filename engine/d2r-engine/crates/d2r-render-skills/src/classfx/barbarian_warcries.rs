@@ -753,7 +753,7 @@ mod overlay_height_tests {
         let pose = Pose { world: [10., 0., 20.], heading: [1., 0., 0.], overlay_height: OverlayHeight::Player };
         let mut seen = Vec::new();
         for (skill, state, id, linked) in [
-            (138, State::Shout, 26u8, true),
+            (138, State::Shout, 26u16, true),
             (149, State::BattleOrders, 32, true),
             (155, State::BattleCommand, 51, true),
             (147, State::Frenzy, 94, false),

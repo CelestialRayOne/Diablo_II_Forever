@@ -218,6 +218,8 @@ pub struct MonsterEntry {
     /// Monstats `Velocity` (the base walk speed, D2Common `UNITS_GetBaseVelocity`); `None` when
     /// the cell is empty or not a number.
     pub velocity: Option<i32>,
+    /// monstats `Run`.
+    pub run: Option<i32>,
     /// Monstats2 `SizeX` of the `MonStatsEx` row (D2Common `UNITS_GetUnitSizeX` reads
     /// `UNITS_GetMonStats2TxtRecordFromMonsterId`, no `Id` fallback); `None` when there is no such row or number.
     pub size_x: Option<i32>,
@@ -484,6 +486,7 @@ impl MonsterCatalog {
                 name_file,
                 hd_token: tokens.get(&id.to_ascii_lowercase()).cloned(),
                 velocity: get("Velocity").trim().parse().ok(),
+                run: get("Run").trim().parse().ok(),
                 size_x,
                 walk_mode,
                 pet_pattern: (get("npc").trim() == "1" || get("inTown").trim() == "1") && get("interact").trim() != "1",

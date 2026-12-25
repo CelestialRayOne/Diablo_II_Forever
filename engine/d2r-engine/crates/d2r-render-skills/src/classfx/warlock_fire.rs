@@ -383,6 +383,25 @@ impl CastSkill for FlameWaveFx {
         let Some(cfg) = WAVE_CONFIG.get() else {
             return Some(Err("Flame Wave config not loaded".into()));
         };
+        let level = local_level(FLAME_WAVE);
+        let half_width = dm(level, cfg.param1, cfg.param2).clamp(1, 12);
+        let wave = Wave { half_width, hold_frames: cfg.delay_frames, period: cfg.period, step: cfg.step };
+        Some(Ok(wave.units(plan, Some(&cfg.trail), cast)))
+    }
+}
+
+/// The shape of a flame wall: columns on each side of the middle, unveiled `step` at a time every `period` frames, all
+/// starting to travel `hold_frames` after the first.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Wave {
+    pub half_width: i32,
+    pub hold_frames: u32,
+    pub period: u32,
+    pub step: u32,
+}
+
+impl Wave {
+    pub(crate) fn units(&self, plan: &MissilePlan, trail: Option<&MissilePlan>, cast: &CastInput) -> Vec<EffectUnit> {
         let dx = cast.target[0] - cast.origin[0];
         let dz = cast.target[2] - cast.origin[2];
         let len = dx.hypot(dz);
@@ -393,25 +412,20 @@ impl CastSkill for FlameWaveFx {
         };
         let perp = [-dir[2], 0.0, dir[0]];
 
-        let level = local_level(FLAME_WAVE);
-        let half_width = dm(level, cfg.param1, cfg.param2).clamp(1, 12);
         let release_s = cast.release.time.max(0.0);
         let travel_s = plan.range_s();
         let speed = plan.speed_world_per_s;
-        let trail_life_s = cfg.trail.range_s();
-        let trail_frames = cfg.trail.range_frames;
-
-        let mut offsets: Vec<(i32, u32)> = Vec::with_capacity((half_width * 2 + 1) as usize);
+        let mut offsets: Vec<(i32, u32)> = Vec::with_capacity((self.half_width * 2 + 1) as usize);
         offsets.push((0, 0));
-        for dist in 1..=half_width {
-            let unveil_frame = ((dist as u32 - 1) / cfg.step) * cfg.period;
+        for dist in 1..=self.half_width {
+            let unveil_frame = ((dist as u32 - 1) / self.step) * self.period;
             offsets.push((-dist, unveil_frame));
             offsets.push((dist, unveil_frame));
         }
 
         // Sample ground trail fires behind the moving wall on center and every second column so the blazing
         // carpet stays dense while keeping total unit count moderate.
-        let trail_steps: [u32; 5] = [4, 12, 20, 28, 36];
+        let trail_steps: Vec<u32> = (4..plan.range_frames as u32).step_by(8).collect();
         let mut units = Vec::with_capacity(offsets.len() * (1 + trail_steps.len()));
 
         for (offset, unveil_frame) in offsets {
@@ -420,7 +434,7 @@ impl CastSkill for FlameWaveFx {
                 cast.origin[1],
                 cast.origin[2] + perp[2] * (offset as f32 * WORLD_PER_SUBTILE),
             ];
-            let hold_frames = cfg.delay_frames.saturating_sub(unveil_frame + 1);
+            let hold_frames = self.hold_frames.saturating_sub(unveil_frame + 1);
             let hold_s = hold_frames as f32 / CLASSIC_HZ;
             let start_s = release_s + unveil_frame as f32 / CLASSIC_HZ;
             let life_s = hold_s + travel_s;
@@ -445,13 +459,13 @@ impl CastSkill for FlameWaveFx {
                 label: "Flame Wave wall".into(),
                 host_ints: Vec::new(),
                 seed: None,
-                policies: vec!["skills.txt 398 Flame Wave unveiling wall (presentation only; server owns hits)".into()],
+                policies: vec!["Flame Wave unveiling wall (presentation only; server owns hits)".into()],
                 model_missile: false,
             });
 
-            if offset.unsigned_abs() % 2 == 0 {
+            if let Some(trail) = trail.filter(|_| offset % 2 == 0) {
                 let move_start_s = start_s + hold_s;
-                for frame in trail_steps {
+                for &frame in &trail_steps {
                     let t = frame as f32 / CLASSIC_HZ;
                     if t >= travel_s {
                         continue;
@@ -460,13 +474,13 @@ impl CastSkill for FlameWaveFx {
                     let trail_anchor = [anchor[0] + dir[0] * dist, anchor[1], anchor[2] + dir[2] * dist];
                     units.push(EffectUnit {
                         missile: None,
-                        program: cfg.trail.program.clone(),
+                        program: trail.program.clone(),
                         anchor: trail_anchor,
                         delay_s: move_start_s + t,
-                        life_s: trail_life_s,
-                        offset: cfg.trail.offset,
+                        life_s: trail.range_s(),
+                        offset: trail.offset,
                         track: None,
-                        missile_frames: Some((trail_frames, CLASSIC_HZ)),
+                        missile_frames: Some((trail.range_frames, CLASSIC_HZ)),
                         motion: Arc::new(Fixed { dir }),
                         running_for_life: true,
                         hide_at_end: false,
@@ -480,7 +494,7 @@ impl CastSkill for FlameWaveFx {
                 }
             }
         }
-        Some(Ok(units))
+        units
     }
 }
 

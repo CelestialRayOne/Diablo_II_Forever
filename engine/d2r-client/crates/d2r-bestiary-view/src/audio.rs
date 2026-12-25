@@ -1889,6 +1889,11 @@ impl Audio {
                 m.set_duration(v, row.duration);
             }
         }
+        if let Some(v) = id.filter(|_| row.solo) {
+            if let Ok(mut m) = cost::lock(&self.mixer) {
+                m.set_solo(v, true);
+            }
+        }
         if let (Some(v), Some(mut p)) = (id, placed) {
             p.voice = v;
             self.placed.push(p);

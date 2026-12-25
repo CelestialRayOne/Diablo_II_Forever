@@ -244,7 +244,7 @@ pub enum Guard {
     JustHit,
     /// The last-collide unit (the caster at first) of a `LastCollide` row.
     LastCollide,
-    /// Not hostile to the owner, and no `CollideFriend`.
+    /// On the side the row does not hit (`MissileRow::takes_side`).
     Friend,
 }
 
@@ -267,7 +267,7 @@ pub fn find_guard(
     if state.is_last_collide(row, u) {
         return Err(Guard::LastCollide);
     }
-    if state.owner.is_some() && !u.hostile_to_owner && !row.collide_friend {
+    if state.owner.is_some() && !row.takes_side(u.hostile_to_owner) {
         return Err(Guard::Friend);
     }
     Ok(())
@@ -480,7 +480,7 @@ pub fn hit_unit<R: HitRolls + ?Sized>(
     }
     let mut pierce_flags = 3u32;
     if state.owner.is_some() {
-        if !unit.hostile_to_owner && !row.collide_friend {
+        if !row.takes_side(unit.hostile_to_owner) {
             return reject(out, Guard::Friend);
         }
         if row.pierce && state.owner_has_pierce && state.pierce_index != 0 {
@@ -1518,6 +1518,16 @@ mod tests {
         assert_eq!(find_guard(&fb, &s, &units[1], 0), Err(Guard::Friend));
         assert_eq!(find_guard(&fb, &s, &units[2], 0), Err(Guard::NotTarget));
         assert_eq!(find_guard(&fb, &s, &units[3], 0), Err(Guard::NotTarget));
+    }
+
+    #[test]
+    fn friends_only_passes_foes() {
+        let r = MissileRow { friends_only: true, ..row("t_friend") };
+        let state = MissileUnitState::new(&r, Some(CASTER));
+        let foe = TargetUnit::monster(2, [12, 4], 1);
+        assert_eq!(find_guard(&r, &state, &foe, 0), Err(Guard::Friend));
+        let friend = TargetUnit { hostile_to_owner: false, ..foe };
+        assert_eq!(find_guard(&r, &state, &friend, 0), Ok(()));
     }
 
     #[test]

@@ -140,6 +140,22 @@ fn path_type_functions_match_the_recorded_vectors() {
 }
 
 #[test]
+fn a_click_outside_every_room_walks_to_the_wall_in_esr() {
+    let end = |void_targets| {
+        let mut map = CollisionMap { void_targets, ..map_with(&[]) };
+        let edge = [(ROOM[0] + ROOM[2]) as u16, (ROOM[1] + 20) as u16];
+        let mut path = DynamicPath::new_player(edge[0] - 10, edge[1], Some(0), 1);
+        path.target = [edge[0] + 20, edge[1]];
+        let mut env = super::PathEnv { map: &mut map, target: None, owner_collision_removable: true, can_be_in_town: true, seed: None };
+        let count = path.calculate_path(&mut env, false);
+        (count > 0).then(|| (path.path_points[count as usize - 1], edge))
+    };
+    assert_eq!(end(false), None);
+    let (last, edge) = end(true).expect("a walk toward the wall");
+    assert!((edge[0] - 3..edge[0]).contains(&last[0]) && last[1].abs_diff(edge[1]) <= 2, "{last:?} at {edge:?}");
+}
+
+#[test]
 fn toward_records_the_cell_before_each_turn() {
     let route = |limit| {
         let mut map = map_with(&[[130, 132]]);

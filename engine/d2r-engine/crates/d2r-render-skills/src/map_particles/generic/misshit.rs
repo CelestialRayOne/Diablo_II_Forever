@@ -12,15 +12,12 @@ pub(crate) struct Hits;
 pub(crate) static HITS: Hits = Hits;
 
 const PORTED: &[u32] = &[
-    1, 2, 3, 10, 12, 13, 14, 16, 18, 19, 24, 25, 28, 29, 30, 31, 32, 36, 39, 40, 41, 44, 46, 47, 50, 51, 52, 54, 55, 56, 57, 62, 63,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36, 39, 40, 41, 44, 45, 46,
+    47, 49, 50, 51, 52, 54, 55, 56, 57, 58, 59, 61, 62, 63, 65, 66,
 ];
 
 const REFUSED: &[(u32, &str)] = &[
-    (5, "null slot in the client hit table (no function); the row's intent is not in static data"),
-    (9, "decides by the target's relation and undead / demon class (live unit), then spawns a hardcoded Teethexplode"),
-    (26, "creates sub-missiles on units found through the stored target id with an uninitialised limit; needs live unit lookup"),
     (33, "rock count is read from the missile's TargetX set at creation, not from the tables"),
-    (34, "only flags the owner as not drawn (owner visibility, no spawned unit)"),
     (37, "count comes from TargetX and the spawn is a hardcoded radamentholybolt on linear paths"),
     (38, "chains the orbiting sun ball found by the GUID stored in TargetX (live unit lookup)"),
     (42, "hardcoded hffragment rows with TargetX / TargetY set by the server"),
@@ -28,8 +25,6 @@ const REFUSED: &[(u32, &str)] = &[
     (48, "hardcoded rows with seeded per-unit lifetime and velocity plus particle projectile init"),
     (53, "bouncing boulder aimed at the path target SP1 with particle bounce state from cHitPar1..3"),
     (60, "second sub-missile is shifted by SetPosVectorShifted(cHitPar1), a particle-space height with no tabled HD scale"),
-    (61, "only resets the screen shake (camera state, no spawn)"),
-    (65, "null slot in the client hit table (no function); a mod-added id with no static meaning"),
 ];
 
 /// Overlay columns of a hit row: TgtOverlay (target) then ProgOverlay (progress).
@@ -56,6 +51,7 @@ const GRID_AXIS: [[i32; 2]; 8] = [[20, 0], [-20, 0], [0, 20], [0, -20], [14, 14]
 const GRID_MAX: i32 = 40;
 const MELT_SMALL: &str = "icebreaksmallmelt";
 const MELT_LARGE: &str = "icebreaklargemelt";
+const HOLY_BOLT_HIT: &str = "teethexplode";
 const DURIEL_DEBRIS: &str = "durieldeathdebris";
 const DURIEL_SMOKE: &str = "durieldeathsmoke";
 const STEAL_OVERLAY: &str = "steallife";
@@ -172,21 +168,19 @@ fn par(row: &Row, column: &str) -> i32 {
 
 /// skills.txt calc column of the skill being resolved; an empty column is 0.
 fn skill_calc(cx: &Ctx, column: &str) -> Result<i32, String> {
-    let params: [i32; 8] = std::array::from_fn(|k| int(cx.skill, &format!("Param{}", k + 1)).unwrap_or(0));
     let formula = cx.skill.get(column).map(String::as_str).unwrap_or("");
-    d2r_game::missile_unit_hit::eval_skill_calc(formula, &params, cx.lvl as i32, &|_| Some(cx.lvl as i32)).map_err(|e| format!("skills.txt {column}: {e}"))
+    super::formula(cx, formula).map_err(|e| format!("skills.txt {column}: {e}"))
 }
 
 /// A missile calc column (SHitCalc1, Range) of `row` at the skill level.
 fn missile_calc(cx: &Ctx, row: &Row, column: &str) -> Result<i32, String> {
-    let params: [i32; 8] = std::array::from_fn(|k| int(cx.skill, &format!("Param{}", k + 1)).unwrap_or(0));
     let formula = row.get(column).map(String::as_str).unwrap_or("");
-    d2r_game::missile_unit_hit::eval_skill_calc(formula, &params, cx.lvl as i32, &|_| Some(cx.lvl as i32)).map_err(|e| format!("missiles.txt {column}: {e}"))
+    super::formula(cx, formula).map_err(|e| format!("missiles.txt {column}: {e}"))
 }
 
 /// The row of missile id `id` (`*ID`).
 fn row_of_id<'t>(cx: &'t Ctx, id: i32) -> Option<&'t Row> {
-    cx.tables.missiles.iter().find(|r| int(r, "*ID") == Some(id))
+    cx.tables.missile_of_id(id)
 }
 
 /// CreateMissileSpiralGrid: the heading vectors of `count` missiles (the first is fixed, then rings of pairs).
@@ -244,6 +238,16 @@ fn ops_of(cx: &Ctx, func: u32, row: &Row, b: &mut Build) -> Result<(Vec<Op>, &'s
                 ops.push(Op::Burst { child, dirs: secondary, pace: Pace::Fixed(override_speed(par(sub, "Param2"))) });
             }
             "CltHitFuncGasCloud / BaalTauntPoison: CreateRadialBurst of CltHitSubMissile1, ring step and secondary ring from cHitPar, launches Param1 / Param2 << 7"
+        }
+        // Empty table entries, and functions that create nothing: 5 filters the hit, 34 hides the owner, 61 stops the screen shake,
+        // 65 remembers the unit it hit.
+        5..=8 | 11 | 15 | 17 | 20..=23 | 27 | 34 | 35 | 45 | 49 | 58 | 59 | 61 | 65 | 66 => "creates nothing",
+        // Holy Bolt: a fixed row at the contact, when the row names a hit missile at all.
+        9 => {
+            if s1.is_some() {
+                ops.extend(b.child(HOLY_BOLT_HIT)?.map(Op::At));
+            }
+            "CltHitFuncHolyBolt: the teethexplode row at the contact"
         }
         // CltHitFuncPotionExplode: CltHitSubMissile1 at the contact; sub 2..3 are created then SetDeadFlag (not drawn).
         3 => {
@@ -347,10 +351,10 @@ fn ops_of(cx: &Ctx, func: u32, row: &Row, b: &mut Build) -> Result<(Vec<Op>, &'s
             "CltHitSubMissile1 (55: 1..3) at the contact with the hit heading (unit contact for 24, ground contact for 44 / 54 / 55 / 56)"
         }
         // CltHitFuncLightningFury: CltHitSubMissile1 on up to cHitPar2 hostile units within cHitPar1 subtiles.
-        25 => {
+        25 | 26 => {
             if let Some(child) = s1 {
                 let range = if p1 > 0 { p1 } else { skill_calc(cx, "aurarangecalc")?.max(1) };
-                let limit = if p2 > 0 { p2 } else { skill_calc(cx, "calc1")?.max(1) };
+                let limit = if p2 > 0 { p2 } else { skill_calc(cx, if func == 25 { "calc1" } else { "calc4" })?.max(1) };
                 ops.push(Op::Fury { child, range: 2.0 * range as f32, limit: limit as usize });
             }
             "CltHitFuncLightningFury: CltHitSubMissile1 on hostile live units within cHitPar1 subtiles, nearest first (the order is HYPOTHESIS)"
@@ -373,8 +377,8 @@ fn ops_of(cx: &Ctx, func: u32, row: &Row, b: &mut Build) -> Result<(Vec<Op>, &'s
             }
             "CltHitFuncGrimWard: CltHitSubMissile1 at the contact for cHitPar1 frames (else skill calc1, at least 5), parent heading"
         }
-        // CltHitFuncFrozenOrb: CltHitSubMissile1 on every cHitPar1th of the 64 ring headings.
-        30 => {
+        // CltHitFuncFrozenOrb and the missile nova (4): CltHitSubMissile1 on every cHitPar1th of the 64 ring headings.
+        4 | 30 => {
             if let Some(child) = s1 {
                 let dirs = (0..RING_X.len()).step_by(p1.max(1) as usize).map(|i| [RING_X[i], RING_Y[i]]).collect();
                 ops.push(Op::Burst { child, dirs, pace: Pace::Row });
@@ -844,8 +848,8 @@ mod tests {
         assert_eq!(audit(), Vec::<String>::new());
         let (ids, refused) = coverage(FuncKind::MissHit);
         let installed = [
-            1, 2, 3, 5, 9, 10, 12, 13, 14, 16, 18, 19, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 36, 37, 38, 39, 40, 41, 42, 43, 44, 46, 47, 48, 50, 51, 52, 53, 54, 55,
-            56, 57, 60, 61, 62, 63, 65,
+            1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 16, 18, 19, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 36, 37, 38, 39, 40, 41, 42, 43, 44, 46, 47, 48, 50, 51, 52, 53, 54, 55,
+            56, 57, 60, 61, 62, 63, 65, 66,
         ];
         for id in installed {
             assert!(ids.contains(&id) ^ refused.iter().any(|(r, _)| *r == id), "{id} must be ported xor refused");
@@ -918,6 +922,15 @@ mod tests {
         let first = units[0].motion.path(0.0).1;
         assert_eq!(first, ring_dir(0));
         assert_eq!(units[4].motion.path(0.0).1, ring_dir(16));
+    }
+
+    #[test]
+    fn missile_nova_flies_on_every_ring_heading_and_an_empty_entry_creates_nothing() {
+        assert_eq!(run(&[case(4, [0, 0, 0], ["flyer", "", "", ""])]).unwrap().len(), 64);
+        let units = run(&[case(4, [16, 0, 0], ["flyer", "", "", ""])]).unwrap();
+        assert_eq!(units.len(), 4);
+        assert_eq!(units[1].motion.path(0.0).1, ring_dir(16));
+        assert!(run(&[case(66, [0, 0, 0], ["flyer", "", "", ""])]).unwrap().is_empty());
     }
 
     #[test]

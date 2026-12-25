@@ -107,6 +107,8 @@ pub struct SoundRow {
     pub priority: i64,
     pub stream: bool,
     pub is_2d: bool,
+    /// `Solo`: other sounds are quieter while it plays.
+    pub solo: bool,
     /// `Tracking`: the voice follows its unit (sound_mon: position updated per tick).
     pub tracking: bool,
     pub block1: i64,
@@ -207,6 +209,7 @@ impl Bank {
                 priority: t.int(r, "Priority"),
                 stream: t.int(r, "Stream") == 1,
                 is_2d: t.int(r, "Is2D") == 1,
+                solo: t.has("Solo") && t.int(r, "Solo") == 1,
                 tracking: t.int(r, "Tracking") == 1,
                 block1: if t.get(r, "Block 1").is_empty() { -1 } else { t.int(r, "Block 1") },
                 delay: t.int(r, "Delay"),

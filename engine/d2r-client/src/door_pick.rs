@@ -126,6 +126,9 @@ fn feed_mode(input: &crate::world_pointer::ObjectInput, key: ObjectKey, mode: u8
     let _ = (input, key, mode);
 }
 
+/// objects.txt `SummitDoor`, the one door with a label.
+pub const SUMMIT_DOOR: u16 = 564;
+
 /// One installed door record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DoorDefinition {
@@ -734,7 +737,7 @@ impl DoorBinding {
         let live = self.doors.get(&key.guid).filter(|live| live.key == key)?;
         let definition = self.definitions.get(&live.record)?;
         let allowed = if extra_containers_on() {
-            !definition.door
+            !definition.door || live.record == SUMMIT_DOOR
         } else {
             definition.ordinary_chest || definition.row.operate_fn == 22 || definition.row.operate_fn == 61
         };

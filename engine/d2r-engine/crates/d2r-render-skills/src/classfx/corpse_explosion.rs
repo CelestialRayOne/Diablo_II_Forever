@@ -200,7 +200,8 @@ pub fn plan(read: Read, row: &Row, install: bool) -> Result<MissilePlan, String>
     if install {
         *SOURCE.lock().map_err(|_| "corpse source lock")? = None;
     }
-    for (key, value) in [
+    // The host that also runs the burst itself needs the exact row; a drawn burst only its three missiles.
+    let host = [
         ("skill", NAME),
         ("charclass", "nec"),
         ("TargetCorpse", "1"),
@@ -212,19 +213,18 @@ pub fn plan(read: Read, row: &Row, install: bool) -> Result<MissilePlan, String>
         ("calc2", "par2"),
         ("calc3", "par5"),
         ("EType", "fire"),
-        ("cltmissilea", "corpseexplosion"),
-        ("cltmissileb", "explodingarrowexp"),
-        ("cltmissilec", "redlightmissile"),
         ("stsound", "necromancer_corpse_cast"),
         ("tgtsound", SOUND),
-    ] {
+    ];
+    let drawn = [("cltmissilea", GUTS), ("cltmissileb", FLASH), ("cltmissilec", "redlightmissile")];
+    for (key, value) in host.into_iter().filter(|_| install || row.get("*Id").is_some_and(|id| id == "74")).chain(drawn) {
         if row.get(key).map(String::as_str) != Some(value) {
             return Err(format!("{NAME}: unexpected {key}"));
         }
     }
     let mut params = [0; 5];
     for (i, num) in params.iter_mut().enumerate() {
-        *num = number(row, &format!("Param{}", i + 1))?;
+        *num = cast::int(row, &format!("Param{}", i + 1)).unwrap_or(0);
     }
     let mana = ManaCost::parse(row)?;
     let map = cast::json_of(read, cast::MISSILES_JSON)?;
@@ -605,7 +605,7 @@ pub(super) fn connected_guts_unit(target: [f32; 3], delay_s: f32) -> Result<Vec<
 /// Server owns corpse consumption, radius, and damage. The decal missiles (`bigblood1`/`bigblood2` of a medium or
 /// large body) are not in the mesh/billboard particle catalogue; they go to the blood decal receiver with the same
 /// start, as in the standalone release.
-pub(super) fn connected_units(center: [f32; 3], delay_s: f32) -> Result<Vec<EffectUnit>, String> {
+pub(crate) fn connected_units(center: [f32; 3], delay_s: f32) -> Result<Vec<EffectUnit>, String> {
     let source = SOURCE
         .lock()
         .ok()

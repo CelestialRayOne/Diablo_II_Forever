@@ -46,6 +46,8 @@ pub struct OverlayColumns {
     pub holds: Vec<String>,
     /// `removerlay`.
     pub removal: Option<String>,
+    /// `setfunc` 1: the stat that counts the charges and the overlay of each count, `pgsvoverlay` and the two rows after it.
+    pub progress: Option<(u16, [String; 3])>,
 }
 
 impl OverlayColumns {
@@ -57,7 +59,16 @@ impl OverlayColumns {
             cast: cell("castoverlay"),
             holds: ["overlay1", "overlay2"].into_iter().filter_map(cell).collect(),
             removal: cell("removerlay"),
+            progress: None,
         }
+    }
+
+    /// Fills [`Self::progress`] of a `setfunc` 1 row.
+    pub fn with_progress(mut self, t: &d2r_audio::tables::Tsv, r: &[String], overlays: &OverlayRows, stat_id: impl Fn(&str) -> Option<u16>) -> Self {
+        if t.get(r, "setfunc").trim() == "1" {
+            self.progress = stat_id(t.get(r, "stat").trim()).zip(overlays.run_of_three(t.get(r, "pgsvoverlay").trim()));
+        }
+        self
     }
 }
 
@@ -76,8 +87,11 @@ pub enum StateOverlay {
 
 /// Assassin Martial Arts charge-up states (`states.txt` 122..127, `nooverlays = 1`, classic `setfunc 19`):
 /// each state carries its live charge count (1..=3) in `itemstatcost` `progressive_*` stat `318..=323` on `0xA8`/`0xAA`.
-fn progressive_state_spec(state: u16) -> Option<(u16, [&'static str; 3])> {
-    match state {
+fn progressive_state_spec(state: u16, cols: &OverlayColumns) -> Option<(u16, [String; 3])> {
+    if cols.progress.is_some() {
+        return cols.progress.clone();
+    }
+    let retail = match state {
         122 => Some((318, ["progressive_damage_1", "progressive_damage_2", "progressive_damage_3"])),
         123 => Some((319, ["progressive_steal_1", "progressive_steal_2", "progressive_steal_3"])),
         124 => Some((320, ["progressive_other_1", "progressive_other_2", "progressive_other_3"])),
@@ -85,7 +99,8 @@ fn progressive_state_spec(state: u16) -> Option<(u16, [&'static str; 3])> {
         126 => Some((322, ["progressive_cold_1", "progressive_cold_2", "progressive_cold_3"])),
         127 => Some((323, ["progressive_lightning_1", "progressive_lightning_2", "progressive_lightning_3"])),
         _ => None,
-    }
+    };
+    retail.map(|(stat, tiers)| (stat, tiers.map(str::to_owned)))
 }
 
 /// Five orbiting charge tiers for Maul (117) and Feral Rage (120), states.txt `setfunc` 16.
@@ -98,6 +113,12 @@ const FERAL_RAGE_TIERS: [&str; 5] = ["feralrage1", "feralrage2", "feralrage3", "
 pub fn druid_charge_tier(state: u16, stats: Option<&[d2_gs::unit_states::StateStat]>) -> usize {
     let Some(list) = stats else { return 1 };
     let val = |stat_id: u16| list.iter().find(|s| s.stat == stat_id).map(|s| s.value);
+    // `skill_frenzy` counts the charges; the skill's calc2 is how many fill the five orbs.
+    if let (Some(charges), Some(skill), Some(level)) = (val(169), val(350), val(351)) {
+        if let Some(full) = most_charges(skill as u32, level as u32) {
+            return if full > 0 { (charges.clamp(1, 5) - 1) * 5 / full.min(5) + 1 } else { 1 }.clamp(1, 5) as usize;
+        }
+    }
     let raw = match state {
         117 => val(318)
             .or_else(|| val(25).map(|v| (v + 15) / 30))
@@ -109,6 +130,15 @@ pub fn druid_charge_tier(state: u16, stats: Option<&[d2_gs::unit_states::StateSt
         _ => 1,
     };
     raw.clamp(1, 5) as usize
+}
+
+#[cfg(feature = "world")]
+fn most_charges(skill: u32, level: u32) -> Option<i32> {
+    d2r_render::map_particles::castapi::skill_formula(skill, level, "calc2")
+}
+#[cfg(not(feature = "world"))]
+fn most_charges(_: u32, _: u32) -> Option<i32> {
+    None
 }
 
 /// States with `nooverlays = 1` whose classic `setfunc` adds explicit overlays:
@@ -171,7 +201,7 @@ fn on_set_for_rules(
     stats: Option<&[d2_gs::unit_states::StateStat]>,
     native: bool,
 ) -> Vec<StateOverlay> {
-    if let Some((stat_id, tiers)) = progressive_state_spec(state) {
+    if let Some((stat_id, tiers)) = progressive_state_spec(state, cols) {
         let mut counts = stats.unwrap_or_default().iter().filter(|s| s.stat == stat_id);
         let first = counts.next();
         let charges = if native {
@@ -180,18 +210,18 @@ fn on_set_for_rules(
             let valid = first.filter(|s| s.param == 0 && (1..=3).contains(&s.value));
             let (Some(count), None) = (valid, counts.next()) else {
                 return vec![StateOverlay::Off {
-                    unit, state, removal: None, ends: tiers.into_iter().map(str::to_owned).collect(),
+                    unit, state, removal: None, ends: tiers.into(),
                 }];
             };
             count.value as usize
         } else {
             first.map_or(1, |s| s.value.clamp(1, 3)) as usize
         };
-        let active = tiers[charges - 1];
-        let ends: Vec<String> = tiers.iter().filter(|&&name| name != active).map(|&name| name.to_owned()).collect();
+        let mut ends = Vec::from(tiers);
+        let active = ends.remove(charges - 1);
         return vec![
             StateOverlay::Off { unit, state, removal: None, ends },
-            StateOverlay::Set { unit, state, cast: None, holds: vec![active.to_owned()], linked: cols.aura },
+            StateOverlay::Set { unit, state, cast: None, holds: vec![active], linked: cols.aura },
         ];
     }
     if matches!(state, 117 | 120) {
@@ -226,12 +256,12 @@ fn on_set_for_rules(
 
 /// The cue of a removed state.
 pub fn on_off(unit: (u8, u32), state: u16, cols: &OverlayColumns) -> Option<StateOverlay> {
-    if let Some((_, tiers)) = progressive_state_spec(state) {
+    if let Some((_, tiers)) = progressive_state_spec(state, cols) {
         return Some(StateOverlay::Off {
             unit,
             state,
             removal: cols.removal.clone(),
-            ends: tiers.iter().map(|s| (*s).to_owned()).collect(),
+            ends: tiers.into(),
         });
     }
     if let Some(custom) = custom_state_holds(state) {
@@ -373,6 +403,13 @@ impl OverlayRows {
     /// The physical base row of a states.txt overlay name, used to select its contiguous variants.
     pub fn id_of(&self, name: &str) -> Option<u16> {
         self.by_name.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// The overlay `name` and the two rows after it.
+    fn run_of_three(&self, name: &str) -> Option<[String; 3]> {
+        let first = usize::from(self.id_of(name)?);
+        let [a, b, c] = self.rows.get(first..first + 3)? else { return None };
+        Some([a, b, c].map(|r| r.name.clone()))
     }
 
     /// The `1ofN` row the unit draws (HOST POLICY `unit id % 1ofN`).

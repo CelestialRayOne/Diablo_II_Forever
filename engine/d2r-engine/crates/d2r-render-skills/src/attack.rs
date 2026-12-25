@@ -390,6 +390,23 @@ pub fn crossbow_step(mode: &str, family: &str, frames: u32, own: bool) -> Option
     (fixed > 0 && mode == "A1" && family.eq_ignore_ascii_case("xbw")).then(|| (frames * 256).div_ceil(fixed + 1))
 }
 
+/// The local hero's Frenzy and the frames a mod's stat takes off each of its two swings.
+static FRENZY_FRAMES: std::sync::Mutex<Option<(u32, i32)>> = std::sync::Mutex::new(None);
+
+/// Client hook: `skill` as the tables name it, and the frames off each swing.
+pub fn note_frenzy_frames(skill: u32, fewer: i32) {
+    *FRENZY_FRAMES.lock().unwrap_or_else(|p| p.into_inner()) = Some((skill, fewer));
+}
+
+/// The step of a Frenzy that saves frames. Below 3 frames its second hit would be lost.
+fn frenzy_step(skill: u32, rows: u32, step: u32) -> Option<u32> {
+    let (_, fewer) = FRENZY_FRAMES.lock().unwrap_or_else(|p| p.into_inner()).filter(|&(of, fewer)| of == skill && fewer != 0)?;
+    let length = rows * 256;
+    let now = i32::try_from(length.div_ceil(step.max(1))).ok()?;
+    let wanted = now.saturating_sub(fewer.saturating_mul(2)).clamp(3.min(now), 0x400) as u32;
+    Some(length.div_ceil(wanted))
+}
+
 /// The installed mode tables, shared with the other player path once the host loaded them
 /// (`client::cast` publishes them; one `Arc`, never reloaded per unit).
 static SHARED_MODES: std::sync::RwLock<Option<std::sync::Arc<ModeTables>>> = std::sync::RwLock::new(None);
@@ -468,7 +485,7 @@ impl ModeTables {
     fn attack_timing_of(&self, class: u8, skill: u32, family: &str, rate_pct: u32, own: bool) -> Option<SpellTiming> {
         let mode = if crate::skill_identity::retail(skill) && skill == ATTACK { ATTACK_MODE } else { self.anim.get(&skill)?.trim() };
         if mode == "SQ" {
-            return self.sequence_timing(class, skill, family, rate_pct);
+            return self.sequence_timing(class, skill, family, rate_pct, own);
         }
         self.mode_timing_of(class, mode, family, rate_pct, own)
     }
@@ -497,7 +514,7 @@ impl ModeTables {
     /// sequences (`seqtrans` SC: Inferno, Lightning, Chain Lightning) are not timed here. HYPOTHESIS until compared
     /// with a retail capture (the rows are a retail data read).
     /// Off: `D2R_SEQ_SKILLS=0`.
-    pub fn sequence_timing(&self, class: u8, skill: u32, family: &str, rate_pct: u32) -> Option<SpellTiming> {
+    pub fn sequence_timing(&self, class: u8, skill: u32, family: &str, rate_pct: u32, own: bool) -> Option<SpellTiming> {
         if std::env::var("D2R_SEQ_SKILLS").is_ok_and(|v| v.trim() == "0") {
             return None;
         }
@@ -510,7 +527,14 @@ impl ModeTables {
         let token = self.tokens.get(usize::from(class))?;
         let cof = cof(token, trans, family);
         let record = read_animdata(&self.animdata, &cof).ok()?;
-        rate_timing(rows, event, record.speed, rate_pct, format!("sequence {seqnum} {rows} rows, speed {} of {cof}", record.speed))
+        // The game takes 30 off the attack rate of a sequence.
+        let rate_pct = if self.use_attack_rate.contains(&skill) { rate_pct.saturating_sub(30).max(15) } else { rate_pct };
+        let what = format!("sequence {seqnum} {rows} rows, speed {} of {cof}", record.speed);
+        let step = record.speed * rate_pct.clamp(15, 175) / 100;
+        if own && *seqnum == 11 && let Some(step) = frenzy_step(skill, rows, step) {
+            return step_timing(rows, event, step, format!("{what}, fewer frames"));
+        }
+        rate_timing(rows, event, record.speed, rate_pct, what)
     }
 }
 
@@ -1062,6 +1086,16 @@ Jab	10	SQ	A1	1
         assert!(t.skill_attack_timing_at(4, 140, "1jt", 100).is_none());
     }
 
+    #[test]
+    fn frenzy_saves_frames_on_both_swings() {
+        // 17 rows at step 320 take 14 frames, 7 a swing.
+        note_frenzy_frames(9574, 2);
+        assert_eq!((17 * 256u32).div_ceil(frenzy_step(9574, 17, 320).unwrap()), 10);
+        note_frenzy_frames(9574, 50);
+        assert_eq!((17 * 256u32).div_ceil(frenzy_step(9574, 17, 320).unwrap()), 3);
+        assert_eq!(frenzy_step(147, 17, 320), None);
+    }
+
     /// Installed `skills.txt` (`D2R_GAME_FILES`): every SQ skill's `seqtrans` / `seqnum` and its timing at rate 100
     /// for the class's usual weapon class.
     #[test]
@@ -1077,7 +1111,7 @@ Jab	10	SQ	A1	1
         }
         assert_eq!(t.seq.get(&147).map(|(a, n)| (a.as_str(), *n)), Some(("A1", 11)), "Frenzy");
         let frenzy = t.skill_attack_timing_at(4, 147, "1ss", 100).expect("Frenzy 1ss timed");
-        assert_eq!(frenzy.cycle_ticks, 16, "{}", frenzy.source);
+        assert_eq!(frenzy.cycle_ticks, 24, "{}", frenzy.source);
     }
 
     /// Installed tables (the game files): the Sorceress Attack lengths of every family at rate 100.

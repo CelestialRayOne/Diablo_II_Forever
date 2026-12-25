@@ -23,7 +23,6 @@ enum Columns {
 impl TableCreate {
     fn creation(cx: &Ctx, columns: Columns) -> Result<(Creation, &'static str, i32), String> {
         let s = cx.skill;
-        let lvl = cx.lvl as i32;
         let func = int(s, "srvdofunc").unwrap_or(0);
         if columns == Columns::WithClient && func != 22 {
             let clt = int(s, "cltdofunc").unwrap_or(0);
@@ -47,8 +46,7 @@ impl TableCreate {
                     return Err("srvdofunc 22 on a progressive skill (charge-dependent missile) not ported".into());
                 }
                 let c = s.get("calc1").map(String::as_str).unwrap_or("");
-                let params = std::array::from_fn(|index| int(s, &format!("Param{}", index + 1)).unwrap_or(0));
-                let calc = d2r_game::missile_unit_hit::eval_skill_calc(c, &params, lvl, &|_| Some(lvl)).map_err(|error| format!("srvdofunc 22 calc1: {error}"))?;
+                let calc = super::formula(cx, c).map_err(|error| format!("srvdofunc 22 calc1: {error}"))?;
                 Ok((Creation::Ring, "srvmissilea", calc))
             }
             f => Err(format!("srvdofunc {f} not ported (only the classic default creation and the ring 22 are)")),
@@ -212,7 +210,7 @@ fn try_register_model_missile(cx: &Ctx, missile: &str) -> bool {
     if entity.eq_ignore_ascii_case("null") {
         return false;
     }
-    modelmissile::register_row(cx.read, missile).is_ok()
+    modelmissile::is_registered(missile) || modelmissile::register_row(cx.read, missile).is_ok()
 }
 
 pub(crate) fn row_plan_for_generic_at(
@@ -274,7 +272,6 @@ pub(crate) fn table_chain(cx: &Ctx, creation: Creation, column: &str, extra_vel:
 fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_vel: i32, allow_empty: bool) -> Result<MissilePlan, String> {
     let (read, s, skill, lvl) = (cx.read, cx.skill, cx.id, cx.lvl as i32);
     let name = cx.name.to_string();
-    let missiles = &cx.tables.missiles;
     let map = &cx.tables.map;
     let unit_plan = |m: &super::Row, creation, extra| {
         if allow_empty {
@@ -284,7 +281,7 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
         }
     };
     let missile = s.get(column).filter(|v| !v.is_empty()).cloned().ok_or(format!("no {column}"))?;
-    let row = |name: &str| missiles.iter().find(|r| r.get("Missile").is_some_and(|m| m.eq_ignore_ascii_case(name))).ok_or(format!("missiles.txt has no row {name}"));
+    let row = |name: &str| cx.tables.missile(name);
     let m = row(&missile)?;
     // The area-damage radius of hit functions 1 (Fire Ball: sHitPar1, else skills.txt calc1) and
     // 13 (Glacial Spike: sHitPar1, else aurarangecalc) for the unit flights.
@@ -303,7 +300,7 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
             let lencalc = s.get("auralencalc").map(String::as_str).unwrap_or("");
             let length = d2r_game::missile_unit_hit::srv_hit13_length(
                 int(m, "sHitPar2").unwrap_or(0),
-                d2r_game::missile_unit_hit::eval_skill_calc(lencalc, &params, lvl, &|_| Some(lvl)),
+                super::formula(cx, lencalc),
             );
             super::super::hitend::note_area_length(skill, super::super::hitend::AreaLength { freeze: etype == "frze", length });
             let tables = read("data/global/excel/monstats.txt").and_then(|ms| Ok((ms, read("data/global/excel/difficultylevels.txt")?)));
@@ -356,11 +353,10 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
                 continue;
             }
             let sub_plan = if x == "furylightning" {
-                missiles.iter().find(|r| r.get("Missile").map(String::as_str) == Some(x.as_str()))
-                    .ok_or_else(|| format!("missiles.txt has no row {x}"))
+                cx.tables.missile(&x)
                     .and_then(|hm| unit_plan(hm, Creation::Single, 0))
             } else {
-                explosion_plan(read, &map, &missiles, &x, skill, &name)
+                cx.tables.missile(&x).and_then(|hm| explosion_plan(read, map, std::slice::from_ref(hm), &x, skill, &name))
             };
             if let Ok(xp) = sub_plan {
                 plan.subs.push(SubPlan { role: SubRole::WallHit, plan: xp });
@@ -372,7 +368,7 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
             }
         }
         if retail(skill) && matches!(skill, 44 | 48 | 49) {
-            if let Some(hp) = sorceress_hit_overlay_plan(read, &missiles, m, skill, &name) {
+            if let Some(hp) = sorceress_hit_overlay_plan(read, &cx.tables.missiles, m, skill, &name) {
                 if !plan.subs.iter().any(|sp| sp.plan.missile == hp.missile) {
                     plan.subs.push(SubPlan { role: SubRole::WallHit, plan: hp });
                 }
@@ -380,7 +376,7 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
         }
         if retail(skill) && skill == 27 && !plan.subs.iter().any(|sp| sp.plan.missile == "immolationfire") {
             if let Ok((entity, program, offset)) = super::super::castapi::firewall::source_program(read, &map, "immolationfire", &name) {
-                let range_frames = missiles.iter().find(|r| r.get("Missile").map(String::as_str) == Some("immolationfire"))
+                let range_frames = cx.tables.missile("immolationfire").ok()
                     .and_then(|r| int(r, "Range")).unwrap_or(100).max(1) as f32;
                 plan.subs.push(SubPlan {
                     role: SubRole::WallHit,
@@ -567,6 +563,13 @@ mod tests {
 
         let mut without_model = files.clone();
         without_model.remove("data/hd/missiles/arrow/arrow.model");
+        // Another missile name: the first one stays registered.
+        let renamed = String::from_utf8(without_model[MISSILES_TXT].clone()).unwrap().replace("GenArrow", "LostArrow");
+        without_model.insert(MISSILES_TXT.to_string(), renamed.into_bytes());
+        for name in [SKILLS_TXT, crate::map_particles::cast::MISSILES_JSON] {
+            let text = String::from_utf8(without_model[name].clone()).unwrap();
+            without_model.insert(name.to_string(), text.replace("GenArrow", "LostArrow").replace("genarrow", "lostarrow").into_bytes());
+        }
         let read_missing = |rel: &str| without_model.get(rel).cloned().ok_or(format!("{rel}: missing"));
         assert_eq!(super::super::plan(&read_missing, 911, 1).unwrap_err(), "data/hd/missiles/arrow.json: no program");
         assert_eq!(plan_of(912).unwrap_err(), "data/hd/missiles/death_sentry.json: no program");

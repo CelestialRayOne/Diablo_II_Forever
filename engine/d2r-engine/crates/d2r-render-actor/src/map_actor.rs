@@ -30,7 +30,7 @@ use crate::actor_mips::{ActorTexturePayload, LoadedTexture};
 use d2r_assets::{
     actor::{ActorDefinition, bone_palette, diagnostic_lod_path, read_actor_definition},
     gr2::Reader,
-    model::{TextureMaps, read_model},
+    model::{TextureMaps, read_model, read_model_of},
     source::AssetSource,
     texture::{Format, Texture},
 };
@@ -1284,7 +1284,7 @@ impl ActorSet {
                 Err(e) => return Err(e.into()),
             };
             let mut reader = Reader::new(asset.bytes())?;
-            let model = read_model(&mut reader)?;
+            let model = read_model_of(&path, &mut reader)?;
             if component.part == "rarm" {
                 let variant_or_path = if component.variant.is_empty() {
                     path.as_str()
@@ -3139,7 +3139,7 @@ impl ModelInstances {
         for path in paths {
             let asset = source.read(path)?;
             let mut reader = Reader::new(asset.bytes())?;
-            let model = read_model(&mut reader)?;
+            let model = read_model_of(path, &mut reader)?;
             let mut meshes = vec![];
             let mut mesh_layers = vec![];
             let mut textures: Vec<LoadedTexture> = vec![];
@@ -3249,7 +3249,7 @@ impl ModelInstances {
         apply_emissive: bool,
     ) -> Result<(InstancedModel, Vec<String>)> {
         let asset = source.read(path)?;
-        let model = read_model(&mut Reader::new(asset.bytes())?)?;
+        let model = read_model_of(path, &mut Reader::new(asset.bytes())?)?;
         let mut meshes = vec![];
         let mut mesh_layers = vec![]; // drharro Batch 24 (int-z23 port to the loadperf loader)
         let mut textures: Vec<LoadedTexture> = vec![];

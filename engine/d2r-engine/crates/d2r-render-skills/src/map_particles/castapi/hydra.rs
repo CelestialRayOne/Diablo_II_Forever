@@ -1545,6 +1545,7 @@ mod tests {
             scale: 1.5,
             track: None,
             hard_kill: false,
+            variant: false,
         });
         let scaled = shot_unit(&plan, [0.0; 3], [0.0, 0.0, 1.0], [0.0; 3], 0.0);
         assert_eq!(scaled.motion.scale_at(0.2), 1.5);

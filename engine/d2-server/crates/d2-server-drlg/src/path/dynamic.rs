@@ -608,7 +608,7 @@ impl DynamicPath {
         arg.room_next = env
             .map
             .find_better_nearby_room(arg.room, i32::from(arg.target[0]), i32::from(arg.target[1]));
-        if arg.room.is_none() || arg.room_next.is_none() {
+        if arg.room.is_none() || arg.room_next.is_none() && !(env.map.void_targets && self.path_type == 7) {
             return false;
         }
         // Check town access at the destination before lifting either footprint.
