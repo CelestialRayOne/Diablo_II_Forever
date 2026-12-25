@@ -480,11 +480,12 @@ mod tests {
         let mut charm = create_item_instance(&tables, &mut units, &normal_ctx(0)).expect("a charm");
         charm.mode = mode::CONTAINER;
         charm.page = 0;
+        let guid = charm.guid;
         let mut with_stats = |count: u32| {
             charm.mods = vec![ModList { state: 0, flags: 0x40, stats: (1000..1000 + count).map(|id| (StatKey::new(id, 1), 1)).collect() }];
             (serialize::item_unit_packet(&tables, &charm, 4, 0, (0, 1)), serialize::item_message_oversized(&tables, &charm))
         };
-        let (packet, oversized) = with_stats(3000);
+        let (packet, oversized) = with_stats(4300);
         let packet = packet.expect("the item fits its message");
         assert!(packet.len() > 15_000 && !oversized, "{} bytes", packet.len());
 
@@ -497,9 +498,9 @@ mod tests {
         let received = &sent.bytes[2..];
         assert!(received == packet, "the client reads the whole message");
         let (read, used) = decode_item_packet_for_profile(received, profile).unwrap().unwrap();
-        assert_eq!((used, read.item_id), (packet.len(), 26));
+        assert_eq!((used, read.item_id), (packet.len(), guid));
 
-        let (packet, oversized) = with_stats(4000);
+        let (packet, oversized) = with_stats(5000);
         assert!(packet.is_none() && oversized, "more is refused, not cut");
     }
 
