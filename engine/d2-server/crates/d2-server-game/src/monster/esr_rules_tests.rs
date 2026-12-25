@@ -1219,6 +1219,7 @@ fn a_state_with_new_values_is_sent_again() {
     const STATE: u32 = 30;
     crate::rules::use_esr_settings();
     let mut area = area(ESR);
+    area.st.rules.states.stats[stat::STRENGTH as usize].bits = 16;
     area.with_ctx(|ctx| {
         let mut row = ctx.skill_row(0);
         row.aurastat = [-1; 6];

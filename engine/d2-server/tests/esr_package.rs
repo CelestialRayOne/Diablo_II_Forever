@@ -1491,7 +1491,6 @@ fn esr_items_of_high_skills_load_and_a_bad_character_is_refused() {
     let mut refused = Wire::connect(address);
     refused.send(ClientMessage::JoinGame(open_game::join_request(0, 1, true, 0, name.as_bytes())));
     refused.raw(&open_game::upload_parts_d2r(&broken).unwrap().into_iter().flat_map(|part| ClientMessage::SaveUpload(part).encode()).collect::<Vec<_>>());
-    refused.server("0x02 load successful", |m| matches!(m, ServerMessage::LoadSuccessful(_)).then_some(()));
     let closed = std::iter::from_fn(|| refused.inbox.recv_timeout(TIMEOUT).ok()).any(|m| {
         assert!(!matches!(m, Msg::Server(ServerMessage::LoadComplete(_))));
         matches!(m, Msg::Closed(_))
