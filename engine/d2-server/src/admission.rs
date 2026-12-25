@@ -148,7 +148,7 @@ impl Admission {
     /// Take the character as it is now for a save. What it paid with shared gold leaves the stash first, so no save
     /// holds a bought item beside the gold that paid for it.
     pub(crate) fn capture_live(&mut self, world: &mut crate::character::live_world::LiveWorld, peer: crate::multi_peer::Peer) -> io::Result<()> {
-        self.settle_shared_gold(world, peer)?;
+        self.settle_stash(world, peer)?;
         self.set_live_save(world.save_state(peer));
         Ok(())
     }
