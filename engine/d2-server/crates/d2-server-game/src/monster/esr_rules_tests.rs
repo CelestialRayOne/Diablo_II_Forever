@@ -1279,3 +1279,125 @@ fn hits_and_spells_of_a_crossbow_skill_deal_more_damage() {
     });
     assert_eq!(area.st.reload_crossbows().len(), 0, "no client, nothing to send");
 }
+
+const LEFT_AURA: i32 = 3;
+const RIGHT_AURA: i32 = 4;
+const AURA_STATES: [u32; 2] = [110, 111];
+
+/// The player has two auras of level 3 and holds `left` and `right`.
+fn with_auras(profile: DataProfile, left: i32, right: i32) -> Area {
+    const AURA: u8 = 0x20;
+    let mut area = area(profile);
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    for (skill, state) in [LEFT_AURA, RIGHT_AURA].into_iter().zip(AURA_STATES) {
+        let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[skill as usize];
+        (row.flags, row.aurastate, row.auratargetstate, row.srvdofunc) = (AURA.into(), state as i32, state as i32, 65);
+    }
+    area.st.combat.skill_levels.insert(PLAYER, [(LEFT_AURA, 3), (RIGHT_AURA, 3)].into());
+    area.st.combat.left_skill.insert(PLAYER, left);
+    area.st.combat.right_skill.insert(PLAYER, right);
+    area.with_ctx(|ctx| {
+        ctx.select_right_aura(PLAYER, None, right);
+        ctx.select_left_aura(PLAYER);
+    });
+    area
+}
+
+fn aura_states(ctx: &Ctx<'_>) -> [bool; 2] {
+    AURA_STATES.map(|state| ctx.u(PLAYER).state(state))
+}
+
+#[test]
+fn an_aura_on_the_left_button_runs_beside_the_right_one() {
+    for (profile, left) in [(VANILLA, false), (ESR, true)] {
+        with_auras(profile, LEFT_AURA, RIGHT_AURA).with_ctx(|ctx| {
+            assert_eq!(aura_states(ctx), [left, true], "{profile}");
+            ctx.st.combat.right_skill.insert(PLAYER, 0);
+            ctx.select_right_aura(PLAYER, Some(RIGHT_AURA), 0);
+            assert_eq!(aura_states(ctx), [left, false], "{profile}");
+            assert!(!ctx.select_left_aura(PLAYER), "the same aura runs on");
+            ctx.st.combat.left_skill.insert(PLAYER, 0);
+            assert_eq!(ctx.select_left_aura(PLAYER), left);
+            assert_eq!(aura_states(ctx), [false; 2], "{profile}");
+        });
+    }
+}
+
+#[test]
+fn the_left_aura_reads_its_level_and_button_at_every_tick() {
+    with_auras(ESR, LEFT_AURA, 0).with_ctx(|ctx| {
+        let mut tick = |ctx: &mut Ctx<'_>| {
+            ctx.periodic_skills_callback(PLAYER, esr_left_aura::LEFT_TIMER, 0);
+            ctx.st.combat.left_aura.get(&PLAYER).copied()
+        };
+        ctx.st.combat.skill_levels.get_mut(&PLAYER).unwrap().insert(LEFT_AURA, 2);
+        assert_eq!(tick(ctx), Some((LEFT_AURA, 2)));
+        ctx.st.combat.skill_levels.get_mut(&PLAYER).unwrap().insert(LEFT_AURA, 0);
+        assert_eq!(tick(ctx), Some((LEFT_AURA, 2)), "a skill without a level keeps the last one");
+        ctx.st.combat.left_skill.insert(PLAYER, 0);
+        assert_eq!(tick(ctx), None);
+        assert_eq!(aura_states(ctx), [false; 2]);
+    });
+    with_auras(ESR, LEFT_AURA, 0).with_ctx(|ctx| {
+        ctx.um(PLAYER).mode = mode::DEAD;
+        ctx.periodic_skills_callback(PLAYER, esr_left_aura::LEFT_TIMER, 0);
+        assert_eq!(ctx.st.combat.left_aura.get(&PLAYER), None, "death ends it");
+    });
+}
+
+#[test]
+fn the_same_aura_on_both_buttons_emanates_once() {
+    with_auras(ESR, LEFT_AURA, LEFT_AURA).with_ctx(|ctx| {
+        let mut pulses = |ctx: &mut Ctx<'_>, timer| {
+            let before = ctx.st.combat.pal.log.len();
+            ctx.periodic_skills_callback(PLAYER, timer, 0);
+            ctx.st.combat.pal.log.len() > before
+        };
+        assert_eq!((pulses(ctx, -1), pulses(ctx, esr_left_aura::LEFT_TIMER)), (true, false));
+        ctx.st.combat.right_skill.insert(PLAYER, 0);
+        ctx.select_right_aura(PLAYER, Some(LEFT_AURA), 0);
+        assert!(aura_states(ctx)[0], "the left button still holds the state");
+        assert!(pulses(ctx, esr_left_aura::LEFT_TIMER));
+    });
+}
+
+#[test]
+fn an_aura_that_items_put_back_never_stopped() {
+    with_auras(ESR, 0, RIGHT_AURA).with_ctx(|ctx| {
+        assert!(ctx.right_aura_survived_items(PLAYER, Some(RIGHT_AURA)));
+        assert!(!ctx.right_aura_survived_items(PLAYER, Some(LEFT_AURA)));
+        ctx.st.combat.right_skill.insert(PLAYER, 0);
+        assert!(!ctx.right_aura_survived_items(PLAYER, Some(RIGHT_AURA)), "its item is gone");
+    });
+}
+
+#[test]
+fn a_stronger_copy_of_an_aura_keeps_the_bonuses() {
+    // A bonus of the aura, one of its passives and one that only a rebuild takes away.
+    const BONUS: u32 = 25;
+    const PASSIVE: u32 = 2;
+    const KEPT: u32 = 3;
+    for (profile, kept) in [(VANILLA, 0), (ESR, 7)] {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        std::sync::Arc::make_mut(&mut rules.skills)[LEFT_AURA as usize].passivestat[0] = PASSIVE as _;
+        area.with_ctx(|ctx| {
+            let mut apply = |ctx: &mut Ctx<'_>, caster, level| {
+                let mut arg = aura::AuraArg { skill: LEFT_AURA, level, delay: 100, state: 25, in_place: profile == ESR, ..Default::default() };
+                (arg.stats[0], arg.calcs[0]) = (BONUS as i32, 10 * level);
+                ctx.apply_aura_state_to_target(caster, PLAYER, &mut arg).then(|| {
+                    let list = &ctx.u(PLAYER).states.lists[arg.list.unwrap()];
+                    (list.skill_level, list.owner_guid == ctx.u(PLAYER).guid && caster == PLAYER, [BONUS, PASSIVE, KEPT].map(|s| list.base(s)))
+                })
+            };
+            apply(ctx, PLAYER, 1).unwrap();
+            let index = ctx.u(PLAYER).states.by_state(25).unwrap();
+            for stat in [PASSIVE, KEPT] {
+                ctx.um(PLAYER).states.lists[index].set_stat(stat, 7, 0);
+            }
+            assert_eq!(apply(ctx, PLAYER, 2), Some((2, true, [20, kept, kept])), "{profile}: the passives stay with their owner");
+            assert_eq!(apply(ctx, ZOMBIE, 3), Some((3, false, [30, 0, kept])), "{profile}");
+            assert_eq!(apply(ctx, PLAYER, 2), None, "a lower level is refused");
+        });
+    }
+}

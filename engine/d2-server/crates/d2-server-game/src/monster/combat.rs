@@ -65,6 +65,8 @@ pub(crate) mod esr_ascendancies;
 pub(crate) mod esr_demons;
 #[path = "esr_pets.rs"]
 pub(crate) mod esr_pets;
+#[path = "esr_left_aura.rs"]
+pub(crate) mod esr_left_aura;
 #[path = "esr_whirlwind.rs"]
 pub(crate) mod esr_whirlwind;
 #[path = "death_tail.rs"]
@@ -1061,6 +1063,8 @@ pub(crate) struct CombatState {
     /// Left and right skills selected by 0x3C, defaulting to Attack.
     pub(crate) left_skill: BTreeMap<UnitId, i32>,
     pub(crate) right_skill: BTreeMap<UnitId, i32>,
+    /// The aura running on a player's left button, with its level.
+    pub(crate) left_aura: BTreeMap<UnitId, (i32, i32)>,
     /// Base skill levels beyond the default skills (level 1).
     pub(crate) skill_levels: BTreeMap<UnitId, BTreeMap<i32, i32>>,
     /// Skill points each player spent per rank this session, in purchase order; a respec refunds exactly these.
@@ -1352,6 +1356,7 @@ impl Default for CombatState {
             shields: Vec::new(),
             left_skill: BTreeMap::new(),
             right_skill: BTreeMap::new(),
+            left_aura: BTreeMap::new(),
             skill_levels: BTreeMap::new(),
             skill_spends: BTreeMap::new(),
             weapon_share: None,

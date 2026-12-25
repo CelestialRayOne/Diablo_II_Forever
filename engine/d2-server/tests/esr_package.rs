@@ -951,8 +951,14 @@ fn esr_a_thousand_shared_tabs_are_used() {
         (ext.ilvl, ext.quality) = (level, Quality::Normal(Default::default()));
         Record { item: d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() }
     };
-    hero.items.player.items = vec![coupon(40, 0), coupon(70, 1)];
-    hero.items.player.count = 2;
+    let mut cube = coupon(1, 0);
+    let mut plain = amulet("box", 0, 1);
+    (plain.x, plain.y, plain.page) = (0, 1, 1);
+    let ext = plain.ext.as_mut().unwrap();
+    (ext.quality, ext.lists) = (Quality::Normal(Default::default()), vec![Vec::new()]);
+    cube.item = d2r_from_item(&plain, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap();
+    hero.items.player.items = vec![coupon(40, 0), coupon(70, 1), cube];
+    hero.items.player.count = 3;
     let hero = hero.encode_extended(t).unwrap();
     let ring = |x: u32, y: u32| {
         let mut item = amulet("rin", 0, 1);
@@ -1092,7 +1098,11 @@ fn esr_a_thousand_shared_tabs_are_used() {
         Action::Convert { class: class("01c"), down: false, all: false },
         Action::Convert { class: class("skc"), down: true, all: false },
         Action::ToBelt { class: class("rvs"), count: 3 },
+        Action::ToCube { class: class("rvs"), count: 1 },
         Action::Move { from: Slot::material(class("01c")), to: bag, count: 1 },
+        Action::Move { from: to, to: Slot { tab: Tab::Backpack, x: 9, y: 3 }, count: 0 },
+        // The coupon and the potion in the cube go back to their stacks, the ring to the first tab with room.
+        Action::Transfer { everything: true },
     ];
     for (nonce, action) in (10..).zip(actions) {
         wire.raw(&Request { nonce, generation, action }.encode().unwrap());
@@ -1106,10 +1116,10 @@ fn esr_a_thousand_shared_tabs_are_used() {
     assert_eq!(end[rolled].1, 1);
     end.remove(rolled);
     let count = |code: &str| end.iter().find(|(c, _)| c == code).map_or(0, |&(_, count)| count);
-    assert_eq!(["01c", "gcv", "gfv", "skc", "rvs"].map(count), [3, 1, 4, 1, 2]);
+    assert_eq!(["01c", "gcv", "gfv", "skc", "rvs"].map(count), [4, 1, 4, 1, 2]);
     wire.settle(Duration::from_millis(300));
     let end = Stash::parse_native(&last, t).unwrap();
-    assert_eq!([500, 998].map(|i| end.pages[i].items.len()), [99, 100]);
+    assert_eq!([500, 998].map(|i| end.pages[i].items.len()), [100, 99]);
     assert_eq!([999, 700].map(|i: usize| end.pages[i].gold), [0, 20]);
 }
 
@@ -1531,6 +1541,97 @@ fn esr_belts_refill_from_the_backpack() {
     assert_eq!(held.len(), 3, "{held:?}");
     assert_eq!(held.iter().filter(|(_, belt, _)| !belt).map(|(code, ..)| code.as_str()).collect::<Vec<_>>(), ["01p"], "{held:?}");
     assert!(held.contains(&("01p".into(), true, Some(0))) && held.contains(&("02p".into(), true, Some(1))), "{held:?}");
+}
+
+/// An aura on the left button shines beside the one on the right, and stops when its button changes.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_auras_run_on_both_buttons() {
+    const PRAYER: (u16, u8) = (526, 34);
+    const DEFIANCE: (u16, u8) = (533, 37);
+    const LEFT: u16 = 0x8000;
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (_control, address) = Control::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let _ = d2_tables::settings::install_from(&mods.join("esr"));
+    let bytes = native_starter::create(&mut source, "Shiner", 3, false, false, 7, 1_700_000_000).unwrap();
+    let mut save = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
+    save.skills.ranks.fill(1);
+    let mut wire = Wire::connect(address);
+    let owner = wire.join("Shiner", 3, &save.encode_extended(tables.save_tables()).unwrap(), true);
+    wire.settle(Duration::from_millis(500));
+    // The states that came on and went off.
+    let mut select = |skill: u16, hand: u16| {
+        wire.seen.clear();
+        wire.send(ClientMessage::SelectSkill(c2s::SelectSkill { skill, hand, source: u32::MAX }));
+        wire.settle(Duration::from_millis(900));
+        let (mut on, mut off) = (Vec::new(), Vec::new());
+        for m in &wire.seen {
+            match m {
+                Msg::Server(ServerMessage::SetState(s)) if s.unit_type == 0 && s.unit_id == owner => on.push(s.state),
+                Msg::Server(ServerMessage::EndState(s)) if s.unit_type == 0 && s.unit_id == owner => off.push(s.state),
+                _ => {}
+            }
+        }
+        on.dedup();
+        (on.contains(&PRAYER.1), on.contains(&DEFIANCE.1), off)
+    };
+    assert_eq!(select(PRAYER.0, LEFT), (true, false, vec![]));
+    assert_eq!(select(DEFIANCE.0, 0), (false, true, vec![]), "beside the left one");
+    assert_eq!(select(0, LEFT).2, [PRAYER.1]);
+    assert_eq!(select(0, 0).2, [DEFIANCE.1]);
+}
+
+/// A repeated swap request names the set it leaves, so it never swaps back.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_a_repeated_weapon_swap_never_swaps_back() {
+    let (_control, mut wire, _tables) = rich_sorceress("Swapper");
+    let mut swaps = |text: &str| {
+        wire.seen.clear();
+        wire.say(text);
+        wire.settle(Duration::from_millis(400));
+        wire.seen.iter().filter(|m| matches!(m, Msg::Server(ServerMessage::WeaponSwitch(_)))).count()
+    };
+    assert_eq!(["/swap 0", "/swap 0", "/swap 1", "/swap 1", "/swap 0"].map(|text| swaps(text)), [1, 0, 1, 0, 1]);
+}
+
+/// ESR's transmute key works while the cube is closed, as often as it is pressed.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_a_closed_cube_transmutes() {
+    // The introductory books turn into each other, one after the other.
+    let run = |name: &str, cube: bool| {
+        let (_control, mut wire, tables) = sorceress_with(name, |save| {
+            let game = required("D2_SERVER_TEST_DATA_D2R");
+            let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+            let tables = NativeTables::read(&mut source).unwrap();
+            let record = |code, page| {
+                let mut item = amulet(code, 0, 1);
+                (item.x, item.y, item.page) = (0, 0, page);
+                item.ext.as_mut().unwrap().quality = Quality::Normal(Default::default());
+                item.ext.as_mut().unwrap().lists = vec![Vec::new()];
+                Record { item: d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, tables.save_tables()).unwrap(), socketed: Vec::new() }
+            };
+            save.items.player.items = vec![record("ib1", 4)];
+            if cube {
+                save.items.player.items.push(record("box", 1));
+            }
+            save.items.player.count = save.items.player.items.len() as _;
+        });
+        for _ in 0..3 {
+            wire.raw(&[0x4f, 0x18, 0, 0, 0, 0, 0]);
+            wire.settle(Duration::from_millis(300));
+        }
+        let save = wire.leave();
+        let items = D2rSave::parse_extended(&save, tables.save_tables()).unwrap().items.player.items;
+        let code = |r: &Record| item_from_d2r(&r.item, tables.save_tables()).unwrap().0.code_str().trim().to_string();
+        items.iter().map(code).filter(|code| code.starts_with("ib")).collect::<Vec<_>>()
+    };
+    assert_eq!(run("Cuber", true), ["ib4"]);
+    assert_eq!(run("Cubeless", false), ["ib1"]);
 }
 
 /// Attacks with a crossbow fire bolts, which reload while the next ones are fired.

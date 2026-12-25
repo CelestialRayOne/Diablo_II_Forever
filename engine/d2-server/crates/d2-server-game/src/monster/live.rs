@@ -2924,9 +2924,12 @@ impl Area {
         let status = crate::item::skill_select::select_in_area(&mut self.st, game, client, packet);
         if let Some(unit) = unit
             && status == crate::item::pickup::Status::Ok
-            && u16::from_le_bytes([packet[3], packet[4]]) & 0x8000 == 0
         {
-            self.init_right_aura(Some(game), unit, previous);
+            if u16::from_le_bytes([packet[3], packet[4]]) & 0x8000 == 0 {
+                self.init_right_aura(Some(game), unit, previous);
+            } else {
+                self.with_game_ctx(Some(game), |ctx| ctx.select_left_aura(unit));
+            }
         }
         Some(status)
     }
@@ -2954,6 +2957,7 @@ impl Area {
         if right.skill != SKILL_ATTACK {
             self.init_right_aura(None, unit, None);
         }
+        self.with_ctx(|ctx| ctx.select_left_aura(unit));
     }
 
     /// Initialize the aura after a right-hand selection.
@@ -3327,7 +3331,7 @@ impl Area {
             }
             if (timer.kind == EVENT_END_ANIM
                 || timer.kind == EVENT_MODE_CHANGE && matches!(timer.arg1, 1 | 2)
-                || timer.kind == combat::aura::EVENT_PERIODIC_SKILLS && timer.arg1 == -1)
+                || timer.kind == combat::aura::EVENT_PERIODIC_SKILLS && matches!(timer.arg1, -1 | combat::esr_left_aura::LEFT_TIMER))
                 && let Some(client) = player.client
                 && !markers.contains(&(client, timer.unit))
             {
