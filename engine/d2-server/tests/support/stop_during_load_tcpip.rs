@@ -78,7 +78,7 @@ fn stop_during_successful_load_saves_the_fresh_creator_or_guest_once() {
         let host_stop = stop.clone();
         let done = thread::spawn(move || {
             let events = StopOnLoad { stop: host_stop, target, saved: RefCell::default() };
-            let session = tcpip::Session { seats: 4, game_seed: Some(ROUTE_GAME_SEED), hosted: None };
+            let session = tcpip::Session { seats: 4, game_seed: Some(ROUTE_GAME_SEED), map_seed: None, hosted: None };
             let end = tcpip::serve_session(
                 &loading, listener, session, &events.stop, &|_| Ok(()), None, &events, None,
             )?;

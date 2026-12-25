@@ -127,6 +127,8 @@ pub(in crate::realm_ui) struct HostSpec {
     pub bind: SocketAddrV4,
     /// 1 to 8
     pub seats: u8,
+    /// The map the host keeps; None: a new one.
+    pub map_seed: Option<u32>,
     pub game: GameSpec,
 }
 
@@ -838,7 +840,7 @@ impl<L: Launch> Warm<L> {
         }
         let id = self.new_id();
         self.game = Some(GameLog { id: id.clone(), ..GameLog::default() });
-        let command = Command::Host { id: id.clone(), listen: spec.bind, seats: spec.seats, game_seed: None, game: Some(spec.game.clone()) };
+        let command = Command::Host { id: id.clone(), listen: spec.bind, seats: spec.seats, game_seed: None, map_seed: spec.map_seed, game: Some(spec.game.clone()) };
         if self.send(&command).is_err() {
             // the process is gone (its stdin broke): it reports below
             self.check_exit();

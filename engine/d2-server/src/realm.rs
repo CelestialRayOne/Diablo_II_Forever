@@ -786,7 +786,7 @@ pub(crate) fn spawn_world_builder_for<'scope>(
                 None,
                 &data_root,
                 runtime_profile,
-                forced_seed,
+                forced_seed.into(),
                 prebuilt,
                 None,
                 false,
@@ -810,7 +810,7 @@ pub(crate) fn build_world_for(
     base_data: Option<crate::character::live_world::LiveData>,
     data_root: &DataRoot,
     runtime_profile: RuntimeProfile,
-    forced_seed: u32,
+    seeds: crate::seed::streams::SeedChoice,
     prebuilt: LiveGameSettings,
     prepared: Option<LiveWorld>,
     diablo_clone_trigger: bool,
@@ -842,7 +842,7 @@ pub(crate) fn build_world_for(
                 prebuilt.expansion,
                 prebuilt.difficulty,
                 prebuilt.ladder,
-                forced_seed,
+                seeds,
             );
             eprintln!("game world built in {} ms", started.elapsed().as_millis());
             world
@@ -869,7 +869,7 @@ pub(crate) fn build_world_for(
             settings.expansion,
             settings.difficulty,
             settings.ladder,
-            forced_seed,
+            seeds,
         )
     };
     let world = world.map(|mut world| {
@@ -3044,10 +3044,11 @@ impl MultiPeerApplication for RealmApplication<'_> {
             .ok_or_else(|| io::Error::other("missing writable realm character"))?;
         let world = self.live.as_mut().and_then(LiveRealm::installed)
             .ok_or_else(|| io::Error::other("no live realm world"))?;
+        hero.application.settle_shared_gold(world, peer)?;
         if hero.application.apply_stash(world, peer, request)? {
             // The controller must commit the exact accepted inventory, even if an
             // earlier periodic checkpoint is waiting. Defer this peer until then.
-            hero.application.set_live_save(world.save_state(peer));
+            hero.application.capture_live(world, peer)?;
             #[cfg(feature = "quic")]
             if linked {
                 return self.link_event_capture(d2_link::streams::SaveReason::Stash);
@@ -3061,7 +3062,12 @@ impl MultiPeerApplication for RealmApplication<'_> {
     }
 
     fn stash_output(&mut self, peer: Peer, final_save: bool) -> io::Result<Vec<Vec<u8>>> {
-        self.character_mut(peer)?.application.stash_mut()?.output(final_save, Vec::new())
+        let hero = self.attached[seat_index(peer.identity)?].as_mut().filter(|c| c.peer == peer)
+            .ok_or_else(|| io::Error::other("missing realm character"))?;
+        if let Some(world) = self.live.as_mut().and_then(LiveRealm::installed) {
+            hero.application.settle_shared_gold(world, peer)?;
+        }
+        hero.application.stash_mut()?.output(final_save, Vec::new())
     }
 
     fn input_batch(&self, peer: Peer) -> multi_peer::InputBatch {
@@ -3137,6 +3143,9 @@ impl MultiPeerApplication for RealmApplication<'_> {
                     if !sales.is_empty() {
                         // One input sells one item. Capture before another command or
                         // departure can change the inventory. Only control contacts the store.
+                        if let Some(seller) = self.attached[seat_index(input.peer.identity)?].as_mut() {
+                            seller.application.settle_shared_gold(world, input.peer)?;
+                        }
                         let snapshot = match sales.as_slice() {
                             [sequence] => soj.contribution(*sequence).and_then(|contribution| {
                                 world.realm_sale_snapshot(input.peer).map(|save| (contribution, save))
@@ -3418,15 +3427,11 @@ impl MultiPeerApplication for RealmApplication<'_> {
             return Ok(entered);
         }
         let _ = (traded, moved);
-        let saves: Vec<_> = deaths
-            .into_iter()
-            .map(|peer| (peer, world.save_state(peer)))
-            .collect();
-        for (peer, save) in saves {
-            let lifecycle = self.lifecycle.clone();
-            let character = self.character_mut(peer)?;
-            character.application.set_live_save(save);
-            character.save_death(&lifecycle)?;
+        for peer in deaths {
+            let character = self.attached[seat_index(peer.identity)?].as_mut().filter(|c| c.peer == peer)
+                .ok_or_else(|| io::Error::other("realm character is not attached to this connection"))?;
+            character.application.capture_live(world, peer)?;
+            character.save_death(&self.lifecycle)?;
         }
         for character in self.attached.iter_mut().flatten() {
             character.flush_pending_death_save(&self.lifecycle)?;
@@ -3478,8 +3483,9 @@ impl MultiPeerApplication for RealmApplication<'_> {
                     continue;
                 }
                 if let Some(world) = self.live.as_mut().and_then(|live| live.world.as_mut()) {
-                    let save = world.save_state(peer);
-                    self.character_mut(peer)?.application.set_live_save(save);
+                    if let Some(hero) = self.attached[seat_index(peer.identity)?].as_mut().filter(|c| c.peer == peer) {
+                        hero.application.capture_live(world, peer)?;
+                    }
                 }
                 self.character(peer)?.checkpoint(&self.lifecycle)?;
             }
@@ -3770,7 +3776,7 @@ impl RealmApplication<'_> {
                 return None;
             }
             let capture = character.saves.as_ref()?;
-            character.application.set_live_save(world.save_state(other));
+            character.application.capture_live(world, other).ok()?;
             let image = character.application.realm_save_image()?;
             // This conditional image travels in the terminal event. It neither
             // consumes a periodic permit nor supersedes a pending checkpoint.
@@ -3788,9 +3794,10 @@ impl RealmApplication<'_> {
         }
         let lifecycle = self.lifecycle.clone();
         if let Some(world) = self.live.as_mut().and_then(LiveRealm::installed) {
-            let save = world.save_state(peer);
+            let hero = self.attached[seat_index(peer.identity)?].as_mut().filter(|c| c.peer == peer);
+            let captured = hero.map_or(Ok(()), |hero| hero.application.capture_live(world, peer));
             world.forget(peer);
-            self.character_mut(peer)?.application.set_live_save(save);
+            captured?;
         }
         self.character_mut(peer)?.save(&lifecycle, survivors)
     }
@@ -6297,7 +6304,7 @@ mod tests {
         let (create, created) = sync_channel(1);
         let (built, building) = sync_channel(1);
         create.send(settings).unwrap();
-        build_world_for(data, None, &root, RuntimeProfile::from_data_profile(root.data_profile()), 1, settings, Some(prepared), false, d2_mod::SessionPolicy::ServerManaged, published, created, built);
+        build_world_for(data, None, &root, RuntimeProfile::from_data_profile(root.data_profile()), 1.into(), settings, Some(prepared), false, d2_mod::SessionPolicy::ServerManaged, published, created, built);
         let world = building.recv().unwrap().unwrap();
         assert!(world.built_for(&root, true, 0));
         assert!(!world.built_for(&other, true, 0));

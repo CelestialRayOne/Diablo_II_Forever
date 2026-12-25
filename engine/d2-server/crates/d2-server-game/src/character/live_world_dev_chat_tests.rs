@@ -326,12 +326,12 @@ fn dev_chat_commands_require_enabled_gate_and_host_seat() {
     world.apply(HOST_PEER, &chat_packet("/devhelp"));
     assert_eq!(
         system_chats(&drain_packets(&mut world, HOST_PEER)),
-        vec!["Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall"]
+        vec!["Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall", super::live_world_console::HELP]
     );
     world.apply(HOST_PEER, &chat_packet("/debug"));
     assert_eq!(
         system_chats(&drain_packets(&mut world, HOST_PEER)),
-        vec!["Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall"]
+        vec!["Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall", super::live_world_console::HELP]
     );
 }
 
@@ -728,4 +728,24 @@ fn live_world_dev_host_exposes_verified_seats_of_occupied_slots_only() {
 
     world.game.clients[1].verified_seat = Some(VerifiedSeat { account: "player1".to_owned(), dev_menu: false });
     assert_eq!(world.dev_host().verified_seat(GUEST_GUID).map(|seat| (seat.account, seat.dev_menu)), Some(("player1".to_owned(), false)));
+}
+
+#[test]
+fn a_mods_console_changes_the_world_only_after_cheats_on() {
+    let mut world = synthetic_world();
+    let said = |world: &mut LiveWorld, peer, line: &str| {
+        world.apply(peer, &chat_packet(line));
+        system_chats(&drain_packets(world, peer))
+    };
+    // The game without a mod has no console.
+    assert_eq!(said(&mut world, HOST_PEER, "/cheats on"), ["Only the host of an own game can do this."]);
+    crate::rules::use_esr_settings();
+    world.area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(crate::DataProfile::D2rLoader);
+    assert_eq!(said(&mut world, HOST_PEER, "/stat 0 77"), ["Dev commands are disabled."]);
+    assert_eq!(said(&mut world, GUEST_PEER, "/cheats on"), ["Only the host of an own game can do this."]);
+    assert_eq!(said(&mut world, HOST_PEER, "/cheats on"), ["Cheats are on in this game."]);
+    assert_eq!(said(&mut world, HOST_PEER, "/stat 0 77"), ["Stat 0 is 77."]);
+    assert_eq!(said(&mut world, HOST_PEER, "/stat zero"), ["Usage: /stat <id> [value]"]);
+    assert_eq!(said(&mut world, HOST_PEER, "/cheats off"), ["Cheats are off."]);
+    assert_eq!(said(&mut world, HOST_PEER, "/stat 0 1"), ["Dev commands are disabled."]);
 }

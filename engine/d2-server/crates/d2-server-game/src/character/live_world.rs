@@ -61,7 +61,7 @@ use crate::{
         QuestItem, Quests, Request,
         session::{JoiningPlayer, LeavingPlayer, created_player_join_game, player_join_game_with_waypoints, player_leave_game_with_lookup, player_record, take_requests},
     },
-    seed::streams::{GameRng, HostClock, UnitType},
+    seed::streams::{GameRng, HostClock, SeedChoice, UnitType},
     world::{
         free_coords,
         generated::World,
@@ -2335,8 +2335,9 @@ impl LiveWorld {
         expansion: bool,
         difficulty: u8,
         ladder: bool,
-        forced_seed: u32,
+        seeds: impl Into<SeedChoice>,
     ) -> io::Result<Self> {
+        let seeds = seeds.into();
         // The act and its shared player, loot and NPC tables must come from the same source.
         // LiveData does not depend on difficulty, and D2R sources always open the full bank
         // regardless of expansion mode, so one preloaded bank serves all matching games.
@@ -2353,7 +2354,7 @@ impl LiveWorld {
         let LiveData { data_root: loaded_root, calendar, tohit_factors, loot, hirelings, anim, arena, npc_tables, superuniques, .. } = data;
         // The preloaded bank is profile-agnostic: a game with another profile runs its own copy of the tables.
         let loot = if loot.tables.runtime_profile() == profile { loot } else { Arc::new((*loot).clone().with_runtime_profile(profile)) };
-        let mut rng = GameRng::create(forced_seed, &mut HostClock);
+        let mut rng = GameRng::create_with(seeds, &mut HostClock);
         // Build Act I with the same map seed the client receives in 0x03.
         let (source, stage) = live_world_act::act_source(data_root, expansion, difficulty, 0, rng.map_seed())?;
         // Assume population inherits the game's random streams and current GUID counters.
@@ -2411,7 +2412,7 @@ impl LiveWorld {
         // Use party membership order for the area's party lists.
         area.st.combat.party_order = Some(Vec::new());
         // The loot's item units draw the game stream (`adopt_game` with the shared GUIDs below).
-        let mut game_loot = Loot::new(loot, forced_seed);
+        let mut game_loot = Loot::new(loot, seeds.forced);
         game_loot.set_runtime_profile(profile);
         game_loot.npc_tables = Some(npc_tables.clone());
         area.st.loot = Some(game_loot);
@@ -5173,6 +5174,8 @@ mod live_world_ascendancies;
 mod live_world_specializations;
 #[path = "live_world_debug.rs"]
 mod live_world_debug;
+#[path = "live_world_console.rs"]
+mod live_world_console;
 pub use live_world_debug::{DebugCommand, DebugReply, DebugValue};
 
 #[cfg(test)]

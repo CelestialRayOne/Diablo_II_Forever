@@ -39,10 +39,12 @@ pub(super) fn pending_journal_path(character: &Path, identity: &Identity) -> Opt
     if identity.mode & !0x44 != 0 || !character.is_absolute() {
         return None;
     }
-    let hardcore = identity.mode & 4 != 0;
-    let leaf = stash_filename(identity.edition, hardcore)?;
-    let stash = character.with_file_name(leaf);
-    Some(super::sibling(&stash, "pair"))
+    Some(super::sibling(&stash_path(character, identity.edition, identity.mode & 4 != 0)?, "pair"))
+}
+
+/// The shared stash of the heroes of `edition` beside `character`.
+pub(crate) fn stash_path(character: &Path, edition: u8, hardcore: bool) -> Option<PathBuf> {
+    stash_filename(edition, hardcore).map(|leaf| character.with_file_name(leaf))
 }
 
 #[repr(C)]

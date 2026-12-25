@@ -1204,8 +1204,9 @@ fn esr_specializations_are_learned_and_saved() {
     let mut save = native_starter::create(&mut source, "Learner", 1, false, false, 7, 1_700_000_000).unwrap();
     assert_eq!(own(&save, &tables), [0, 0, 0, 0, 0, 5], "a new character has five respecs");
     // This player keeps the game open between the visits.
+    let starter = native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap();
     let mut watcher = Wire::connect(address);
-    watcher.join("Watcher", 1, &native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap(), true);
+    watcher.join("Watcher", 1, &starter, true);
     let play = |save: &[u8], says: &[&str]| {
         let mut wire = Wire::connect(address);
         wire.join("Learner", 1, save, false);
@@ -1477,8 +1478,9 @@ fn esr_items_of_high_skills_load_and_a_bad_character_is_refused() {
     let (_host, address) = Host::spawn(&required("D2_SERVER_TEST_DATA_D2R"), &required("D2_SERVER_ESR_MODS_DIR"));
     let mut source = DataRoot::native_d2r(&required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     // This player keeps the game open.
+    let starter = native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap();
     let mut watcher = Wire::connect(address);
-    watcher.join("Watcher", 1, &native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap(), true);
+    watcher.join("Watcher", 1, &starter, true);
     let items = |save: &[u8]| D2rSave::parse_extended(save, tables.save_tables()).unwrap().items.player.items.len();
     let held = items(&save);
     let visit = |save: &[u8]| {

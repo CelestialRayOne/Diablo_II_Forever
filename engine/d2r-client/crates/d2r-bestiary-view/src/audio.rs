@@ -8533,6 +8533,7 @@ sorceress {sorc:?}");
             ("videooptionspanel_hd.json", include_str!("../../../../d2r-engine/crates/d2r-ui/layouts/videooptionspanelhd.json")),
             ("gameplayoptionspanel_hd.json", include_str!("../../../../d2r-engine/crates/d2r-ui/layouts/gameplayoptionspanelhd.json")),
             ("vieweroptionspanel_hd.json", include_str!("../../../../d2r-engine/crates/d2r-ui/layouts/vieweroptionspanelhd.json")),
+            ("extrasoptionspanel_hd.json", include_str!("../../../../d2r-engine/crates/d2r-ui/layouts/extrasoptionspanelhd.json")),
         ] {
             texts.push((f.to_string(), t.to_string()));
         }

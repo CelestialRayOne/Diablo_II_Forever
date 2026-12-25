@@ -160,6 +160,7 @@ fn voluntary_leave_sends_the_complete_save_then_termination_then_three_nodes() {
     let session = Session {
         seats: 2,
         game_seed: Some(3),
+        map_seed: None,
         hosted: Some(HostedGame {
             name: b"Leave".to_vec(), difficulty: 0, expansion: true, hardcore: false,
             edition: 3, terror_zones: true, terror_creator: None,

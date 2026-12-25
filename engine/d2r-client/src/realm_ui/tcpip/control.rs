@@ -13,7 +13,7 @@
 //! every client got its last messages and the address is free; the process stays warm), `error {id, code, message}`,
 //! `status {id, state, addr, players}`, `bye` (the last line before exit 0).
 //!
-//! Commands: `host {id, listen, seats, game_seed, game}`, `stop-host {id}`, `status {id}`, `create-character {id,
+//! Commands: `host {id, listen, seats, game_seed, map_seed, game}`, `stop-host {id}`, `status {id}`, `create-character {id,
 //! name, class, edition, hardcore, ladder}` (native data; answered by `created {id, name, class, bytes, save}`, the
 //! save as lower-case hex, or by an `error` with the code `create`), `shutdown`.
 //!
@@ -234,7 +234,7 @@ pub(in crate::realm_ui) fn create_character_command(name: &str, class: u8, editi
 /// One command line (without the newline).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::realm_ui) enum Command {
-    Host { id: String, listen: SocketAddrV4, seats: u8, game_seed: Option<u32>, game: Option<GameSpec> },
+    Host { id: String, listen: SocketAddrV4, seats: u8, game_seed: Option<u32>, map_seed: Option<u32>, game: Option<GameSpec> },
     StopHost { id: String },
     /// (the tests ask for it; the client needs no status poll)
     #[cfg_attr(not(test), allow(dead_code))]
@@ -248,12 +248,13 @@ pub(in crate::realm_ui) enum Command {
 impl Command {
     pub fn line(&self) -> String {
         let v = match self {
-            Self::Host { id, listen, seats, game_seed, game } => json!({
+            Self::Host { id, listen, seats, game_seed, map_seed, game } => json!({
                 "cmd": "host",
                 "id": id,
                 "listen": listen.to_string(),
                 "seats": (*seats).clamp(1, 8),
                 "game_seed": game_seed,
+                "map_seed": map_seed,
                 "game": game.as_ref().map(|g| {
                     let mut game = json!({
                         "name": g.name,
@@ -366,10 +367,11 @@ mod tests {
             listen: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
             seats: 1,
             game_seed: None,
+            map_seed: None,
             game: Some(GameSpec { name: "Hero".into(), difficulty: 2, hardcore: true, classic: false, edition: None, native_creator: None }),
         };
         let v: Value = serde_json::from_str(&host.line()).unwrap();
-        assert_eq!(v, json!({"cmd":"host","id":"g3","listen":"127.0.0.1:0","seats":1,"game_seed":null,
+        assert_eq!(v, json!({"cmd":"host","id":"g3","listen":"127.0.0.1:0","seats":1,"game_seed":null,"map_seed":null,
             "game":{"name":"Hero","difficulty":"hell","hardcore":true,"classic":false}}));
         assert!(!host.line().contains('\n'));
         for (edition, classic) in [(1u8, true), (2, false), (3, false)] {
@@ -378,14 +380,15 @@ mod tests {
                 listen: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
                 seats: 1,
                 game_seed: None,
+                map_seed: None,
                 game: Some(GameSpec { name: "Hero".into(), difficulty: 0, hardcore: false, classic, edition: Some(edition), native_creator: None }),
             };
             let v: Value = serde_json::from_str(&native.line()).unwrap();
             assert_eq!(v["game"], json!({"name":"Hero","difficulty":"normal","hardcore":false,"classic":classic,"edition":edition}));
         }
-        let public = Command::Host { id: "g4".into(), listen: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 4000), seats: 12, game_seed: Some(7), game: None };
+        let public = Command::Host { id: "g4".into(), listen: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 4000), seats: 12, game_seed: Some(7), map_seed: Some(9), game: None };
         let v: Value = serde_json::from_str(&public.line()).unwrap();
-        assert_eq!((v["listen"].as_str(), v["seats"].as_u64(), v["game_seed"].as_u64(), v["game"].is_null()), (Some("0.0.0.0:4000"), Some(8), Some(7), true));
+        assert_eq!((v["listen"].as_str(), v["seats"].as_u64(), v["game_seed"].as_u64(), v["map_seed"].as_u64(), v["game"].is_null()), (Some("0.0.0.0:4000"), Some(8), Some(7), Some(9), true));
         assert_eq!(Command::StopHost { id: "g3".into() }.line(), r#"{"cmd":"stop-host","id":"g3"}"#);
         assert_eq!(Command::Status { id: "s1".into() }.line(), r#"{"cmd":"status","id":"s1"}"#);
         assert_eq!(Command::Shutdown.line(), r#"{"cmd":"shutdown"}"#);

@@ -6,7 +6,7 @@
 //!
 //! * events: `ready`, `prepared`, `listening`, `game`, `player` (`joined`, `left`), `save`,
 //!   `host-ended`, `status`, `error` and `bye`. `prepared` tells that the next game's world is
-//!   built: a `host` without `game_seed` whose game has its mode starts from it;
+//!   built: a `host` without `game_seed` whose game has its mode and `map_seed` starts from it;
 //! * commands: `host`, `stop-host`, `create-character`, `status` and `shutdown`. A command's optional `id` string
 //!   comes back in the events it causes; the events of a hosted game carry the id of its
 //!   `host` command. Unknown fields are ignored. Commands sent before `ready` wait for it.
@@ -773,15 +773,16 @@ fn parse_host(
             .filter(|seats| (1..=MAX_REALM_SEATS).contains(seats))
             .ok_or(format!("seats is 1 through {MAX_REALM_SEATS}"))?,
     };
-    let game_seed = match command.get("game_seed") {
-        None | Some(Value::Null) => None,
-        Some(seed) => Some(
-            seed.as_u64()
-                .and_then(|seed| u32::try_from(seed).ok())
-                .filter(|&seed| seed != u32::MAX)
-                .ok_or("game_seed is 0 through 4294967294")?,
-        ),
+    let seed = |key: &str| match command.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(seed) => seed
+            .as_u64()
+            .and_then(|seed| u32::try_from(seed).ok())
+            .filter(|&seed| seed != u32::MAX)
+            .map(Some)
+            .ok_or(format!("{key} is 0 through 4294967294")),
     };
+    let (game_seed, map_seed) = (seed("game_seed")?, seed("map_seed")?);
     let hosted = match command.get("game") {
         None | Some(Value::Null) => None,
         Some(Value::Object(game)) => Some(parse_game(game, data_root.is_native_d2r())?),
@@ -792,6 +793,7 @@ fn parse_host(
         Session {
             seats,
             game_seed,
+            map_seed,
             hosted,
         },
     ))
@@ -907,9 +909,9 @@ fn host_games(
         return;
     }
     let loading = Loading::loaded(Arc::clone(&preloaded));
-    let mut next = Some(Preparation::start(&preloaded, default_settings(), notify));
+    let mut next = Some(Preparation::start(&preloaded, default_settings(), None, notify));
     for job in jobs {
-        let settings = prebuilt_settings(&job.session);
+        let (settings, map_seed) = (prebuilt_settings(&job.session), job.session.map_seed);
         let prepared = next.take().and_then(|preparation| preparation.take(&job.session));
         host_game(
             &loading,
@@ -920,8 +922,8 @@ fn host_games(
             events,
             shared,
         );
-        // The ended game's world is gone; the next one is prepared for the same settings.
-        next = Some(Preparation::start(&preloaded, settings, notify));
+        // The ended game's world is gone; the next one is prepared for the same settings and map.
+        next = Some(Preparation::start(&preloaded, settings, map_seed, notify));
     }
 }
 
@@ -930,6 +932,7 @@ fn default_settings() -> LiveGameSettings {
     prebuilt_settings(&Session {
         seats: 1,
         game_seed: None,
+        map_seed: None,
         hosted: None,
     })
 }
@@ -941,6 +944,7 @@ struct Preparation {
     // Dropping the reservation invalidates even a notification already queued for it.
     _active: Arc<()>,
     settings: LiveGameSettings,
+    map_seed: Option<u32>,
     world: mpsc::Receiver<io::Result<PreparedWorld>>,
 }
 
@@ -948,6 +952,7 @@ impl Preparation {
     fn start(
         preloaded: &Arc<Preloaded>,
         settings: LiveGameSettings,
+        map_seed: Option<u32>,
         notify: &mpsc::Sender<Message>,
     ) -> Self {
         let active = Arc::new(());
@@ -959,7 +964,7 @@ impl Preparation {
             .name("d2-control-prepare".into())
             .spawn(move || {
                 let started = Instant::now();
-                let prepared = catch_unwind(AssertUnwindSafe(|| preloaded.prepare_world(settings)))
+                let prepared = catch_unwind(AssertUnwindSafe(|| preloaded.prepare_world(settings, map_seed)))
                     .unwrap_or_else(|_| Err(io::Error::other("preparing the next game panicked")));
                 let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 match &prepared {
@@ -981,12 +986,12 @@ impl Preparation {
         if let Err(error) = spawned {
             eprintln!("preparing the next game: {error}");
         }
-        Self { _active: active, settings, world }
+        Self { _active: active, settings, map_seed, world }
     }
 
     /// Keep a matching preparation without waiting for it on the control thread.
     fn take(self, session: &Session) -> Option<mpsc::Receiver<io::Result<PreparedWorld>>> {
-        if session.game_seed.is_some() || prebuilt_settings(session) != self.settings {
+        if session.game_seed.is_some() || session.map_seed != self.map_seed || prebuilt_settings(session) != self.settings {
             return None;
         }
         Some(self.world)
@@ -1191,11 +1196,12 @@ mod tests {
             Session {
                 seats: MAX_REALM_SEATS,
                 game_seed: None,
+                map_seed: None,
                 hosted: None
             }
         );
         let (listen, session) = host(
-            r#"{"cmd":"host","listen":"0.0.0.0","seats":2,"game_seed":7,"extra":1,
+            r#"{"cmd":"host","listen":"0.0.0.0","seats":2,"game_seed":7,"map_seed":9,"extra":1,
                 "game":{"name":"g 1","difficulty":"hell","hardcore":true,"classic":true}}"#,
         )
         .unwrap();
@@ -1205,6 +1211,7 @@ mod tests {
             Session {
                 seats: 2,
                 game_seed: Some(7),
+                map_seed: Some(9),
                 hosted: Some(HostedGame {
                     name: b"g 1".to_vec(),
                     difficulty: 2,
@@ -1223,6 +1230,7 @@ mod tests {
             r#"{"cmd":"host","listen":"127.0.0.1:0","seats":9}"#,
             r#"{"cmd":"host","listen":"127.0.0.1:0","game_seed":4294967295}"#,
             r#"{"cmd":"host","listen":"127.0.0.1:0","game_seed":-1}"#,
+            r#"{"cmd":"host","listen":"127.0.0.1:0","map_seed":4294967295}"#,
             r#"{"cmd":"host","listen":"127.0.0.1:0","game":{"name":""}}"#,
             r#"{"cmd":"host","listen":"127.0.0.1:0","game":{"name":"sixteen-bytes-xx"}}"#,
             r#"{"cmd":"host","listen":"127.0.0.1:0","game":{"name":"a","difficulty":"easy"}}"#,

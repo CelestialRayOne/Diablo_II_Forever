@@ -867,6 +867,21 @@ mod tests {
         assert_eq!(fs::read(roots[0].join("original.d2s")).unwrap(), save);
     }
 
+    #[test]
+    fn the_list_shows_every_hero_of_a_full_folder() {
+        const HEROES: usize = 1_000;
+        let root = Scratch::new("many");
+        let copies = root.0.join("d2r-saves");
+        fs::create_dir(&copies).unwrap();
+        for i in 0..HEROES {
+            let name = format!("Hero{}{}{}", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"][i / 100], (b'a' + (i / 10 % 10) as u8) as char, (b'a' + (i % 10) as u8) as char);
+            fs::write(copies.join(format!("{name}.d2s")), native(name.as_bytes(), 0, EXPANSION)).unwrap();
+        }
+        let roster = NATIVE.nearby_in([root.0.clone()]);
+        assert_eq!(roster.len(), HEROES);
+        assert_eq!((roster[0].row.name.as_str(), roster[HEROES - 1].row.name.as_str()), ("Heroaaa", "Herojjj"));
+    }
+
     #[cfg(all(windows, feature = "world"))]
     #[test]
     fn startup_preserves_winner_but_suppresses_duplicate_evidence_and_links() {
