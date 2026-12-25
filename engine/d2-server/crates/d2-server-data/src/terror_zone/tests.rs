@@ -169,14 +169,23 @@ fn native_d2r_calendar_herald_tiers_follow_the_enabled_difficulty_and_cap() {
     let hell = &mut config["game_difficulties"]["rotw"]["hell"];
     hell["max_herald_tiers"] = json!(1);
     hell["defaults"]["herald_tiers"] = json!([
-        {"herald_health_boost_percent": 20, "herald_damage_boost_percent": 12},
+        {"herald_health_boost_percent": 20, "herald_damage_boost_percent": 12, "min_unique_mods": 4, "minion_behavior": 1,
+         "minions": [{"minion_type": 1, "chance": 2, "min": 6, "max": 8}],
+         "unique_mod_chance_boosts": [{"unique_mod": 30, "boost": 1, "behavior": 1}]},
         {"herald_health_boost_percent": 40, "herald_damage_boost_percent": 25}
     ]);
+    hell["defaults"]["unique_mod_chance_boosts"] = json!([{"unique_mod": 30, "boost": 6, "behavior": 0}]);
     let calendar = Calendar::parse(&document(config.clone())).unwrap();
     assert!(calendar.active(0, "expansion", 0, true).unwrap().herald_tiers.is_empty());
     assert!(calendar.active(0, "rotw", 2, true).is_none());
     let zone = calendar.active(0, "rotw", 2, false).unwrap();
-    assert_eq!(zone.herald_tiers, [HeraldTier { curve: None, health_percent: 20, damage_percent: 12, treasure_level: 0 }]);
+    assert_eq!(zone.herald_tiers, [HeraldTier {
+        health_percent: 20, damage_percent: 12, min_unique_mods: 4, minion_behavior: 1,
+        minions: vec![HeraldMinion { minion_type: 1, chance: 2, min: 6, max: 8, ..Default::default() }],
+        umod_boosts: vec![UmodBoost { unique_mod: 30, boost: 1, behavior: 1 }],
+        ..Default::default()
+    }]);
+    assert_eq!(zone.umod_boosts, [UmodBoost { unique_mod: 30, boost: 6, behavior: 0 }]);
     assert_eq!(zone.herald_chance(1, 50, 100), None);
     assert_eq!(calendar.manual_group(0, "rotw", 2, false, 4).unwrap().herald_tiers, zone.herald_tiers);
     config["game_difficulties"]["rotw"]["hell"]["max_herald_tiers"] = json!(3);

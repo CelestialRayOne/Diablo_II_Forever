@@ -322,11 +322,13 @@ impl Ctx<'_> {
         }
         if damage.pois > 0 && left > 0 {
             let frames = damage.pois_len.max(0).saturating_add(1);
-            let taken = damage.pois.min(left / frames);
-            damage.pois -= taken;
-            left -= taken * frames;
-            // What is left cannot pay for another point of poison on every frame.
-            if damage.pois > 0 {
+            let cost = i64::from(damage.pois) * i64::from(frames);
+            if i64::from(left) >= cost {
+                left -= cost as i32;
+                damage.pois = 0;
+            } else {
+                // The rest of the pool pays for one more point on some of the frames.
+                damage.pois -= (left - 1) / frames + 1;
                 left = 0;
             }
         }
@@ -490,13 +492,14 @@ impl Ctx<'_> {
     }
 
     /// The item events of a skill a player or hireling just used and paid for: `doactive` for a spell (cast-on-cast),
-    /// `dorangedattack` for one that shoots or throws a weapon (ranged-attack-event). `mana` is what the unit had
-    /// before, as a skill that pays on release does nothing without it.
-    pub(super) fn skill_used_event(&mut self, unit: UnitId, skill: i32, mana: i32) {
-        const CASTS: [[u32; 2]; 2] = [[10, 14], [7, 9]];
+    /// `dorangedattack` for one that shoots or throws a weapon (ranged-attack-event). `payable` is what
+    /// `pays_on_release` said before, as such a skill does nothing without its cost.
+    pub(super) fn skill_used_event(&mut self, unit: UnitId, skill: i32, payable: bool) {
+        // Only one of a monster's modes is a cast, but both of a player's.
+        const CASTS: [&[u32]; 2] = [&[10, 14], &[7]];
         let row = self.skill_row(skill);
         let u = self.u(unit);
-        if !self.esr_combat() || row.use_mana_on_do() && row.mana > 0 && u.stat(cstat::MANA) == mana {
+        if !self.esr_combat() || !payable {
             return;
         }
         if CASTS[usize::from(u.kind == UNIT_MONSTER)].contains(&u.mode) {
@@ -506,6 +509,12 @@ impl Ctx<'_> {
         } else if row.ranged_weapon || row.range == 3 && matches!(self.ass_weapon_class(unit), 1 | 7) {
             self.fire_ranged_attack_event(unit);
         }
+    }
+
+    /// Whether the unit can pay now for a skill that costs nothing until it is released.
+    pub(super) fn pays_on_release(&self, unit: UnitId, skill: i32, level: i32) -> bool {
+        let row = self.skill_row(skill);
+        !row.use_mana_on_do() || self.check_mana_for_cast(unit, skill, &row, level)
     }
 
     pub(super) fn fire_ranged_attack_event(&mut self, unit: UnitId) {

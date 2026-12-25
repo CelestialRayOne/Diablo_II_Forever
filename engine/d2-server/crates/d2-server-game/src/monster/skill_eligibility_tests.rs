@@ -166,7 +166,7 @@ fn hand_damage_vectors() {
         area.st.units[z as usize].set(37, 25);
         let (lo, hi) = area.with_ctx(|ctx| ctx.skill_calc(0, |c| (c.server_min_damage(skill, level, true), c.server_max_damage(skill, level, true))));
         let mut seed = Seed::from_words(0x2468ACE + k as u32, 0x1357);
-        let roll = super::super::roll_elemental_mastery(&mut seed, lo, hi, 0);
+        let roll = super::super::roll_elemental_mastery(super::super::Arith::new(false), &mut seed, lo, hi, 0);
         let mut d = Damage { mag: roll, ..Damage::default() };
         area.with_ctx(|ctx| apply_defensive_reduction(ctx, 0, z, &mut d));
         let got = [lo, hi, roll, d.mag];
@@ -192,7 +192,7 @@ fn hand_damage_vectors() {
         let (lo, hi) = area.with_ctx(|ctx| ctx.skill_calc(0, |c| (c.server_min_damage(skill, level, false), c.server_max_damage(skill, level, false))));
         let roll_mastery = area.st.units[0].stat(if fire { cstat::PASSIVE_FIRE_MASTERY } else { cstat::PASSIVE_COLD_MASTERY });
         let mut seed = Seed::from_words(0x0BAD_F00D + k as u32, 0x77);
-        let roll = super::super::roll_elemental_mastery(&mut seed, lo, hi, roll_mastery);
+        let roll = super::super::roll_elemental_mastery(super::super::Arith::new(false), &mut seed, lo, hi, roll_mastery);
         area.st.units[z as usize].set(if fire { 39 } else { 43 }, resist);
         let mut d = if fire { Damage { fire: roll, ..Damage::default() } } else { Damage { cold: roll, ..Damage::default() } };
         area.with_ctx(|ctx| apply_defensive_reduction(ctx, 0, z, &mut d));

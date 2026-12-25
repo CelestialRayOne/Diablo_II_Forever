@@ -882,23 +882,21 @@ impl Ctx<'_> {
         if cast {
             self.st.combat.do_done.insert(player);
         }
-        let running = !cast && self.u(player).state(row.aurastate as u32);
         let seed = self.um(player).seed.draw_below(0x10000) as i32;
         let len = self.skill_calc_value(player, row.auralencalc, skill_id, level).max(1);
         let end = self.now() as i32 + len;
         let index = self.timed_state_list(player, row.aurastate as u32, end, Expire::Default);
-        // ESR's aura stats are for its targets, not for its bearer.
+        // ESR's aura stats are for its targets, not for its bearer (its memory patch srvdofunc124-no-self-aurastats).
         if !esr {
             self.set_aura_stats(player, index, skill_id, level, row);
         }
         let index = self.u(player).states.by_state(row.aurastate as u32).unwrap_or(index);
         self.set_modifier(player, index, skill_id, level);
-        if running {
-            return true;
+        if cast || !self.renew_event(player, EVENT_ACTIVE_STATE, skill_id, level) {
+            let next = (self.now() as i32 + row.param[3]) as u32;
+            self.remove_kind_arg(player, EVENT_ACTIVE_STATE, skill_id);
+            self.set_event_kind(player, EVENT_ACTIVE_STATE, next, skill_id, level);
         }
-        let next = (self.now() as i32 + row.param[3]) as u32;
-        self.remove_kind_arg(player, EVENT_ACTIVE_STATE, skill_id);
-        self.set_event_kind(player, EVENT_ACTIVE_STATE, next, skill_id, level);
         self.set_param(player, skill_id, 0, seed);
         true
     }

@@ -1981,7 +1981,10 @@ impl<'a> World<'a> {
     }
 
     /// The levels whose rooms fill as part of the terror zone.
-    pub(crate) fn set_terror_levels(&mut self, levels: &[u32]) {
+    pub(crate) fn set_terror_levels(&mut self, levels: &[u32], boosts: &[crate::terror_zone::UmodBoost]) {
+        if self.population.terror_boosts != boosts {
+            self.population.terror_boosts = boosts.to_vec();
+        }
         if self.population.terror_levels != levels {
             self.population.terror_levels = levels.to_vec();
         }

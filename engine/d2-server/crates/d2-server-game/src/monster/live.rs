@@ -16,6 +16,8 @@ use crate::egress::frame::{Client, Game, PlayerTimer, STATE_IN_GAME, STATE_JOINI
 use crate::rules::{GameRules, RuntimeProfile};
 use crate::egress::vitals::{self, PlayerMode};
 use crate::item::walk::{InteractionMove, WalkAction, WalkRequest};
+use crate::preset_resources::act1_town::moor_border::room_population::PopulationTables;
+use crate::shared::Shared;
 use crate::terror_zone::ActiveZone;
 use crate::unit_timers::mixed::{UnitTimerEdits, UnitTimerQueue};
 use crate::unit_timers::{TimerFamily, UnitTimer};
@@ -1202,6 +1204,14 @@ impl Unit {
         }
     }
 
+    /// Raise every kind of damage of a monster by a percent.
+    fn boost_monster_damage(&mut self, percent: i32) {
+        for id in MONSTER_DAMAGE {
+            let damage = self.stats.entry(id.into()).or_default();
+            *damage = damage.saturating_add(percent);
+        }
+    }
+
     /// Replace a value on the flag-1 list independently of base, state and item bonuses.
     pub(crate) fn set_combat(&mut self, key: impl Into<StatKey>, value: i32) {
         let key = key.into();
@@ -1379,6 +1389,7 @@ pub(crate) struct State {
     terror_zone: Option<(ActiveZone, i32)>,
     pub(crate) colossal: combat::colossal::Encounter,
     heralds: herald::Encounters,
+    population: Option<std::sync::Arc<PopulationTables>>,
     /// Optional custom difficulty scaling (`1..=8`); `None` scales automatically by actual players.
     pub(crate) custom_players: Option<u8>,
     /// The player combat state (`combat`); its rules stay `None` until installed.
@@ -1682,6 +1693,8 @@ trait TimerApi {
     /// Remove timers of the given kind. Zero matches every first argument.
     fn cancel_arg(&mut self, family: TimerFamily, unit: UnitId, kind: u8, arg1: i32);
     fn pending(&self, family: TimerFamily, unit: UnitId, kind: u8) -> i32;
+    /// Give the pending timers of the given kind and first argument a new second one. False when there is none.
+    fn renew(&mut self, family: TimerFamily, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> bool;
 }
 
 fn timer(family: TimerFamily, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> LiveTimer {
@@ -1700,6 +1713,9 @@ impl TimerApi for UnitTimerEdits<'_, UnitId, TimerCallback> {
     }
     fn pending(&self, family: TimerFamily, unit: UnitId, kind: u8) -> i32 {
         self.pending_frame(family, &unit, kind)
+    }
+    fn renew(&mut self, family: TimerFamily, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> bool {
+        UnitTimerEdits::renew(self, family, &unit, kind, arg1, arg2)
     }
 }
 
@@ -1720,6 +1736,9 @@ impl TimerApi for QueueAt<'_> {
     }
     fn pending(&self, family: TimerFamily, unit: UnitId, kind: u8) -> i32 {
         self.queue.pending_frame(family, &unit, kind)
+    }
+    fn renew(&mut self, family: TimerFamily, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> bool {
+        self.queue.renew(family, &unit, kind, arg1, arg2)
     }
 }
 
@@ -1949,6 +1968,18 @@ impl Area {
         self.st.terror_zone.as_ref().map_or(&[], |(zone, _)| &zone.levels)
     }
 
+    /// How the terror zone changes the modifier chances of its packs.
+    pub(crate) fn terror_boosts(&self) -> &[crate::terror_zone::UmodBoost] {
+        self.st.terror_zone.as_ref().map_or(&[], |(zone, _)| &zone.umod_boosts)
+    }
+
+    /// The spawn tables a Herald rolls its modifiers and minions from.
+    pub(crate) fn set_population_tables(&mut self, tables: Shared<'_, PopulationTables>) {
+        if self.st.population.is_none() && let Shared::Owned(tables) = tables {
+            self.st.population = Some(tables);
+        }
+    }
+
     /// ESR's stat 530 lets a player walk through monsters. Masks set by a skill stay as they are.
     pub(crate) fn phase_through_monsters(&self, client: usize, mask: &mut u16) {
         const PHASING: u32 = 530;
@@ -2104,6 +2135,7 @@ impl Area {
             terror_zone: None,
             colossal: combat::colossal::Encounter::default(),
             heralds: herald::Encounters::default(),
+            population: None,
             custom_players: None,
             combat: combat::CombatState::default(),
             ai: ai_view::AiExt::default(),
@@ -5346,6 +5378,8 @@ const HERALD: u32 = 228;
 struct Herald {
     tier: i32,
     damage_percent: i32,
+    /// What the tier added to every kind of damage.
+    damage_boost: i32,
     treasure_level: i32,
     /// Only live encounters lack a population entry that owns their name seed.
     live_name: Option<u16>,
@@ -5357,13 +5391,18 @@ struct TerrorStats {
     experience: u16,
     players: i32,
     herald: Option<Herald>,
+    /// The damage bonus of a Herald's minion.
+    minion_damage: i32,
 }
+
+/// The damage percent stats of a monster: physical, magic, fire, lightning, cold and poison.
+const MONSTER_DAMAGE: [u32; 6] = [combat::cstat::DAMAGEPERCENT, 357, 329, 330, 331, 332];
 
 impl Ctx<'_> {
     /// Apply the tier after the unique initializers. A populated treasure
     /// column alone does not make the class eligible for a Herald spawn.
     fn apply_herald_tier(&mut self, unit: UnitId, tier: u32) {
-        use combat::{cstat, summon::montype};
+        use combat::summon::montype;
         let Some(mut terror) = self.u(unit).terror else { return };
         let rules = self.st.class_rules(unit);
         if terror.herald.is_some() || !rules.runs_d2r_added_content() || !rules.expansion || rules.difficulty != 2
@@ -5374,7 +5413,7 @@ impl Ctx<'_> {
         }
         let Some((zone, _)) = &self.st.terror_zone else { return };
         let Some(index) = tier.checked_sub(1) else { return };
-        let Some(&bonus) = zone.herald_tiers.get(index as usize) else { return };
+        let Some(bonus) = zone.herald_tiers.get(index as usize) else { return };
         let u = &mut self.st.units[unit as usize];
         let hp = i64::from(u.stat(stat::MAXHP));
         let extra = (hp * i64::from(bonus.health_percent) / 100).min(i64::from(i32::MAX) - hp) as i32;
@@ -5382,11 +5421,11 @@ impl Ctx<'_> {
             let base = u.stats.entry(id.into()).or_default();
             *base = base.saturating_add(extra);
         }
-        let damage = u.stats.entry(cstat::DAMAGEPERCENT.into()).or_default();
-        *damage = damage.saturating_add(bonus.damage_percent);
+        u.boost_monster_damage(bonus.damage_percent);
         terror.herald = Some(Herald {
             tier: tier as i32,
-            damage_percent: *damage,
+            damage_percent: u.stat(combat::cstat::DAMAGEPERCENT),
+            damage_boost: bonus.damage_percent,
             treasure_level: bonus.treasure_level,
             live_name: None,
         });
@@ -5416,6 +5455,7 @@ fn terror_stats(st: &State, rules: &Rules, level: Option<i32>, players: usize) -
         experience: zone.rules.boosted_experience(class.exp[d] as u16),
         players: zone.rules.difficulty_scale.max(players as i32).max(1),
         herald: None,
+        minion_damage: 0,
     })
 }
 
@@ -5663,6 +5703,11 @@ impl Ctx<'_> {
     pub(super) fn remove_kind_arg(&mut self, unit: UnitId, kind: u8, arg1: i32) {
         let family = family(self.u(unit).kind);
         self.timers.cancel_arg(family, unit, kind, arg1);
+    }
+
+    pub(super) fn renew_event(&mut self, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> bool {
+        let family = family(self.u(unit).kind);
+        self.timers.renew(family, unit, kind, arg1, arg2)
     }
 
     fn link_player_for_update(&mut self, unit: UnitId) {
@@ -6758,16 +6803,8 @@ impl Ctx<'_> {
                 damage::calculate_offensive_damage(self, attacker, target, damage, 0, scale);
             }
             defense::apply_defensive_reduction(self, attacker, target, damage);
-            let mut total = damage
-                .pois
-                .wrapping_add(damage.cold)
-                .wrapping_add(damage.mag)
-                .wrapping_add(damage.ltng)
-                .wrapping_add(damage.fire)
-                .wrapping_add(damage.phys);
-            if self.u(attacker).kind == UNIT_MONSTER {
-                total = total.wrapping_add(damage.life_leech);
-            }
+            let a = damage::Arith::new(DamageHost::wide_damage(self));
+            let total = damage.life_total(a, damage.pois, self.u(attacker).kind == UNIT_MONSTER);
             if (total & !0xFF) > (self.u(target).stat(stat::HITPOINTS) & !0xFF) {
                 damage.result_flags |= 2;
             }
@@ -6976,7 +7013,10 @@ impl Ctx<'_> {
             }
         }
         let hp = self.u(victim).stat(stat::HITPOINTS);
-        damage.phys = damage.phys.min(hp);
+        // Resurrected limits only what the leech counts.
+        if !self.st.rules.uses_d2r34_rules() {
+            damage.phys = damage.phys.min(hp);
+        }
         self.apply_life_and_mana_leech(victim, attacker, damage);
         if self.u(attacker).kind == UNIT_MONSTER && damage.result_flags & 1 != 0 {
             self.umod_dispatch(attacker, combat::umod::UmodPhase::AttackHit);
@@ -8475,12 +8515,15 @@ impl DamageHost for Ctx<'_> {
     fn set_overlay(&mut self, unit: UnitId, overlay: u32, _arg: i32) {
         self.set_unit_overlay(unit, overlay as i32);
     }
-    fn uses_classic_113c_rules(&self) -> bool {
-        self.st.rules.uses_classic_113c_rules()
+    fn wide_damage(&self) -> bool {
+        self.st.rules.uses_classic_113c_rules() || self.esr_combat()
     }
 }
 
 impl DefenseHost for Ctx<'_> {
+    fn saturates(&self) -> bool {
+        DamageHost::wide_damage(self)
+    }
     fn resistance_floor(&self) -> i32 {
         if self.esr_combat() { combat::esr_combat::RESISTANCE_FLOOR } else { -100 }
     }
@@ -8572,6 +8615,9 @@ struct ObjectDamageHost<'a, 'b> {
 }
 
 impl DefenseHost for ObjectDamageHost<'_, '_> {
+    fn saturates(&self) -> bool {
+        DefenseHost::saturates(self.ctx)
+    }
     fn resistance_floor(&self) -> i32 {
         DefenseHost::resistance_floor(self.ctx)
     }

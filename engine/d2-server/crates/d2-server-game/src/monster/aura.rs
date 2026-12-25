@@ -530,7 +530,8 @@ impl Ctx<'_> {
                 continue;
             }
             if stat == ITEM_POISONLENGTHRESIST {
-                if self.reduce_poison_and_curse_duration(target, value) {
+                // A share of 0 never cures, although ESR writes the zeros of other stats.
+                if value != 0 && self.reduce_poison_and_curse_duration(target, value) {
                     arg.applied += 1;
                 }
                 continue;
@@ -554,7 +555,7 @@ impl Ctx<'_> {
                     list.set_stat(OTHER_ANIMRATE, value, 0);
                 }
                 arg.applied += counts;
-            } else {
+            } else if value != 0 {
                 let current = self.u(target).stat(stat as u32);
                 let mut result = value.wrapping_add(current);
                 if i32::from(cost.maxstat) < count {

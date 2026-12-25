@@ -1145,7 +1145,7 @@ mod classic_113c_vectors {
         }
         fn dispatch_unit_events(&mut self, _: u32, _: UnitId, _: UnitId, _: &mut Damage) {}
         fn set_overlay(&mut self, _: UnitId, _: u32, _: i32) {}
-        fn uses_classic_113c_rules(&self) -> bool {
+        fn wide_damage(&self) -> bool {
             self.wide
         }
     }

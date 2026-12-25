@@ -10,6 +10,7 @@ fn zone() -> ActiveZone {
         expires_at: 3600,
         rules: ZoneRules { min: 1, max: 45, boost_level: 2, boost_experience_percent: 25, difficulty_scale: 1 },
         herald_tiers: Vec::new(),
+        umod_boosts: Vec::new(),
         herald_levels: Vec::new(),
     }
 }
@@ -167,7 +168,7 @@ fn herald_tier_requires_an_eligible_native_hell_unique_and_survives_rotation() {
     use combat::cstat::DAMAGEPERCENT;
 
     let mut active = zone();
-    active.herald_tiers.push(HeraldTier { curve: None, health_percent: 150, damage_percent: 30, treasure_level: 3 });
+    active.herald_tiers.push(HeraldTier { health_percent: 150, damage_percent: 30, treasure_level: 3, ..Default::default() });
     let mut area = area();
     area.st.rules.states.flags.resize(HERALD as usize + 1, 0);
     area.set_terror_zone(Some(&active), 30);

@@ -20,6 +20,7 @@ mod id {
     pub(super) const TELEPORT: u8 = 26;
     pub(super) const SPECTRAL: u8 = 27;
     pub(super) const STONE_SKIN: u8 = 28;
+    pub(super) const AURA_ENCHANTED: u8 = 30;
 }
 
 const LEVEL: u32 = 12;
@@ -303,9 +304,28 @@ impl Ctx<'_> {
             let divisor = number(settings, "lord_de_seis_aura_divisor").max(1);
             return Some((skill(settings, "lord_de_seis_aura_skill")?, (level / divisor).clamp(1, 99)));
         }
+        pick_aura(settings.get("aura_enchanted_skills")?.as_array()?, self.aura_roll(unit, name_seed), level)
+    }
+
+    fn aura_roll(&self, unit: UnitId, name_seed: u16) -> u32 {
         // A monster without a name seed would get the same aura each time.
         let seed = if name_seed != 0 { u32::from(name_seed) } else { self.u(unit).guid.wrapping_mul(0x9E37_79B9) };
-        pick_aura(settings.get("aura_enchanted_skills")?.as_array()?, Seed::from_initial(seed).draw(), level)
+        Seed::from_initial(seed).draw()
+    }
+
+    /// An Aura Enchanted Herald gets one more aura, the way an item gives one. Both come from the same roll.
+    pub(crate) fn herald_aura(&mut self, unit: UnitId) {
+        if !self.affixes(unit).contains(&id::AURA_ENCHANTED) || self.u(unit).class_id == UBER_MEPHISTO {
+            return;
+        }
+        let name_seed = self.st.combat.monskill.name_seed.get(&unit).copied().unwrap_or(0);
+        let level = self.u(unit).stat(stat::LEVEL).max(1);
+        let list = self.affix_settings().and_then(|settings| settings.get("herald_aura_skills")?.as_array());
+        let picked = list.and_then(|list| pick_aura(list, self.aura_roll(unit, name_seed), level));
+        if let Some((skill, level)) = picked.filter(|&(skill, _)| skill >= 0) {
+            self.um(unit).set(StatKey::new(super::aura::STAT_ITEM_AURA, skill as u32), level);
+            self.sync_item_auras(unit, &std::collections::BTreeMap::new());
+        }
     }
 
     /// Extra Fast monsters of a high level need fewer frames for an action. Returns the faster animation speed.

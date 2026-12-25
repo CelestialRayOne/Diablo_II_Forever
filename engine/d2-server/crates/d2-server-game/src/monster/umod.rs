@@ -1537,10 +1537,11 @@ impl Ctx<'_> {
             *deaths = [false; 3];
             let row = self.st.loot.as_ref().and_then(|loot| {
                 let uniques = &loot.data.tables.uniques;
-                uniques.iter().position(|row| row.name == name).map(|at| (at as i32 + 1, uniques[at].code))
+                uniques.iter().position(|row| row.name == name).map(|at| (at as i32 + 1, uniques[at].code, i32::from(crate::item::tables::i16_at(&uniques[at].row, 0x34))))
             });
-            let Some((index, code)) = row else { continue };
-            if let Some(item) = self.reward_to_drop(unit, code, crate::item::drop::quality::UNIQUE, index) {
+            let Some((index, code, level)) = row else { continue };
+            // The item takes the unique's own level when the boss's is lower, or it could never be that unique.
+            if let Some(item) = self.reward_to_drop(unit, code, crate::item::drop::quality::UNIQUE, index, level) {
                 self.recharge_ground_item(item);
             }
         }
@@ -1549,11 +1550,11 @@ impl Ctx<'_> {
     /// Drop the requested reward beside the unit at its level, at least one. Return the ground
     /// item index.
     fn reward_item_to_drop(&mut self, unit: UnitId, code: u32, quality: i32) -> Option<usize> {
-        self.reward_to_drop(unit, code, quality, 0)
+        self.reward_to_drop(unit, code, quality, 0, 1)
     }
 
-    /// `file_index` is a unique or set row plus one, or 0 for any.
-    fn reward_to_drop(&mut self, unit: UnitId, code: u32, quality: i32, file_index: i32) -> Option<usize> {
+    /// `file_index` is a unique or set row plus one, or 0 for any. `level` is the least the item gets.
+    fn reward_to_drop(&mut self, unit: UnitId, code: u32, quality: i32, file_index: i32, level: i32) -> Option<usize> {
         let mut loot = self.st.loot.take()?;
         let Some(class) = loot.data.tables.class_from_code(code) else {
             self.st.loot = Some(loot);
@@ -1573,7 +1574,7 @@ impl Ctx<'_> {
         let u = self.u(unit);
         let victim = crate::item::ground::Victim {
             class_id: u.class_id,
-            level: u.stat(ustat::LEVEL).max(1),
+            level: u.stat(ustat::LEVEL).max(level),
             pos: u.pos,
             room: u.room,
             monstats_flags: rules.class.flags,

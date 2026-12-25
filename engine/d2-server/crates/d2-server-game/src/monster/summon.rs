@@ -971,7 +971,7 @@ impl Ctx<'_> {
     }
 
     /// Assign the minion's AI owner and boss transfer flags.
-    pub(super) fn assign_minion_owner(&mut self, unit: UnitId, owner: Option<UnitId>, param: bool, transfer_boss: bool) {
+    pub(in crate::monster) fn assign_minion_owner(&mut self, unit: UnitId, owner: Option<UnitId>, param: bool, transfer_boss: bool) {
         let (guid, kind) = owner.map_or((NO_OWNER, 6), |o| (self.u(o).guid, self.u(o).kind));
         self.assign_minion_owner_by_guid(unit, guid, kind, param, transfer_boss);
     }
@@ -1101,7 +1101,7 @@ impl Ctx<'_> {
     // Monster minion lists.
 
     /// Prepend the minion GUID to its monster owner's list.
-    pub(super) fn add_minion_to_list(&mut self, unit: UnitId, minion: Option<UnitId>) {
+    pub(in crate::monster) fn add_minion_to_list(&mut self, unit: UnitId, minion: Option<UnitId>) {
         if self.u(unit).kind != UNIT_MONSTER || self.u(unit).ai.is_none() {
             return;
         }

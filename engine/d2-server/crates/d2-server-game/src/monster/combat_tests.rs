@@ -619,6 +619,32 @@ fn missile_formula_scales_owner_damage() {
     assert_eq!(s[&StatKey::from(cstat::DAMAGEPERCENT)], 65);
 }
 
+/// Resurrected raises the elements of a weapon missile by the owner's masteries before the weapon share, and the
+/// share leaves the fire and poison lengths alone. ESR stops at the limit where the original wraps.
+#[test]
+fn native_weapon_missiles_take_masteries_and_keep_their_lengths() {
+    let row = MissileRow {
+        native: true, src_damage: 64, etype: 5, emin: 10, emax: 20, elen: 100, dmg_sym_per_calc: -1, e_dmg_sym_per_calc: -1,
+        ..MissileRow::default()
+    };
+    let mut stats: BTreeMap<u32, i32> = [
+        (cstat::FIREMINDAM, 4), (cstat::FIREMAXDAM, 8), (cstat::PASSIVE_FIRE_MASTERY, 50), (cstat::PASSIVE_POIS_MASTERY, 100),
+        (cstat::POISONLENGTH, 50), (cstat::POISON_COUNT, 4), (cstat::MINDAMAGE, 1), (cstat::MAXDAMAGE, 2),
+    ].into();
+    let build = |row: &MissileRow, stats: &BTreeMap<u32, i32>| {
+        let read = |id: u32| stats.get(&id).copied().unwrap_or(0);
+        let owner = Owner { stat: &read, class: 0, weapon: None, other: None, bonus: [0; 3], skill: None, merc: false };
+        evaluate_missile_formula(row, 1, &owner, &mut Seed::from_words(0, 50), &mut Vec::new())
+    };
+    let d = build(&row, &stats);
+    assert_eq!((d.fire_min, d.fire_max), (4 * 256 * 3 / 2 / 2, 8 * 256 * 3 / 2 / 2));
+    assert_eq!((d.pois_min, d.pois_max, d.pois_len, d.pois_count), (10, 20, 150, 2));
+    stats.extend([(cstat::FIREMAXDAM, 8_000_000), (cstat::MAXDAMAGE, 8_000_000)]);
+    let whole = MissileRow { src_damage: 255, saturates: true, ..row };
+    let d = build(&whole, &stats);
+    assert_eq!((d.fire_max, d.max), (i32::MAX, i32::MAX));
+}
+
 /// Always roll critical strike. Roll deadly strike and weapon bonuses only when present and no
 /// earlier roll succeeded.
 #[test]

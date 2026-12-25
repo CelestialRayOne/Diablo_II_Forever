@@ -280,20 +280,28 @@ impl Ctx<'_> {
             if target.is_some() {
                 return Some(2);
             }
-            // Treat the end of the outward range as the turn. Retrace the launch
-            // vector once, with an independent contact list on the return leg.
+            // At the end of its range or at a wall it turns once, toward where its owner is now, and lives as long as
+            // that way takes. It can hit everything again.
+            let home = self.u(owner).pos;
+            let far = if self.esr_combat() { 0x7FFF } else { 50 };
+            let from = cell(flight.fixed);
+            // Between the edges of both, the player's being one cell from its middle.
+            let edges = i32::from(row.size) / 2 + 1;
+            let (dx, dy) = (((home.0 - from.0).abs() - edges).max(0), ((home.1 - from.1).abs() - edges).max(0));
+            let way = ((dx.max(dy) * 2 + dx.min(dy)) / 2).min(far);
+            let in_town = flight.room.map_or_else(|| self.in_town_near(owner, from), |room| self.effect_room_in_town(room as u32));
             let stored = self.st.combat.flights.get_mut(&guid)?;
-            if stored.remaining <= 0 && let Some(copy) = stored.weapon_copy.as_mut() && !copy.returning {
-                copy.returning = true;
-                if let Some(contacts) = &mut copy.contacts {
-                    contacts.clear();
-                }
-                stored.direction = (-stored.direction.0, -stored.direction.1);
-                stored.remaining = stored.total;
-                stored.last_contact = Some(owner);
-                return Some(4);
+            let step = i64::from(stored.velocity.abs()) << 4;
+            let Some(copy) = stored.weapon_copy.as_mut().filter(|copy| !copy.returning && step > 0 && !in_town) else { return Some(1) };
+            copy.returning = true;
+            if let Some(contacts) = &mut copy.contacts {
+                contacts.clear();
             }
-            return Some(1);
+            stored.total = ((i64::from(way) << 16) / step).max(1) as i32;
+            stored.remaining = stored.total;
+            stored.last_contact = Some(owner);
+            self.missile_path_toward(guid, home);
+            return Some(4);
         }
         // Any skill may name the warp; ESR's Warshrike does.
         if row.srv_hit_func != 42 || flight.skill != self.fixed(WARP) && !self.esr_combat() {

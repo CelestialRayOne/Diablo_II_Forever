@@ -606,10 +606,9 @@ impl Ctx<'_> {
         let Some(skill) = self.st.combat.current_skill.get(&unit).copied() else { return };
         let level = self.mon_skill_level(unit, skill, true);
         if level > 0 {
-            let mana = self.u(unit).stat(cstat::MANA);
             self.spawn_missile_function_at(unit, skill, level);
             if self.is_hireling(unit) {
-                self.skill_used_event(unit, skill, mana);
+                self.skill_used_event(unit, skill, true);
             }
         }
         self.set_periodic_skill_timer(unit, skill, level, false);

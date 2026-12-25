@@ -822,7 +822,8 @@ fn prepare(state: &mut FrameState<'_>, area: &mut Area, game: &mut Game) -> io::
     for slot in state.acts.iter_mut().flatten() {
         slot.world.frame = game.frame;
         slot.world.act_one_period = act_one_period;
-        slot.world.set_terror_levels(area.terror_levels());
+        slot.world.set_terror_levels(area.terror_levels(), area.terror_boosts());
+        area.set_population_tables(slot.world.population.shared_tables());
         // The AI's room seeds go back to the world before its draws, and the rooms the pass
         // allocated reach the AI's room table at once.
         slot.world.pull_room_seeds(area);

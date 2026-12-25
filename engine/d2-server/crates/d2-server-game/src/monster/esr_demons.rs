@@ -41,7 +41,7 @@ impl Ctx<'_> {
 
     /// Give a demon about to be bound the shared row's life, defenses and properties. What affixes added on top of its
     /// own row stays, except life, which starts anew.
-    pub(super) fn rebase_demon(&mut self, caster: UnitId, target: UnitId) {
+    pub(super) fn rebase_demon(&mut self, caster: UnitId, target: UnitId, new: bool) {
         if !self.esr_combat() {
             return;
         }
@@ -56,8 +56,8 @@ impl Ctx<'_> {
         } else {
             0
         };
-        let lowered = level.min(self.u(caster).stat(stat::LEVEL));
-        self.um(target).set(stat::LEVEL, lowered);
+        // The level the bind will leave it with.
+        let lowered = if new { level.min(self.u(caster).stat(stat::LEVEL)) } else { level };
         if !self.ensure_class(BOUND_ROW) {
             return;
         }

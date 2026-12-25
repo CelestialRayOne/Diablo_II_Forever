@@ -60,8 +60,37 @@ pub struct HeraldCurve {
     pub midpoint: f64,
 }
 
-/// Spawn chance and leader bonuses for one Herald tier.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+/// A change to how often packs of the zone roll a monster modifier.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct UmodBoost {
+    pub unique_mod: i32,
+    #[serde(default)]
+    pub boost: i32,
+    /// 0 adds the boost to the modifier's weight, 1 always picks it and 2 never does.
+    #[serde(default)]
+    pub behavior: i32,
+}
+
+/// One kind of monster that comes with a Herald.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct HeraldMinion {
+    /// 0 names a monster, 1 takes the Herald's own minion classes in turn and 2 its class.
+    #[serde(default)]
+    pub minion_type: i32,
+    #[serde(default)]
+    pub monster_id: Option<i32>,
+    #[serde(default)]
+    pub always_include: bool,
+    #[serde(default)]
+    pub chance: i32,
+    #[serde(default)]
+    pub min: i32,
+    #[serde(default)]
+    pub max: i32,
+}
+
+/// Spawn chance, leader and minion bonuses for one Herald tier.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct HeraldTier {
     #[serde(flatten, deserialize_with = "config::herald_curve")]
     pub curve: Option<HeraldCurve>,
@@ -71,6 +100,25 @@ pub struct HeraldTier {
     pub damage_percent: i32,
     #[serde(default, rename = "herald_treasure_class_level_boost")]
     pub treasure_level: i32,
+    #[serde(default)]
+    pub min_unique_mods: i32,
+    #[serde(default)]
+    pub max_unique_mods: i32,
+    #[serde(default, rename = "unique_mod_chance_boosts")]
+    pub umod_boosts: Vec<UmodBoost>,
+    #[serde(default)]
+    pub minion_health_boost_percent: i32,
+    #[serde(default)]
+    pub minion_damage_boost_percent: i32,
+    /// 1 fills the pack from a single entry, anything else picks an entry per minion.
+    #[serde(default)]
+    pub minion_behavior: i32,
+    #[serde(default)]
+    pub min_minions: i32,
+    #[serde(default)]
+    pub max_minions: i32,
+    #[serde(default)]
+    pub minions: Vec<HeraldMinion>,
 }
 
 /// Levels sharing a zone data id contribute to the same Herald progress.
@@ -91,6 +139,8 @@ pub struct ActiveZone {
     pub rules: Rules,
     /// Ordered by one-based tier. Empty if disabled for this schedule and difficulty.
     pub herald_tiers: Vec<HeraldTier>,
+    /// Modifier chances of every champion and unique pack in the zone.
+    pub umod_boosts: Vec<UmodBoost>,
     /// Only levels with installed completion metadata participate.
     pub herald_levels: Vec<HeraldLevel>,
 }
@@ -149,6 +199,7 @@ struct Slot<'a> {
     index: i64,
     rules: Rules,
     herald_tiers: &'a [HeraldTier],
+    umod_boosts: &'a [UmodBoost],
     expires_at: i64,
 }
 
@@ -164,6 +215,7 @@ impl Slot<'_> {
             expires_at: self.expires_at,
             rules,
             herald_tiers: self.herald_tiers.to_vec(),
+            umod_boosts: self.umod_boosts.to_vec(),
             herald_levels: zone.levels.iter().filter_map(config::Level::herald_level).collect(),
         }
     }
@@ -228,7 +280,7 @@ impl Calendar {
         // becoming active can therefore shorten a later entry's window.
         let mut next = i64::MAX;
         for schedule in self.0.iter() {
-            let Some((rules, herald_tiers)) = schedule.difficulties.rules(edition, difficulty, ladder) else {
+            let Some((rules, herald_tiers, umod_boosts)) = schedule.difficulties.rules(edition, difficulty, ladder) else {
                 continue;
             };
             if now >= schedule.end {
@@ -249,7 +301,7 @@ impl Calendar {
                 continue;
             }
             let expires_at = next.min(start + schedule.duration).min(schedule.end);
-            let slot = Slot { schedule, index: elapsed / schedule.period, rules, herald_tiers, expires_at };
+            let slot = Slot { schedule, index: elapsed / schedule.period, rules, herald_tiers, umod_boosts, expires_at };
             return (Some(slot), Some(expires_at));
         }
         (None, (next != i64::MAX).then_some(next))

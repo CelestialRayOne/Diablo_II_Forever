@@ -124,6 +124,7 @@ impl SkillUnit for UnitView<'_> {
     fn missile_special_param(&mut self, missile_id: i32, param_id: u8, level: i32) -> i32 {
         let Some(rules) = self.st.combat.rules.as_ref() else { return 0 };
         let Some(&row) = usize::try_from(missile_id).ok().and_then(|i| rules.missiles.get(i)) else { return 0 };
+        let row = MissileRow { saturates: self.st.rules.data_profile().is_d2rloader(), ..row };
         let code = rules.miss_code.clone();
         let (rows, skill_code) = (rules.skills.clone(), rules.skill_code.clone());
         let unit = self.unit;
@@ -276,7 +277,7 @@ impl MissileCalcHost<'_, '_, '_, '_, '_> {
         if calc != -1 {
             let pct = self.eval_nested(calc as u32);
             if pct != 0 {
-                value = value.wrapping_add(apply_percent(value, pct, 100));
+                value = self.row.arith().raise(value, pct);
             }
         }
         value.wrapping_shl(self.row.hit_shift as u32 & 31)
@@ -376,6 +377,9 @@ impl CalcHost for MissileCalcHost<'_, '_, '_, '_, '_> {
     fn arg_count(&self, index: usize) -> Option<u8> {
         (index < 4).then_some(2)
     }
+    fn saturates(&self) -> bool {
+        self.row.saturates
+    }
 }
 
 /// Evaluate a missile parameter using its owner, row and level.
@@ -430,11 +434,11 @@ pub(crate) fn missile_physical_damage<'d>(
     if row.dmg_sym_per_calc != -1 {
         let pct_lo = missile_calc_with(code, row.dmg_sym_per_calc as u32, row, level, seed.as_deref_mut(), skill_eval.as_deref_mut());
         if pct_lo != 0 {
-            lo = lo.wrapping_add(apply_percent(lo, pct_lo, 100));
+            lo = row.arith().raise(lo, pct_lo);
         }
         let pct_hi = missile_calc_with(code, row.dmg_sym_per_calc as u32, row, level, seed, skill_eval);
         if pct_hi != 0 {
-            hi = hi.wrapping_add(apply_percent(hi, pct_hi, 100));
+            hi = row.arith().raise(hi, pct_hi);
         }
     }
     let shift = row.hit_shift as u32 & 31;
@@ -453,11 +457,11 @@ pub(crate) fn missile_elemental_damage<'d>(
     if row.e_dmg_sym_per_calc != -1 {
         let pct_lo = missile_calc_with(code, row.e_dmg_sym_per_calc as u32, row, level, seed.as_deref_mut(), skill_eval.as_deref_mut());
         if pct_lo != 0 {
-            lo = lo.wrapping_add(apply_percent(lo, pct_lo, 100));
+            lo = row.arith().raise(lo, pct_lo);
         }
         let pct_hi = missile_calc_with(code, row.e_dmg_sym_per_calc as u32, row, level, seed, skill_eval);
         if pct_hi != 0 {
-            hi = hi.wrapping_add(apply_percent(hi, pct_hi, 100));
+            hi = row.arith().raise(hi, pct_hi);
         }
     }
     let shift = row.hit_shift as u32 & 31;
@@ -609,6 +613,7 @@ impl Ctx<'_> {
             self.combat_rules().map_or_else(Default::default, |r| (r.skills.clone(), r.skill_code.clone()));
         let d2r34_rules = self.st.rules.uses_d2r34_rules();
         let data_profile = self.st.rules.data_profile();
+        let row = &MissileRow { saturates: self.esr_combat(), ..*row };
         let mut view = UnitView { st: self.st, unit: owner, source: owner };
         let mut calc = SkillCalc::new(&rows, &skill_code, &mut view).with_d2r34_rules(d2r34_rules).with_data_profile(data_profile);
         let mut skill_eval = |skill, code| calc.missile_skill_param(row.skill, level, skill, code);
@@ -882,6 +887,10 @@ impl Ctx<'_> {
         }
         match item_charges::current_item_owner(self.st, player, skill_id) {
             Some(owner) => item_charges::charged_node(self.st, player, skill_id, owner).is_some_and(|n| n.charges > 0),
+            // ESR's Blood Magic pays with life, so that is what has to be there.
+            None if self.esr_combat() && self.u(player).state(can_use::STATE_BLOOD_MANA) => {
+                self.u(player).stat(stat::HITPOINTS) >= skills::mana_cost(row, level.max(1))
+            }
             None => self.meets_cast_mana_requirement(player, row, skills::mana_cost(row, level.max(1))),
         }
     }
@@ -2207,15 +2216,16 @@ impl Ctx<'_> {
     /// Replace just the selected component. A direct hit can already carry other damage
     /// and flags when its damage function calls for a second roll.
     pub(super) fn roll_missile_component(&mut self, flight: &mut Flight, row: &MissileRow, target: Option<UnitId>, damage: &mut Damage) {
+        let a = Arith::new(crate::monster::damage::DamageHost::wide_damage(self));
         // Include mastery for the selected element.
         let roll = |flight: &mut Flight, lo: u32, hi: u32, mastery: u32| {
             let (lo, hi, m) = (flight.stat(lo), flight.stat(hi), flight.stat(mastery));
-            roll_elemental_mastery(&mut flight.seed, lo, hi, m)
+            roll_elemental_mastery(a, &mut flight.seed, lo, hi, m)
         };
         match row.etype {
             0 => {
                 let (min, max) = (flight.stat(cstat::MINDAMAGE), flight.stat(cstat::MAXDAMAGE));
-                let mut phys = roll_elemental_mastery(&mut flight.seed, min, max, 0);
+                let mut phys = roll_elemental_mastery(a, &mut flight.seed, min, max, 0);
                 let mut pct = flight.stat(cstat::DAMAGEPERCENT);
                 if let Some(target) = target {
                     if HitHost::is_demon(self, target) {
@@ -2225,7 +2235,7 @@ impl Ctx<'_> {
                         pct += flight.stat(cstat::ITEM_UNDEADDAMAGE_PERCENT);
                     }
                 }
-                phys = phys.wrapping_mul(pct.max(-90)) / 100 + phys;
+                phys = a.add(a.mul_div(phys, pct.max(-90), 100), phys);
                 if flight.stat(cstat::DEADLYSTRIKE) != 0 {
                     phys = if self.esr_combat() { esr_combat::critical_damage(phys, self.critical_percent(flight.owner)) } else { phys.wrapping_mul(2) };
                     damage.result_flags |= 0x2000;
@@ -2279,6 +2289,12 @@ impl Ctx<'_> {
             ctx.apply_damage_to_target(owner, target, &mut copy);
             true
         });
+    }
+
+    /// Give a finished hit to a unit that has no chance to block or dodge it. Without `reduce`, its total is the life lost.
+    pub(super) fn apply_unblocked_damage(&mut self, owner: UnitId, target: UnitId, damage: &mut Damage, reduce: bool) {
+        self.apply_damage_to_unit(owner, target, damage, reduce);
+        self.get_hit_calculation(owner, target, damage);
     }
 
     /// Only monster attackers with a critical chance can trigger critical damage here.

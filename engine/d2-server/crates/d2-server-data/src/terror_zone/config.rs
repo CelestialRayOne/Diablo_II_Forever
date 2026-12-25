@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use serde::Deserialize;
 
-use super::{Calendar, HeraldCurve, HeraldLevel, HeraldTier, Rules, Schedule};
+use super::{Calendar, HeraldCurve, HeraldLevel, HeraldTier, Rules, Schedule, UmodBoost};
 
 #[derive(Deserialize)]
 struct Document {
@@ -109,10 +109,12 @@ struct Defaults {
     rules: Rules,
     #[serde(default)]
     herald_tiers: Vec<HeraldTier>,
+    #[serde(default)]
+    unique_mod_chance_boosts: Vec<UmodBoost>,
 }
 
 impl Difficulties {
-    pub(super) fn rules(&self, edition: &str, difficulty: u8, ladder: bool) -> Option<(Rules, &[HeraldTier])> {
+    pub(super) fn rules(&self, edition: &str, difficulty: u8, ladder: bool) -> Option<(Rules, &[HeraldTier], &[UmodBoost])> {
         let version = match edition {
             "expansion" => self.expansion.as_ref()?,
             "rotw" => self.rotw.as_ref()?,
@@ -126,7 +128,7 @@ impl Difficulties {
         };
         let enabled = if ladder { row.ladder_enabled } else { row.non_ladder_enabled };
         let defaults = row.defaults.as_ref()?;
-        enabled.then(|| (defaults.rules, &defaults.herald_tiers[..row.max_herald_tiers]))
+        enabled.then(|| (defaults.rules, &defaults.herald_tiers[..row.max_herald_tiers], &defaults.unique_mod_chance_boosts[..]))
     }
 
     fn validate(&self) -> Result<(), String> {

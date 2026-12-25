@@ -26,6 +26,7 @@ use crate::{
     seed::{Seed, streams::GameStream},
 };
 use super::populate_fns::{self, LevelObjectRng, PopulateHost, PopulateObject};
+use d2_server_data::terror_zone::UmodBoost;
 use crate::live_coords::LiveCoords;
 use crate::shared::Shared;
 use crate::umod_init::{self as umod, UmodInit};
@@ -634,12 +635,18 @@ impl PopulationTables {
     /// ordinary modifiers on the unit seed, including the draw bounded by one. Stop on zero or when
     /// all nine slots are full. Exclude each selection from subsequent draws.
     pub fn roll_and_assign_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool) -> bool {
-        self.roll_more_umods(seed, class, difficulty, expansion, umods, champion, 0)
+        self.roll_more_umods(seed, class, difficulty, expansion, umods, champion, 0, &[])
+    }
+
+    /// The same for a monster in a terror zone, which changes the chances.
+    #[allow(clippy::too_many_arguments)]
+    pub fn roll_terror_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool, boosts: &[UmodBoost]) -> bool {
+        self.roll_more_umods(seed, class, difficulty, expansion, umods, champion, 0, boosts)
     }
 
     /// [`Self::roll_and_assign_umods`] with `extra` modifiers for a unique boss.
     #[allow(clippy::too_many_arguments)]
-    fn roll_more_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool, extra: usize) -> bool {
+    fn roll_more_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool, extra: usize, boosts: &[UmodBoost]) -> bool {
         if difficulty >= 3 {
             return false;
         }
@@ -649,24 +656,37 @@ impl PopulationTables {
         }
         let threshold = self.umods.first().map_or(0, |u| u.constants);
         if champion && (seed.draw_below(100) as i32) < threshold {
-            let id = self.pick_umod(seed, class, difficulty, expansion, true, &[]);
+            let id = self.pick_umod(seed, class, difficulty, expansion, true, &[], boosts);
             if let Some(slot) = umods.iter().position(|&u| u == 0) {
                 umods[slot] = id as u8;
             }
             return true;
         }
         let roll = seed.draw_below(1) as usize;
-        let mut rolls = roll + 1 + usize::from(difficulty) + extra;
-        if rolls + active > 8 {
-            rolls = 9 - active;
+        self.fill_umods(seed, class, difficulty, expansion, umods, roll + 1 + usize::from(difficulty) + extra, boosts);
+        false
+    }
+
+    /// Roll `min` to `max` modifiers for a Herald. It never becomes a champion.
+    #[allow(clippy::too_many_arguments)]
+    pub fn roll_herald_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], (min, max): (i32, i32), boosts: &[UmodBoost]) {
+        if difficulty < 3 {
+            let rolls = seed.draw_below(max - min + 1) as i32 + min;
+            self.fill_umods(seed, class, difficulty, expansion, umods, rolls.max(0) as usize, boosts);
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fill_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], rolls: usize, boosts: &[UmodBoost]) {
+        let active = umods.iter().position(|&u| u == 0).unwrap_or(9);
+        let mut rolls = rolls.min(9 - active);
         let mut used = vec![false; self.umods.len().max(256)];
         for &u in &umods[..active] {
             used[usize::from(u)] = true;
         }
         let mut slot = active;
         while rolls != 0 {
-            let id = self.pick_umod(seed, class, difficulty, expansion, false, &used);
+            let id = self.pick_umod(seed, class, difficulty, expansion, false, &used, boosts);
             if id == 0 {
                 break;
             }
@@ -675,12 +695,26 @@ impl PopulationTables {
             slot += 1;
             used[id] = true;
         }
-        false
+    }
+
+    /// The minion classes of a monster, without the empty ones.
+    pub fn minion_classes(&self, class: i32) -> Vec<i32> {
+        let minions = self.monster(class).map_or([-1; 2], |row| row.minions);
+        minions.into_iter().take_while(|&minion| minion >= 0 && self.monster(minion).is_ok()).collect()
+    }
+
+    /// The modifiers of a boss that its minions get too.
+    pub fn minion_umods(&self, umods: &[u8]) -> Vec<u8> {
+        umods.iter().copied().filter(|&id| self.umods.get(usize::from(id)).is_some_and(|row| row.xfer)).collect()
     }
 
     /// Draw from up to 256 weighted candidates on the unit seed. Champions use `cpick` and ordinary
     /// rolls use `upick` on unused modifiers. Return zero for an empty pool.
-    fn pick_umod(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, champion: bool, used: &[bool]) -> usize {
+    /// `boosts` change the weights in order: a later one overrides an earlier always or never.
+    #[allow(clippy::too_many_arguments)]
+    fn pick_umod(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, champion: bool, used: &[bool], boosts: &[UmodBoost]) -> usize {
+        const ALWAYS: i32 = i32::MAX;
+        const NEVER: i32 = i32::MIN;
         if difficulty >= 3 {
             return 0;
         }
@@ -688,12 +722,22 @@ impl PopulationTables {
         let mut candidates = Vec::new();
         let mut total = 0;
         for (index, umod) in self.umods.iter().enumerate() {
-            let weight = if champion { umod.cpick[diff] } else { umod.upick[diff] };
-            if weight > 0
+            let boost = boosts.iter().filter(|boost| boost.unique_mod == index as i32).fold(0, |sum, boost| match boost.behavior {
+                1 => ALWAYS,
+                2 => NEVER,
+                _ if matches!(sum, ALWAYS | NEVER) => boost.boost,
+                _ => sum + boost.boost,
+            });
+            let weight = if champion { umod.cpick[diff] } else { umod.upick[diff] }.saturating_add(boost);
+            if (weight > 0 || boost == ALWAYS)
                 && umod.champion == champion
                 && self.can_apply_umod(umod, class, expansion)
                 && (champion || !used.get(index).copied().unwrap_or(false))
             {
+                // This one is taken without a draw.
+                if boost == ALWAYS && !champion {
+                    return index;
+                }
                 total += weight;
                 candidates.push((index, weight));
                 if candidates.len() >= 0x100 {
@@ -1477,6 +1521,8 @@ pub struct MoorPopulation<'t> {
     near_initialized: Vec<bool>,
     /// Levels of the current terror zone.
     pub terror_levels: Vec<u32>,
+    /// How the zone changes the modifier chances.
+    pub terror_boosts: Vec<UmodBoost>,
     /// Modifiers a unique boss gets on top of its difficulty's number.
     pub extra_umods: usize,
     combined: bool,
@@ -1705,6 +1751,7 @@ impl<'t> MoorPopulation<'t> {
             town_border: vec![false; stage.rooms.len()],
             near_initialized: vec![false; stage.rooms.len()],
             terror_levels: Vec::new(),
+            terror_boosts: Vec::new(),
             extra_umods: 0,
             combined,
             external: Vec::new(),
@@ -3790,12 +3837,13 @@ impl<'t> MoorPopulation<'t> {
         let diff = usize::from(self.difficulty);
         if diff > 0 {
             let class = self.units[unit].class;
+            let boosts = self.umod_boosts(unit).to_vec();
             for _ in 0..diff {
                 if slot >= 9 {
                     break;
                 }
                 let tables = self.tables.clone();
-                let rolled = tables.pick_umod(&mut self.units[unit].seed, class, self.difficulty, self.expansion, false, &used);
+                let rolled = tables.pick_umod(&mut self.units[unit].seed, class, self.difficulty, self.expansion, false, &used, &boosts);
                 if rolled == 0 {
                     break;
                 }
@@ -3955,14 +4003,22 @@ impl<'t> MoorPopulation<'t> {
         Ok(Some(unit))
     }
 
+    /// How the terror zone changes the modifier chances of a monster in it.
+    fn umod_boosts(&self, unit: usize) -> &[UmodBoost] {
+        let level = self.level_id(self.units[unit].room);
+        let terror = self.terror_levels.contains(&(level as u32)) && self.tables.monster(self.units[unit].class).is_ok_and(|row| row.align == 0);
+        if terror { &self.terror_boosts } else { &[] }
+    }
+
     /// Roll modifiers on the unit seed and mark a champion when
     /// [`PopulationTables::roll_and_assign_umods`] selects one.
     fn roll_umods(&mut self, unit: usize, champion: bool) {
         let tables = self.tables.clone();
         let class = self.units[unit].class;
         let (difficulty, expansion) = (self.difficulty, self.expansion);
+        let boosts = self.umod_boosts(unit).to_vec();
         let mut umods = self.spawn_data(unit).umods;
-        let became_champion = tables.roll_more_umods(&mut self.units[unit].seed, class, difficulty, expansion, &mut umods, champion, self.extra_umods);
+        let became_champion = tables.roll_more_umods(&mut self.units[unit].seed, class, difficulty, expansion, &mut umods, champion, self.extra_umods, &boosts);
         if became_champion {
             self.spawn_data(unit).monster_type |= MONTYPE_CHAMPION;
         }

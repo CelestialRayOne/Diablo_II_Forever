@@ -1330,6 +1330,7 @@ impl AiHost for AiView<'_, '_> {
             let t = ctx.u(target);
             if t.stat(super::stat::HITPOINTS) <= 0 || ctx.mode_zero_death(target)
                 || t.kind == UNIT_MONSTER && (ctx.st.class_rules(target).class.flag(super::flag::NPC) || AiHost::alignment(ctx, target) == 2)
+                || t.kind == UNIT_MONSTER && ctx.esr_combat() && super::combat::esr_combat::ALLIES_IGNORE.contains(&t.class_id)
                 || distance_to_xy(origin, t.pos) > leash
             {
                 return false;

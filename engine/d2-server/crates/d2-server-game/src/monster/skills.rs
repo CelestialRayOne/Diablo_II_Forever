@@ -2,6 +2,7 @@
 
 use super::tables::level_breakpoints;
 use super::{SkillRow, cstat};
+use crate::monster::damage::Arith;
 use crate::monster::hit::apply_percent;
 use crate::seed::Seed;
 use d2_tables::DataProfile;
@@ -139,12 +140,16 @@ impl<U: SkillUnit + ?Sized> CalcHost for Frame<'_, '_, U> {
     fn arg_count(&self, index: usize) -> Option<u8> {
         d2_tables::calc::method::ARG_COUNTS.get(index).copied()
     }
+
+    fn saturates(&self) -> bool {
+        self.calc.data_profile.is_d2rloader()
+    }
 }
 
-/// When enabled, wrap the weapon damage product before signed division by 128.
-fn weapon_part(row: &SkillRow, weapon: Option<i32>) -> i32 {
+/// When enabled, add the weapon's share in units of 1/128.
+fn weapon_part(a: Arith, row: &SkillRow, weapon: Option<i32>) -> i32 {
     match weapon {
-        Some(damage) if row.src_dam != 0 => ((row.src_dam as u32).wrapping_mul(damage as u32) as i32) / 128,
+        Some(damage) if row.src_dam != 0 => a.mul_div(row.src_dam, damage, 128),
         _ => 0,
     }
 }
@@ -348,13 +353,17 @@ impl<'a, U: SkillUnit + ?Sized> SkillCalc<'a, U> {
         self.calc(offset, skill, level)
     }
 
+    fn arith(&self) -> Arith {
+        Arith::new(self.data_profile.is_d2rloader())
+    }
+
     /// Apply the optional synergy percentage to the base value.
     fn sym_percent(&mut self, value: i32, offset: i32, skill: i32, level: i32) -> i32 {
         if offset == -1 {
             return value;
         }
         let percent = self.calc(offset, skill, level);
-        if percent == 0 { value } else { value + apply_percent(value, percent, 100) }
+        if percent == 0 { value } else { self.arith().raise(value, percent) }
     }
 
     /// Minimum physical damage without a weapon contribution. Use kick damage or the level-scaled
@@ -369,7 +378,7 @@ impl<'a, U: SkillUnit + ?Sized> SkillCalc<'a, U> {
         if row.kick() {
             return self.kick_damage() / 4 << 8;
         }
-        let base = weapon_part(&row, weapon) + level_breakpoints(level, &row.min_lev_dam) + row.min_dam;
+        let base = weapon_part(self.arith(), &row, weapon) + level_breakpoints(level, &row.min_lev_dam) + row.min_dam;
         self.sym_percent(base, row.dmg_sym_per_calc, skill, level) << (row.hit_shift & 31)
     }
 
@@ -384,7 +393,7 @@ impl<'a, U: SkillUnit + ?Sized> SkillCalc<'a, U> {
         if row.kick() {
             return self.kick_damage() / 3 * 0x100;
         }
-        let base = weapon_part(&row, weapon) + level_breakpoints(level, &row.max_lev_dam) + row.max_dam;
+        let base = weapon_part(self.arith(), &row, weapon) + level_breakpoints(level, &row.max_lev_dam) + row.max_dam;
         self.sym_percent(base, row.dmg_sym_per_calc, skill, level) << (row.hit_shift & 31)
     }
 
@@ -411,7 +420,7 @@ impl<'a, U: SkillUnit + ?Sized> SkillCalc<'a, U> {
             damage = self.sym_percent(damage, row.e_dmg_sym_per_calc, skill, level);
         }
         if mastery {
-            damage += apply_percent(damage, self.mastery_percent(row.etype, row.uses_d2r_schema()), 100);
+            damage = self.arith().raise(damage, self.mastery_percent(row.etype, row.uses_d2r_schema()));
         }
         damage
     }
@@ -425,7 +434,7 @@ impl<'a, U: SkillUnit + ?Sized> SkillCalc<'a, U> {
         let mut damage = (level_breakpoints(level, &row.e_max_lev) + row.emax) << (row.hit_shift & 31);
         damage = self.sym_percent(damage, row.e_dmg_sym_per_calc, skill, level);
         if mastery {
-            damage += apply_percent(damage, self.mastery_percent(row.etype, row.uses_d2r_schema()), 100);
+            damage = self.arith().raise(damage, self.mastery_percent(row.etype, row.uses_d2r_schema()));
         }
         damage
     }

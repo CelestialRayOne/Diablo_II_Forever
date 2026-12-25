@@ -270,3 +270,21 @@ fn maximum_mana_and_stamina_gains_survive_the_next_vitals_sync() {
     assert_eq!((unit.stat(MAXMANA), unit.stat(MAXSTAMINA)), (11 << 8, 21 << 8));
     assert!(game.clients[0].changed_stats.contains(&(MAXMANA as u16, 11 << 8)));
 }
+
+#[test]
+fn an_item_that_must_not_be_used_now_stays_and_says_so() {
+    let data = fixture(|f| {
+        let mut gated = row(b"rel ", &[(STATPTS, f.one)]);
+        gated.0.resize(ITEMS_STRIDE + ItemRow::EXTRA_SPELL_STATS, 0xFF);
+        gated.0.extend(f.points_until_500.to_le_bytes());
+        vec![gated]
+    });
+    let (mut area, mut game, guids) = area_with_items(data, &[b"rel "; 2], 1, 0, 0);
+    area.st.units[0].set(COUNTER, 500);
+    area.use_stored_item(&mut game, 0, guids[0], false, None);
+    assert!(carried(&mut area, guids[0]));
+    assert_eq!(area.st.loot.as_mut().unwrap().inventory(0).sound, Some(0x14));
+    area.st.units[0].set(COUNTER, 499);
+    area.use_stored_item(&mut game, 0, guids[1], false, None);
+    assert!(!carried(&mut area, guids[1]));
+}

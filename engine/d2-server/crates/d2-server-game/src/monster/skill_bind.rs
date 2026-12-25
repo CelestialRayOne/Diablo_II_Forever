@@ -337,7 +337,7 @@ impl Ctx<'_> {
     /// `new` is false for a demon that comes back with its owner's save.
     #[expect(clippy::too_many_arguments)]
     pub(super) fn bind_monster(&mut self, caster: UnitId, target: UnitId, level: i32, row: &SkillRow, limit: i32, life: i32, new: bool) {
-        self.rebase_demon(caster, target);
+        self.rebase_demon(caster, target, new);
         self.free_monster_minions(target);
         self.free_unit_nodes(target);
         if let Some(ai) = self.um(target).ai.as_mut() {
@@ -355,15 +355,22 @@ impl Ctx<'_> {
         if !self.esr_combat() {
             self.um(target).set(stat::MAXHP, life);
         }
-        self.apply_summon_buffs(caster, target, self.fixed(BIND), level, 0);
-        self.demon_passives(caster, target, self.fixed(BIND), level);
-        self.apply_summon_resist_passive(caster, target);
-        for &calc in &row.calc[1..5] {
+        // A demon that comes back has its modifiers and level already.
+        for &calc in row.calc[1..5].iter().filter(|_| new) {
             let affix = self.skill_calc_value(caster, calc, self.fixed(BIND), level);
-            if (1..=42).contains(&affix) && !self.st.combat.summon.umods.get(&target).is_some_and(|ids| ids.contains(&(affix as u8))) {
+            if (1..=45).contains(&affix) && !self.st.combat.summon.umods.get(&target).is_some_and(|ids| ids.contains(&(affix as u8))) {
                 self.init_umods(target, affix as u8, true);
             }
         }
+        if new {
+            let owner_level = self.u(caster).stat(stat::LEVEL);
+            if self.u(target).stat(stat::LEVEL) > owner_level {
+                self.um(target).set(stat::LEVEL, owner_level);
+            }
+        }
+        self.apply_summon_buffs(caster, target, self.fixed(BIND), level, 0);
+        self.demon_passives(caster, target, self.fixed(BIND), level);
+        self.apply_summon_resist_passive(caster, target);
         self.enchant_demon(target, new);
         // Elite spawn bonuses can suppress base regeneration. Bind can restore
         // the class rate using the pet's capped life, leaving poison lists intact.

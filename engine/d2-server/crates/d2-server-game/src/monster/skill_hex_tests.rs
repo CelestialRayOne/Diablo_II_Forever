@@ -33,7 +33,7 @@ fn fixture() -> Area {
         srvmissile: [-1; 4], auraevent: [-1; 3], aurastat: [-1; 6], passivestat: [-1; 5],
         e_dmg_sym_per_calc: -1, ..SkillRow::default()
     };
-    let mut rows = vec![blank; PURGE_EXPLOSION as usize + 1];
+    let mut rows = vec![blank; 405];
     let mastery = &mut rows[LEVITATE as usize];
     mastery.passivestate = 197;
     mastery.passiveitype = 12;
@@ -86,6 +86,7 @@ fn fixture() -> Area {
     blast.srvmissile[1] = 1;
     blast.flags = 0x40;
     blast.aurastate = 221;
+    blast.auratargetstate = 199;
     blast.auralencalc = constant(120);
     blast.aurarangecalc = constant(8);
     blast.perdelay = constant(10);
@@ -289,7 +290,7 @@ fn psychic_ward_absorbs_only_to_capacity_and_unregisters_on_break() {
 }
 
 #[test]
-fn purge_refresh_preserves_remaining_explosions_and_does_not_recurse() {
+fn purge_refresh_restores_its_explosions_and_does_not_recurse() {
     let mut area = fixture();
     area.with_ctx(|ctx| {
         ctx.dispatch_srvdofunc(CASTER, PURGE, 1, 23);
@@ -300,6 +301,11 @@ fn purge_refresh_preserves_remaining_explosions_and_does_not_recurse() {
         assert_eq!(trigger(ctx, 15), 1);
         assert_eq!(ctx.dispatch_sorc_events(2, TARGET, Other::Unit(CASTER), None), 1);
         assert_eq!(ctx.u(TARGET).stat(stat::HITPOINTS), 92 << 8);
+        assert!(ctx.u(TARGET).state(217));
+        // Another attacker sets it off too, and the marked unit rolls.
+        let seed = ctx.u(1).seed.clone();
+        assert_eq!(ctx.dispatch_sorc_events(15, TARGET, Other::Unit(1), None), 1);
+        assert_eq!(ctx.u(1).seed, seed);
         assert!(!ctx.u(TARGET).state(217));
         assert_eq!(ctx.dispatch_sorc_events(1, TARGET, Other::Unit(CASTER), None), 0);
     });
@@ -308,6 +314,7 @@ fn purge_refresh_preserves_remaining_explosions_and_does_not_recurse() {
 #[test]
 fn eldritch_blast_pulses_only_on_existing_hexes_and_refreshes_their_timer() {
     let mut area = fixture();
+    area.st.rules.class.drain = [100; 3];
     area.st.combat.skill_levels.entry(CASTER).or_default().insert(ELDRITCH_BLAST, 1);
     area.with_ctx(|ctx| {
         assert!(ctx.ass_start(CASTER, ELDRITCH_BLAST, 1));
@@ -326,6 +333,11 @@ fn eldritch_blast_pulses_only_on_existing_hexes_and_refreshes_their_timer() {
         assert_eq!(ctx.u(TARGET).stat(stat::HITPOINTS), 96 << 8);
         assert_eq!(ctx.u(CASTER).stat(stat::HITPOINTS), 2 << 8);
         assert_eq!(ctx.u(CASTER).stat(cstat::MANA), 2 << 8);
+        // The gain is leech: no more than the life the target has left.
+        ctx.um(CASTER).set(stat::HITPOINTS, 1 << 8);
+        ctx.um(TARGET).set(stat::HITPOINTS, 2 << 8);
+        ctx.eldritch_blast(CASTER, 1);
+        assert_eq!(ctx.u(CASTER).stat(stat::HITPOINTS), (1 << 8) + 128);
     });
 }
 

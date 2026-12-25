@@ -259,10 +259,10 @@ impl SalePayment {
     }
 }
 
-/// Use at least level one and add four to player levels above five.
-fn imbue_level(player_level: i32) -> i32 {
+/// Use at least level one and add four, before Resurrected to player levels above five only.
+fn imbue_level(player_level: i32, resurrected: bool) -> i32 {
     let level = player_level.max(1);
-    if level > 5 { level + 4 } else { level }
+    if resurrected || level > 5 { level + 4 } else { level }
 }
 
 impl LiveWorld {
@@ -455,8 +455,7 @@ impl LiveWorld {
                 quality: QUALITY_RARE,
                 file_index: item.file_index,
                 flags: 0x20 | if item.flags & flag::ETHEREAL != 0 { 4 } else { 2 },
-                // Use at least level one and add four above level five.
-                item_level: imbue_level(who.picker.level),
+                item_level: imbue_level(who.picker.level, self.area.st.rules.uses_d2r34_rules()),
                 pos: item.pos,
                 item_format: if expansion { 0x65 } else { 2 },
                 expansion,
@@ -2257,5 +2256,11 @@ mod vendor_push_tests {
         for peer in [trading, idle] {
             assert!(shop(&mut world, peer).is_empty());
         }
+    }
+
+    #[test]
+    fn resurrected_imbues_four_levels_above_every_character() {
+        assert_eq!([0, 5, 6].map(|level| imbue_level(level, true)), [5, 9, 10]);
+        assert_eq!([0, 5, 6].map(|level| imbue_level(level, false)), [1, 5, 10]);
     }
 }

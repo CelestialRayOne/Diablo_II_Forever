@@ -76,7 +76,7 @@ pub(super) fn threat_level<H: AiHost>(h: &H, unit: UnitId) -> i32 {
 }
 
 /// ESR: the player's side never picks these monsters.
-fn ignored_by_allies<H: AiHost>(h: &H, m: &AiMonster, other: UnitId) -> bool {
+pub(super) fn ignored_by_allies<H: AiHost>(h: &H, m: &AiMonster, other: UnitId) -> bool {
     h.esr_rules()
         && h.unit_type(other) == UNIT_MONSTER
         && crate::monster::live::combat::esr_combat::ALLIES_IGNORE.contains(&h.unit_class(other))
