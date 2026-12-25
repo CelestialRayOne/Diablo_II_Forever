@@ -182,3 +182,46 @@ fn slot_then_party_and_fresh_equipment_only_on_recreation() {
         assert_eq!(world.population.game_seed.words(), stream.words());
     }
 }
+
+/// Filled rooms of a terror zone: ordinary monsters share one modifier, uniques roll the forced one.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_rooms_of_a_terror_zone_fill_with_its_modifiers() {
+    use crate::terror_zone::{Calendar, UmodBoost};
+
+    const MOOR: i32 = 2;
+    const SHARED: u8 = 5;
+    const FORCED: u8 = 8;
+    const RANKS: u16 = 2 | 4 | 8 | 0x10;
+    let mut archives = crate::item::esr_data_tests::source();
+    let calendar = Calendar::load(&mut archives).unwrap().unwrap();
+    let mut zone = calendar.active(1_764_892_800, "rotw", 2, false).unwrap();
+    zone.levels = vec![MOOR as u32];
+    zone.level_rules.clear();
+    zone.umod_boosts = vec![UmodBoost { unique_mod: FORCED, boost: 0, behavior: 1 }];
+    let game = LiveGame { difficulty: 2, ..SETTINGS };
+    for terror in [true, false] {
+        let (source, stage) = WorldSource::generate_for_difficulty(&mut archives, COMMITTED_MAP_SEED, 2).unwrap();
+        let mut world = World::new(&source, stage, start(), game).unwrap();
+        world.set_terror_zone(terror.then(|| (Arc::new(zone.clone()), SHARED)));
+        let mut map = world.map.take().unwrap();
+        for room in 0..world.rooms.len() {
+            if world.rooms[room].level == MOOR {
+                world.init_room_ex(&mut map, room).unwrap();
+            }
+        }
+        world.init_new_rooms(&mut map).unwrap();
+        let (mut ordinary, mut uniques) = (0, 0);
+        for unit in &world.population.units {
+            let Some(monster) = unit.monster.as_ref().filter(|_| unit.kind == MONSTER) else { continue };
+            if monster.monster_type & RANKS == 0 {
+                ordinary += usize::from(monster.umods[0] == SHARED && monster.umods[1] == 0);
+            } else if monster.monster_type & (4 | 8) == 8 && monster.super_unique < 0 {
+                assert!(!terror || monster.umods.contains(&FORCED), "{:?}", monster.umods);
+                uniques += 1;
+            }
+        }
+        assert_eq!(ordinary > 20, terror, "{ordinary}");
+        assert!(!terror || uniques > 0);
+    }
+}
