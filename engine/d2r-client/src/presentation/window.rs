@@ -6388,7 +6388,8 @@ impl App {
         let binds = crate::ui::skill_keys::bind_row(crate::ui::skill_keys::binds_shown(&ui.overlay.options.store), &ui.snapshot,
             |id| ui.tables.skill(id).and_then(|s| s.icon.as_ref()).map(|i| d2r_ui::playtest_hud::Icon { sheet: &i.sheet, frame: i.frame }), |id, source| skill_red.unusable(id, source), |id| ui.tables.bolts_of(&ui.snapshot, id), &ui.skill_keys);
         let mut sheet = skills.as_ref().map_or_else(d2r_ui::character_panel::CharacterSheet::default, |s| model::character_sheet(&ui.snapshot, &ui.tables, s));
-        sheet.fight = ui.last_enemy.as_ref().map(|enemy| enemy.fight(&sheet));
+        let last_enemy = ui.last_enemy.clone();
+        sheet.fight = last_enemy.as_ref().map(|enemy| enemy.fight(&sheet));
         sheet.mod_buttons = ui.mod_windows.buttons(&ui.snapshot.hud.attributes);
         if char_open && model::running_defense_on() {
             let at = Instant::now();

@@ -34,8 +34,9 @@
 //! - Colour codes (`ÿc` + code) inside a text start a coloured run. HYPOTHESIS mapping to the profile colours
 //!   ([`code_tint`]): 0 Default, 1 red, 2 Set, 3 Magic, 4 Unique, 5 Socketed, 8 Crafted, 9 Rare (orange 8 and
 //!   yellow 9 = rare: public D2R colour text guide, vhpg.com/?p=18753; the others: classic modding community
-//!   knowledge, citation pending). UNRESOLVED codes (6, 7, `:`, `;`, letters such as `U` in `ItemStats1hRange`)
-//!   keep the current colour; they are listed in `assets.missing` once per draw.
+//!   knowledge, citation pending). 6, 7, `:`, `;` and `<` come from the palette of
+//!   `globaldatahd.json`, `=` to `V` from [`STYLE_CODES`] and [`FIXED_CODES`]. Any other code keeps the current
+//!   colour; it is listed in `assets.missing` once per draw.
 //! - Item card ([`Card`], [`draw_card`]; retail screenshots of 2026-12-11, wiki `UI/Item tooltips`): a 1 px
 //!   `borderColor` outline, the item rows, then a divider and the hint block (quick action prompts, compare prompt,
 //!   "Currently Equipped") in `substringColor`, each block padded on its own. The durability line keeps the default
@@ -1029,8 +1030,8 @@ mod tests {
         );
         assert_eq!(bad, ['6', '<']);
         bad.clear();
-        assert_eq!(runs("ÿc6aÿc7bÿc:cÿc;dÿc<e", base, &look, &mut bad), vec![("abcde".to_string(), base)]);
-        assert_eq!(bad, ['6', '7', ':', ';', '<']);
+        assert_eq!(runs("ÿc6aÿc7bÿc:cÿc;dÿc<e", base, &look, &mut bad), vec![("a".to_string(), base), ("bcde".to_string(), look.color(Tint::Rare))]);
+        assert_eq!(bad, ['6', ':', ';', '<'], "the exe reads the palette for every text, not for chat alone");
     }
 
     /// A sample PvPGN MOTD line (PvPGN `w3motd.txt` with `%s`/`%v` filled in).
