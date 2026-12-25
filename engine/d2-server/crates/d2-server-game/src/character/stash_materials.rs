@@ -194,7 +194,7 @@ impl Draft {
         let wanted = count.min(have);
         let cells = if cube { Vec::new() } else { shop.belt_cells(id, wanted)? };
         let (page, items, bounds) = if cube { (CUBE_PAGE, &mut self.cube, self.cube_bounds) } else { (1, &mut self.backpack, self.backpack_bounds) };
-        let mut grid = Grid::default().fill(tables, items, page, bounds)?;
+        let mut grid = Grid::wide().fill(tables, items, page, bounds)?;
         let mut moved = 0;
         while moved < wanted {
             let mut unit = leaving(tables, shop, &stacks[index])?;

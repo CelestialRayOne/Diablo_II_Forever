@@ -1571,11 +1571,13 @@ fn esr_auras_run_on_both_buttons() {
         for m in &wire.seen {
             match m {
                 Msg::Server(ServerMessage::SetState(s)) if s.unit_type == 0 && s.unit_id == owner => on.push(s.state),
+                Msg::Server(ServerMessage::DelayedState(s)) if s.unit_type == 0 && s.unit_id == owner => on.push(s.state),
                 Msg::Server(ServerMessage::EndState(s)) if s.unit_type == 0 && s.unit_id == owner => off.push(s.state),
                 _ => {}
             }
         }
         on.dedup();
+        eprintln!("ESR DATA skill {skill} on {hand:#x}: states on {on:?}, off {off:?}");
         (on.contains(&PRAYER.1), on.contains(&DEFIANCE.1), off)
     };
     assert_eq!(select(PRAYER.0, LEFT), (true, false, vec![]));

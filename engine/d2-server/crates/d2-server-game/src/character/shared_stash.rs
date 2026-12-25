@@ -1240,7 +1240,7 @@ mod tests {
             personal_bounds: (10, 10),
             stash: Stash::empty(),
             cube: Vec::new(),
-            cube_bounds: (3, 4),
+            cube_bounds: (12, 1), // ESR has a cube wider than the ten cells of a stash tab
             local_moves: Vec::new(),
             belt: Vec::new(),
         };
