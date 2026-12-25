@@ -728,3 +728,18 @@ fn live_world_dev_host_exposes_verified_seats_of_occupied_slots_only() {
     world.game.clients[1].verified_seat = Some(VerifiedSeat { account: "player1".to_owned(), dev_menu: false });
     assert_eq!(world.dev_host().verified_seat(GUEST_GUID).map(|seat| (seat.account, seat.dev_menu)), Some(("player1".to_owned(), false)));
 }
+
+#[test]
+fn a_frame_leaves_no_history_and_a_reader_gets_it() {
+    use crate::monster::live::Event;
+    let mut world = synthetic_world();
+    world.read_trace();
+    world.drain_history();
+    world.read_trace();
+    world.area.st.events.push(Event::Unported { frame: 1, unit: 0, what: "a test" });
+    world.drain_history();
+    assert!(world.area.st.events.is_empty());
+    assert!(world.read_trace().iter().any(|line| line.ends_with("a test")));
+    world.drain_history();
+    assert!(world.read_trace().is_empty(), "nothing changed");
+}

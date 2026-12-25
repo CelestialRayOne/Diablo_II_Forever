@@ -4,7 +4,7 @@
 //! the `esr` package). Run with `--ignored --nocapture`; each check prints one `ESR PASS|FAIL` line.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     env,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
@@ -46,6 +46,9 @@ use d2_server::{
 };
 use d2_tables::table::Table;
 use serde_json::{Value, json};
+
+#[path = "support/esr_play.rs"]
+mod play;
 
 const PROFILE: DataProfile = DataProfile::D2rLoader;
 const BUILD: u32 = 95032;
@@ -542,6 +545,15 @@ impl Control {
     }
 
     fn spawn_with(game: &Path, mods: &Path, options: &[&str]) -> (Self, SocketAddr) {
+        Self::spawn_hosting(game, mods, options, Value::Null)
+    }
+
+    /// Hosts a game of this difficulty.
+    fn spawn_game(game: &Path, mods: &Path, difficulty: &str) -> (Self, SocketAddr) {
+        Self::spawn_hosting(game, mods, &[], json!({"name": "Esr", "difficulty": difficulty}))
+    }
+
+    fn spawn_hosting(game: &Path, mods: &Path, options: &[&str], hosted: Value) -> (Self, SocketAddr) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_d2-server"))
             .arg("serve-control")
             .args(options)
@@ -564,7 +576,7 @@ impl Control {
             }
         });
         let mut control = Self { host: Host(child), events };
-        control.command(json!({"cmd": "host", "listen": "127.0.0.1:0", "seats": 8}));
+        control.command(json!({"cmd": "host", "listen": "127.0.0.1:0", "seats": 8, "game": hosted}));
         let listening = control.next("listening", LOAD);
         (control, listening["addr"].as_str().unwrap().parse().unwrap())
     }
@@ -590,6 +602,22 @@ impl Control {
         command.as_object_mut().unwrap().extend(operation.as_object().unwrap().clone());
         self.command(command);
         self.next("debug", TIMEOUT)
+    }
+
+    /// An operation that may be refused, such as one on a monster that is gone.
+    fn debug_quietly(&mut self, operation: Value) -> Option<Value> {
+        let mut command = json!({"cmd": "debug"});
+        command.as_object_mut().unwrap().extend(operation.as_object().unwrap().clone());
+        self.command(command);
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let event = self.events.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+            match event["event"].as_str() {
+                Some("debug") => return Some(event),
+                Some("error") => return None,
+                _ => {}
+            }
+        }
     }
 }
 

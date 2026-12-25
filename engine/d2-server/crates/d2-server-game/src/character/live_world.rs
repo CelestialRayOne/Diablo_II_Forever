@@ -2287,6 +2287,7 @@ pub struct LiveWorld {
     pending_travel: Vec<live_world_act::PendingTravel>,
     /// Outbound mod-channel messages emitted during the current frame before peer fanout.
     mod_outbox: Vec<d2_mod::OutboundModMessage>,
+    trace: live_world_trace::Trace,
     /// ESR's specializations, read from its settings once.
     perks: std::sync::OnceLock<Option<std::sync::Arc<d2_tables::perks::Perks>>>,
     ascendancies: std::sync::OnceLock<Option<std::sync::Arc<d2_tables::ascendancies::Ascendancies>>>,
@@ -2472,6 +2473,7 @@ impl LiveWorld {
             pending_travel: Vec::new(),
             clone_trigger: live_world_clone::CloneTrigger::default(),
             mod_outbox: Vec::new(),
+            trace: Default::default(),
             perks: Default::default(),
             ascendancies: Default::default(),
             ascended: Vec::new(),
@@ -4767,6 +4769,10 @@ impl LiveWorld {
         self.sync_cutscene_flags();
         self.area.sync_monster_statuses(&mut self.game)?;
         self.area.sync_warlock_states(&mut self.game, &before)?;
+        // Unit tests read the lists of many frames.
+        if !cfg!(test) {
+            self.drain_history();
+        }
         Ok(self
             .game
             .clients
@@ -5159,6 +5165,8 @@ mod live_world_social_cmds;
 mod live_world_ascendancies;
 #[path = "live_world_specializations.rs"]
 mod live_world_specializations;
+#[path = "live_world_trace.rs"]
+mod live_world_trace;
 #[path = "live_world_debug.rs"]
 mod live_world_debug;
 pub use live_world_debug::{DebugCommand, DebugReply, DebugValue};

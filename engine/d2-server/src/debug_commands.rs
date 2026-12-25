@@ -19,7 +19,9 @@
 //!   on the ground when it is full;
 //! * `warp` `level`: the player goes to the level with this `Levels.txt` id;
 //! * `player`: the player's unit;
-//! * `monster` `guid`: a monster by unit id.
+//! * `monster` `guid` [`life`]: a monster by unit id; `life` first gives it that much life;
+//! * `trace`: what every unit did since the last `trace` (the first one starts it), one line for each step:
+//!   `<frame> missile|hit|life|mode|skill|state|end|unit|unported <unit kind>:<unit id> ...`.
 
 use serde_json::{Map, Value};
 
@@ -128,7 +130,9 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
                 .and_then(Value::as_u64)
                 .and_then(|guid| u32::try_from(guid).ok())
                 .ok_or("monster requires guid: a unit id")?,
+            life: command.get("life").and_then(Value::as_i64).and_then(|life| i32::try_from(life).ok()),
         },
+        "trace" => DebugCommand::Trace,
         other => return Err(format!("unknown debug op {other:?}")),
     };
     Ok((name.to_owned(), operation))
@@ -336,7 +340,7 @@ mod tests {
         );
         assert_eq!(
             op(r#"{"op":"monster","name":"Alpha","guid":7}"#),
-            alpha(DebugCommand::Monster { guid: 7 })
+            alpha(DebugCommand::Monster { guid: 7, life: None })
         );
         for bad in [
             r#"{"name":"Alpha"}"#,

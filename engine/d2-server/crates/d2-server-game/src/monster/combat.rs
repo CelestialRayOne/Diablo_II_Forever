@@ -1246,6 +1246,21 @@ impl super::Area {
 }
 
 impl CombatState {
+    /// Forgets the steps the skills noted for assertions.
+    pub(crate) fn clear_skill_logs(&mut self) {
+        self.nec_log.clear();
+        self.ama_log.clear();
+        self.ass.log.clear();
+        self.barb.log.clear();
+        self.druid.log.clear();
+        self.pal.log.clear();
+        self.sorc.log.clear();
+        self.merc.log.clear();
+        self.extra.log.clear();
+        self.summon.log.clear();
+        self.summon.poison_log.clear();
+    }
+
     /// A new use of a skill starts. Its missiles share one hit delay.
     pub(super) fn begin_cast(&mut self, unit: UnitId) {
         self.last_cast = self.last_cast.wrapping_add(1) & 0x3FFF_FFFF;

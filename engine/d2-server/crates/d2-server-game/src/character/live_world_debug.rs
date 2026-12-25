@@ -55,8 +55,10 @@ pub enum DebugCommand {
     Stat { id: u32, param: u32, set: Option<i32> },
     /// The player kills a monster.
     Kill { guid: u32 },
-    /// A monster by its unit id.
-    Monster { guid: u32 },
+    /// A monster by its unit id. `life` first gives it that much life.
+    Monster { guid: u32, life: Option<i32> },
+    /// What every unit did since the last trace.
+    Trace,
 }
 
 /// A value of a command's result.
@@ -137,7 +139,18 @@ impl LiveWorld {
                 self.area.sync_players_out(&mut self.game);
                 self.debug_monster(guid)
             }
-            DebugCommand::Monster { guid } => self.debug_monster(guid),
+            DebugCommand::Monster { guid, life } => {
+                if let Some(life) = life {
+                    self.area.with_game_ctx(Some(&mut self.game), |ctx| {
+                        if let Some(monster) = ctx.find_monster(guid) {
+                            ctx.um(monster).set(stat::MAXHP, life);
+                            ctx.um(monster).set(stat::HITPOINTS, life);
+                        }
+                    });
+                }
+                self.debug_monster(guid)
+            }
+            DebugCommand::Trace => Ok(vec![("lines", DebugValue::Text(self.read_trace().join("\n")))]),
         }
     }
 
