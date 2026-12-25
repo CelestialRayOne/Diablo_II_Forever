@@ -10,7 +10,7 @@ use crate::archives::ArchiveError;
 use crate::data_source::DataSource;
 
 mod config;
-use config::{Difficulties, ManualGroup, Zone};
+use config::{Defaults, Difficulties, Difficulty, ManualGroup, Zone};
 
 #[cfg(test)]
 mod tests;
@@ -60,8 +60,34 @@ pub struct HeraldCurve {
     pub midpoint: f64,
 }
 
-/// Spawn chance and leader bonuses for one Herald tier.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+/// A change to one modifier's chance to be picked for a unique monster.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct UmodBoost {
+    pub unique_mod: u8,
+    #[serde(default)]
+    pub boost: i32,
+    /// 0 adds to the weight, 1 picks the modifier first, 2 never picks it.
+    #[serde(default)]
+    pub behavior: u8,
+}
+
+/// One entry of the pool that gives a game's terrorized monsters their common modifier.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct AlwaysUmod {
+    pub unique_mod: i32,
+    pub chance: i32,
+}
+
+/// One group of followers a Herald can bring.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct HeraldMinions {
+    pub chance: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+/// Spawn chance and the bonuses of the leader and its followers for one Herald tier.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct HeraldTier {
     #[serde(flatten, deserialize_with = "config::herald_curve")]
     pub curve: Option<HeraldCurve>,
@@ -71,6 +97,29 @@ pub struct HeraldTier {
     pub damage_percent: i32,
     #[serde(default, rename = "herald_treasure_class_level_boost")]
     pub treasure_level: i32,
+    #[serde(default, rename = "minion_health_boost_percent")]
+    pub minion_health_percent: u32,
+    #[serde(default, rename = "minion_damage_boost_percent")]
+    pub minion_damage_percent: i32,
+    #[serde(default, rename = "minion_treasure_class_level_boost")]
+    pub minion_treasure_level: i32,
+    #[serde(default)]
+    pub minions: Vec<HeraldMinions>,
+    #[serde(default)]
+    pub min_unique_mods: u32,
+    #[serde(default)]
+    pub max_unique_mods: u32,
+    #[serde(default, rename = "unique_mod_chance_boosts")]
+    pub umod_boosts: Vec<UmodBoost>,
+}
+
+/// What a level of the zone uses instead of the difficulty's defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelRules {
+    pub level_id: u32,
+    pub rules: Rules,
+    pub herald_tiers: Vec<HeraldTier>,
+    pub umod_boosts: Vec<UmodBoost>,
 }
 
 /// Levels sharing a zone data id contribute to the same Herald progress.
@@ -93,6 +142,9 @@ pub struct ActiveZone {
     pub herald_tiers: Vec<HeraldTier>,
     /// Only levels with installed completion metadata participate.
     pub herald_levels: Vec<HeraldLevel>,
+    pub umod_boosts: Vec<UmodBoost>,
+    pub always_umods: Vec<AlwaysUmod>,
+    pub level_rules: Vec<LevelRules>,
 }
 
 impl ActiveZone {
@@ -100,21 +152,37 @@ impl ActiveZone {
         self.herald_levels.iter().find(|level| level.level_id == level_id)
     }
 
+    fn level_rules(&self, level_id: u32) -> Option<&LevelRules> {
+        self.level_rules.iter().find(|level| level.level_id == level_id)
+    }
+
+    pub fn rules_at(&self, level_id: u32) -> Rules {
+        self.level_rules(level_id).map_or(self.rules, |level| level.rules)
+    }
+
+    pub fn herald_tiers_at(&self, level_id: u32) -> &[HeraldTier] {
+        self.level_rules(level_id).map_or(&self.herald_tiers, |level| &level.herald_tiers)
+    }
+
+    pub fn umod_boosts_at(&self, level_id: u32) -> &[UmodBoost] {
+        self.level_rules(level_id).map_or(&self.umod_boosts, |level| &level.umod_boosts)
+    }
+
     /// Per-kill probability for a one-based tier and a single population.
     /// For groups of differently weighted levels, use the weighted completion instead.
-    pub fn herald_chance(&self, tier: usize, kills: u32, population: u32) -> Option<f64> {
+    pub fn herald_chance(&self, level_id: u32, tier: usize, kills: u32, population: u32) -> Option<f64> {
         if population == 0 || kills > population {
             return None;
         }
-        self.herald_chance_at(tier, 100.0 * f64::from(kills) / f64::from(population))
+        self.herald_chance_at(level_id, tier, 100.0 * f64::from(kills) / f64::from(population))
     }
 
     /// Evaluate a one-based tier at 0–100 percent completion, returning a probability in 0..=1.
-    pub fn herald_chance_at(&self, tier: usize, completion_percent: f64) -> Option<f64> {
+    pub fn herald_chance_at(&self, level_id: u32, tier: usize, completion_percent: f64) -> Option<f64> {
         if !(0.0..=100.0).contains(&completion_percent) {
             return None;
         }
-        let curve = self.herald_tiers.get(tier.checked_sub(1)?)?.curve?;
+        let curve = self.herald_tiers_at(level_id).get(tier.checked_sub(1)?)?.curve?;
         let exponent = curve.slope * (curve.midpoint - completion_percent);
         let percent = curve.asymptote / (1.0 + exponent.exp()) + curve.vertical_shift;
         percent.is_finite().then(|| (percent / 100.0).clamp(0.0, 1.0))
@@ -122,8 +190,11 @@ impl ActiveZone {
 
     /// Ordered (level id, terror level) pairs for the game, before per-monster adjustments.
     pub fn pairs(&self, reference: i32) -> Vec<(u32, i32)> {
-        let level = self.rules.monster_level(self.rules.min, reference);
-        self.levels.iter().map(|&id| (id, level)).collect()
+        let level = |id| {
+            let rules = self.rules_at(id);
+            rules.monster_level(rules.min, reference)
+        };
+        self.levels.iter().map(|&id| (id, level(id))).collect()
     }
 }
 
@@ -147,14 +218,16 @@ struct Schedule {
 struct Slot<'a> {
     schedule: &'a Schedule,
     index: i64,
-    rules: Rules,
-    herald_tiers: &'a [HeraldTier],
+    edition: &'a str,
+    difficulty: u8,
+    row: &'a Difficulty,
+    defaults: &'a Defaults,
     expires_at: i64,
 }
 
 impl Slot<'_> {
     fn activate(&self, zone: &Zone) -> ActiveZone {
-        let mut rules = self.rules;
+        let mut rules = self.defaults.rules;
         if let Some(scale) = zone.difficulty_scale {
             rules.difficulty_scale = scale;
         }
@@ -163,8 +236,13 @@ impl Slot<'_> {
             levels: zone.levels.iter().map(|level| level.level_id).collect(),
             expires_at: self.expires_at,
             rules,
-            herald_tiers: self.herald_tiers.to_vec(),
+            herald_tiers: self.row.tiers(&self.defaults.herald_tiers),
             herald_levels: zone.levels.iter().filter_map(config::Level::herald_level).collect(),
+            umod_boosts: self.defaults.unique_mod_chance_boosts.clone(),
+            always_umods: self.row.always_unique_mod_pool.clone(),
+            level_rules: zone.levels.iter()
+                .filter_map(|level| level.rules(self.edition, self.difficulty, rules, self.row, self.defaults))
+                .collect(),
         }
     }
 }
@@ -218,7 +296,7 @@ impl Calendar {
         self.window(now, edition, difficulty, ladder).1
     }
 
-    fn window(&self, now: i64, edition: &str, difficulty: u8, ladder: bool) -> (Option<Slot<'_>>, Option<i64>) {
+    fn window<'a>(&'a self, now: i64, edition: &'a str, difficulty: u8, ladder: bool) -> (Option<Slot<'a>>, Option<i64>) {
         // Reject out-of-range clock values before doing slot arithmetic. The calendar
         // uses four-digit years, so the first second of year 10000 is outside it.
         if now >= 253_402_300_800 {
@@ -228,7 +306,7 @@ impl Calendar {
         // becoming active can therefore shorten a later entry's window.
         let mut next = i64::MAX;
         for schedule in self.0.iter() {
-            let Some((rules, herald_tiers)) = schedule.difficulties.rules(edition, difficulty, ladder) else {
+            let Some((row, defaults)) = schedule.difficulties.rules(edition, difficulty, ladder) else {
                 continue;
             };
             if now >= schedule.end {
@@ -249,7 +327,7 @@ impl Calendar {
                 continue;
             }
             let expires_at = next.min(start + schedule.duration).min(schedule.end);
-            let slot = Slot { schedule, index: elapsed / schedule.period, rules, herald_tiers, expires_at };
+            let slot = Slot { schedule, index: elapsed / schedule.period, edition, difficulty, row, defaults, expires_at };
             return (Some(slot), Some(expires_at));
         }
         (None, (next != i64::MAX).then_some(next))

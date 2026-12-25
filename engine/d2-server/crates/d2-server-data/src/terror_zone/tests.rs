@@ -176,8 +176,8 @@ fn native_d2r_calendar_herald_tiers_follow_the_enabled_difficulty_and_cap() {
     assert!(calendar.active(0, "expansion", 0, true).unwrap().herald_tiers.is_empty());
     assert!(calendar.active(0, "rotw", 2, true).is_none());
     let zone = calendar.active(0, "rotw", 2, false).unwrap();
-    assert_eq!(zone.herald_tiers, [HeraldTier { curve: None, health_percent: 20, damage_percent: 12, treasure_level: 0 }]);
-    assert_eq!(zone.herald_chance(1, 50, 100), None);
+    assert_eq!(zone.herald_tiers, [HeraldTier { health_percent: 20, damage_percent: 12, ..Default::default() }]);
+    assert_eq!(zone.herald_chance(19, 1, 50, 100), None);
     assert_eq!(calendar.manual_group(0, "rotw", 2, false, 4).unwrap().herald_tiers, zone.herald_tiers);
     config["game_difficulties"]["rotw"]["hell"]["max_herald_tiers"] = json!(3);
     assert!(Calendar::parse(&document(config)).is_err());
@@ -195,17 +195,17 @@ fn native_d2r_calendar_herald_chance_checks_inputs_and_bounds() {
     }]);
     let calendar = Calendar::parse(&document(config.clone())).unwrap();
     let zone = calendar.active(0, "rotw", 2, false).unwrap();
-    assert_eq!(zone.herald_chance(0, 1, 2), None);
-    assert_eq!(zone.herald_chance(2, 1, 2), None);
-    assert_eq!(zone.herald_chance(1, 0, 0), None);
-    assert_eq!(zone.herald_chance(1, 3, 2), None);
-    assert_eq!(zone.herald_chance_at(1, f64::NAN), None);
-    assert_eq!(zone.herald_chance_at(1, -1.0), None);
-    assert_eq!(zone.herald_chance_at(1, 101.0), None);
-    assert_eq!(zone.herald_chance(1, 0, 2), Some(0.0));
-    assert_eq!(zone.herald_chance(1, 101, 200), Some(0.75));
-    assert_eq!(zone.herald_chance_at(1, 50.5), Some(0.75));
-    assert_eq!(zone.herald_chance(1, u32::MAX, u32::MAX), Some(1.0));
+    assert_eq!(zone.herald_chance(19, 0, 1, 2), None);
+    assert_eq!(zone.herald_chance(19, 2, 1, 2), None);
+    assert_eq!(zone.herald_chance(19, 1, 0, 0), None);
+    assert_eq!(zone.herald_chance(19, 1, 3, 2), None);
+    assert_eq!(zone.herald_chance_at(19, 1, f64::NAN), None);
+    assert_eq!(zone.herald_chance_at(19, 1, -1.0), None);
+    assert_eq!(zone.herald_chance_at(19, 1, 101.0), None);
+    assert_eq!(zone.herald_chance(19, 1, 0, 2), Some(0.0));
+    assert_eq!(zone.herald_chance(19, 1, 101, 200), Some(0.75));
+    assert_eq!(zone.herald_chance_at(19, 1, 50.5), Some(0.75));
+    assert_eq!(zone.herald_chance(19, 1, u32::MAX, u32::MAX), Some(1.0));
     config["game_difficulties"]["rotw"]["hell"]["defaults"]["herald_tiers"][0]["zone_chance_slope"] = Value::Null;
     assert!(Calendar::parse(&document(config)).is_err());
 }
@@ -240,7 +240,7 @@ fn native_d2r_calendar_installed_offline_slots() {
         let start = 1_764_892_800;
         let first = calendar.active(start, "expansion", 2, false).unwrap();
         assert!(first.herald_tiers.is_empty());
-        assert_eq!(first.herald_chance(1, 70, 100), None);
+        assert_eq!(first.herald_chance(66, 1, 70, 100), None);
         for ladder in [false, true] {
             for d in [0, 1] {
                 assert!(calendar.active(start, "rotw", d, ladder).unwrap().herald_tiers.is_empty());
@@ -248,17 +248,17 @@ fn native_d2r_calendar_installed_offline_slots() {
             let hell = calendar.active(start, "rotw", 2, ladder).unwrap();
             assert_eq!(hell.herald_tiers.len(), 5);
             assert_eq!(hell.herald_tiers[0].treasure_level, 0);
-            let last = hell.herald_tiers[4];
+            let last = &hell.herald_tiers[4];
             assert_eq!((last.health_percent, last.damage_percent, last.treasure_level), (2000, 150, 12));
             let full = [0.039320966, 0.029264912, 0.029264912, 0.025360440, 0.023460867];
             for (index, expected) in full.into_iter().enumerate() {
-                let chance = hell.herald_chance(index + 1, 100, 100).unwrap();
+                let chance = hell.herald_chance(66, index + 1, 100, 100).unwrap();
                 assert!((chance - expected).abs() < 1e-9, "tier {}: {chance}", index + 1);
             }
-            assert!((hell.herald_chance(1, 7, 10).unwrap() - 0.017645254).abs() < 1e-9);
-            assert!((hell.herald_chance(1, 71, 100).unwrap() - 0.018565631).abs() < 1e-9);
-            assert_eq!(hell.herald_chance(2, 42, 100), Some(0.0));
-            assert!(hell.herald_chance(2, 43, 100).unwrap() > 0.0);
+            assert!((hell.herald_chance(66, 1, 7, 10).unwrap() - 0.017645254).abs() < 1e-9);
+            assert!((hell.herald_chance(66, 1, 71, 100).unwrap() - 0.018565631).abs() < 1e-9);
+            assert_eq!(hell.herald_chance(66, 2, 42, 100), Some(0.0));
+            assert!(hell.herald_chance(66, 2, 43, 100).unwrap() > 0.0);
             assert_ne!(hell.herald_level(66).unwrap().zone_data_id, hell.herald_level(67).unwrap().zone_data_id);
             assert!(hell.levels.contains(&73));
             assert!(hell.herald_level(73).is_none());
@@ -286,4 +286,33 @@ fn native_d2r_calendar_installed_offline_slots() {
             assert!(!zone.levels.contains(&0));
         }
     }
+}
+
+#[test]
+fn native_d2r_calendar_levels_override_the_defaults_and_carry_the_modifier_rules() {
+    let mut config = schedule();
+    let hell = &mut config["game_difficulties"]["rotw"]["hell"];
+    hell["max_herald_tiers"] = json!(1);
+    hell["always_unique_mod_pool"] = json!([{"unique_mod": 5, "chance": 15}]);
+    hell["defaults"]["unique_mod_chance_boosts"] = json!([{"unique_mod": 30, "boost": 6, "behavior": 0}]);
+    hell["defaults"]["herald_tiers"] = json!([{
+        "herald_health_boost_percent": 20, "herald_damage_boost_percent": 12, "minion_health_boost_percent": 7,
+        "min_unique_mods": 4, "max_unique_mods": 5, "minions": [{"minion_type": 1, "chance": 1, "min": 6, "max": 8}],
+        "unique_mod_chance_boosts": [{"unique_mod": 30, "boost": 1, "behavior": 1}]
+    }]);
+    config["zones"][0]["levels"][0]["difficulties"] = json!({"rotw": {"hell": {
+        "bound_incl_max": 110,
+        "herald_tiers": [{"herald_health_boost_percent": 99, "herald_damage_boost_percent": 1}]
+    }}});
+    let zone = Calendar::parse(&document(config)).unwrap().active(0, "rotw", 2, false).unwrap();
+    assert_eq!(zone.pairs(120), [(19, 110), (2, 90)]);
+    assert_eq!((zone.rules_at(19).min, zone.rules_at(2).max), (62, 90));
+    assert_eq!((zone.herald_tiers_at(19)[0].health_percent, zone.herald_tiers_at(2)[0].health_percent), (99, 20));
+    let boost = UmodBoost { unique_mod: 30, boost: 6, behavior: 0 };
+    assert_eq!((zone.umod_boosts_at(19), zone.umod_boosts_at(2)), (&[boost][..], &[boost][..]));
+    assert_eq!(zone.always_umods, [AlwaysUmod { unique_mod: 5, chance: 15 }]);
+    let tier = &zone.herald_tiers[0];
+    assert_eq!((tier.minion_health_percent, tier.min_unique_mods, tier.max_unique_mods), (7, 4, 5));
+    assert_eq!(tier.minions, [HeraldMinions { chance: 1, min: 6, max: 8 }]);
+    assert_eq!(tier.umod_boosts, [UmodBoost { unique_mod: 30, boost: 1, behavior: 1 }]);
 }

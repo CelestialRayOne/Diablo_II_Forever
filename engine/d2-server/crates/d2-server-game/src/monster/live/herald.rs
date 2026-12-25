@@ -2,10 +2,13 @@
 //! of the corpse, which can disappear before placement.
 
 use super::*;
-use combat::summon::{montype, uflag};
+use crate::terror_zone::HeraldMinions;
+use combat::{summon::{montype, uflag}, umod::UmodInit};
 
 const DELAY: u32 = 5 * 25;
 const MAX_TIER: usize = 5;
+/// The modifiers every unique monster starts with.
+const BASE_UMODS: [u8; 4] = [1, 2, 3, 4];
 
 #[derive(Default)]
 struct Progress {
@@ -114,7 +117,7 @@ impl Ctx<'_> {
         let Some((zone, _)) = &self.st.terror_zone else { return };
         let rules = self.st.class_rules(victim);
         let unit = self.u(victim);
-        if !rules.runs_d2r_added_content() || !rules.expansion || rules.difficulty != 2 || zone.herald_tiers.is_empty()
+        if !rules.runs_d2r_added_content() || !rules.expansion || rules.difficulty != 2
             || unit.kind != UNIT_MONSTER || unit.summoner || unit.terror.is_some_and(|t| t.herald.is_some())
             || self.st.combat.summon.summoned.contains(&victim) || self.st.combat.summon.has_flag(victim, uflag::NOXP)
             || quest_hooks::alignment(self.st, victim) != 0
@@ -125,7 +128,7 @@ impl Ctx<'_> {
         let Some(room) = unit.room else { return };
         let Some(live) = self.st.ai.rooms.get(&room).filter(|r| r.populated && !r.town && r.level > 0) else { return };
         let level = live.level as u32;
-        let Some(group) = zone.herald_level(level) else { return };
+        let Some(group) = zone.herald_level(level).filter(|_| !zone.herald_tiers_at(level).is_empty()) else { return };
         let pos = unit.pos;
         let progress = self.st.heralds.levels.entry(level).or_default();
         progress.kills = progress.kills.saturating_add(1);
@@ -133,7 +136,7 @@ impl Ctx<'_> {
             return;
         }
         let completion = self.st.group_completion(zone, &group.zone_data_id);
-        let Some(chance) = zone.herald_chance_at(self.st.heralds.next_tier(), completion) else { return };
+        let Some(chance) = zone.herald_chance_at(level, self.st.heralds.next_tier(), completion) else { return };
         if chance <= 0.0 || f64::from(self.st.combat.game_seed.draw()) >= chance * 4_294_967_296.0 {
             return;
         }
@@ -142,26 +145,85 @@ impl Ctx<'_> {
     }
 
     fn spawn_herald(&mut self, pending: Pending, tier: usize) -> Option<UnitId> {
-        let Pending { room, pos, class, killer, .. } = pending;
+        let Pending { room, pos, class, killer, level, .. } = pending;
+        let (zone, _) = self.st.terror_zone.clone()?;
+        let bonus = zone.herald_tiers_at(level).get(tier - 1)?;
         // Flag 8 keeps a bonus encounter out of quest spawn and kill counts.
         let id = self.spawn_monster_at_room_pos(killer, room, pos, class, mode::NEUTRAL, -1, 8)
             .or_else(|| self.spawn_monster_at_room_pos(killer, room, pos, class, mode::NEUTRAL, 3, 8))?;
-        self.set_monster_data_flags(id, 1 | montype::UNIQUE, true);
-        // Retain the base modifiers so the assignment includes the unique
-        // flags and name seed, even without additional random enchantments.
-        let modifiers = vec![1, 2, 3, 4];
-        for &umod in &modifiers {
-            self.umod_init(id, combat::umod::UmodInit { umod, apply: true, ..Default::default() }, false);
-        }
-        self.st.combat.summon.umods.insert(id, modifiers);
-        self.apply_herald_tier(id, tier as u32);
-        let name = self.st.combat.monskill.name_seed.get(&id).copied().unwrap_or_default();
-        let Some(herald) = self.um(id).terror.as_mut().and_then(|t| t.herald.as_mut()) else {
+        if self.u(id).terror.is_none() || self.st.class_rules(id).class.cannot_herald {
             self.free_server_unit(id);
             return None;
-        };
-        herald.live_name = Some(name);
+        }
+        self.set_monster_data_flags(id, 1 | montype::UNIQUE, true);
+        self.assign_minion_owner(id, Some(id), true, false);
+        // The rank also decides the auras, so it comes before the modifiers.
+        let rank = Herald { tier: tier as i32, follower: false, damage_percent: 0, boost: 0, treasure_level: 0, live_name: None };
+        self.um(id).terror.as_mut()?.herald = Some(rank);
+        let mut modifiers = [0; 9];
+        let mut followers = Vec::new();
+        if let Some(tables) = self.st.population_tables.clone() {
+            let boosts: Vec<_> = zone.umod_boosts_at(level).iter().chain(&bonus.umod_boosts).copied().collect();
+            let (difficulty, expansion) = (self.st.rules.difficulty, self.st.rules.expansion);
+            let count = (bonus.min_unique_mods, bonus.max_unique_mods);
+            tables.roll_unique_umods(&mut self.um(id).seed, class, difficulty, expansion, &mut modifiers, count, &boosts);
+            followers = self.spawn_herald_followers(id, &tables, &bonus.minions, &modifiers);
+        }
+        let modifiers: Vec<u8> = modifiers.into_iter().take_while(|&umod| umod != 0).collect();
+        for umod in BASE_UMODS.into_iter().chain(modifiers.iter().copied()) {
+            self.umod_init(id, UmodInit { umod, apply: true, ..Default::default() }, false);
+            self.dispatch_init_to_minions(id, umod);
+        }
+        // The assignment carries the name only next to a modifier.
+        let modifiers = if modifiers.is_empty() { BASE_UMODS.to_vec() } else { modifiers };
+        self.st.combat.summon.umods.insert(id, modifiers);
+        self.herald_bonus(id, tier as u32, false, bonus.health_percent, bonus.damage_percent, bonus.treasure_level);
+        for follower in followers {
+            let (health, damage) = (bonus.minion_health_percent, bonus.minion_damage_percent);
+            self.herald_bonus(follower, tier as u32, true, health, damage, bonus.minion_treasure_level);
+        }
+        let name = self.st.combat.monskill.name_seed.get(&id).copied().unwrap_or_default();
+        self.um(id).terror.as_mut()?.herald.as_mut()?.live_name = Some(name);
         Some(id)
+    }
+
+    /// One group of the tier's list, of the classes that follow the Herald's class or else of its own.
+    fn spawn_herald_followers(&mut self, herald: UnitId, tables: &PopulationTables, groups: &[HeraldMinions], umods: &[u8]) -> Vec<UnitId> {
+        let total: i32 = groups.iter().map(|group| group.chance.max(0)).sum();
+        let mut roll = self.um(herald).seed.draw_below(total) as i32;
+        let Some(group) = groups.iter().find(|group| {
+            roll -= group.chance.max(0);
+            roll < 0
+        }) else {
+            return Vec::new();
+        };
+        let count = group.min + self.um(herald).seed.draw_below(group.max - group.min + 1) as i32;
+        let class = self.u(herald).class_id;
+        let mut classes = tables.minions(class);
+        if classes.is_empty() {
+            classes.push(class);
+        }
+        let shared = tables.shared_umods(umods);
+        let Some(room) = self.u(herald).room else { return Vec::new() };
+        let mut followers = Vec::new();
+        for class in classes.into_iter().cycle().take(count.max(0) as usize) {
+            let pos = self.u(herald).pos;
+            let Some(unit) = self.spawn_monster_at_room_pos(herald, room, pos, class, mode::NEUTRAL, 3, 8 | ELITE) else { continue };
+            self.st.combat.summon.umods.insert(unit, shared.clone());
+            self.assign_minion_owner(unit, Some(herald), false, false);
+            self.add_minion_to_list(herald, Some(unit));
+            self.set_monster_data_flags(unit, montype::MINION, true);
+            followers.push(unit);
+        }
+        followers
+    }
+
+    /// Give a returning Herald its modifiers again. Its name keeps the auras the same.
+    pub(super) fn init_herald_umods(&mut self, id: UnitId, modifiers: &[u8], name_seed: u16) {
+        let base = if modifiers.starts_with(&BASE_UMODS) { &[][..] } else { &BASE_UMODS };
+        for &umod in base.iter().chain(modifiers) {
+            self.umod_init(id, UmodInit { umod, apply: true, name_seed, boss_no: -1, aura_last_monster: None }, true);
+        }
     }
 }
 
