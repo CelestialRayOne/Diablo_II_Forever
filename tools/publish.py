@@ -8,10 +8,14 @@ def git(where, *args):
     return subprocess.run(["git", "-C", str(where), *args], capture_output=True, check=True).stdout
 
 def copy(src, dst):
-    if dst.exists() and dst.read_bytes() == src.read_bytes():
+    now, then = src.stat(), dst.stat() if dst.exists() else None
+    if then and (then.st_size, then.st_mtime_ns) == (now.st_size, now.st_mtime_ns):
+        return
+    if then and then.st_size == now.st_size and dst.read_bytes() == src.read_bytes():
+        os.utime(dst, ns=(now.st_atime_ns, now.st_mtime_ns))
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dst)
+    shutil.copy2(src, dst)
 
 for repo in REPOS:
     src, dst = ROOT / "engine" / repo, OUT / "engine" / repo
