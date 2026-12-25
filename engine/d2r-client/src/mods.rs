@@ -7,6 +7,8 @@ pub mod belt_refill;
 pub mod combat_telemetry;
 pub mod dev_menu;
 pub mod package;
+pub mod feature_keys;
+mod orb_choices;
 pub mod player_pages;
 pub mod ragdoll_physics;
 pub mod stash_send;
@@ -573,6 +575,7 @@ pub fn declared_keybinds() -> Vec<ModKeybindSet> {
     declared
         .into_iter()
         .map(|(mod_id, decls)| ModKeybindSet { enabled: package_enabled(&mod_id), mod_id, decls })
+        .chain(feature_keys::declared(crate::native_profile::data_profile().settings()))
         .collect()
 }
 

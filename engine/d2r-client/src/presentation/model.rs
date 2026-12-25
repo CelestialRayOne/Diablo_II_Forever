@@ -639,7 +639,7 @@ pub fn item_visuals<'a>(items: impl IntoIterator<Item = &'a ItemView>) -> d2r_ui
             _ => None,
         };
         if ethereal || quantity.is_some() {
-            out.insert(item.id, d2r_ui::inventory::ItemVisual { ethereal, quantity });
+            out.insert(item.id, d2r_ui::inventory::ItemVisual { ethereal, quantity, ..Default::default() });
         }
     }
     out
@@ -1825,8 +1825,8 @@ mod tests {
             hover: Default::default(),
         };
         let visuals = item_visuals([&eth_tome, &empty_tome, &plain]);
-        assert_eq!(visuals.get(&1), Some(&ItemVisual { ethereal: true, quantity: Some(20) }));
-        assert_eq!(visuals.get(&2), Some(&ItemVisual { ethereal: false, quantity: Some(0) }));
+        assert_eq!(visuals.get(&1), Some(&ItemVisual { ethereal: true, quantity: Some(20), ..Default::default() }));
+        assert_eq!(visuals.get(&2), Some(&ItemVisual { ethereal: false, quantity: Some(0), ..Default::default() }));
         assert_eq!(visuals.get(&3), None);
 
         // Indestructible via native affix.

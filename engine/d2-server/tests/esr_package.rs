@@ -1694,7 +1694,7 @@ fn esr_the_orb_key_stores_items_and_finds_enter_the_chronicle() {
     assert_eq!(codes(&after.pages[1].items), [("rin".into(), Some((5, 1, 0)))], "the magic ring is gone");
     let stored = |record: &Record| {
         let (item, _) = item_from_d2r(&record.item, t).unwrap();
-        format!("{:?}", item.ext.unwrap().stats)
+        format!("{:?}", item.ext.unwrap().lists)
     };
     println!("ESR DATA the orb holds {}", stored(&after.pages[2].items[0]));
     assert_ne!(stored(&after.pages[2].items[0]), stored(&stash.pages[2].items[0]));

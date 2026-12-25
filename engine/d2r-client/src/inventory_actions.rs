@@ -157,6 +157,8 @@ pub enum Request {
     Cube(d2r_ui::horadric_cube_panel::CubeMove),
     /// ui: place the server cursor item at a clicked cube cell (0x18 page 3 or 0x1F; `crate::cube_actions`).
     PlaceCursorInCube { item_id: u32, column: u8, row: u8 },
+    /// A move to, from or within the charm inventory (page 6; `crate::charm_actions`).
+    Charm(crate::charm_actions::CharmMove),
     /// A move into, out of or inside our trade grid (page 2; `crate::trade_actions`).
     Trade(crate::trade_actions::TradeItemMove),
 }
@@ -184,6 +186,7 @@ pub enum Rejected {
     Ground(GroundRejected),
     /// ui: no plan for the cube move or cube cursor place (`crate::cube_actions::CubeMoveRejected`).
     Cube(crate::cube_actions::CubeMoveRejected),
+    Charm(crate::charm_actions::CharmRejected),
     /// No plan for the trade grid move (`crate::trade_actions::TradeMoveRejected`).
     Trade(crate::trade_actions::TradeMoveRejected),
 }
@@ -1609,6 +1612,15 @@ impl InventoryActions {
         None
     }
 
+    /// A move to, from or within the charm inventory of `size` cells.
+    pub fn on_charm_move(&mut self, request: crate::charm_actions::CharmMove, items: &LiveItems, size: (u8, u8), now_ms: u64) -> Result<Step, Rejected> {
+        if self.plan.is_some() {
+            return Err(Rejected::Busy);
+        }
+        let steps = crate::charm_actions::plan(items, request, size).map_err(Rejected::Charm)?;
+        self.start(Request::Charm(request), steps, now_ms)
+    }
+
     /// ui: places the server cursor item on cube page 3 ([`crate::cube_actions::plan_cube_cursor_place`]), only
     /// while the cube is the open page; one request at a time.
     pub fn on_cube_cursor_place(&mut self, item_id: u32, column: u8, row: u8, items: &LiveItems, grid: [u8; 2], now_ms: u64) -> Result<Step, Rejected> {
@@ -1642,6 +1654,8 @@ impl InventoryActions {
             Request::PlaceCursor { .. } | Request::PlaceCursorInStash { .. } | Request::DropCursor { .. } => Stage::Place,
             // ui: the cube move picks up first; the cube cursor place is one step (no restore).
             Request::Cube(_) => Stage::PickUp,
+            Request::Charm(_) if matches!(first, ItemCommand::PickUpStoredItem { .. }) => Stage::PickUp,
+            Request::Charm(_) => Stage::Place,
             Request::PlaceCursorInCube { .. } => Stage::Place,
             // The offer and the pick-up pick up first; the cursor place is one step (no restore).
             Request::Trade(crate::trade_actions::TradeItemMove::PlaceCursor { .. }) => Stage::Place,

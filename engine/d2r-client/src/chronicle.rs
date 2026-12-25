@@ -8,7 +8,7 @@ mod preferences;
 #[cfg(test)]
 pub(crate) use preferences::with_synthetic_preferences;
 
-use crate::{play::shared_session, presentation::ChronicleView};
+use crate::{play::shared_session, presentation::{ChronicleView, Find}};
 use d2_gs::{d2gs::Session, stash::Action};
 use d2_save::stash::{ChronicleEntry, ChronicleKind};
 use d2r_ui::chronicle::{
@@ -62,12 +62,13 @@ fn project(entries: Vec<ChronicleEntry>, source: impl Fn(u16) -> Option<String>)
     progress
 }
 
-fn eligibility(progress: &Progress) -> [bool; 3] {
+/// The entries the installed Chronicle lists.
+fn listed() -> &'static [Vec<Key>; 3] {
     use d2r_ui::assets::{Assets, GameReader};
     // Keep only the installed keys. Unrecognized or duplicate discoveries
     // cannot substitute for missing entries, even if the totals match.
     static KEYS: OnceLock<[Vec<Key>; 3]> = OnceLock::new();
-    let keys = KEYS.get_or_init(|| {
+    KEYS.get_or_init(|| {
         let mut keys: [Vec<Key>; 3] = Default::default();
         match GameReader::new()
             .and_then(|reader| Assets::load(Box::new(reader)))
@@ -81,8 +82,19 @@ fn eligibility(progress: &Progress) -> [bool; 3] {
             Err(error) => eprintln!("Chronicle reward catalog unavailable: {error}"),
         }
         keys
-    });
-    keys.each_ref().map(|required| {
+    })
+}
+
+/// Whether the item is one the Chronicle lists and has not got.
+pub(crate) fn lacks(progress: &Progress, find: Find) -> bool {
+    match find {
+        Find::Known(key) => !progress.found.contains_key(&key) && listed()[key.kind.index()].contains(&key),
+        Find::Unidentified => true,
+    }
+}
+
+fn eligibility(progress: &Progress) -> [bool; 3] {
+    listed().each_ref().map(|required| {
         !required.is_empty() && required.iter().all(|key| progress.found.contains_key(key))
     })
 }

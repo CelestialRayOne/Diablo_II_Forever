@@ -125,6 +125,7 @@ use d2r_assets::item_catalog::{
     InstanceName, ItemCatalog, ItemCode, ItemEntry, ItemWire, STAT_ITEM_EXTRA_STACK, STAT_ITEM_INDESCTRUCTIBLE, STAT_MAXDURABILITY, ServerItemId,
     WireNames, WireRow, WireRuneword,
 };
+use d2r_ui::chronicle::model::{Key, Kind};
 use d2r_ui::inventory_layout::GridDims;
 use d2_gs::item_commands::{self as cmd, GridCell, ItemCommand, ItemGuid, StoragePage};
 use d2_items::item_stats::{ItemStat, ItemStats, StatDef, StatDefs, StatListKind, decode_item_stats};
@@ -134,6 +135,7 @@ use d2_items::items::{
 };
 
 use crate::presentation::{
+    Find,
     BeltItemView, BeltView, CursorItemView, HoverCount, HoverEarOwner, HoverField, HoverQuality, HoverSocketItem, HoverSocketSlot, HoverSockets,
     HoverStat, HoverStatLists, InventoryView, ItemHover, ItemView, Location, MoveRequest, NameStatus,
 };
@@ -2901,6 +2903,8 @@ fn hover_of(
         // Title colour facts (`d2r_ui::item_title`); an empty type chain = itemtypes.txt not read.
         runeword: item.flags.map(|f| f.has(ItemFlags::RUNEWORD)),
         rune: (!entry.type_chain.is_empty()).then(|| entry.is_type("rune")),
+        charm: entry.is_type("char"),
+        find: find(item),
         event_item: entry.event_item,
         sockets,
         durability,
@@ -2919,6 +2923,24 @@ fn hover_of(
 /// units. A stop keeps the stats read before it (`complete` false: the property lines end with their incomplete
 /// marker); complete lists followed by more than byte padding were read out of step and give `Unknown`. `Absent`
 /// for a compact or unidentified item. Totals use [`LiveItem::own_stats`], which takes complete lists only.
+/// How the Chronicle knows the item. The server does not say which set or unique item an unidentified one is.
+fn find(item: &LiveItem) -> Option<Find> {
+    let key = |kind, id: u16| Some(Find::Known(Key { kind, id: id.into() }));
+    if item.flags?.has(ItemFlags::RUNEWORD) {
+        return item.runeword.and_then(|id| key(Kind::Runeword, id));
+    }
+    let kind = match item.quality? {
+        ItemQuality::Set => Kind::Set,
+        ItemQuality::Unique => Kind::Unique,
+        _ => return None,
+    };
+    match item.quality_row {
+        WireRow::Row(row) => key(kind, row),
+        WireRow::NotSent => Some(Find::Unidentified),
+        _ => None,
+    }
+}
+
 fn hover_stats(item: &LiveItem) -> HoverField<HoverStatLists> {
     let stats = match &item.tail {
         InstanceTail::Compact => return HoverField::Absent,
@@ -4620,6 +4642,8 @@ Odd	odd	1	1	x
                 runeword: Some(false),
                 // This catalog has no itemtypes.txt: the rune type and the fields after the name are UNRESOLVED.
                 rune: None,
+                charm: false,
+                find: None,
                 event_item: None,
                 sockets: HoverField::Absent,
                 durability: HoverField::Unknown,

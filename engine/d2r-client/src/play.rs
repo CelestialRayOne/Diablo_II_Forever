@@ -194,7 +194,7 @@ fn competes_with_shared(action: Action) -> bool {
         | Action::AutoGoldPickup { .. }
         | Action::UseItem(_) | Action::UseItemOnItem { .. } | Action::SelectWeaponSet(_)
         | Action::BeltCell { .. } | Action::MoveBagToBelt { .. } | Action::StoredToBelt(_) | Action::UseBelt { .. }
-        | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::CubeTransmute
+        | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::MoveCharm(_) | Action::CubeTransmute
         | Action::TradeItem(_) | Action::VendorSellCursor { .. } | Action::VendorSell { .. } | Action::VendorBuy { .. }
         | Action::StashWithdraw { .. } | Action::StashDeposit { .. } | Action::DropGold { .. }
         | Action::Wire(Wire::MercItem { .. } | Wire::MercSlot { .. } | Wire::StackItem { .. }
@@ -1973,7 +1973,7 @@ impl Network {
         let event = match why {
             Rejected::Equip { .. } => 20, // <class>_cantuseyet
             Rejected::NoFreeCell => 23,   // <class>_cantcarry_1 / assassin_cant_carry
-            Rejected::Plan(_) | Rejected::Use(_) | Rejected::Stash(_) | Rejected::Ground(_) | Rejected::Cube(_) => 19, // <class>_impossible_1
+            Rejected::Plan(_) | Rejected::Use(_) | Rejected::Stash(_) | Rejected::Ground(_) | Rejected::Cube(_) | Rejected::Charm(_) => 19, // <class>_impossible_1
             Rejected::Busy | Rejected::NoPosition | Rejected::Refused(_) | Rejected::Trade(_) => return,
         };
         self.sounds.unit_event(0, me, event, Some(me), self.world.hud.class);
@@ -2850,15 +2850,15 @@ impl Network {
                 Ok(command) => self.send_moves(vec![command]),
                 Err(why) => eprintln!("movement: resurrect not sent: {why:?}"),
             },
-            Action::MoveItem(_) | Action::MoveBagItem { .. } | Action::PlaceBagCursor(_) | Action::PlaceBagTarget { .. } | Action::UseItem(_) | Action::UseItemOnItem { .. } | Action::PlaceBodyCursor(_) | Action::PlaceCursorItem { .. } | Action::PickStashItem(_) | Action::PickBagItem(_) | Action::PickEquipmentItem { .. } | Action::MoveStashItem { .. } | Action::PlaceCursorInStash { .. } | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::DropCursorItem { .. } | Action::PickUpGroundItem { .. } | Action::DropCarriedItem { .. } | Action::TradeItem(_)
+            Action::MoveItem(_) | Action::MoveBagItem { .. } | Action::PlaceBagCursor(_) | Action::PlaceBagTarget { .. } | Action::UseItem(_) | Action::UseItemOnItem { .. } | Action::PlaceBodyCursor(_) | Action::PlaceCursorItem { .. } | Action::PickStashItem(_) | Action::PickBagItem(_) | Action::PickEquipmentItem { .. } | Action::MoveStashItem { .. } | Action::PlaceCursorInStash { .. } | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::MoveCharm(_) | Action::DropCursorItem { .. } | Action::PickUpGroundItem { .. } | Action::DropCarriedItem { .. } | Action::TradeItem(_)
                 if self.ui.pending() == Some(UiCommand::SwapWeaponSets) =>
             {
                 eprintln!("inventory: {action:?} ignored, the weapon swap is still waiting for the server");
             }
-            Action::MoveItem(_) | Action::MoveBagItem { .. } | Action::PlaceBagCursor(_) | Action::PlaceBagTarget { .. } | Action::UseItem(_) | Action::UseItemOnItem { .. } | Action::PlaceBodyCursor(_) | Action::PlaceCursorItem { .. } | Action::PickStashItem(_) | Action::PickBagItem(_) | Action::PickEquipmentItem { .. } | Action::MoveStashItem { .. } | Action::PlaceCursorInStash { .. } | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::DropCursorItem { .. } | Action::PickUpGroundItem { .. } | Action::DropCarriedItem { .. } | Action::TradeItem(_) if self.belt.busy() => { // TradeItem
+            Action::MoveItem(_) | Action::MoveBagItem { .. } | Action::PlaceBagCursor(_) | Action::PlaceBagTarget { .. } | Action::UseItem(_) | Action::UseItemOnItem { .. } | Action::PlaceBodyCursor(_) | Action::PlaceCursorItem { .. } | Action::PickStashItem(_) | Action::PickBagItem(_) | Action::PickEquipmentItem { .. } | Action::MoveStashItem { .. } | Action::PlaceCursorInStash { .. } | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::MoveCharm(_) | Action::DropCursorItem { .. } | Action::PickUpGroundItem { .. } | Action::DropCarriedItem { .. } | Action::TradeItem(_) if self.belt.busy() => { // TradeItem
                 eprintln!("inventory: {action:?} ignored, a belt request is still waiting for the server");
             }
-            Action::MoveItem(_) | Action::MoveBagItem { .. } | Action::PlaceBagCursor(_) | Action::PlaceBagTarget { .. } | Action::UseItem(_) | Action::UseItemOnItem { .. } | Action::PlaceCursorItem { .. } | Action::PickStashItem(_) | Action::PickBagItem(_) | Action::PickEquipmentItem { .. } | Action::MoveStashItem { .. } | Action::PlaceCursorInStash { .. } | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::DropCursorItem { .. } | Action::PickUpGroundItem { .. } | Action::DropCarriedItem { .. } | Action::TradeItem(_)
+            Action::MoveItem(_) | Action::MoveBagItem { .. } | Action::PlaceBagCursor(_) | Action::PlaceBagTarget { .. } | Action::UseItem(_) | Action::UseItemOnItem { .. } | Action::PlaceCursorItem { .. } | Action::PickStashItem(_) | Action::PickBagItem(_) | Action::PickEquipmentItem { .. } | Action::MoveStashItem { .. } | Action::PlaceCursorInStash { .. } | Action::MoveCubeItem(_) | Action::PlaceCursorInCube { .. } | Action::MoveCharm(_) | Action::DropCursorItem { .. } | Action::PickUpGroundItem { .. } | Action::DropCarriedItem { .. } | Action::TradeItem(_)
                 if self.wire.item_use.waiting(self.now_ms()) =>
             {
                 // The server cursor item is in flight (socket, tome, cube, stack).
@@ -3236,6 +3236,16 @@ impl Network {
                     Ok(step) => self.handle(step),
                     Err(Rejected::Busy) => eprintln!("inventory: {action:?} ignored, an item request is still waiting for the server"),
                     Err(why) => eprintln!("inventory: {action:?} not sent: {why:?}"),
+                }
+            }
+            Action::MoveCharm(request) => {
+                let Some(page) = crate::native_profile::data_profile().settings().charm_page else { return Ok(true) };
+                match self.inventory.on_charm_move(request, &self.world.items, page.size, now) {
+                    Ok(step) => self.handle(step),
+                    Err(why) => {
+                        self.inventory_refusal_voice(&why);
+                        eprintln!("inventory: {action:?} not sent: {why:?}");
+                    }
                 }
             }
             Action::PlaceCursorInCube { item_id, column, row } => {

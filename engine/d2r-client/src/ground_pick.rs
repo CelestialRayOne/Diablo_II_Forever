@@ -329,6 +329,16 @@ fn with_sockets(text: String, hover: &ItemHover) -> String {
     }
 }
 
+/// Puts `line` below the names of the drops that `lacks` names. A label is drawn from its last line up.
+pub fn mark_unfound(labels: &mut [GroundLabel<GroundKey>], items: &[GroundItemView], line: &str, lacks: impl Fn(crate::presentation::Find) -> bool) {
+    for label in labels {
+        let find = items.iter().find(|item| item.key == label.key).and_then(|item| item.hover.find);
+        if find.is_some_and(&lacks) {
+            label.text = format!("{line}\n{}", label.text);
+        }
+    }
+}
+
 pub fn labels_for_frame(
     items: &[GroundItemView],
     drawn: &ItemDrawnBounds,
@@ -1959,6 +1969,39 @@ pub(crate) mod tests {
                 assert!(!hit, "crowded pile labels {i} and {j} must not overlap: {a:?} vs {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn drops_missing_in_the_chronicle_get_a_line_below_their_name() {
+        use crate::presentation::Find;
+        use d2r_ui::chronicle::model::{Key, Kind};
+        let known = |id| Some(Find::Known(Key { kind: Kind::Unique, id }));
+        let finds = [known(3), known(4), Some(Find::Unidentified), None];
+        let key = |id: usize| GroundKey { id: id as u32, spawn: 1 };
+        let items: Vec<_> = finds.iter().enumerate().map(|(id, &find)| GroundItemView {
+            key: key(id),
+            arrival: 1,
+            code: None,
+            art: None,
+            table: None,
+            subtile: [1, 1],
+            depth: 1.,
+            action: ItemAction::OnGround,
+            mode: Some(ItemMode::OnGround),
+            held_drop: false,
+            refusal_replay: false,
+            label: Some("Shako".into()),
+            amount: GroundAmount::None,
+            size: None,
+            quality: None,
+            quality_row: None,
+            hover: ItemHover { find, ..ItemHover::default() },
+        }).collect();
+        let drawn = drawn_items(&(0..4).map(|id| boxed(key(id), [1., 1., 9., 9.])).collect::<Vec<_>>());
+        let mut labels = labels_for_frame(&items, &drawn, &[], |_| Tint::Unique);
+        mark_unfound(&mut labels, &items, "\u{ff}c1Missing", |find| find != Find::Known(Key { kind: Kind::Unique, id: 4 }));
+        let marked = "\u{ff}c1Missing\nShako";
+        assert_eq!(labels.iter().map(|label| label.text.as_str()).collect::<Vec<_>>(), [marked, "Shako", marked, "Shako"]);
     }
 
     /// Auto-Gold Pickup gates (option on/off, alive, empty cursor, non-modal, gold cap),

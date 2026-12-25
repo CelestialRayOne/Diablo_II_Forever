@@ -7,9 +7,11 @@
 //! The wire has no pick-up-to-cursor message: a pick is the item's own move request to its top-left cell.
 #![allow(dead_code)] // called by the window wiring lane
 
-use d2r_ui::inventory::{Item, Location};
+use d2_tables::charm_page::{self, CharmPage, Tint};
+use d2r_ui::inventory::{Item, ItemVisuals, Location};
 use d2r_ui::inventory_tabs::{CellRect, ExtraPageLayout, InventoryTabs, PageClick, Tab};
 
+use crate::charm_actions::{CharmMove, CharmTarget};
 use crate::mods::player_pages::{MoveError, PlayerPagesHandle};
 use crate::presentation::{model, ItemView};
 
@@ -129,7 +131,44 @@ fn footprint(item: &ItemView) -> Option<Footprint> {
 
 /// The pages the strip shows: empty until the server accepted extra pages.
 pub(super) fn visible_pages(handle: &PlayerPagesHandle) -> Vec<ExtraPageLayout> {
-    if handle.is_accepted() { handle.pages() } else { Vec::new() }
+    let mut pages = if handle.is_accepted() { handle.pages() } else { Vec::new() };
+    pages.extend(charm_layout(crate::native_profile::data_profile().settings().charm_page));
+    pages
+}
+
+/// The charm inventory of the game data. The game's own item commands move its items (`crate::charm_actions`), so it
+/// needs no accepted session.
+pub(super) fn charm_layout(page: Option<CharmPage>) -> Option<ExtraPageLayout> {
+    let (cols, rows) = page?.size;
+    Some(ExtraPageLayout { page: charm_page::PAGE, cols, rows, name: "Charm Inventory".into(), charm_rects: Vec::new() })
+}
+
+/// What a click on the charm inventory asks for: the carried item goes to the cell (`fit`: to the first free one), an
+/// item there goes to the cursor, or with `fit` to the backpack cell `bag` finds for its size.
+pub(super) fn charm_click(layout: &ExtraPageLayout, contents: &PageItems, carried: Option<(u32, [u8; 2])>, click: PageClick, fit: bool, bag: impl FnOnce([u8; 2]) -> Option<[u8; 2]>) -> Option<CharmMove> {
+    let page = |(x, y)| CharmTarget::Page { x, y };
+    if let Some((item_id, size)) = carried {
+        let to = if fit { first_free(layout, contents, size)? } else { (click.x, click.y) };
+        return Some(CharmMove { item_id, to: page(to) });
+    }
+    let item = contents.item_at(click.x, click.y)?;
+    let to = if fit { bag(item.size).map(|[x, y]| CharmTarget::Bag { x, y })? } else { CharmTarget::Cursor };
+    Some(CharmMove { item_id: item.id, to })
+}
+
+/// The colour of the charms among `items` that do nothing where they lie: those of the backpack.
+pub(super) fn mark_idle_charms(page: Option<CharmPage>, items: &[ItemView], visuals: &mut ItemVisuals) {
+    let Some(page) = page.filter(|page| !page.backpack_works) else { return };
+    let colour = match page.tint {
+        Tint::Red => [255, 70, 70],
+        Tint::Green => [80, 255, 80],
+        Tint::Blue => [90, 130, 255],
+        Tint::Yellow => [255, 235, 80],
+        Tint::PaleRed => [255, 150, 150],
+    };
+    for item in items.iter().filter(|i| i.hover.charm && matches!(i.location, Location::Bag { .. })) {
+        visuals.entry(item.id).or_default().idle = Some(colour);
+    }
 }
 
 /// Brings the strip in line with the session; returns whether any extra tab is shown.
@@ -498,6 +537,37 @@ mod tests {
         assert_eq!(page.panel_items()[0].icon, Some("items/misc/charm/charm_small"));
         assert_eq!(page.panel_items_for(d2r_ui::assets::UiMode::Hd)[0].icon, Some("items/misc/charm/charm_small"));
         assert_eq!(page.panel_items_for(classic)[0].icon, Some("data/global/items/invch1"));
+    }
+
+    fn charm_settings(text: &str) -> Option<CharmPage> {
+        d2_tables::settings::GameSettings::parse([("charm-inv".to_owned(), text.to_owned())].into()).unwrap().0.charm_page
+    }
+
+    #[test]
+    fn a_charm_page_click_puts_takes_and_fits() {
+        let layout = charm_layout(charm_settings("[charm-inv]\nsize = 'half'\n")).unwrap();
+        assert_eq!((layout.page, layout.cols, layout.rows), (6, 5, 4));
+        let items = PageItems { page: 6, items: vec![view(10, 1, 0, [1, 3])] };
+        let at = |x, y| PageClick { page: 6, x, y };
+        let click = |carried, to, fit| charm_click(&layout, &items, carried, to, fit, |_| Some([9, 2])).map(|m| (m.item_id, m.to));
+        assert_eq!(click(Some((7, [1, 1])), at(4, 3), false), Some((7, CharmTarget::Page { x: 4, y: 3 })));
+        assert_eq!(click(Some((7, [2, 2])), at(4, 3), true), Some((7, CharmTarget::Page { x: 2, y: 0 })));
+        assert_eq!(click(None, at(1, 2), false), Some((10, CharmTarget::Cursor)));
+        assert_eq!(click(None, at(1, 2), true), Some((10, CharmTarget::Bag { x: 9, y: 2 })));
+        assert_eq!(click(None, at(0, 0), false), None);
+    }
+
+    #[test]
+    fn only_charms_of_the_backpack_are_marked_as_idle() {
+        let mut items = vec![view(1, 0, 0, [1, 1]), view(2, 1, 0, [1, 1])];
+        items[0].hover.charm = true;
+        let marked = |text| {
+            let mut visuals = ItemVisuals::new();
+            mark_idle_charms(charm_settings(text), &items, &mut visuals);
+            visuals.into_iter().map(|(id, visual)| (id, visual.idle)).collect::<Vec<_>>()
+        };
+        assert_eq!(marked("[charm-inv]\ninactive_charm_tint = 'red'\n"), [(1, Some([255, 70, 70]))]);
+        assert!(marked("[charm-inv]\nallow_inventory_charms = true\n").is_empty());
     }
 
     #[test]
