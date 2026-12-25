@@ -152,6 +152,8 @@ pub struct GameSettings {
     pub stash: StashSettings,
     /// Life, level, auras and resistances on the monster health bar.
     pub monster_hud: bool,
+    /// The in-game console, and the cheats it can turn on in an own game.
+    pub console: bool,
     pub gold_pickup: Option<GoldPickup>,
     pub formula_stats: FormulaStats,
     /// Items that need a perk (ESR).
@@ -217,6 +219,7 @@ impl GameSettings {
         player: PlayerSettings { respec: false, drop_mercenary_equipment: false },
         stash: VANILLA_STASH,
         monster_hud: false,
+        console: false,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
         unusable_items: None,
@@ -243,6 +246,7 @@ impl GameSettings {
         automap: AutomapSettings { address: true, game_id: true, mod_name: true, ..VANILLA_AUTOMAP },
         stash: StashSettings { shared_gold_pays: true, ..VANILLA_STASH },
         monster_hud: false,
+        console: true,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
         unusable_items: None,
@@ -427,6 +431,8 @@ impl GameSettings {
             });
         });
         section("monster_hud", &mut |s| s.bool("enabled", &mut self.monster_hud));
+        let developer = file.table.get("d2rloader").and_then(|t| t.get("developer")).and_then(Value::as_table).unwrap_or(&none);
+        Section { file: LOADER_FILE, name: "developer", table: developer, problems: file.problems }.bool("enable_console", &mut self.console);
     }
 
     /// Plugins that set the same limits as D2RLoader have the last word.

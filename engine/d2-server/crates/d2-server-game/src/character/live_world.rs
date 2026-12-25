@@ -5159,6 +5159,8 @@ mod live_world_ascendancies;
 mod live_world_specializations;
 #[path = "live_world_debug.rs"]
 mod live_world_debug;
+#[path = "live_world_console.rs"]
+mod live_world_console;
 pub use live_world_debug::{DebugCommand, DebugReply, DebugValue};
 
 #[cfg(test)]
