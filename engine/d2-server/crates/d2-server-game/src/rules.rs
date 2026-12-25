@@ -209,10 +209,33 @@ pub(crate) fn use_esr_settings() {
                 "[d2rcore.game_rules]\nhit_chance_min_percent = 0\nhit_chance_max_percent = 100\nrunning_block_percent = 100\n\
                  running_defense_percent = 100\nmonster_drop_item_cap = 50\ngamble_offer_max = 20\nlarzuk_magic_socket_cap = 2\n",
             ),
+            file(
+                "lf-caster-priority",
+                "[lf-caster-priority]\nenabled = true\naurafilter_bit = 0x40000000\nbolt_count = 1\nrequire_caster_in_range = true\n[lf-calc6]\ncalc6_srvhitfunc = 61\n",
+            ),
             file("dodge-avoid-evade-cap", "[dodge_avoid_evade_cap]\ncap_percent = 75\n"),
             file("magic-find-soft-tail", "[magic_find_soft_tail]\ntail_percent = 10\n"),
             file("playermode-stat", "[playermode-stat]\nstat_id = 410\n"),
             file("sequence-skill-stat", "[sequence-skill-stat]\nstat_id = 1050\n"),
+            file(
+                "shrine-rework",
+                "[removal]\nremoved_shrine_codes = [2, 3, 14, 17, 19, 21, 22]\n[effects]\narmor_damage_reduction = 33\n\
+                 damage_reduction_stat = 1075\ncombat_stats = [398, 832]\ncombat_value = 50\nskill_bonus = [2, 4, 6]\n\
+                 mana_recharge_regen_percent = 5\nresist_max_bonus = 10\n[sharing]\nradius_yards = 40\n",
+            ),
+            file(
+                "monster-affixes",
+                "fire_enchanted_skill = 1\nspectral_hit_skill_1 = 1\ncursed_skills = [1]\nhigh_level_start = 100\n\
+                 strong_damage_percent = 100\nstrong_spell_damage_percent = 100\nstrong_percent_per_level = 5\n\
+                 fast_attack_rate_normal = 25\nfast_cast_rate_normal = 25\nfast_cast_rate_stat = 105\nfast_frames_stat = 1029\n\
+                 fast_frames_percent_per_level = 5\nfast_frames_minimum = 5\nmana_burn_percent = 20\n\
+                 mana_burn_cooldown_frames = 50\nmana_burn_cooldown_percent_per_level = 5\nmagic_resistant_percent_per_level = 5\n\
+                 aura_enchanted_skills = [{ skill = 1608, divisor = 1 }]\n",
+            ),
+            file("treasure-goblin", "[treasure_goblin]\ndespawn_seconds = 25\nportal_wait_seconds = 5\n"),
+            file("dynamic-etype", "[dynamic_etype]\ncalc_column = 9\n"),
+            file("bound-baal-ai", "[bound_baal_ai]\ntargeting = true\nclone = true\ntentacles = true\n"),
+            file("sandraider-ai", "[sandraider_ai]\ngather_distance = 1\ngather_ticks = 5\nwindup = false\ncharge_skill = \"self\"\n"),
             file("gold-capacities", "[gold-capacities]\ngold_per_level = 1000000\nstash_gold = 2000000000\n"),
         ]
         .into(),

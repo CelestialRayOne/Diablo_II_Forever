@@ -4,6 +4,7 @@
 use super::boundary::B;
 use super::ai_special::{ai_function_from_table, check_if_boss_needs_to_teleport, get_target_hidden};
 use super::general_ai_table::GENERAL_AI;
+pub(crate) use super::ai_goblin::{Escape, Goblin};
 use crate::seed::Seed;
 
 pub(crate) type UnitId = u32;
@@ -263,6 +264,25 @@ pub(crate) trait AiHost {
     /// Eastern Sun Resurrected's changes to monster behaviour.
     fn esr_rules(&self) -> bool {
         false
+    }
+    /// Whether a shadow warrior's cooldowns and weapons allow the skill (ESR).
+    fn shadow_may_use(&mut self, _unit: UnitId, _skill: i32) -> bool {
+        true
+    }
+    /// What a treasure goblin remembers.
+    fn goblin(&self, _unit: UnitId) -> Option<super::ai_goblin::Goblin> {
+        None
+    }
+    fn set_goblin(&mut self, _unit: UnitId, _goblin: super::ai_goblin::Goblin) {}
+    /// Open a portal at the first place in `at` with room, and take the goblin away at the frame `end`.
+    fn goblin_leaves(&mut self, _unit: UnitId, _at: Vec<[i32; 2]>, _end: u32) {}
+    /// The first cell on the line that `mask` blocks.
+    fn line_blocked_at(&self, _unit: UnitId, _from: (i32, i32), _to: (i32, i32), _mask: u32) -> Option<(i32, i32)> {
+        None
+    }
+    /// The settings of the mod in play.
+    fn mod_settings(&self) -> &'static d2_tables::GameSettings {
+        d2_tables::DataProfile::Legacy114d.settings()
     }
     fn colossal_status(&self, _index: usize) -> ColossalStatus {
         ColossalStatus::default()
@@ -756,6 +776,7 @@ fn think_function<H: AiHost>(name: &str) -> Option<Think<H>> {
                 .or_else(|| super::ai_baal::think::<H>(name))
                 .or_else(|| super::ai_boss::think::<H>(name))
                 .or_else(|| super::ai_special::think::<H>(name))
+                .or_else(|| super::ai_goblin::think::<H>(name))
                 .or_else(|| super::ai_uber::think::<H>(name));
         }
     })
@@ -1375,7 +1396,7 @@ pub(crate) fn ported_general_rows() -> impl Iterator<Item = (usize, &'static str
 pub(crate) fn is_ported(name: &str) -> bool {
     PORTED_THINK.contains(&name)
         || super::ai_act5::colossal::ENTRIES.iter().any(|entry| entry.main == name)
-        || [super::ai_act1::NAMES, super::ai_act2::NAMES, super::ai_act3::NAMES, super::ai_act4::NAMES, super::ai_act5::NAMES, super::ai_act5_minions::NAMES, super::ai_act5_siege::NAMES, super::ai_pet::NAMES, super::ai_hire::NAMES, super::ai_shadow::NAMES, super::ai_npc::NAMES, super::ai_baal::NAMES, super::ai_boss::NAMES, super::ai_special::NAMES, super::ai_uber::NAMES]
+        || [super::ai_act1::NAMES, super::ai_act2::NAMES, super::ai_act3::NAMES, super::ai_act4::NAMES, super::ai_act5::NAMES, super::ai_act5_minions::NAMES, super::ai_act5_siege::NAMES, super::ai_pet::NAMES, super::ai_hire::NAMES, super::ai_shadow::NAMES, super::ai_npc::NAMES, super::ai_baal::NAMES, super::ai_boss::NAMES, super::ai_special::NAMES, super::ai_uber::NAMES, super::ai_goblin::NAMES]
             .iter()
             .any(|names| names.contains(&name))
 }

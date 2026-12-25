@@ -454,7 +454,7 @@ impl Ctx<'_> {
             if self.ass_is_hireling(target) {
                 divisor = 10;
             } else {
-                if self.st.class_rules(target).class.flag(flag::BOSS) || HitHost::check_monster_type(self, target, 2) {
+                if self.marked_boss(target) || HitHost::check_monster_type(self, target, 2) {
                     divisor = 8;
                 }
                 let pc = self.u(target).stat(stat::MONSTER_PLAYERCOUNT).max(1);
@@ -553,7 +553,7 @@ impl Ctx<'_> {
             slow = slow.min(0x32);
         } else if self.u(target).kind == UNIT_MONSTER {
             if HitHost::check_monster_type(self, target, 0xC)
-                || self.st.class_rules(target).class.flag(flag::BOSS)
+                || self.marked_boss(target)
                 || self.ass_is_hireling(target)
             {
                 slow = slow.min(0x32);
@@ -811,7 +811,7 @@ impl Ctx<'_> {
 
     /// Targetless item events use the current path point, including a zero point.
     /// A new point cast can still be waiting for writeback to the player's walk path.
-    fn cast_item_effect_at_path_target(&mut self, unit: UnitId, skill: i32, level: i32, param: i32) -> bool {
+    pub(super) fn cast_item_effect_at_path_target(&mut self, unit: UnitId, skill: i32, level: i32, param: i32) -> bool {
         if self.u(unit).state(STATE_UNINTERRUPTABLE) && !self.esr_combat() {
             return false;
         }
@@ -873,6 +873,18 @@ impl Ctx<'_> {
 
     /// Execute an item-triggered skill.
     fn ai_cast_item_effect_skill(
+        &mut self,
+        unit: UnitId,
+        skill: i32,
+        level: i32,
+        target: Option<UnitId>,
+        xy: (i32, i32),
+        param: i32,
+    ) -> Option<(Option<(u8, u32)>, Option<(i32, i32)>)> {
+        self.as_own_cast(unit, |ctx| ctx.cast_item_effect_skill(unit, skill, level, target, xy, param))
+    }
+
+    fn cast_item_effect_skill(
         &mut self,
         unit: UnitId,
         skill: i32,

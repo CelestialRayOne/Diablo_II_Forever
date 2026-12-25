@@ -25,8 +25,7 @@ const ATTACKRATE: i32 = 68;
 const OTHER_ANIMRATE: u32 = 69;
 /// `damageresist`, `magicresist`, `fireresist`, `lightresist`, `coldresist`, `poisonresist`.
 const RESISTS: [i32; 6] = [36, 37, 39, 41, 43, 45];
-/// MonStats primeevil (byte 0, bit 7) and noaura flags.
-const MONFLAG_PRIMEEVIL: usize = 7;
+/// The MonStats noaura flag.
 const MONFLAG_NOAURA: usize = 27;
 
 /// The source selects the room list and supplies the attacker for target checks.
@@ -68,8 +67,9 @@ pub(crate) struct AuraArg {
     /// Duration through the next periodic tick, plus one frame.
     pub(crate) delay: i32,
     pub(crate) state: i32,
-    pub(crate) stats: [i32; 6],
-    pub(crate) calcs: [i32; 6],
+    /// Up to 6 aura or 14 passive stats.
+    pub(crate) stats: [i32; 14],
+    pub(crate) calcs: [i32; 14],
     /// State to remove for function 65 or target stat switch for function 66.
     pub(crate) flag: i32,
     pub(crate) applied: i32,
@@ -84,7 +84,7 @@ pub(crate) struct AuraArg {
 impl Default for AuraArg {
     fn default() -> Self {
         // A slot without a stat holds -1: stat 0 is strength.
-        Self { skill: 0, level: 0, delay: 0, state: 0, stats: [-1; 6], calcs: [0; 6], flag: 0, applied: 0, list: None, expire: None, damage: None }
+        Self { skill: 0, level: 0, delay: 0, state: 0, stats: [-1; 14], calcs: [0; 14], flag: 0, applied: 0, list: None, expire: None, damage: None }
     }
 }
 
@@ -257,6 +257,14 @@ impl Ctx<'_> {
             } else {
                 self.deactivate_aura(unit, skill, skill);
             }
+        }
+    }
+
+    /// aura-reactivation: death stops the auras of every item, and only a change of gear starts them again. Start
+    /// those of the items the player still carries, such as charms, once they stand up.
+    pub(crate) fn restart_carried_auras(&mut self, player: UnitId) {
+        if self.esr_combat() {
+            self.sync_item_auras(player, &BTreeMap::new());
         }
     }
 
@@ -517,8 +525,7 @@ impl Ctx<'_> {
         arg.list = Some(index);
         let esr = self.esr_combat();
         let count = self.st.rules.states.stats.len() as i32;
-        for k in 0..6 {
-            let (stat, value) = (arg.stats[k], arg.calcs[k]);
+        for (stat, value) in arg.stats.into_iter().zip(arg.calcs) {
             if (value == 0 && !esr) || !(stat >= i32::from(!esr) && stat < count) {
                 continue;
             }
@@ -654,10 +661,10 @@ impl Ctx<'_> {
                 if flags & 4 != 0 && !(class.flag(flag::L_UNDEAD) || class.flag(flag::H_UNDEAD)) {
                     return false;
                 }
-                if flags & 0x4000 != 0 && class.flag(flag::BOSS) {
+                if flags & 0x4000 != 0 && self.marked_boss(target) {
                     return false;
                 }
-                if flags & 0x40000 != 0 && class.flag(MONFLAG_PRIMEEVIL) {
+                if flags & 0x40000 != 0 && self.marked_prime_evil(target) {
                     return false;
                 }
             }
@@ -698,7 +705,7 @@ impl Ctx<'_> {
                 return false;
             }
         }
-        if flags & 0x80000 != 0 && self.u(target).state(STATE_JUSTHIT) {
+        if flags & 0x80000 != 0 && (if self.tracks_hits() { self.recently_hit(self.cast_id(unit), target) } else { self.u(target).state(STATE_JUSTHIT) }) {
             return false;
         }
         if flags & 0x200 == 0 {

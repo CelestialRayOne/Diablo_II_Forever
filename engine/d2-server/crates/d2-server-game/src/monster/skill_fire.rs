@@ -11,19 +11,17 @@ pub(super) const APOCALYPSE: i32 = 401;
 
 const RING_SHOT: usize = 689;
 const WAVE_FRONT: usize = 690;
-const UNVEILING: usize = 708;
 const PENTAGRAM: usize = 722;
+const UNVEIL: i32 = 42;
+const FRONT: i32 = 38;
 
 pub(super) fn handles_cast(skill: i32, func: i32) -> bool {
-    matches!((skill, func), (RING, 154) | (WAVE, 156) | (APOCALYPSE, 123))
+    matches!((skill, func), (RING, 154) | (_, 156) | (APOCALYPSE, 123))
 }
 
-pub(super) fn wave_handler(skill: i32, id: usize, func: i32) -> bool {
-    skill == WAVE && matches!((id, func), (UNVEILING, 42) | (WAVE_FRONT, 38))
-}
-
-pub(super) fn uses_next_hit(flight: &Flight, fixed: &FixedRows) -> bool {
-    matches!((fixed.base_skill(flight.skill), fixed.base_missile(flight.missile)), (RING, RING_SHOT) | (WAVE, WAVE_FRONT))
+/// Do 42 spreads a wall of missiles that run do 38.
+pub(super) fn wave_handler(row: &MissileRow) -> bool {
+    row.native && matches!(row.srv_do_func, UNVEIL | FRONT)
 }
 
 pub(super) fn ring_missile(flight: &Flight, fixed: &FixedRows, row: &MissileRow) -> bool {
@@ -66,7 +64,7 @@ impl Ctx<'_> {
                 }
                 launched
             }
-            (WAVE, UNVEILING) if missile.srv_do_func == 42 && missile.sub_missile[0] == self.fixed_missile(WAVE_FRONT) as i32 => {
+            _ if row.srvdofunc == 156 && missile.srv_do_func == UNVEIL && missile.sub_missile[0] >= 0 => {
                 let aim = self.target_or_cursor(caster);
                 if aim == at || aim.0 == 0 || aim.1 == 0 {
                     return false;
@@ -111,7 +109,7 @@ impl Ctx<'_> {
             self.skill_calc_value(owner, self.skill_row(self.fixed(RING)).calc[0], self.fixed(RING), flight.level).max(1)
         };
         self.apply_area_effect(owner, cell(flight.fixed), radius, 0x8583, false, |ctx, target| {
-            if row.next_hit && !ctx.mark_native_hit(ctx.fixed(RING), target, row.next_delay) {
+            if row.next_hit && !ctx.mark_recent_hit(flight.cast, target, row.next_delay) {
                 return false;
             }
             ctx.apply_damage_to_target(owner, target, &mut damage.clone());
@@ -131,7 +129,7 @@ impl Ctx<'_> {
             self.retire(guid, at, Retire::Expired);
             return true;
         }
-        if flight.missile == self.fixed_missile(WAVE_FRONT) {
+        if row.srv_do_func == FRONT {
             if flight.target_xy.0 > 0 {
                 if let Some(f) = self.st.combat.flights.get_mut(&guid) {
                     f.target_xy.0 -= 1;
@@ -146,7 +144,7 @@ impl Ctx<'_> {
         let (width, delay) = flight.target_xy;
         let (period, step) = (row.param[0], row.param[1]);
         let frame = Self::elapsed(flight);
-        if period <= 0 || step <= 0 || width < 0 || flight.remaining <= 0 || row.sub_missile[0] != self.fixed_missile(WAVE_FRONT) as i32 {
+        if period <= 0 || step <= 0 || width < 0 || flight.remaining <= 0 || row.sub_missile[0] < 0 {
             self.retire(guid, at, Retire::Expired);
             return true;
         }
@@ -161,7 +159,7 @@ impl Ctx<'_> {
             for offset in center.into_iter().chain(sides) {
                 let origin = (at.0 + offset * sx, at.1 + offset * sy);
                 let aim = (origin.0 + dx, origin.1 + dy);
-                let args = missile_args(row.sub_missile[0], self.fixed(WAVE), flight.level, Some(origin), aim);
+                let args = missile_args(row.sub_missile[0], flight.skill, flight.level, Some(origin), aim);
                 if let Some(child) = self.creating_missile(flight.owner, &args)
                     && let Some(f) = self.st.combat.flights.get_mut(&child)
                 {
@@ -186,7 +184,7 @@ impl Ctx<'_> {
         let Some(fire) = self.missile_row(id as usize) else { return };
         let Some(calc) = fire.range_calc else { return };
         let range = self.eval_missile_calc(flight.owner, None, calc, &fire, flight.level);
-        let mut args = missile_args(id, self.fixed(WAVE), flight.level, Some(at), at);
+        let mut args = missile_args(id, flight.skill, flight.level, Some(at), at);
         args.frames = Some(range.saturating_add(row.param[1]));
         self.creating_missile(flight.owner, &args);
     }

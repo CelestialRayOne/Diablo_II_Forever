@@ -75,7 +75,8 @@ impl Ctx<'_> {
         let result = match row.srv_hit_func {
             9 => self.area_damage_with_spawn_pattern(guid, &flight, &row),
             10 => self.pierce_or_explode_on_wall(guid, &flight, &row, target),
-            20 => self.spawn_sub_missile_at_frame_in_area(guid, &flight, &row),
+            20 => self.spawn_sub_missile_at_frame_in_area(guid, &flight, &row, 0),
+            func if Some(func) == self.calc6_fury() => self.spawn_sub_missile_at_frame_in_area(guid, &flight, &row, 5),
             _ => return None,
         };
         let frame = self.now();
@@ -252,7 +253,31 @@ impl Ctx<'_> {
 
     /// Hit 20 counts eligible attempts toward `sHitPar2` even if a launch fails. Use the skill
     /// calculations when the limit or radius is missing and default to filter 0xa783.
-    fn spawn_sub_missile_at_frame_in_area(&mut self, guid: u32, flight: &Flight, row: &MissileRow) -> u32 {
+    /// ESR's own number for Lightning Fury's hit with the bolt count in calc6.
+    pub(super) fn calc6_fury(&self) -> Option<i32> {
+        if !self.esr_combat() {
+            return None;
+        }
+        self.st.rules.data_profile().settings().plugin_int("lf-caster-priority", "lf-calc6", "calc6_srvhitfunc").map(|func| func as i32)
+    }
+
+    /// A skill with the caster filter bit sends its only bolt back to a caster in reach.
+    fn returns_to_caster(&self, owner: UnitId, at: (i32, i32), radius: i32, most: i32, filter: i32) -> bool {
+        if !self.esr_combat() {
+            return false;
+        }
+        let settings = self.st.rules.data_profile().settings();
+        let get = |key| settings.plugin_int("lf-caster-priority", "lf-caster-priority", key);
+        let flag = |key| settings.plugin("lf-caster-priority", "lf-caster-priority").and_then(|t| t.get(key)?.as_bool()) == Some(true);
+        if !flag("enabled") || get("bolt_count") != Some(i64::from(most)) || i64::from(filter) & get("aurafilter_bit").unwrap_or(0) == 0 {
+            return false;
+        }
+        let pos = self.u(owner).pos;
+        let (dx, dy) = (pos.0 - at.0, pos.1 - at.1);
+        !flag("require_caster_in_range") || dx * dx + dy * dy <= radius * radius
+    }
+
+    fn spawn_sub_missile_at_frame_in_area(&mut self, guid: u32, flight: &Flight, row: &MissileRow, count: usize) -> u32 {
         let sub = row.hit_sub_missile[0];
         if sub < 0 {
             return 1;
@@ -270,7 +295,15 @@ impl Ctx<'_> {
         }
         let mut most = row.hit_par2;
         if most <= 0 {
-            most = self.skill_calc_value(owner, skill.calc[0], skill_id, level).max(1);
+            most = self.skill_calc_value(owner, skill.calc[count], skill_id, level).max(1);
+        }
+        if self.returns_to_caster(owner, at, radius, most, skill.aurafilter) {
+            let aim = self.u(owner).pos;
+            let args = MissileArgs { id: sub as usize, skill: skill_id, level, origin: Some(at), aim, activate: None, flag2: false, quantity: -1, velocity: None, frames: None, sub_loop: None };
+            self.creating_missile(owner, &args);
+            let frame = self.now();
+            self.ama_log(AmaEvent::AtFrame { frame, guid, targets: vec![owner] });
+            return 3;
         }
         let filter = if skill.aurafilter != 0 { skill.aurafilter as u32 } else { 0xa783 };
         let mut targets = Vec::new();

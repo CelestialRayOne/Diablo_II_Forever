@@ -51,7 +51,7 @@ pub(super) fn retire_changed(
 pub(super) struct Target {
     opened: u32,
     generation: u64,
-    pub(super) view: (usize, u8),
+    pub(super) view: (usize, u16),
 }
 
 /// The panel clears its local selection when an arrow changes the displayed page.
@@ -80,7 +80,7 @@ impl PageCarry {
 
     pub(super) fn item(self, bank: &SharedBank, dest: Target) -> Option<&crate::presentation::ItemView> {
         let (Tab::Shared(a), Tab::Shared(b)) = (self.source.tab()?, dest.tab()?) else { return None };
-        if a == b || a >= 5 || b >= 5 || bank.pending || bank.generation != self.source.generation
+        if a == b || bank.pending || bank.generation != self.source.generation
             || self.source.opened != dest.opened || self.source.generation != dest.generation
         {
             return None;
@@ -402,12 +402,12 @@ mod tests {
         let grid = StashView {
             opened: 4,
             size: [10, 10],
-            items: vec![item(1, 9, 9)],
+            items: vec![item(1, 9, 9)].into(),
             max_withdraw: Some(5),
             ..Default::default()
         };
         let page = StashView {
-            items: vec![item(2, 9, 9)],
+            items: vec![item(2, 9, 9)].into(),
             max_withdraw: Some(50),
             max_deposit: Some(30),
             ..grid.clone()
@@ -707,7 +707,7 @@ mod tests {
             assert_eq!(target.shortcut(&snapshot, &panel.tabs, Some(3), None, true, false), None);
         }
         for (column, row) in [(10, 0), (0, 10)] {
-            Arc::make_mut(snapshot.stash.as_mut().unwrap()).items[0].location = Location::Bag { column, row };
+            Arc::make_mut(&mut Arc::make_mut(snapshot.stash.as_mut().unwrap()).items)[0].location = Location::Bag { column, row };
             assert_eq!(target.shortcut(&snapshot, &panel.tabs, None, Some(1), false, true), None);
         }
     }
@@ -807,7 +807,7 @@ mod tests {
         panel.tabs.set_page(1);
         let shared_target = Target::current(&snapshot, &panel).unwrap();
         {
-            let existing = &mut Arc::make_mut(snapshot.shared_bank.as_mut().unwrap()).pages[1].items[0];
+            let existing = &mut Arc::make_mut(&mut Arc::make_mut(snapshot.shared_bank.as_mut().unwrap()).pages[1].items)[0];
             existing.hover.base_code = Some("cm1".into());
             existing.hover.quality = Some(HoverQuality::Unique);
             let bag_item = &mut Arc::make_mut(snapshot.inventory.as_mut().unwrap()).items[0];

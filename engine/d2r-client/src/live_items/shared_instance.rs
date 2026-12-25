@@ -14,13 +14,22 @@ fn invalid(why: &'static str) -> io::Error {
 
 impl LiveItems {
     /// Create once per confirmed bank, across all regular tabs. Handles are
-    /// drawing keys only. Shared actions still use tab and top-left cell.
-    pub fn shared_projector<'a>(&'a self, save: &'a dyn SaveTables) -> impl FnMut(&Record) -> io::Result<ItemView> + 'a {
+    /// drawing keys only. Shared actions still use tab and top-left cell. `last` is the handle given out before; the
+    /// next ones go down from it, so views kept from an earlier bank stay distinct.
+    pub fn shared_projector<'a>(&'a self, save: &'a dyn SaveTables, last: &'a std::cell::Cell<u32>) -> impl FnMut(&Record) -> io::Result<ItemView> + 'a {
         let mut scratch = Self::new_inner(self.catalog.clone(), &crate::server_stats::ServerColumns::Installed);
-        let mut ids = (1..=u32::MAX).rev().filter(move |&id| self.get(id).is_none());
-        let mut next = move || ids.next().ok_or_else(|| invalid("shared presentation handles exhausted"));
+        let next = move || loop {
+            let id = last.get().checked_sub(1).filter(|&id| id > 0).ok_or_else(|| invalid("shared presentation handles exhausted"))?;
+            last.set(id);
+            if self.get(id).is_none() {
+                return Ok::<u32, io::Error>(id);
+            }
+        };
         let defs = save_defs(save, scratch.stat_tables.as_ref().map(|t| t.defs.as_ref()));
+        // The records come from `Stash::parse_native`, which leaves every item in the profile's present form.
+        let sized = d2_tables::SelfSized::new(save, save.data_profile().self_sized_stats());
         move |record| {
+            let save: &dyn SaveTables = &sized;
             scratch.items.clear();
             scratch.socket_index.clear();
             let pos = record.item.stored.as_ref().ok_or_else(|| invalid("missing shared position"))?;
@@ -51,10 +60,15 @@ impl LiveItems {
 }
 
 // Use the native parser's columns for the save stream, independent of the
-// selected live packet writer. Stat ids are nine bits, with 511 reserved.
+// selected live packet writer. The data profile decides the width of a stat id.
 fn save_defs(save: &dyn SaveTables, installed: Option<&StatDefs>) -> StatDefs {
-    StatDefs::new((0..511).filter_map(|id| {
-        let row = save.stat(id)?;
+    let profile = save.data_profile();
+    StatDefs::new((0..profile.stat_id_terminator()).filter_map(|id| {
+        let mut row = save.stat(id)?;
+        if profile.self_sized_stats() {
+            // The number says how wide it is; these columns hold markers, not widths.
+            (row.save_bits, row.save_param_bits, row.save_add) = (0, 0, 0);
+        }
         Some((
             id,
             StatDef {
@@ -67,6 +81,7 @@ fn save_defs(save: &dyn SaveTables, installed: Option<&StatDefs>) -> StatDefs {
             },
         ))
     }))
+    .with_profile(profile)
 }
 
 fn field<T>(value: Option<T>) -> TailField<T> {
@@ -361,6 +376,33 @@ mod tests {
         }
     }
 
+    /// D2RLoader files keep 16-bit stat ids and numbers that carry their own size.
+    #[test]
+    fn a_shared_item_shows_its_stats_under_the_d2rloader_profile() {
+        struct Wide;
+        impl SaveTables for Wide {
+            fn base(&self, _: [u8; 4]) -> Option<BaseColumns> {
+                None
+            }
+            fn stat(&self, id: u16) -> Option<StatColumns> {
+                [31, 39, 72, 73, 700].contains(&id).then_some(d2_tables::SELF_SIZED_STAT)
+            }
+            fn data_profile(&self) -> d2_tables::DataProfile {
+                d2_tables::DataProfile::D2rLoader
+            }
+        }
+        let mut record = complete();
+        let rest = &mut record.item.complete.as_mut().unwrap().rest;
+        let native::CompleteRestStats::PlainStatLists(lists) = &mut rest.stats else { panic!() };
+        lists.base.stats = [(39, Some(42)), (700, Some(9)), (0xFFFF, None)]
+            .map(|(id, value)| native::Stat { id, value, param: value.map(|_| 0), ..Default::default() })
+            .into();
+        let sized = d2_tables::SelfSized::new(&Wide, true);
+        let item = instance(&record, 1, None, &sized, &save_defs(&Wide, None)).unwrap();
+        let HoverField::Value(lists) = hover_stats(&item) else { panic!("no stats") };
+        assert_eq!(lists.base.iter().map(|s| (s.id, s.value)).collect::<Vec<_>>(), [(39, 42), (700, 9)]);
+    }
+
     #[test]
     fn native_offsets_and_identity_are_visible_only_as_confirmed() {
         let mut record = complete();
@@ -396,9 +438,10 @@ mod tests {
             &crate::server_stats::ServerColumns::Installed,
         );
         let mut record = complete();
-        let occupied = instance(&record, u32::MAX, None, &Columns, &save_defs(&Columns, None)).unwrap();
+        let last = std::cell::Cell::new(u32::MAX);
+        let occupied = instance(&record, u32::MAX - 1, None, &Columns, &save_defs(&Columns, None)).unwrap();
         live.items.insert(occupied.id, occupied.clone());
-        let mut project = live.shared_projector(&Columns);
+        let mut project = live.shared_projector(&Columns, &last);
         record.item.flags = 0;
         let hidden = project(&record).unwrap();
         assert_eq!(hidden.hover.identified, Some(false));

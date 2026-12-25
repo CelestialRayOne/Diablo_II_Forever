@@ -153,7 +153,7 @@ fn hand_ctrl_click_routes_installed_item_panels() {
     }], &[]);
     let ui = app.ui.as_mut().unwrap();
     ui.accept_snapshot(Snapshot {
-        stash: Some(Arc::new(StashView { opened: 4, size: [6, 4], items: vec![item(20, FIRST, [1, 1])], ..Default::default() })),
+        stash: Some(Arc::new(StashView { opened: 4, size: [6, 4], items: vec![item(20, FIRST, [1, 1])].into(), ..Default::default() })),
         stash_clicks: Some(Arc::from([])),
         ..snapshot()
     });

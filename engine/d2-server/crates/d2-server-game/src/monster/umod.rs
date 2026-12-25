@@ -37,6 +37,8 @@ pub(crate) mod ustat {
     pub(crate) const MAXDAMAGE: u32 = 22;
     pub(crate) const SECONDARY_MINDAMAGE: u32 = 23;
     pub(crate) const SECONDARY_MAXDAMAGE: u32 = 24;
+    pub(crate) const HIRELING_MINDAMAGE: u32 = 185;
+    pub(crate) const HIRELING_MAXDAMAGE: u32 = 186;
     pub(crate) const ARMORCLASS: u32 = 31;
     pub(crate) const DAMAGERESIST: u32 = 36;
     pub(crate) const MAGICRESIST: u32 = 37;
@@ -148,6 +150,8 @@ pub(crate) struct UmodEnv<'a> {
     pub(crate) rules: &'a UmodRules,
     /// Champion status at initialization.
     pub(crate) champion: bool,
+    /// ESR: only Magic Resistant gives resistances.
+    pub(crate) no_resistances: bool,
 }
 
 /// The parts of an init function outside the stat list: the type bits it sets, and the skill,
@@ -360,7 +364,9 @@ fn elemental(env: &UmodEnv, stats: &mut impl UmodStats, index: u8, apply: bool) 
         }
         _ => return,
     }
-    magic_resist(stats, index, apply);
+    if !env.no_resistances {
+        magic_resist(stats, index, apply);
+    }
 }
 
 /// Ghostly sets physical resistance to 80 and applies champion stats before calculating cold
@@ -454,7 +460,11 @@ impl Ctx<'_> {
             monlvl_dm: &dm,
             rules: &rules,
             champion: self.check_monster_type(unit, summon::montype::CHAMPION),
+            no_resistances: self.affix_settings().is_some(),
         };
+        if self.affix_init(unit, &init) {
+            return;
+        }
         let effects = init_stats(&env, self.um(unit), init.umod, init.apply);
         if effects.monster_type != 0 {
             self.set_monster_data_flags(unit, effects.monster_type, true);
@@ -552,6 +562,8 @@ pub(crate) const fn handler(umod: u8, phase: UmodPhase) -> Option<&'static str> 
         (40, ModeChange) => "MonsterSpawnWormOnDeath",
         (41, Event) => "MonsterModifierTickAlwaysRunAi",
         (42, Event) => "MonsterShadowDeathNova",
+        (43, ModeChange) => "MonsterScheduleLastThought",
+        (43, Event) => "MonsterThinkOnce",
         _ => return None,
     })
 }
@@ -571,8 +583,8 @@ impl Ctx<'_> {
         };
         let unique = self.check_monster_type(unit, summon::montype::UNIQUE);
         for umod in list {
-            let Some(name) = handler(umod, phase) else { continue };
-            self.umod_handler(unit, umod, phase, unique, name);
+            let Some(name) = handler(umod, phase).filter(|_| !self.affix_replaced(unit, umod, phase)) else { continue };
+            self.as_own_cast(unit, |ctx| ctx.umod_handler(unit, umod, phase, unique, name));
         }
     }
 
@@ -594,6 +606,17 @@ impl Ctx<'_> {
                     let frame = self.now() + 4;
                     self.set_event_kind(unit, summon::EVENT_UMOD, frame, 0, 0);
                 }
+            }
+            // The AI runs once more three seconds after death.
+            (43, ModeChange) => {
+                if death {
+                    let frame = self.now() + UMOD_EVENT_DELAY;
+                    self.set_event_kind(unit, summon::EVENT_UMOD, frame, 0, 0);
+                }
+            }
+            (43, Event) => {
+                let frame = self.now() + 1;
+                self.set_event_kind(unit, crate::monster::live::EVENT_AI_THINK, frame, 0, 0);
             }
             // Trigger lightning two frames after a unique enters hit recovery.
             (17, ModeChange) => {
@@ -730,7 +753,7 @@ impl Ctx<'_> {
         let rules = self.st.combat.rules.as_ref().map(|r| r.monskill.umod.clone()).unwrap_or_default();
         let env = UmodEnv {
             difficulty, multiplayer, velocity, base_id, damage_regen: self.st.class_rules(unit).class.damage_regen,
-            monlvl_dm: &dm, rules: &rules, champion: false,
+            monlvl_dm: &dm, rules: &rules, champion: false, no_resistances: false,
         };
         let Some((base, _)) = level_damage(&env, self.u(unit)) else { return };
         let min = rules.constant(0x1C).wrapping_mul(base) / 100;
@@ -1185,7 +1208,7 @@ impl Ctx<'_> {
     }
 
     /// Use the room level or fall back to the area level. Zero means no level.
-    pub(super) fn unit_level_id(&self, unit: UnitId) -> i32 {
+    pub(crate) fn unit_level_id(&self, unit: UnitId) -> i32 {
         self.unit_live_room(unit).map_or(self.st.combat.level_id, |room| room.level)
     }
 
@@ -1280,6 +1303,10 @@ impl Ctx<'_> {
     /// When maximum damage is positive, add secondary damage minus one and floor the totals at
     /// zero, replacing the flag-1 combat damage stats. Class 0x10F applies its bonus on missiles.
     fn add_base_damage_bonus(&mut self, unit: UnitId) {
+        // Resurrected adds it inside the physical damage formula.
+        if self.keeps_hireling_damage_apart() {
+            return;
+        }
         let u = self.u(unit);
         let (min, max) = (u.stat(ustat::MINDAMAGE), u.stat(ustat::MAXDAMAGE));
         if max <= 0 || u.class_id == 0x10F {
@@ -1290,6 +1317,28 @@ impl Ctx<'_> {
         let u = self.um(unit);
         u.set_combat(ustat::MINDAMAGE, min);
         u.set_combat(ustat::MAXDAMAGE, max);
+    }
+
+    /// Whether `hireling.txt` damage has its own stats, as in Resurrected.
+    pub(crate) fn keeps_hireling_damage_apart(&self) -> bool {
+        self.st.combat.rules.as_ref().is_some_and(|rules| rules.damage_shares.is_some())
+    }
+
+    /// The damage a hireling adds to its weapon's.
+    pub(crate) fn hireling_damage(&self, unit: UnitId) -> (i32, i32) {
+        if self.u(unit).kind != UNIT_MONSTER || !self.keeps_hireling_damage_apart() || !self.is_hireling(unit) {
+            return (0, 0);
+        }
+        (self.u(unit).stat(ustat::HIRELING_MINDAMAGE), self.u(unit).stat(ustat::HIRELING_MAXDAMAGE))
+    }
+
+    /// Where a hireling's stat from [`super::merc_load::level_stats`] is kept.
+    pub(crate) fn hireling_stat_id(&self, id: u32) -> u32 {
+        match id {
+            ustat::SECONDARY_MINDAMAGE if self.keeps_hireling_damage_apart() => ustat::HIRELING_MINDAMAGE,
+            ustat::SECONDARY_MAXDAMAGE if self.keeps_hireling_damage_apart() => ustat::HIRELING_MAXDAMAGE,
+            id => id,
+        }
     }
 
     /// Save each next GUID before detaching and killing the owner's minions. Clear the owner's
@@ -1382,6 +1431,7 @@ impl Ctx<'_> {
         monster.flags = self.mon_sync_flag_out(unit, monster.flags);
         if super::mon_skill::has_skill(self.st, unit, skill) {
             self.st.combat.current_skill.insert(unit, skill);
+            self.st.combat.begin_cast(unit);
             self.st.combat.monskill.selected.insert(unit);
         }
         monster.flags |= super::mon_skill::SKSRVDOFUNC;
@@ -1621,7 +1671,7 @@ impl Ctx<'_> {
         };
         let unique = self.check_monster_type(owner, summon::montype::UNIQUE);
         for umod in list {
-            if handler(umod, UmodPhase::Missile).is_none() {
+            if handler(umod, UmodPhase::Missile).is_none() || self.affix_replaced(owner, umod, UmodPhase::Missile) {
                 continue;
             }
             match umod {
@@ -1639,12 +1689,24 @@ impl Ctx<'_> {
         let Some(flight) = self.st.combat.flights.get(&guid) else { return };
         let owner = flight.owner;
         let (min, max) = (flight.stat(ustat::MINDAMAGE), flight.stat(ustat::MAXDAMAGE));
-        if max <= 0 || self.u(owner).class_id != 0x10F {
+        if max <= 0 {
             return;
         }
+        let difficulty = self.st.rules.difficulty.min(2);
         let o = self.u(owner);
-        let min = (min - 0x100 + o.stat(ustat::SECONDARY_MINDAMAGE).wrapping_mul(0x100)).max(0);
-        let max = (max - 0x100 + o.stat(ustat::SECONDARY_MAXDAMAGE).wrapping_mul(0x100)).max(0);
+        let (min, max) = if self.keeps_hireling_damage_apart() {
+            // The class's fourth AI parameter says whether its missiles carry the damage.
+            if o.ai.as_ref().is_none_or(|ai| ai.stats.aip(3, difficulty) == 0) {
+                return;
+            }
+            let (low, high) = self.hireling_damage(owner);
+            (min.wrapping_add(low << 8).max(0), max.wrapping_add(high << 8).max(0))
+        } else if o.class_id == 0x10F {
+            let min = (min - 0x100 + o.stat(ustat::SECONDARY_MINDAMAGE).wrapping_mul(0x100)).max(0);
+            (min, (max - 0x100 + o.stat(ustat::SECONDARY_MAXDAMAGE).wrapping_mul(0x100)).max(0))
+        } else {
+            return;
+        };
         if let Some(flight) = self.st.combat.flights.get_mut(&guid) {
             flight.stats.insert(ustat::MINDAMAGE.into(), min);
             flight.stats.insert(ustat::MAXDAMAGE.into(), max);
@@ -1664,7 +1726,7 @@ impl Ctx<'_> {
             return;
         }
         let rules = &combat.monskill.umod;
-        let env = UmodEnv { difficulty, multiplayer, velocity, base_id, damage_regen, monlvl_dm: &dm, rules, champion: false };
+        let env = UmodEnv { difficulty, multiplayer, velocity, base_id, damage_regen, monlvl_dm: &dm, rules, champion: false, no_resistances: false };
         let Some((base, _)) = level_damage(&env, &FlightStats(&flight.stats)) else { return };
         flight.stats.insert(min_id.into(), rules.constant(0x1C).wrapping_mul(base) / 100);
         flight.stats.insert(max_id.into(), rules.constant(0x1F).wrapping_mul(base) / 100);

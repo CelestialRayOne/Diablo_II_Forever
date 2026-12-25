@@ -150,6 +150,10 @@ pub(crate) trait DefenseHost {
     fn max_physical_resist_bonus(&self, _defender: UnitId) -> i32 {
         0
     }
+    /// Percents of every kind of damage this unit takes, applied one after the other before absorption.
+    fn incoming_shares(&self, _defender: UnitId) -> [i32; 2] {
+        [100; 2]
+    }
     /// Whether a monster's resistances have a player's limits.
     fn caps_monster_resistance(&self, _defender: UnitId) -> bool {
         false
@@ -231,6 +235,56 @@ pub(crate) fn experience_multiplier_for(
         return if defender.merc { 0xc8 } else { 400 };
     }
     100
+}
+
+/// `DifficultyLevels.txt` damage percentages of Resurrected, and the longest stun of a hireling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DamageShares {
+    pub(crate) player_player: i32,
+    pub(crate) player_merc: i32,
+    pub(crate) player_prime: i32,
+    pub(crate) merc_player: i32,
+    pub(crate) merc_merc: i32,
+    pub(crate) merc_boss: i32,
+    pub(crate) merc_stun: i32,
+    pub(crate) prime_player: i32,
+    pub(crate) prime_merc: i32,
+    pub(crate) prime_pet: i32,
+    pub(crate) pet_player: i32,
+    /// Frames after a player's last reaction before a player's or a monster's hit causes another.
+    pub(crate) react_player: i32,
+    pub(crate) react_monster: i32,
+}
+
+impl DamageShares {
+    /// The percentage of a hit between two different units. The game asks what the attacker is
+    /// first, then the defender.
+    pub(crate) fn of(&self, attacker: MultiplierUnit, defender: MultiplierUnit) -> i32 {
+        let [against_player, against_merc, against_prime, against_boss, against_pet] = if attacker.player {
+            [self.player_player, self.player_merc, self.player_prime, 100, 100]
+        } else if attacker.merc {
+            [self.merc_player, self.merc_merc, 100, self.merc_boss, 100]
+        } else if attacker.flag_bit7 {
+            [self.prime_player, self.prime_merc, 100, 100, self.prime_pet]
+        } else if attacker.revive {
+            [self.pet_player, 100, 100, 100, 100]
+        } else {
+            return 100;
+        };
+        if defender.player {
+            against_player
+        } else if defender.merc {
+            against_merc
+        } else if defender.flag_bit7 && against_prime != 100 {
+            against_prime
+        } else if defender.boss && against_boss != 100 {
+            against_boss
+        } else if defender.revive {
+            against_pet
+        } else {
+            100
+        }
+    }
 }
 
 /// Sunder applies to damage resistances. Cold and freeze duration share cold
@@ -424,6 +478,14 @@ pub(crate) fn apply_defensive_reduction(host: &mut impl DefenseHost, attacker: U
             if value > 0 {
                 row.field.set(damage, apply_percent(value, multiplier, 100));
             }
+        }
+    }
+    for share in host.incoming_shares(defender).into_iter().filter(|&share| share < 100) {
+        let hit = &mut *damage;
+        for part in [&mut hit.phys, &mut hit.fire, &mut hit.burn, &mut hit.ltng, &mut hit.mag, &mut hit.cold, &mut hit.pois,
+            &mut hit.life_leech, &mut hit.mana_leech, &mut hit.stam_leech]
+        {
+            *part = (i64::from(*part) * i64::from(share) / 100) as i32;
         }
     }
     host.dispatch_unit_events(UNIT_EVENT_DAMAGED, defender, attacker, damage);

@@ -182,6 +182,10 @@ impl Ctx<'_> {
 
     /// The common summon path has applied slots 1 through 5. Pierce is inherited separately.
     pub(super) fn demon_passives(&mut self, caster: UnitId, pet: UnitId, skill: i32, level: i32) {
+        // ESR's summon path applies all of them.
+        if self.esr_combat() {
+            return;
+        }
         let Some(slots) = self.summon_rules().and_then(|r| r.native_passives.get(skill as usize)).copied() else { return };
         for (id, calc) in slots {
             // Physical resistance, added damage and crushing blow.
@@ -309,7 +313,9 @@ impl Ctx<'_> {
             self.apply_area_effect(caster, at, radius, ENEMIES | 0x80000, false, |ctx, target| {
                 let mut hit = damage.clone();
                 ctx.apply_damage_to_target(caster, target, &mut hit);
-                if delay > 0 && !ctx.mode_zero_death(target) {
+                if delay > 0 && ctx.tracks_hits() {
+                    ctx.mark_recent_hit(ctx.cast_id(caster), target, delay);
+                } else if delay > 0 && !ctx.mode_zero_death(target) {
                     let args = StateArgs {
                         unit: caster, target, skill: ctx.fixed(BLOOD_BOIL) as u32, skill_level: level,
                         duration_frames: delay, stat: u32::MAX, skill_calc: 0, state: STATE_JUSTHIT,

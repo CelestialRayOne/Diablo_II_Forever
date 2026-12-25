@@ -5,12 +5,15 @@
 use std::io::{self, Error, ErrorKind};
 use crate::layout::d2r_stash_control as wire;
 use wire::D2rStashControl as Control;
+use d2_save::stash::MAX_SHARED_PAGES;
 
 mod files;
-pub use files::{Inbox, Snapshot, Update, Upload, upload_frames};
+pub use files::{Inbox, MAX_SNAPSHOT_FRAMES, Snapshot, Update, Upload, upload_frames};
 
 pub const CHUNK: u8 = 0xe5;
 pub const CONTROL: u8 = 0xe6;
+/// Extra shared tabs for each step of the upper half of a slot's x.
+const EXTRA_PER_STEP: u16 = 248;
 const REQUEST: u8 = 1;
 const RESULT: u8 = 2;
 const CHECKPOINT: u8 = 3;
@@ -60,28 +63,38 @@ fn decode_control(frame: &[u8]) -> io::Result<Control> {
 pub enum Tab {
     Backpack,
     Personal,
-    Shared(u8),
+    /// Page 0..=4 is one of the usual tabs, up to [`MAX_SHARED_PAGES`] a D2RLoader one.
+    Shared(u16),
     Materials,
 }
 
 impl Tab {
-    fn number(self) -> io::Result<u8> {
+    /// The tab byte, and the bits that go into the upper half of the x byte. The five usual tabs keep their numbers.
+    /// The others follow after 7, [`EXTRA_PER_STEP`] of them for each step of those bits.
+    fn number(self) -> io::Result<(u8, u8)> {
         match self {
-            Self::Backpack => Ok(0),
-            Self::Personal => Ok(1),
-            Self::Shared(i @ 0..=4) => Ok(i + 2),
-            Self::Materials => Ok(7),
+            Self::Backpack => Ok((0, 0)),
+            Self::Personal => Ok((1, 0)),
+            Self::Shared(i @ 0..=4) => Ok((i as u8 + 2, 0)),
+            Self::Materials => Ok((7, 0)),
+            Self::Shared(i) if usize::from(i) < MAX_SHARED_PAGES => {
+                let extra = i - 5;
+                Ok((8 + (extra % EXTRA_PER_STEP) as u8, ((extra / EXTRA_PER_STEP) as u8) << 4))
+            }
             Self::Shared(_) => Err(invalid("unknown stash tab")),
         }
     }
 
-    fn from_number(n: u8) -> io::Result<Self> {
+    fn from_number(n: u8, x: u8) -> io::Result<Self> {
         match n {
+            8.. => {
+                let page = 5 + u16::from(n - 8) + EXTRA_PER_STEP * u16::from(x >> 4);
+                if usize::from(page) < MAX_SHARED_PAGES { Ok(Self::Shared(page)) } else { Err(invalid("unknown stash tab")) }
+            }
             0 => Ok(Self::Backpack),
             1 => Ok(Self::Personal),
-            2..=6 => Ok(Self::Shared(n - 2)),
+            2..=6 => Ok(Self::Shared(u16::from(n) - 2)),
             7 => Ok(Self::Materials),
-            _ => Err(invalid("unknown stash tab")),
         }
     }
 }
@@ -114,11 +127,13 @@ impl Slot {
             && (self.x >= 10 || self.y >= if self.tab == Tab::Backpack { 4 } else { 10 }) {
             return Err(invalid("slot outside grid"));
         }
-        Ok(wire::Slot { tab: self.tab.number()?, x: self.x, y: self.y })
+        let (tab, high) = self.tab.number()?;
+        Ok(wire::Slot { tab, x: self.x | high, y: self.y })
     }
 
     fn from_wire(slot: &wire::Slot) -> io::Result<Self> {
-        Ok(Self { tab: Tab::from_number(slot.tab)?, x: slot.x, y: slot.y })
+        let x = if slot.tab >= 8 { slot.x & 0xF } else { slot.x };
+        Ok(Self { tab: Tab::from_number(slot.tab, slot.x)?, x, y: slot.y })
     }
 }
 
@@ -181,7 +196,7 @@ impl Request {
             Action::DepositAll => req.action = 3,
             Action::Sort { tab } => {
                 req.action = 4;
-                req.source.tab = tab.number()?;
+                (req.source.tab, req.source.x) = tab.number()?;
             }
             Action::Gold { tab, amount } => {
                 if !matches!(tab, Tab::Personal | Tab::Shared(_))
@@ -189,7 +204,7 @@ impl Request {
                     return Err(invalid("invalid stash gold transfer"));
                 }
                 req.action = 5;
-                req.source.tab = tab.number()?;
+                (req.source.tab, req.source.x) = tab.number()?;
                 req.amount = amount;
             }
             Action::Reward { state, enabled } => {

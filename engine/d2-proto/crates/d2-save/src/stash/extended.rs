@@ -12,7 +12,7 @@ use super::chronicle::{self, ChronicleEntry};
 use super::{
     EXTENDED_GRID_MAX_ITEMS, EXTENDED_STASH_FORMAT, EXTENDED_STASH_VERSION, SHARED_PAGES, TAB_KIND_ADVANCED,
     TAB_KIND_CHRONICLE, TAB_KIND_EXTENDED_ADVANCED, TAB_KIND_EXTENDED_GRID, TAB_KIND_REGULAR, Tab,
-    check_header_version, header_with, invalid, stash_version,
+    check_header_version, header_with, invalid, section_len, stash_version,
 };
 
 /// One section of an [`ExtendedStash`], preserving section order and per-section header metadata.
@@ -115,7 +115,7 @@ impl ExtendedStash {
             let h = Header::read(&mut Reader::new(bytes), &Params {}).map_err(invalid)?;
             check_header_version(&h, version)?;
             let (part, rest) =
-                bytes.split_at_checked(usize::from(h.length)).ok_or_else(|| invalid("truncated stash section"))?;
+                bytes.split_at_checked(section_len(&h)).filter(|(part, _)| !part.is_empty()).ok_or_else(|| invalid("truncated stash section"))?;
             let section = D2rStash::decode(part).map_err(invalid)?;
             match h.kind {
                 TAB_KIND_CHRONICLE => {

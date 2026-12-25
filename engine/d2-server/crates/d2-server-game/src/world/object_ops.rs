@@ -1001,6 +1001,24 @@ impl World<'_> {
         true
     }
 
+    /// The first waypoint within `radius` subtiles of `at` that this player has not opened yet, with its level.
+    pub(crate) fn unopened_waypoint_near(&self, client: usize, at: [i32; 2], radius: i32) -> Option<(u32, i32)> {
+        self.objects.iter().filter(|object| object.shape.operate == operate::WAYPOINT).find_map(|object| {
+            let near = (0..2).all(|axis| (object.position[axis] - at[axis]).abs() <= radius);
+            let level = self.rooms.get(object.room)?.level;
+            let id = self.waypoint_id(level)?;
+            let opened = self.waypoints.get(client).is_some_and(|words| check_waypoint(words, id));
+            (near && !opened).then_some((object.guid, level))
+        })
+    }
+
+    /// Light a waypoint as a click does, without opening its list.
+    pub(crate) fn light_waypoint(&mut self, guid: u32) {
+        let Some(end) = self.object(guid).filter(|object| object.mode == 0).map(|object| object.shape.mode_end(1)) else { return };
+        self.change_object_mode(guid, 1);
+        self.set_object_event(guid, slot::OPEN, self.frame.wrapping_add(end));
+    }
+
     /// Validate the waypoint object and clear the interaction. Only an enabled waypoint in another
     /// level permits travel.
     pub(crate) fn take_waypoint(&mut self, client: usize, waypoint: u32, level: i32) -> Option<WaypointTravel> {
@@ -1228,9 +1246,11 @@ impl World<'_> {
     /// trap monster in Skill1 when the draw modulo 10,000 exceeds 0x1fff. Operation 68 spawns a
     /// unique pack when the draw modulo 0xff is at most unsigned `Parm[7]`.
     pub(crate) fn finish_monster_chest(&mut self, map: &mut CollisionMap, guid: u32, boss: bool) -> io::Result<()> {
+        // The later tables keep the chance of a boss in the fifth parameter.
+        let esr = self.population.tables().data_profile().is_d2rloader();
         let Some(object) = self.object(guid) else { return Ok(()) };
         let (room, end, keeps_collision, byte, parm7) =
-            (object.room, object.shape.mode_end(1), object.shape.has_collision[1] != 0, object.shrine, object.shape.parm[7]);
+            (object.room, object.shape.mode_end(1), object.shape.has_collision[1] != 0, object.shrine, object.shape.parm[7].max(if esr { object.shape.parm[4] } else { 0 }));
         let level = self.rooms[room].level;
         self.change_object_mode(guid, 1);
         if let Some(object) = self.object_mut(guid) {
@@ -1255,7 +1275,7 @@ impl World<'_> {
         Ok(())
     }
 
-    /// Use the first regional monster class with bit 2 of MonStats2 mDT set for the unique pack.
+    /// A unique pack of one of the level's monsters, see `urn_monster`.
     fn spawn_boss_chest_pack(&mut self, map: &mut CollisionMap, guid: u32, level: i32) -> io::Result<()> {
         let region = if level == self.town_level {
             &self.population.town_region
@@ -1265,16 +1285,14 @@ impl World<'_> {
                 None => return Ok(()),
             }
         };
-        let class = region
-            .fields
-            .iter()
-            .take(region.counter)
-            .map(|field| i32::from(field.class as i16))
-            .find(|&class| self.population.monster_mode_flag(class, 2));
-        match class {
-            Some(class) => self.spawn_object_unique_pack(map, guid, class),
-            None => Ok(()),
-        }
+        let kinds: Vec<_> = region.fields.iter().take(region.counter).map(|field| i32::from(field.class as i16)).collect();
+        let Some(class) = self.population.urn_monster(&kinds) else { return Ok(()) };
+        let settings = self.population.tables().data_profile().settings();
+        let extra = settings.plugin_int("evil-urn", "boss_affixes", "extra_affixes").unwrap_or(0).clamp(0, 8);
+        self.population.extra_umods = extra as usize;
+        let spawned = self.spawn_object_unique_pack(map, guid, class);
+        self.population.extra_umods = 0;
+        spawned
     }
 
     /// Kicking a neutral trap chest clears targeting and collision. Spawn a trap monster when the

@@ -12,11 +12,14 @@ use d2_bits::{Reader, Writer};
 use d2_items::d2r_item_codec::{SELF_SIZED_ITEM_FORMAT, d2r_from_item, item_from_d2r};
 use d2_items::layout::d2r_item::{D2rItem, Params as ItemParams, StashStack};
 use d2_tables::SaveTables;
-use crate::d2r::{is_extended_version, save_version};
+use crate::d2r::{D2RLOADER_VERSION, is_extended_version, save_version};
 use crate::layout::d2r_item_lists::Record;
 use crate::layout::d2r_stash::{Chronicle, D2rStash, Header, Items, Params};
 
+/// The shared tabs that every stash file has.
 pub const SHARED_PAGES: usize = 5;
+/// The most shared tabs of a D2RLoader stash. The file ends at the last tab with something in it.
+pub const MAX_SHARED_PAGES: usize = 1_000;
 pub const SECTION_COUNT: usize = SHARED_PAGES + 2;
 /// The original's limit of one shared tab. The layout itself accepts what fits an `i32`; `DataProfile::gold` has the
 /// limit of a data set.
@@ -43,10 +46,12 @@ fn invalid(message: impl std::fmt::Display) -> Error {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stash {
-    pub pages: [Tab; SHARED_PAGES],
+    /// At least [`SHARED_PAGES`]; more only in a D2RLoader stash ([`Self::reach`]).
+    pub pages: Vec<Tab>,
     pub materials: Tab,
     chronicle: Vec<u8>,
-    order: [u8; SECTION_COUNT],
+    /// Section kinds in file order.
+    order: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,34 +106,54 @@ pub(super) fn check_header_version(h: &Header, version: u32) -> io::Result<()> {
 
 /// Return the exact file slices used by the native vanilla transfer. A length in
 /// the header includes that header. Never search item bytes for the next magic.
-pub fn sections(bytes: &[u8]) -> io::Result<[&[u8]; SECTION_COUNT]> {
+pub fn sections(bytes: &[u8]) -> io::Result<Vec<&[u8]>> {
     sections_for(bytes, VANILLA_STASH_VERSION)
 }
 
 /// Return the exact file slices used by the native extended transfer.
-pub fn sections_extended(bytes: &[u8]) -> io::Result<[&[u8]; SECTION_COUNT]> {
+pub fn sections_extended(bytes: &[u8]) -> io::Result<Vec<&[u8]>> {
     sections_for(bytes, EXTENDED_STASH_VERSION)
 }
 
 /// Return the exact file slices of a native transfer of any one save version (never mixing versions), along with
 /// that version.
-pub fn sections_any(bytes: &[u8]) -> io::Result<([&[u8]; SECTION_COUNT], u32)> {
+pub fn sections_any(bytes: &[u8]) -> io::Result<(Vec<&[u8]>, u32)> {
     let h = Header::read(&mut Reader::new(bytes), &Params {}).map_err(invalid)?;
     let version = if is_extended_version(h.version) { h.version } else { VANILLA_STASH_VERSION };
     Ok((sections_for(bytes, version)?, version))
 }
 
+/// The most shared tabs a stash of save version `version` can have.
+pub const fn page_limit(version: u32) -> usize {
+    if version == D2RLOADER_VERSION { MAX_SHARED_PAGES } else { SHARED_PAGES }
+}
+
+const HEADER_LEN: usize = 68;
+/// Body bytes counted by one step of a D2RLoader section's wide length.
+const WIDE_STEP: usize = 65_000;
+
+/// Section bytes, header included. A D2RLoader section can pass the 65,535 bytes of the length field: the first two
+/// spare header bytes, zero in every other file, count further steps of [`WIDE_STEP`]. The field itself never goes
+/// below the header's own length, which the layout requires.
+pub(super) fn section_len(h: &Header) -> usize {
+    let steps = if h.version == D2RLOADER_VERSION { usize::from(u16::from_le_bytes([h.extra[0], h.extra[1]])) } else { 0 };
+    steps * WIDE_STEP + usize::from(h.length)
+}
+
 /// Return the exact file slices of a native transfer of save version `version`.
-pub fn sections_for(mut bytes: &[u8], version: u32) -> io::Result<[&[u8]; SECTION_COUNT]> {
-    let mut files = [&[][..]; SECTION_COUNT];
+pub fn sections_for(mut bytes: &[u8], version: u32) -> io::Result<Vec<&[u8]>> {
+    let mut files = Vec::with_capacity(SECTION_COUNT);
     let mut counts = [0; 3];
-    for file in &mut files {
+    while !bytes.is_empty() {
         let h = Header::read(&mut Reader::new(bytes), &Params {}).map_err(invalid)?;
         check_header_version(&h, version)?;
         if h.kind > CHRONICLE {
             return Err(invalid("extended stash tab kind requires ExtendedStash"));
         }
-        let (part, rest) = bytes.split_at_checked(usize::from(h.length))
+        if files.len() == page_limit(version) + 2 {
+            return Err(invalid("incomplete or unexpected stash sections"));
+        }
+        let (part, rest) = bytes.split_at_checked(section_len(&h)).filter(|(part, _)| !part.is_empty())
             .ok_or_else(|| invalid("truncated stash section"))?;
         counts[usize::from(h.kind)] += 1;
         let section = D2rStash::decode(part).map_err(invalid)?;
@@ -142,10 +167,10 @@ pub fn sections_for(mut bytes: &[u8], version: u32) -> io::Result<[&[u8]; SECTIO
                 return Err(invalid("invalid stash item count"));
             }
         }
-        *file = part;
+        files.push(part);
         bytes = rest;
     }
-    if counts != [SHARED_PAGES, 1, 1] || !bytes.is_empty() {
+    if !(SHARED_PAGES..=page_limit(version)).contains(&counts[0]) || counts[1..] != [1, 1] {
         return Err(invalid("incomplete or unexpected stash sections"));
     }
     Ok(files)
@@ -264,6 +289,9 @@ impl Tab {
         let mut h = section.header;
         let gold = std::mem::take(&mut h.gold);
         h.length = 0;
+        if h.version == D2RLOADER_VERSION {
+            h.extra[..2].fill(0);
+        }
         let mut items = Vec::new();
         let mut reader = Reader::new(&section.trailing);
         let count = section.items.ok_or_else(|| invalid("missing stash list"))?.count;
@@ -299,7 +327,12 @@ impl Tab {
         let trailing = writer.finish();
         let mut header = self.header.clone();
         header.gold = self.gold;
-        header.length = u16::try_from(68 + trailing.len()).map_err(invalid)?;
+        let mut body = trailing.len();
+        if header.version == D2RLOADER_VERSION {
+            header.extra[..2].copy_from_slice(&u16::try_from(body / WIDE_STEP).map_err(invalid)?.to_le_bytes());
+            body %= WIDE_STEP;
+        }
+        header.length = u16::try_from(HEADER_LEN + body).map_err(invalid)?;
         out.extend(D2rStash { header, items: Some(Items { count }), chronicle: None, trailing }.encode());
         Ok(())
     }
@@ -335,8 +368,8 @@ impl Stash {
             trailing: vec![0; 64],
         }.encode();
         Self {
-            pages: std::array::from_fn(|_| tab(REGULAR)), materials: tab(ADVANCED),
-            chronicle, order: [REGULAR, REGULAR, REGULAR, REGULAR, REGULAR, ADVANCED, CHRONICLE],
+            pages: (0..SHARED_PAGES).map(|_| tab(REGULAR)).collect(), materials: tab(ADVANCED),
+            chronicle, order: vec![REGULAR, REGULAR, REGULAR, REGULAR, REGULAR, ADVANCED, CHRONICLE],
         }
     }
 
@@ -354,14 +387,26 @@ impl Stash {
     }
 
     pub fn parse_native(bytes: &[u8], tables: &dyn SaveTables) -> io::Result<Self> {
+        Self::parse_where(bytes, tables, |_, _| true)
+    }
+
+    /// [`Self::parse_native`] of only the shared tabs `wanted` names by index and exact file bytes. The others come
+    /// out empty, for a reader that has them from an earlier version of the file.
+    pub fn parse_where(bytes: &[u8], tables: &dyn SaveTables, mut wanted: impl FnMut(usize, &[u8]) -> bool) -> io::Result<Self> {
         let item_version = stash_version(tables);
         let mut stash = Self::empty_for(item_version);
-        let mut pages = stash.pages.iter_mut();
-        for (i, part) in sections_for(bytes, item_version)?.into_iter().enumerate() {
+        stash.pages.clear();
+        stash.order.clear();
+        for part in sections_for(bytes, item_version)? {
+            let header = Header::read(&mut Reader::new(part), &Params {}).map_err(invalid)?;
+            stash.order.push(header.kind);
+            if header.kind == REGULAR && !wanted(stash.pages.len(), part) {
+                stash.pages.push(Self::empty_for(item_version).pages.swap_remove(0));
+                continue;
+            }
             let section = D2rStash::decode(part).map_err(invalid)?;
-            stash.order[i] = section.header.kind;
-            match section.header.kind {
-                REGULAR => *pages.next().ok_or_else(|| invalid("extra stash page"))? = Tab::parse(section, tables, item_version)?,
+            match header.kind {
+                REGULAR => stash.pages.push(Tab::parse(section, tables, item_version)?),
                 ADVANCED => stash.materials = Tab::parse(section, tables, item_version)?,
                 CHRONICLE => stash.chronicle = part.to_vec(),
                 _ => return Err(invalid("unknown stash section")),
@@ -373,12 +418,91 @@ impl Stash {
     fn write(&self, tables: Option<&dyn SaveTables>) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         let mut pages = self.pages.iter();
-        for k in self.order {
-            match k {
+        for k in &self.order {
+            match *k {
                 REGULAR => pages.next().ok_or_else(|| invalid("extra stash page"))?.write(&mut out, tables)?,
                 ADVANCED => self.materials.write(&mut out, tables)?,
                 CHRONICLE => out.extend_from_slice(&self.chronicle),
                 _ => return Err(invalid("unknown stash section")),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Makes shared tab `page` exist. False: this stash cannot have it.
+    pub fn reach(&mut self, page: usize) -> bool {
+        let version = self.materials.version();
+        if page >= page_limit(version) {
+            return false;
+        }
+        while self.pages.len() <= page {
+            self.pages.push(Tab::empty_for(version, REGULAR));
+            self.order.push(REGULAR);
+        }
+        true
+    }
+
+    /// Drops the empty tabs after the last used one, down to [`SHARED_PAGES`].
+    pub fn trim(&mut self) {
+        while self.pages.len() > SHARED_PAGES && self.order.last() == Some(&REGULAR)
+            && self.pages.last().is_some_and(|tab| *tab == Tab::empty_for(tab.version(), REGULAR))
+        {
+            self.pages.pop();
+            self.order.pop();
+        }
+    }
+
+    /// This stash with only `pages` filled, for an edit of those tabs and the materials. [`Self::adopt`] takes the
+    /// edit back.
+    #[must_use]
+    pub fn excerpt(&self, pages: &[usize]) -> Self {
+        let version = self.materials.version();
+        let copy = |(i, tab): (usize, &Tab)| if pages.contains(&i) { tab.clone() } else { Tab::empty_for(version, REGULAR) };
+        Self {
+            pages: self.pages.iter().enumerate().map(copy).collect(),
+            materials: self.materials.clone(),
+            chronicle: self.chronicle.clone(),
+            order: self.order.clone(),
+        }
+    }
+
+    /// Takes `pages` and the materials from an [`Self::excerpt`]. True when that changed something.
+    pub fn adopt(&mut self, edited: Self, pages: &[usize]) -> bool {
+        let mut changed = self.materials != edited.materials;
+        self.materials = edited.materials;
+        for (i, tab) in edited.pages.into_iter().enumerate().filter(|(i, _)| pages.contains(i)) {
+            changed |= self.pages[i] != tab;
+            self.pages[i] = tab;
+        }
+        changed
+    }
+
+    /// [`Self::encode_native`] after an edit of `pages` and the materials only: every other section is copied from
+    /// `before`, the encoding of the stash before that edit. A stash of many full tabs is slow to encode.
+    pub fn encode_edited(&self, before: &[u8], pages: &[usize], tables: &dyn SaveTables) -> io::Result<Vec<u8>> {
+        let version = stash_version(tables);
+        let old = sections_for(before, version)?;
+        let mut out = Vec::with_capacity(before.len());
+        let mut page = 0;
+        for (i, &kind) in self.order.iter().enumerate() {
+            let tab = match kind {
+                REGULAR => {
+                    page += 1;
+                    pages.contains(&(page - 1)).then(|| &self.pages[page - 1])
+                }
+                ADVANCED => Some(&self.materials),
+                _ => None,
+            };
+            if let Some(tab) = tab {
+                check_header_version(&tab.header, version)?;
+                let start = out.len();
+                tab.write(&mut out, Some(tables))?;
+                let section = D2rStash::decode(&out[start..]).map_err(invalid)?;
+                if Tab::parse(section, tables, version)? != *tab {
+                    return Err(invalid("stash fields changed during encoding"));
+                }
+            } else {
+                out.extend_from_slice(old.get(i).ok_or_else(|| invalid("new stash section was not named as edited"))?);
             }
         }
         Ok(out)

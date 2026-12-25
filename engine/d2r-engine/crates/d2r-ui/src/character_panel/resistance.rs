@@ -26,6 +26,9 @@
 //! - The game's Expansion flag (`pGame->bExpansion`) chooses the penalty column; a character only joins games of its
 //!   own kind, so the character's flag is the same.
 
+/// ESR's table has no `ResistFloor` column, and its resistances count down to this.
+pub const FLOOR_WITHOUT_COLUMN: i32 = -1000;
+
 /// Installed table read by [`ResistanceRules::load`].
 pub const DIFFICULTY_LEVELS: &str = "data/global/excel/difficultylevels.txt";
 /// Default maximum (legacy code reconstruction; public documentation).
@@ -137,7 +140,7 @@ impl ResistanceRules {
         let mut lines = txt.trim_start_matches('\u{feff}').lines();
         let header: Vec<&str> = lines.next().unwrap_or("").split('\t').map(str::trim).collect();
         let col = |name: &str| header.iter().position(|h| *h == name).ok_or_else(|| format!("difficultylevels.txt has no `{name}` column"));
-        let (pen, classic, floor) = (col("ResistPenalty")?, col("ResistPenaltyNonExpansion")?, col("ResistFloor")?);
+        let (pen, classic, floor) = (col("ResistPenalty")?, col("ResistPenaltyNonExpansion")?, col("ResistFloor").ok());
         let mut difficulties = Vec::new();
         for (i, line) in lines.filter(|l| !l.trim().is_empty()).enumerate() {
             let r: Vec<&str> = line.split('\t').map(str::trim).collect();
@@ -147,7 +150,7 @@ impl ResistanceRules {
             difficulties.push(DifficultyRule {
                 penalty: num(pen, "ResistPenalty")?,
                 penalty_classic: num(classic, "ResistPenaltyNonExpansion")?,
-                floor: num(floor, "ResistFloor")?,
+                floor: floor.map_or(Ok(FLOOR_WITHOUT_COLUMN), |c| num(c, "ResistFloor"))?,
             });
         }
         if difficulties.is_empty() {
@@ -211,6 +214,14 @@ mod tests {
         assert!(ResistanceRules::parse("Name\tResistPenalty\n").unwrap_err().contains("ResistPenaltyNonExpansion"));
         assert!(ResistanceRules::parse("ResistPenalty\tResistPenaltyNonExpansion\tResistFloor\nx\t0\t0\n").is_err());
         assert!(ResistanceRules::parse("ResistPenalty\tResistPenaltyNonExpansion\tResistFloor\n").is_err());
+    }
+
+    #[test]
+    fn a_table_without_a_floor_still_shows_resistances() {
+        let r = ResistanceRules::parse("ResistPenalty\tResistPenaltyNonExpansion\n0\t0\n-80\t-30\n-150\t-50\n").unwrap();
+        assert_eq!(r.displayed(2, true, total(-200, 0)), Some(-350));
+        assert_eq!(r.displayed(2, true, total(-2000, 0)), Some(-1000));
+        assert_eq!(r.displayed(2, true, total(200, 0)), Some(50));
     }
 
     #[test]

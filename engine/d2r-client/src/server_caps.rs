@@ -116,7 +116,7 @@ pub struct ServerCaps {
     /// Dump preview flags by waypoint index. Connected play projects the confirmed level IDs instead.
     pub terror_zones: Vec<bool>,
     /// Shared stash pages the server keeps; 0: no shared stash.
-    pub shared_stash_pages: u8,
+    pub shared_stash_pages: u16,
     /// Advanced stash counts (gems, materials, runes) by item code; None: not supported.
     pub advanced_stash: Option<Vec<(String, u32)>>,
     /// The shared stash's gold; None: not known (not drawn).

@@ -137,7 +137,7 @@ pub fn build(items: &mut LiveItems, attributes: &BTreeMap<u16, u32>, size: [u8; 
     let (gold, gold_bank, level) = (stat(STAT_GOLD), stat(STAT_GOLDBANK), stat(STAT_LEVEL));
     StashView {
         size,
-        items: found,
+        items: found.into(),
         incomplete_footprints,
         withdraw_only: false,
         gold_bank,

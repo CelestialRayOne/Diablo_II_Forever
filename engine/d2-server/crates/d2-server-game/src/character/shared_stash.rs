@@ -136,9 +136,28 @@ fn material_limit(tables: &ItemTables) -> u32 {
     tables.data_profile().settings().stash.materials
 }
 
+/// The shared tabs an action reads or writes, by index. The materials always count as touched.
+pub fn touched_pages(action: Action) -> Vec<usize> {
+    let tabs = match action {
+        Action::Move { from, to, .. } => [Some(from.tab), Some(to.tab)],
+        Action::Sort { tab } | Action::Gold { tab, .. } => [Some(tab), None],
+        Action::Deposit { .. } | Action::DepositAll | Action::Reward { .. } => [None, None],
+    };
+    tabs.into_iter().flatten().filter_map(|tab| if let Tab::Shared(page) = tab { Some(usize::from(page)) } else { None }).collect()
+}
+
+/// A whole stash, once, when its owner is admitted.
 fn validate(tables: &ItemTables, save: &TxtSaveTables, stash: &Stash) -> io::Result<()> {
+    validate_pages(tables, save, stash, &(0..stash.pages.len()).collect::<Vec<_>>())?;
+    stash.encode_native(save)?;
+    Ok(())
+}
+
+/// The rules of `pages` and the materials. An action cannot change another tab, and the caller encodes the result.
+fn validate_pages(tables: &ItemTables, save: &TxtSaveTables, stash: &Stash, pages: &[usize]) -> io::Result<()> {
     let mut ids = BTreeSet::new();
-    for tab in stash.pages.iter().chain([&stash.materials]) {
+    let touched = || pages.iter().filter_map(|&i| Some((i, stash.pages.get(i)?)));
+    for tab in touched().map(|(_, tab)| tab).chain([&stash.materials]) {
         if tab.season() != 0 {
             return Err(invalid("unexpected stash season"));
         }
@@ -154,8 +173,8 @@ fn validate(tables: &ItemTables, save: &TxtSaveTables, stash: &Stash) -> io::Res
             }
         }
     }
-    for (i, tab) in stash.pages.iter().enumerate() {
-        Grid::load(tables, &tab.items, Tab::Shared(i as u8), shared_grid_bounds())?;
+    for (i, tab) in touched() {
+        Grid::load(tables, &tab.items, Tab::Shared(i as u16), shared_grid_bounds())?;
     }
     for r in &stash.materials.items {
         let id = material(tables, r)?.ok_or_else(|| invalid("ineligible material"))?;
@@ -163,7 +182,6 @@ fn validate(tables: &ItemTables, save: &TxtSaveTables, stash: &Stash) -> io::Res
             return Err(invalid("invalid or duplicate material stack"));
         }
     }
-    stash.encode_native(save)?;
     Ok(())
 }
 
@@ -507,7 +525,8 @@ pub(crate) struct SharedItem {
 /// Every item of the shared tabs, tab by tab; stacked materials have no cell and stay out.
 pub(crate) fn shared_items(tables: &ItemTables, stash: &Stash) -> io::Result<Vec<SharedItem>> {
     let mut out = Vec::new();
-    for (page, tab) in stash.pages.iter().enumerate() {
+    // the mod interface names a page with one byte, and the last value means the materials
+    for (page, tab) in stash.pages.iter().enumerate().take(usize::from(MOD_MATERIALS_PAGE)) {
         for r in &tab.items {
             let (x, y) = position(r)?;
             out.push(SharedItem { page: page as u8, x, y, size: shape(tables, r)?, code: item_code(&r.item)? });
@@ -554,11 +573,11 @@ pub(crate) fn plan_deposit(
     if x.saturating_add(size.0) > bounds.0 || y.saturating_add(size.1) > bounds.1 {
         return Err(BridgeError::InvalidRequest("destination leaves the tab grid".to_owned()));
     }
-    let mut grid = Grid::load(tables, &tab.items, Tab::Shared(page), bounds).map_err(refusal)?;
+    let mut grid = Grid::load(tables, &tab.items, Tab::Shared(page.into()), bounds).map_err(refusal)?;
     if !grid.reserve((x, y), size, bounds) {
         return Err(BridgeError::Denied("destination cells are occupied".to_owned()));
     }
-    Ok(Action::Move { from, to: Slot { tab: Tab::Shared(page), x, y }, count: 0 })
+    Ok(Action::Move { from, to: Slot { tab: Tab::Shared(page.into()), x, y }, count: 0 })
 }
 
 /// Plan depositing the carried `from` item of base `class_id` into the stackable materials tab.
@@ -593,7 +612,7 @@ pub(crate) fn plan_withdrawal(tables: &ItemTables, stash: &Stash, (page, x, y): 
     let tab = stash.pages.get(usize::from(page)).ok_or_else(|| BridgeError::InvalidRequest(format!("shared stash tab {page} does not exist")))?;
     let record = tab.items.iter().find(|r| position(r).ok() == Some((x, y))).ok_or(BridgeError::UnknownUnit(shared_unit_id(page, x, y)))?;
     let class_id = class(tables, record).map_err(refusal)?;
-    Ok((Action::Move { from: Slot { tab: Tab::Shared(page), x, y }, to, count: 0 }, class_id))
+    Ok((Action::Move { from: Slot { tab: Tab::Shared(page.into()), x, y }, to, count: 0 }, class_id))
 }
 
 /// The account storage a mod frame may edit for the player that sent its message.
@@ -975,7 +994,11 @@ impl LiveWorld {
         };
         let loot = self.area.st.loot.as_ref().expect("checked stash inventory");
         let tables = &loot.data.tables;
-        validate(tables, save, stash)?;
+        let pages = touched_pages(action);
+        if !pages.iter().all(|&page| stash.reach(page)) {
+            return Ok(false);
+        }
+        validate_pages(tables, save, stash, &pages)?;
         if let Action::Gold { tab, amount } = action {
             let mut page = match tab {
                 Tab::Shared(i) => {
@@ -1019,7 +1042,7 @@ impl LiveWorld {
             personal: personal_items,
             backpack_bounds,
             personal_bounds,
-            stash: stash.clone(),
+            stash: stash.excerpt(&pages),
             local_moves: Vec::new(),
         };
         Grid::load(tables, &draft.backpack, Tab::Backpack, backpack_bounds)?;
@@ -1027,7 +1050,7 @@ impl LiveWorld {
         if !draft.edit(tables, &self.stash_filters, action)? {
             return Ok(false);
         }
-        validate(tables, save, &draft.stash)?;
+        validate_pages(tables, save, &draft.stash, &pages)?;
         let next: Vec<_> = draft.backpack.iter().chain(&draft.personal).collect();
         let mut staged = inv.clone();
         let mut removed = Vec::new();
@@ -1043,11 +1066,11 @@ impl LiveWorld {
             draft.reposition(&mut staged, &loot.data)?;
         }
         if draft.local_moves.is_empty() && removed.is_empty() && added.is_empty() {
-            if *stash == draft.stash {
+            if stash.excerpt(&pages) == draft.stash {
                 return Ok(false);
             }
             self.stash_checkpoint(index, peer, &staged, personal)?;
-            *stash = draft.stash;
+            stash.adopt(draft.stash, &pages);
             return Ok(true);
         }
 
@@ -1109,7 +1132,7 @@ impl LiveWorld {
         loot.rng = probe.rng;
         *loot.inventory(index) = inventory;
         self.game.clients[index].refresh_inventory = true;
-        *stash = draft.stash;
+        stash.adopt(draft.stash, &pages);
         for packet in direct {
             self.game.clients[index].queue_packet(&packet);
         }

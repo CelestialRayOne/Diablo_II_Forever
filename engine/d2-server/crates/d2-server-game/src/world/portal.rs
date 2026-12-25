@@ -442,6 +442,21 @@ impl World<'_> {
         Ok(guid)
     }
 
+    /// Open a treasure goblin's portal at the first of `spots` with room for it. Nobody can use this portal.
+    /// Returns it with the frames it takes to open.
+    pub(crate) fn open_escape_portal(&mut self, map: &mut CollisionMap, room: usize, spots: &[[i32; 2]]) -> io::Result<Option<(u32, u32)>> {
+        const PORTAL: i32 = 189;
+        for &spot in spots {
+            let Some((room, point)) = self.portal_location(map, room, spot, true)? else { continue };
+            let guid = self.create_object(map, PORTAL, point, room, 1)?;
+            // Its own event belongs to the quests of Cain and the prisoners of Act V.
+            self.drop_object_events(guid);
+            let opening = self.object(guid).map_or(0, |portal| (portal.shape.frame_cnt[1] >> 8) as u32 + 1);
+            return Ok(Some((guid, opening)));
+        }
+        Ok(None)
+    }
+
     /// Queue deletion, free the object and release the portal's hold on the room.
     pub(crate) fn free_object(&mut self, map: &mut CollisionMap, guid: u32) {
         if let Some(index) = self.inactive_portals.iter().position(|portal| portal.guid == guid) {

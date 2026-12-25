@@ -1251,6 +1251,33 @@ impl AiHost for AiView<'_, '_> {
     fn esr_rules(&self) -> bool {
         self.st().rules.data_profile().is_d2rloader()
     }
+    fn shadow_may_use(&mut self, unit: UnitId, skill: i32) -> bool {
+        let Some(id) = self.live(unit) else { return true };
+        self.ctx.shadow_may_use(id, skill)
+    }
+    fn goblin(&self, unit: UnitId) -> Option<ai::Goblin> {
+        let id = self.live(unit)?;
+        self.st().combat.goblins.get(&id).copied().filter(|goblin| goblin.guid == self.st().units[id as usize].guid)
+    }
+    fn set_goblin(&mut self, unit: UnitId, mut goblin: ai::Goblin) {
+        let Some(id) = self.live(unit) else { return };
+        goblin.guid = self.st().units[id as usize].guid;
+        self.ctx.st.combat.goblins.insert(id, goblin);
+    }
+    fn goblin_leaves(&mut self, unit: UnitId, at: Vec<[i32; 2]>, leaves_at: u32) {
+        let Some(id) = self.live(unit) else { return };
+        let u = &self.st().units[id as usize];
+        let (guid, Some(room)) = (u.guid, u.room) else { return };
+        self.ctx.st.combat.escapes.push(ai::Escape { unit: id, guid, room, at, leaves_at, portal: None, placed: false });
+    }
+    fn line_blocked_at(&self, unit: UnitId, from: (i32, i32), to: (i32, i32), mask: u32) -> Option<(i32, i32)> {
+        let room = self.live(unit).and_then(|id| self.st().units[id as usize].room).map(|room| room as usize);
+        let mut end = to;
+        crate::path::test_line(&self.st().map, room, from, &mut end, mask).then_some(end)
+    }
+    fn mod_settings(&self) -> &'static d2_tables::GameSettings {
+        self.st().rules.data_profile().settings()
+    }
     fn colossal_status(&self, index: usize) -> ai::ColossalStatus {
         let summit = &self.st().colossal;
         ai::ColossalStatus {

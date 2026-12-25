@@ -3,7 +3,7 @@
 use super::*;
 use crate::path::CollisionMap;
 
-const ECHO: i32 = 388;
+pub(super) const ECHO: i32 = 388;
 const WARP: i32 = 390;
 pub(super) const CLEAVE: i32 = 391;
 pub(super) const MIRROR: i32 = 392;

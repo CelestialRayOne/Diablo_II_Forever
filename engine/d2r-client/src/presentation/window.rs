@@ -6031,7 +6031,7 @@ impl App {
             Vec::new()
         });
         ui.stash.set_item_visuals(if ui.stash.is_open() {
-            stash_view.map_or_else(Default::default, |s| model::item_visuals(&s.items))
+            stash_view.map_or_else(Default::default, |s| model::item_visuals(&*s.items))
         } else {
             Default::default()
         });
@@ -7686,7 +7686,7 @@ impl App {
                 stash.set_confirmed_pickup(stash_clicks.is_some());
                 stash_event = if extended {
                     let confirmed = target.map(|t| t.view).or_else(|| {
-                        named_view.map(|(idx, _)| (d2r_ui::stash_tabs::NAMED_TAB_VIEW, u8::try_from(idx).unwrap_or(u8::MAX)))
+                        named_view.map(|(idx, _)| (d2r_ui::stash_tabs::NAMED_TAB_VIEW, u16::try_from(idx).unwrap_or(u16::MAX)))
                     });
                     let event = stash.draw_confirmed_with_cube(u, l, &frame, embedded_cube.as_ref(), confirmed, item_ctrl, press_shift);
                     navigation = stash.take_navigation();
@@ -8854,8 +8854,7 @@ impl App {
                     }
                     LegacyUiEvent::StashPageDelta(delta) => {
                         if extended {
-                            let cur = i16::from(ui.stash.tabs.page());
-                            let next = (cur + i16::from(delta)).max(0) as u8;
+                            let next = ui.stash.tabs.page().saturating_add_signed(i16::from(delta));
                             ui.stash.tabs.set_page(next);
                         }
                     }
@@ -17942,7 +17941,7 @@ fn ctrl_quick_move_routes_inventory_stash_cube_and_ground() {
         opened: 7,
         close_deferrals: 0,
         size: [6, 8],
-        items: vec![item(20, 0, 0, 1, 2)],
+        items: vec![item(20, 0, 0, 1, 2)].into(),
         gold_bank: Some(0),
         max_deposit: None,
         max_withdraw: None,
@@ -20996,7 +20995,7 @@ mod slot_tests {
             opened: 1,
             close_deferrals: 0,
             size: [10, 10],
-            items: full_stash_items,
+            items: full_stash_items.into(),
             gold_bank: Some(0),
             max_deposit: None,
             max_withdraw: None,

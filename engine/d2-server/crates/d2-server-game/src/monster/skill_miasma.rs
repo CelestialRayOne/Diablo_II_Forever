@@ -2,6 +2,7 @@
 //! through the cloud's Range and Radius formulas at creation.
 
 use super::*;
+use crate::monster::damage::RESULT_PULL;
 use skill_sor::{distance_to_xy, missile_args};
 
 pub(super) const CHAINS: i32 = 399;
@@ -147,13 +148,30 @@ impl Ctx<'_> {
         damage.result_flags |= row.result_flags as u16;
         damage.hit_flags |= row.hit_flags as i32;
         damage.hit_class = row.hit_class;
+        // Only the first pulse of function 39 moves its victims, to the missile's own cell.
+        if row.srv_do_func == 39 && damage.result_flags & RESULT_PULL != 0 {
+            if flight.unit_flags & 4 != 0 {
+                damage.result_flags &= !RESULT_PULL;
+            } else {
+                damage.pull = at;
+                flight.unit_flags |= 4;
+                if let Some(stored) = self.st.combat.flights.get_mut(&guid) {
+                    stored.unit_flags |= 4;
+                }
+            }
+        }
         let owner = flight.owner;
+        let clear_line = row.srv_do_func == 39;
+        let grid = if !self.st.map_rooms && self.st.map.rooms.len() == 1 { Some(0) } else { flight.room.map(|room| room as usize) };
         let reach = (at.0 - anchor.0).abs() + (at.1 - anchor.1).abs() + flight.radius;
         self.apply_area_effect(owner, at, reach, HOSTILE_TARGETS, false, |ctx, target| {
             if anchor != at && !on_link(anchor, at, ctx.u(target).pos, flight.radius) {
                 return false;
             }
-            if row.next_hit && row.next_delay > 0 && !ctx.mark_native_hit(flight.skill, target, row.next_delay) {
+            if clear_line && crate::path::unit_line_collision(&ctx.st.map, grid, at, 0, ctx.u(target).pos, 0, 4) {
+                return false;
+            }
+            if row.next_hit && row.next_delay > 0 && !ctx.mark_recent_hit(flight.cast, target, row.next_delay) {
                 return false;
             }
             ctx.apply_damage_to_target(owner, target, &mut damage.clone());

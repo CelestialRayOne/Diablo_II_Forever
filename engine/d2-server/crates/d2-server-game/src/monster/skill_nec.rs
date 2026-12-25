@@ -75,8 +75,7 @@ pub(super) struct CurseArgs {
     pub(super) stats: [i32; 6],
     pub(super) values: [i32; 6],
     pub(super) state: u32,
-    pub(super) events: [i32; 3],
-    pub(super) funcs: [i32; 3],
+    pub(super) events: [(i32, i32); 4],
 }
 
 /// Squared distance between cells.
@@ -327,12 +326,24 @@ impl Ctx<'_> {
         if a.anim {
             self.update_anim_speed(unit);
         }
-        if a.events[0] >= 0 && a.funcs[0] > 0 {
+        if a.events[0].0 >= 0 && a.events[0].1 > 0 {
             self.st.combat.sorc.remove_events(unit, 1, a.state as i32);
+            let esr = self.esr_combat();
             // The loop tests entry 0 each time: all three entries register.
-            for k in 0..3 {
-                let event = UnitEvent { kind: a.events[k] as u8, skill: i64::from(a.skill), level: a.level, func: a.funcs[k], queue: 1, owner: i64::from(a.state) };
-                self.st.combat.sorc.add_event(unit, event);
+            for &(kind, func) in &a.events[..if esr { 4 } else { 3 }] {
+                let event = UnitEvent { kind: kind as u8, skill: i64::from(a.skill), level: a.level, func, queue: 1, owner: i64::from(a.state) };
+                if !esr {
+                    self.st.combat.sorc.add_event(unit, event);
+                } else if kind == skill_sigil::INSTALL {
+                    // An install event is never kept: it runs at once for the caster.
+                    if func == 34 {
+                        self.cull_event(unit, Other::Unit(a.caster), None, event);
+                    }
+                } else if kind >= 0 {
+                    self.st.combat.sorc.add_event(unit, event);
+                } else if func <= 0 {
+                    break;
+                }
             }
         }
         let frame = self.now();
@@ -378,8 +389,7 @@ impl Ctx<'_> {
             stats,
             values,
             state: row.auratargetstate as u32,
-            events: row.auraevent,
-            funcs: row.auraeventfunc,
+            events: row.aura_events(),
         };
         let flags = row.aurafilter as u32;
         if let Some(at) = origin {
@@ -410,8 +420,7 @@ impl Ctx<'_> {
             stats,
             values,
             state: STATE_DIMVISION,
-            events: row.auraevent,
-            funcs: row.auraeventfunc,
+            events: row.aura_events(),
         };
         self.apply_curse_to_unit(target, &args);
     }
@@ -438,7 +447,7 @@ impl Ctx<'_> {
 
     /// Set area alignment (0 hostile, 1 friendly, 2 neutral). The count flag controls spawn
     /// accounting.
-    fn set_alignment(&mut self, unit: UnitId, alignment: i32, count: bool) {
+    pub(super) fn set_alignment(&mut self, unit: UnitId, alignment: i32, count: bool) {
         if !crate::monster::live::quest_hooks::set_alignment(self.st, unit, alignment, count) {
             return;
         }
@@ -592,8 +601,7 @@ impl Ctx<'_> {
             stats,
             values,
             state: row.auratargetstate as u32,
-            events: [-1; 3],
-            funcs: [0; 3],
+            events: [(-1, 0); 4],
         };
         let at = self.target_or_cursor(caster);
         let at = if at == (0, 0) { self.u(caster).pos } else { at };
@@ -856,6 +864,12 @@ impl Ctx<'_> {
         }
         self.set_state(corpse, STATE_CORPSE_NODRAW, true);
         self.detonate_corpse(caster, corpse, skill_id, level, row, 0)
+    }
+
+    /// Do 153 explodes the target monster, alive or not.
+    pub(super) fn death_explosion(&mut self, caster: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
+        let Some(target) = self.get_target_ex(caster).filter(|&id| self.u(id).kind == UNIT_MONSTER) else { return false };
+        self.detonate_corpse(caster, target, skill_id, level, row, 1 | row.result_flags as u16)
     }
 
     /// A killed event runs before the dying monster becomes a selectable corpse.

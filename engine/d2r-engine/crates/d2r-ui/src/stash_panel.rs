@@ -650,11 +650,11 @@ enum ItemPressCarry {
 enum View {
     #[default]
     Legacy,
-    Confirmed(Option<(usize, u8)>),
+    Confirmed(Option<(usize, u16)>),
 }
 
 impl View {
-    fn matches(self, target: (usize, u8)) -> bool {
+    fn matches(self, target: (usize, u16)) -> bool {
         match self {
             Self::Legacy => target == (PERSONAL, 0),
             Self::Confirmed(page) => page == Some(target),
@@ -667,7 +667,7 @@ pub struct StashPanel {
     open: bool,
     view: View,
     active_widget: Option<crate::ui::Id>,
-    target: (usize, u8),
+    target: (usize, u16),
     navigation: Option<TabsEvent>,
     advanced_click: Option<AdvancedClick>,
     advanced_drop_click: bool,
@@ -1039,7 +1039,7 @@ impl StashPanel {
     /// Use page zero outside Shared and None while pending. Consume requests immediately after drawing.
     pub fn draw_confirmed(
         &mut self, ui: &mut Ui<'_>, layout: &StashLayout, frame: &StashFrame<'_>,
-        confirmed: Option<(usize, u8)>, ctrl: bool, shift: bool,
+        confirmed: Option<(usize, u16)>, ctrl: bool, shift: bool,
     ) -> Option<StashEvent> {
         self.draw_view(ui, layout, frame, None, View::Confirmed(confirmed), (ctrl, shift))
     }
@@ -1047,7 +1047,7 @@ impl StashPanel {
     /// Like [`Self::draw_confirmed`], also rendering and handling the embedded Horadric Cube on advanced tabs.
     pub fn draw_confirmed_with_cube(
         &mut self, ui: &mut Ui<'_>, layout: &StashLayout, frame: &StashFrame<'_>, cube: Option<&EmbeddedCubeFrame<'_>>,
-        confirmed: Option<(usize, u8)>, ctrl: bool, shift: bool,
+        confirmed: Option<(usize, u16)>, ctrl: bool, shift: bool,
     ) -> Option<StashEvent> {
         self.draw_view(ui, layout, frame, cube, View::Confirmed(confirmed), (ctrl, shift))
     }

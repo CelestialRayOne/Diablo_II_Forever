@@ -1108,7 +1108,8 @@ impl Unit {
             self.states.stat(stat::ITEM_MAXMANA_PERCENT),
             self.states.stat(combat::cstat::MAXSTAMINA),
             self.states.stat(stat::SKILL_STAMINAPERCENT),
-            self.states.stat(stat::SKILL_PASSIVE_STAMINAPERCENT),
+            // D2R no longer reads this stat, and ESR counts kills in it.
+            if self.esr { 0 } else { self.states.stat(stat::SKILL_PASSIVE_STAMINAPERCENT) },
         ]
     }
 
@@ -3399,6 +3400,7 @@ impl Area {
     ) -> Result<(), crate::egress::Halt> {
         game.frame = game.frame.wrapping_add(1);
         self.st.frame = game.frame;
+        combat::note_reactions(&mut self.st);
         // A hit can drop gold before the item timer pass.
         if let Some(loot) = self.st.loot.as_mut() {
             loot.current_frame = game.frame;
@@ -5680,6 +5682,8 @@ impl Ctx<'_> {
         let u = self.u(unit);
         let stats = self.monster_speed_stats(unit);
         let (speed, update) = anim::monster_anim_speed(&self.st.class_rules(unit).class, u.mode, &u.anim.record, stats);
+        let clocked = u.mode != combat::mon_skill::MODE_SEQUENCE || matches!(update, anim::RateUpdate::Sequence);
+        let speed = if clocked { self.affix_action_speed(unit, speed) } else { speed };
         let anim = &mut self.um(unit).anim;
         anim.speed = speed;
         if let anim::RateUpdate::Sequence = update
@@ -5868,11 +5872,18 @@ impl Ctx<'_> {
             if self.check_monster_type(victim, 8) && (self.um(attacker).seed.draw() % 100) < 0x5a {
                 return;
             }
-            if self.st.class_rules(victim).class.flag(flag::BOSS) || self.st.class_rules(victim).class.velocity == 0 {
+            if self.marked_boss(victim) || self.st.class_rules(victim).class.velocity == 0 {
                 return;
             }
-            // A hireling's stun lasts at most 13 frames.
-            frames = if self.merc_type_of(victim) != 0 && frames >= 0xd { 0xd } else { frames.min(0xfa) };
+            // A hireling's stun lasts at most 13 frames, or what the difficulty's row says.
+            if self.merc_type_of(victim) != 0 {
+                let longest = self.st.combat.rules.as_ref().and_then(|rules| rules.damage_shares).map_or(0xd, |shares| shares.merc_stun);
+                frames = frames.min(longest);
+                if longest <= 0 {
+                    return;
+                }
+            }
+            frames = frames.min(0xfa);
         } else {
             frames = frames.min(0xfa);
         }
@@ -6327,6 +6338,7 @@ impl Ctx<'_> {
         }
         if has_start {
             self.umod_dispatch(unit, combat::umod::UmodPhase::ModeChange);
+            self.affix_action(unit);
         }
         let actual = self.u(unit).mode;
         if reset && change.mode == actual {
@@ -6444,6 +6456,11 @@ impl Ctx<'_> {
             self.change_anim_mode(unit, KNOCKBACK);
         }
         1
+    }
+
+    /// Where a pull drags its victims.
+    pub(crate) fn pull_point(&self, attacker: UnitId, damage: &Damage) -> (i32, i32) {
+        if damage.pull.0 != 0 && damage.pull.1 != 0 { damage.pull } else { self.u(attacker).pos }
     }
 
     /// Finish knockback.
@@ -6910,6 +6927,7 @@ impl Ctx<'_> {
         self.apply_life_and_mana_leech(victim, attacker, damage);
         if self.u(attacker).kind == UNIT_MONSTER && damage.result_flags & 1 != 0 {
             self.umod_dispatch(attacker, combat::umod::UmodPhase::AttackHit);
+            self.affix_landed(attacker, victim);
         }
         self.apply_healing(victim, damage.abs_life);
         let hp = self.u(victim).stat(stat::HITPOINTS);
@@ -6932,9 +6950,7 @@ impl Ctx<'_> {
             damage.result_flags &= !2;
             let victim_unit = self.u(victim);
             if damage.dmg_total != 0 && victim_unit.kind == UNIT_MONSTER && victim_unit.stat(stat::HPREGEN) != 0 {
-                self.remove_kind(victim, EVENT_STAT_REGEN);
-                let frame = self.now() + 1;
-                self.set_event_kind(victim, EVENT_STAT_REGEN, frame, 0, 0);
+                self.ensure_monster_regen(victim);
             }
             // Remove states marked for removal on hit.
             if damage.dmg_total != 0 && self.u(victim).kind == UNIT_MONSTER {
@@ -6990,8 +7006,9 @@ impl Ctx<'_> {
             if m == mode::DEATH || m == mode::DEAD {
                 return;
             }
-            if damage.result_flags & 8 != 0 && !self.st.class_rules(victim).class.mdt_flag(0xd) {
-                damage.result_flags = (damage.result_flags & !8) | 4;
+            let displaces = if self.st.combat.rules.as_ref().is_some_and(|r| r.damage_shares.is_some()) { 8 | damage::RESULT_PULL } else { 8 };
+            if damage.result_flags & displaces != 0 && !self.st.class_rules(victim).class.mdt_flag(0xd) {
+                damage.result_flags = (damage.result_flags & !displaces) | 4;
             }
             // Apply the sand leaper hit flag.
             if damage.result_flags & 4 != 0 && self.st.class_rules(victim).class.base_id == SAND_LEAPER && !self.u(victim).state(STATE_FREEZE) {
@@ -7003,6 +7020,12 @@ impl Ctx<'_> {
             }
             if damage.result_flags & 8 != 0 {
                 let change = ModeChange { mode: KNOCKBACK, target: Some(attacker), x: 0, y: 0, path_type: None };
+                self.lifecycle_transition(victim, change, true);
+                return;
+            }
+            if damage.result_flags & displaces != 0 {
+                let (x, y) = self.pull_point(attacker, damage);
+                let change = ModeChange { mode: KNOCKBACK, target: None, x, y, path_type: None };
                 self.lifecycle_transition(victim, change, true);
                 return;
             }
@@ -7025,6 +7048,7 @@ impl Ctx<'_> {
                     let change = ModeChange { mode: GET_HIT, target: None, x: 0, y: 0, path_type: None };
                     self.lifecycle_transition(victim, change, true);
                     self.umod_dispatch(victim, combat::umod::UmodPhase::Damaged);
+                    self.affix_struck(victim, attacker);
                     return;
                 }
             } else if damage.result_flags & 0x4000 == 0 {
@@ -7042,6 +7066,7 @@ impl Ctx<'_> {
             u.upgrade_life = true;
             set_plain_ai_state(u, 0x13);
             self.umod_dispatch(victim, combat::umod::UmodPhase::Damaged);
+            self.affix_struck(victim, attacker);
             return;
         }
         self.player_get_hit(attacker, victim, damage);
@@ -7408,7 +7433,7 @@ impl Ctx<'_> {
         self.st.ai.clear_attack_overrides_on_death(unit);
         // Boss status affects the state bits only, not list persistence.
         self.remove_death_stat_lists(unit);
-        let keep = if self.st.class_rules(unit).class.flag(flag::BOSS) { states::flag::BOSS_STAY_DEATH } else { states::flag::MON_STAY_DEATH };
+        let keep = if self.marked_boss(unit) { states::flag::BOSS_STAY_DEATH } else { states::flag::MON_STAY_DEATH };
         let st = &mut *self.st;
         st.units[unit as usize].states.filter_by_context(&st.rules.states, keep);
         if !self.st.class_rules(unit).class.flag2(flag::DEAD_COL) {
@@ -7964,9 +7989,18 @@ fn melee_reach(ctx: &Ctx<'_>, unit: UnitId, target: UnitId, extend: i32) -> bool
 }
 
 impl Ctx<'_> {
-    /// Check the monster class's boss flag.
+    /// Check the monster class's boss flag. In ESR a Herald counts as one too (herald-bosses).
     pub(crate) fn marked_boss(&self, unit: UnitId) -> bool {
-        self.u(unit).kind == UNIT_MONSTER && self.st.class_rules(unit).class.flag(flag::BOSS)
+        self.u(unit).kind == UNIT_MONSTER && (self.st.class_rules(unit).class.flag(flag::BOSS) || self.esr_herald(unit))
+    }
+
+    /// The same for the prime evil flag.
+    pub(crate) fn marked_prime_evil(&self, unit: UnitId) -> bool {
+        self.u(unit).kind == UNIT_MONSTER && (self.st.class_rules(unit).class.flag(flag::PRIME_EVIL) || self.esr_herald(unit))
+    }
+
+    fn esr_herald(&self, unit: UnitId) -> bool {
+        self.esr_combat() && self.u(unit).terror.is_some_and(|terror| terror.herald.is_some())
     }
 }
 
@@ -8228,9 +8262,7 @@ impl Ctx<'_> {
             damage.result_flags &= !2;
             let victim_unit = ctx.u(victim);
             if damage.dmg_total != 0 && victim_unit.kind == UNIT_MONSTER && victim_unit.stat(stat::HPREGEN) != 0 {
-                ctx.remove_kind(victim, EVENT_STAT_REGEN);
-                let frame = ctx.now() + 1;
-                ctx.set_event_kind(victim, EVENT_STAT_REGEN, frame, 0, 0);
+                ctx.ensure_monster_regen(victim);
             }
             if damage.dmg_total != 0 && ctx.u(victim).kind == UNIT_MONSTER {
                 ctx.clear_rem_hit_states(victim);
@@ -8263,6 +8295,9 @@ impl Ctx<'_> {
 }
 
 impl DamageHost for Ctx<'_> {
+    fn hireling_damage(&self, unit: UnitId) -> (i32, i32) {
+        Ctx::hireling_damage(self, unit)
+    }
     fn converted_poison_length(&mut self, unit: UnitId) -> Option<i32> {
         self.skill_poison_length(unit)
     }
@@ -8384,6 +8419,9 @@ impl DefenseHost for Ctx<'_> {
     fn max_physical_resist_bonus(&self, defender: UnitId) -> i32 {
         if self.esr_combat() { self.u(defender).stat(combat::esr_combat::MAX_PHYSICAL_RESIST) } else { 0 }
     }
+    fn incoming_shares(&self, defender: UnitId) -> [i32; 2] {
+        self.esr_incoming_shares(defender)
+    }
     fn caps_monster_resistance(&self, defender: UnitId) -> bool {
         self.caps_summon_resistance(defender)
     }
@@ -8431,15 +8469,17 @@ impl DefenseHost for Ctx<'_> {
         let unit = |id: UnitId| {
             let player = self.u(id).kind == UNIT_PLAYER;
             let monster = self.u(id).kind == UNIT_MONSTER;
-            let class = monster.then(|| &self.st.class_rules(id).class);
             defense::MultiplierUnit {
                 player,
                 merc: monster && self.is_hireling(id),
                 revive: self.st.combat.summon.has_flag(id, combat::summon::uflag::ISREVIVE),
-                boss: class.is_some_and(|class| class.flag(flag::BOSS)),
-                flag_bit7: class.is_some_and(|class| class.flag(7)),
+                boss: self.marked_boss(id),
+                flag_bit7: self.marked_prime_evil(id),
             }
         };
+        if let Some(shares) = self.st.combat.rules.as_ref().and_then(|rules| rules.damage_shares) {
+            return if attacker == defender { 100 } else { shares.of(unit(attacker), unit(defender)) };
+        }
         let boss_percent = self.st.combat.rules.as_ref().map(|rules| rules.hireable_boss_damage_percent);
         defense::experience_multiplier_for(Some(unit(attacker)), Some(unit(defender)), attacker == defender, boss_percent)
     }

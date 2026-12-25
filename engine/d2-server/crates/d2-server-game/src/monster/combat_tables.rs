@@ -74,6 +74,7 @@ impl MissileRow {
             min_lev_dam: five(0xB8),
             max_lev_dam: five(0xCC),
             dmg_sym_per_calc: i32_at(r, 0xE0),
+            physical_to_element: false,
             etype: i32::from(r[0xE4]),
             emin: i32_at(r, 0xE8),
             emax: i32_at(r, 0xEC),
@@ -189,6 +190,31 @@ pub(crate) fn hireable_boss_damage_percent(difficultylevels: &[u8], difficulty: 
         .nth(usize::from(difficulty))
         .map(|r| i32_at(r, 0x38))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "difficultylevels.bin has no row for the difficulty"))
+}
+
+/// The `...DamagePercentVS...` columns of one difficulty, which Resurrected reads from the table.
+pub(crate) fn damage_shares(difficultylevels_ext: &[u8], difficulty: u8, merc_boss: i32) -> io::Result<crate::monster::defense::DamageShares> {
+    const STRIDE: usize = 0x34;
+    let (_, rows) = table_records(difficultylevels_ext, "difficultylevels_ext.bin", STRIDE)?;
+    let r = rows
+        .chunks_exact(STRIDE)
+        .nth(usize::from(difficulty))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "difficultylevels_ext.bin has no row for the difficulty"))?;
+    Ok(crate::monster::defense::DamageShares {
+        player_player: i32_at(r, 0),
+        player_merc: i32_at(r, 4),
+        player_prime: i32_at(r, 8),
+        merc_player: i32_at(r, 0x14),
+        merc_merc: i32_at(r, 0x18),
+        merc_boss,
+        merc_stun: i32_at(r, 0x1c),
+        prime_player: i32_at(r, 0x20),
+        prime_merc: i32_at(r, 0x24),
+        prime_pet: i32_at(r, 0x28),
+        pet_player: i32_at(r, 0x2c),
+        react_player: i32_at(r, 0xc),
+        react_monster: i32_at(r, 0x10),
+    })
 }
 
 pub(crate) fn missile_rows(missiles: &[u8]) -> io::Result<Vec<MissileRow>> {
@@ -333,6 +359,7 @@ pub(crate) fn combat_rules(
         steal_divisor,
         death_exp_penalty,
         hireable_boss_damage_percent: hireable_boss_damage_percent(difficultylevels, difficulty)?,
+        damage_shares: None,
         gethit: records("GHHTH"),
         block: records("BLHTH"),
         death: records("DTHTH"),

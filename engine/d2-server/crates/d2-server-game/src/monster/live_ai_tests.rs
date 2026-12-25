@@ -306,6 +306,57 @@ fn alignment_pair() -> (Area, AiMonster) {
     (area, m)
 }
 
+/// A hurt raider walks to its ally, casts its first skill on itself, and is then done with both (sandraider-ai).
+#[test]
+fn a_hurt_raider_regroups_and_casts_on_itself_once() {
+    use super::combat::{CombatRules, SkillRow};
+    use crate::monster::ai::{AiParam, run_think};
+
+    crate::rules::use_esr_settings();
+    let run = |ally_x: i32, arg2: i32| {
+        let (mut area, mut m) = alignment_pair();
+        area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+        area.st.combat.rules = Some(CombatRules { skills: vec![SkillRow::default(); 2].into(), ..Default::default() });
+        area.st.units[1].pos.0 = ally_x;
+        area.st.units[0].set(stat::MAXHP, 100 << 8);
+        area.st.units[0].set(stat::HITPOINTS, 10 << 8);
+        m.stats.skills[0] = 1;
+        m.stats.sk_mode[0] = mode::SKILL1 as u8;
+        m.stats.aip[0] = [50; 3];
+        m.ai.arg2 = arg2;
+        with_view(&mut area, 0, |v| assert!(run_think(v, &mut m, &AiParam { distance: 9, ..Default::default() }, "ThinkSandRaider")));
+        let cast = calls_of(&area, B::GetSkillByIdAndOwner).contains(&vec![m.id as i32, 1, -1]);
+        (m.ai.arg2, cast)
+    };
+    let (phase, cast) = run(101, 0);
+    assert!(cast && phase >= 1000, "beside its ally: {phase}");
+    assert!(run(110, 5).1, "out of time to walk");
+    assert_eq!(run(110, 2000), (2000, false), "once in its life");
+}
+
+/// A goblin runs from whoever comes near, and in the end leaves through a portal without a death (treasure-goblin).
+#[test]
+fn a_goblin_runs_and_then_leaves() {
+    use crate::monster::ai::{AiParam, run_think};
+
+    crate::rules::use_esr_settings();
+    let (mut area, mut m) = alignment_pair();
+    area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+    let threat = AiParam { target: Some(ai_id(1)), ..Default::default() };
+    let now = area.st.frame;
+    with_view(&mut area, 0, |v| assert!(run_think(v, &mut m, &threat, "ThinkTreasureGoblin")));
+    assert!(area.st.combat.escapes.is_empty());
+    area.st.frame = now + 25 * 25;
+    with_view(&mut area, 0, |v| assert!(run_think(v, &mut m, &threat, "ThinkTreasureGoblin")));
+    let [escape] = &area.st.combat.escapes[..] else { panic!("one goblin on its way out") };
+    assert_eq!((escape.guid, escape.leaves_at), (32, now + 25 * 25 + 5 * 25));
+    with_view(&mut area, 0, |v| assert!(run_think(v, &mut m, &threat, "ThinkTreasureGoblin")));
+    assert_eq!(area.st.combat.escapes.len(), 1, "it leaves once");
+    area.with_ctx(|ctx| ctx.goblin_left(0, 32));
+    let goblin = &area.st.units[0];
+    assert!(goblin.room.is_none() && goblin.stat(stat::HITPOINTS) > 0);
+}
+
 #[test]
 fn siege_beast_checks_stomp_strictly_inside_the_fifth_skill_parameter() {
     use super::combat::{CombatRules, SkillRow};

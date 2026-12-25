@@ -4319,6 +4319,7 @@ impl LiveWorld {
             eprintln!("live world: resurrection of client {index} to level {town}: {error}");
         }
         self.area.player_set_idle(index);
+        self.area.with_game_ctx(Some(&mut self.game), |ctx| ctx.restart_carried_auras(player));
         self.area.reselect_after_resurrection(&mut self.game, index, player);
         self.area.sync_players_out(&mut self.game);
     }
@@ -4715,6 +4716,8 @@ impl LiveWorld {
         if let Some(act5) = self.acts[4].as_mut() {
             self.area.resolve_anya_actions(&mut act5.world, &mut self.game);
         }
+        self.open_waypoints_in_passing();
+        self.goblin_escapes();
         // Frame count controls when timers run. Their elapsed-time checks use
         // the same clock as the events that armed them.
         if self.game.frame % 20 == 0 {
@@ -5105,7 +5108,7 @@ mod live_trade;
 pub(crate) mod shared_stash;
 #[path = "live_world_mod.rs"]
 mod live_world_mod;
-pub use shared_stash::AccountStash;
+pub use shared_stash::{AccountStash, touched_pages};
 #[path = "live_chest.rs"]
 mod live_chest;
 

@@ -80,6 +80,8 @@ pub(crate) struct SkillCalc<'a, U: SkillUnit + ?Sized> {
     d2r34_rules: bool,
     /// The table layout; stat reads accept the ids it can address.
     data_profile: DataProfile,
+    /// The element of the cast that runs now.
+    pub(super) element: Option<super::esr_element::CastElement>,
 }
 
 struct Frame<'c, 'a, U: SkillUnit + ?Sized> {
@@ -149,7 +151,7 @@ fn weapon_part(row: &SkillRow, weapon: Option<i32>) -> i32 {
 
 impl<'a, U: SkillUnit + ?Sized> SkillCalc<'a, U> {
     pub(crate) fn new(rows: &'a [SkillRow], code: &'a [u8], unit: &'a mut U) -> Self {
-        Self { rows, code, unit, unported: Vec::new(), d2r34_rules: false, data_profile: DataProfile::default() }
+        Self { rows, code, unit, unported: Vec::new(), d2r34_rules: false, data_profile: DataProfile::default(), element: None }
     }
 
     pub(crate) fn with_data_profile(mut self, profile: DataProfile) -> Self {
@@ -163,7 +165,11 @@ impl<'a, U: SkillUnit + ?Sized> SkillCalc<'a, U> {
     }
 
     fn row(&self, skill: i32) -> Option<SkillRow> {
-        usize::try_from(skill).ok().and_then(|i| self.rows.get(i)).copied()
+        let mut row = usize::try_from(skill).ok().and_then(|i| self.rows.get(i)).copied()?;
+        if let Some(element) = self.element.map(|cast| cast.of(skill)).filter(|&element| element > 0) {
+            row.etype = element;
+        }
+        Some(row)
     }
 
     /// Under the D2R 3.4 rules a missile retains the level of its linked skill even for a

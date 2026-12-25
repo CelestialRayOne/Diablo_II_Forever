@@ -72,6 +72,11 @@ fn sand_raider<H: AiHost>(h: &mut H, m: &mut AiMonster, p: &AiParam) {
     let d = h.difficulty();
     let me = m.id as i32;
     let target = p.target;
+    // sandraider-ai: a hurt raider regroups and casts on itself once, and a refused move is waited out.
+    let regrouping = h.mod_settings().plugin("sandraider-ai", "sandraider_ai");
+    if regrouping.is_some_and(|settings| regroup_once(h, m, settings)) {
+        return;
+    }
     if m.ai.arg0 == 0 {
         h.call(B::SetState, &[me, STATE_BLUE, 0]);
         h.call(B::SetState, &[me, STATE_RED, 0]);
@@ -90,7 +95,7 @@ fn sand_raider<H: AiHost>(h: &mut H, m: &mut AiMonster, p: &AiParam) {
         h.call(B::SetState, &[me, if blue { STATE_BLUE } else { STATE_RED }, 1]);
         m.ai.arg1 = 1;
     }
-    if m.ai.arg2 < 7 && h.call(B::GetCurrentLifePercentage, &[me]) < m.stats.aip(0, d) {
+    if regrouping.is_none() && m.ai.arg2 < 7 && h.call(B::GetCurrentLifePercentage, &[me]) < m.stats.aip(0, d) {
         let mut w: Scan = [0; 10];
         w[1] = FAR;
         for_each(h, m, &mut w, Some(find_nearest_evil_monster::<H>), 1);
@@ -101,12 +106,18 @@ fn sand_raider<H: AiHost>(h: &mut H, m: &mut AiMonster, p: &AiParam) {
         m.ai.arg2 = m.ai.arg2.wrapping_add(1);
     }
     if p.distance > 4 && m.ai.arg1 == 0 && pct(m) < m.stats.aip(1, d) {
-        set_combat_state_and_approach(h, m, target, 0, false);
-        return;
+        if set_combat_state_and_approach(h, m, target, 0, false) != 0 || regrouping.is_none() {
+            return;
+        }
     }
     if p.engaged {
-        if m.ai.arg1 == 1 && m.stats.skills[0] >= 0 {
-            cast_slot(h, m, 0, target);
+        let charged_cast = match regrouping.and_then(|settings| settings.get("charge_skill")?.as_str()) {
+            Some("none") => None,
+            Some("self") => Some(Some(m.id)),
+            _ => Some(target),
+        };
+        if let Some(victim) = charged_cast.filter(|_| m.ai.arg1 == 1 && m.stats.skills[0] >= 0) {
+            cast_slot(h, m, 0, victim);
             m.ai.arg0 = 0;
             m.ai.arg1 = 0;
             return;
@@ -114,11 +125,13 @@ fn sand_raider<H: AiHost>(h: &mut H, m: &mut AiMonster, p: &AiParam) {
         if pct(m) < m.stats.aip(2, d) {
             let roll = modulo100(m);
             let attack = if roll < m.stats.aip(6, d) { mode::ATTACK2 } else { mode::ATTACK1 };
-            change_mode_and_target(h, m, attack, target);
-            return;
+            if change_mode_and_target(h, m, attack, target) != 0 || regrouping.is_none() {
+                return;
+            }
         }
-    } else if m.ai.arg1 != 0 || pct(m) < m.stats.aip(3, d) {
-        command_walk_to_unit(h, m, target, 0);
+    } else if (m.ai.arg1 != 0 || pct(m) < m.stats.aip(3, d))
+        && (command_walk_to_unit(h, m, target, 0) != 0 || regrouping.is_none())
+    {
         return;
     }
     let rest = (0x18 - charge).max(6);
@@ -127,6 +140,53 @@ fn sand_raider<H: AiHost>(h: &mut H, m: &mut AiMonster, p: &AiParam) {
         m.ai.arg1 = 0;
     }
     plan_next_ai_move(h, m, 0xF);
+}
+
+/// `arg2` of a raider about to cast on itself, with the refused casts added, and of one that is done.
+const REGROUP_CAST: i32 = 1000;
+const REGROUP_DONE: i32 = 2000;
+
+/// sandraider-ai: a raider below its life limit walks to its nearest ally, casts its first skill on itself, and never
+/// does either again. True when this was its move.
+fn regroup_once<H: AiHost>(h: &mut H, m: &mut AiMonster, settings: &d2_tables::settings::Table) -> bool {
+    let d = h.difficulty();
+    let me = m.id as i32;
+    let number = |key: &str| settings.get(key).and_then(|v| v.as_integer()).unwrap_or(0) as i32;
+    let phase = m.ai.arg2;
+    let has_skill = m.stats.skills[0] >= 0;
+    let mut attempt = phase;
+    if !(REGROUP_CAST..REGROUP_DONE).contains(&phase) {
+        if phase >= REGROUP_DONE || h.call(B::GetCurrentLifePercentage, &[me]) >= m.stats.aip(0, d) {
+            return false;
+        }
+        let mut w: Scan = [0; 10];
+        w[1] = FAR;
+        for_each(h, m, &mut w, Some(find_nearest_evil_monster::<H>), 1);
+        let reach = number("gather_distance");
+        if let Some(ally) = unit_at(w[0]).filter(|_| w[1] > reach * reach && phase < number("gather_ticks")) {
+            m.ai.arg2 = phase + 1;
+            if command_walk_to_unit(h, m, Some(ally), 0) != 0 {
+                return true;
+            }
+        }
+        attempt = REGROUP_CAST;
+        if has_skill && settings.get("windup").and_then(|v| v.as_bool()) == Some(true) {
+            m.ai.arg2 = REGROUP_CAST;
+            h.call(B::SetOverlay, &[me, if m.stats.aip(5, d) == 1 { 0x96 } else { 0x2E }, 0]);
+            plan_next_ai_move(h, m, i32::from(m.stats.aidel[usize::from(d)]) + 1);
+            return true;
+        }
+    }
+    if !has_skill {
+        m.ai.arg2 = REGROUP_DONE;
+        return false;
+    }
+    let cast = cast_slot(h, m, 0, Some(m.id));
+    // A refused cast is tried on two more moves.
+    m.ai.arg2 = if cast || attempt >= REGROUP_CAST + 2 { REGROUP_DONE } else { attempt + 1 };
+    m.ai.arg0 = 0;
+    m.ai.arg1 = 0;
+    true
 }
 
 /// Adjust movement and attack choices using the baboon's remaining life.

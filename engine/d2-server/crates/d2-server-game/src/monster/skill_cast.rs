@@ -144,8 +144,10 @@ impl SkillUnit for UnitView<'_> {
 fn with_calc<R>(st: &mut State, unit: UnitId, source: UnitId, f: impl FnOnce(&mut SkillCalc<'_, UnitView<'_>>) -> R) -> (R, Vec<&'static str>) {
     let (rows, code) = st.combat.rules.as_ref().map_or_else(Default::default, |r| (r.skills.clone(), r.skill_code.clone()));
     let data_profile = st.rules.data_profile();
+    let element = st.combat.cast_element;
     let mut view = UnitView { st, unit, source };
     let mut calc = SkillCalc::new(&rows, &code, &mut view).with_data_profile(data_profile);
+    calc.element = element;
     let value = f(&mut calc);
     let unported = std::mem::take(&mut calc.unported);
     (value, unported)
@@ -223,12 +225,11 @@ pub(crate) fn update_passive_skill_stats(st: &mut State, unit: UnitId, skill_id:
         return;
     }
     let item_stats = st.rules.states.stats.len();
-    for k in 0..5 {
-        let id = row.passivestat[k];
+    for (id, formula) in summon::passive_slots(st, skill_id, &row) {
         if id < 0 || id as usize >= item_stats {
             break;
         }
-        let (value, missing) = with_calc(st, unit, unit, |c| c.calc(row.passivecalc[k], skill_id, level));
+        let (value, missing) = with_calc(st, unit, unit, |c| c.calc(formula, skill_id, level));
         unported.extend(missing);
         let item_type = if row.passiveitype > 0 { row.passiveitype as u32 } else { 0 };
         st.units[unit as usize].states.lists[index].set_stat(id as u32, value, item_type);
@@ -644,7 +645,7 @@ impl Ctx<'_> {
         let row = self.skill_row(skill);
         let src = self.weapon_share(unit, skill, level, &row).unwrap_or(row.src_dam);
         let esr = self.esr_combat();
-        self.skill_calc(unit, |c| SkillDamage {
+        let mut damage = self.skill_calc(unit, |c| SkillDamage {
             esr,
             src,
             min: c.calc_min_damage(skill, level),
@@ -653,7 +654,9 @@ impl Ctx<'_> {
             emin: c.server_min_damage(skill, level, true),
             emax: c.server_max_damage(skill, level, true),
             elen: c.elemental_length(skill, level),
-        })
+        });
+        self.turn_skill_damage(unit, skill, &mut damage);
+        damage
     }
 
     /// Carried weapons already contribute their signed speed through the player's stat lists.
@@ -698,6 +701,11 @@ impl Ctx<'_> {
         let native_impale = self.uses_d2r34_skill(&row) && row.srvstfunc == 7;
         // An Assassin's native Left Hand Swing uses Skill4 instead of the row's Skill3.
         let mode = if class == 6 && skill_id == skill::LEFT_HAND_SWING { 16 } else { row.anim };
+        if self.runs_d2r_added_skill(&row) && row.srvstfunc == 68 {
+            // Start 68 makes the swing faster in any animation.
+            let level = skill_level(self.st, self.u(player), skill_id);
+            self.ensure_sequence_rate(player, skill_id, level, &row);
+        }
         let (new_mode, anim_state, bonus) = match mode {
             // Werewolf and Werebear use the form's monster animation record.
             7 | 11..=16 => {
@@ -804,6 +812,7 @@ impl Ctx<'_> {
         // The casting hand identifies the item supplying a charged skill.
         let owner = item_charges::hand_owner(self.st, player, left, skill_id);
         self.st.combat.current_skill.insert(player, skill_id);
+        self.st.combat.begin_cast(player);
         if owner == crate::item::skill_select::OWN {
             self.st.combat.current_owner.remove(&player);
         } else {
@@ -879,6 +888,10 @@ impl Ctx<'_> {
     /// Check mana before starting the skill. Charge mana after a successful
     /// start handler unless `usemanaondo` defers payment. This path does not check skill delay.
     pub(super) fn srv_start_skill(&mut self, player: UnitId, skill_id: i32) -> bool {
+        self.in_cast(player, skill_id, None, true, |ctx| ctx.start_paid_skill(player, skill_id))
+    }
+
+    fn start_paid_skill(&mut self, player: UnitId, skill_id: i32) -> bool {
         let row = self.skill_row(skill_id);
         if skill_gates::refuses_start(&row) {
             return false;
@@ -954,7 +967,7 @@ impl Ctx<'_> {
             3 => self.unsummon_start(player),
             4 => self.check_throwable_ammo(player),
             65 => self.throw_start(player),
-            67 if self.st.rules.uses_d2r34_rules() && skill_bar::native_frenzy(self.base_skill(skill_id), &row) => self.bar_start(player, skill_id, level),
+            67 if self.st.rules.uses_d2r34_rules() && skill_bar::native_frenzy(&row) => self.bar_start(player, skill_id, level),
             5 => self.u(player).target.is_some(),
             6 => self.power_strike(player, skill_id, level),
             7 => self.impale(player, skill_id, level),
@@ -966,6 +979,7 @@ impl Ctx<'_> {
             56..=58 => self.druid_start(player, skill_id, level),
             32..=34 | 38..=41 => self.bar_start(player, skill_id, level),
             68 if self.native_double_swing(&row) => self.bar_start(player, skill_id, level),
+            68 if self.runs_d2r_added_skill(&row) => self.fast_swing_start(player, skill_id, level, &row),
             22..=28 => self.ass_start(player, skill_id, level),
             15..=21 => self.nec_start(player, skill_id, level),
             42..=55 | 59..=64 => self.mon_start(player, skill_id, level),
@@ -1097,12 +1111,18 @@ impl Ctx<'_> {
             }
             return;
         }
-        let level = skill_level(self.st, self.u(player), skill_id);
-        self.spawn_missile_function_at(player, skill_id, level);
+        self.in_cast(player, skill_id, None, false, |ctx| {
+            let level = skill_level(ctx.st, ctx.u(player), skill_id);
+            ctx.spawn_missile_function_at(player, skill_id, level);
+        });
     }
 
     /// Run the item effect's start handler without spending mana or charges.
     pub(super) fn start_item_effect_skill(&mut self, unit: UnitId, skill_id: i32, level: i32) -> bool {
+        self.in_cast(unit, skill_id, Some(level), false, |ctx| ctx.start_free_skill(unit, skill_id, level))
+    }
+
+    fn start_free_skill(&mut self, unit: UnitId, skill_id: i32, level: i32) -> bool {
         let row = self.skill_row(skill_id);
         if skill_gates::refuses_start(&row) || !self.skill_aim_is_clear(unit, row.line_of_sight) {
             return false;
@@ -1120,7 +1140,7 @@ impl Ctx<'_> {
             3 => self.unsummon_start(unit),
             4 => self.check_throwable_ammo(unit),
             65 => self.throw_start(unit),
-            67 if self.st.rules.uses_d2r34_rules() && skill_bar::native_frenzy(self.base_skill(skill_id), &row) => self.bar_start(unit, skill_id, level),
+            67 if self.st.rules.uses_d2r34_rules() && skill_bar::native_frenzy(&row) => self.bar_start(unit, skill_id, level),
             5 => self.u(unit).target.is_some(),
             6 => self.power_strike(unit, skill_id, level),
             7 => self.impale(unit, skill_id, level),
@@ -1132,6 +1152,7 @@ impl Ctx<'_> {
             56..=58 => self.druid_start(unit, skill_id, level),
             32..=34 | 38..=41 => self.bar_start(unit, skill_id, level),
             68 if self.native_double_swing(&row) => self.bar_start(unit, skill_id, level),
+            68 if self.runs_d2r_added_skill(&row) => self.fast_swing_start(unit, skill_id, level, &row),
             22..=28 => self.ass_start(unit, skill_id, level),
             15..=21 => self.nec_start(unit, skill_id, level),
             42..=55 | 59..=64 => self.mon_start(unit, skill_id, level),
@@ -1143,6 +1164,10 @@ impl Ctx<'_> {
     /// Trigger an item effect without costs or delay. Target-origin effects may override the
     /// handler and launch the primary missile from the target cell.
     pub(super) fn spawn_item_effect_skill(&mut self, unit: UnitId, skill_id: i32, level: i32, from_target: bool) -> bool {
+        self.in_cast(unit, skill_id, Some(level), false, |ctx| ctx.run_free_skill(unit, skill_id, level, from_target))
+    }
+
+    fn run_free_skill(&mut self, unit: UnitId, skill_id: i32, level: i32, from_target: bool) -> bool {
         let row = self.skill_row(skill_id);
         if row.srvdofunc < 0 || row.srvdofunc >= 0xBF {
             return false;
@@ -1177,7 +1202,9 @@ impl Ctx<'_> {
 
     /// Dispatch the skill's effect by the game's own function index.
     pub(super) fn dispatch_game_srvdofunc(&mut self, player: UnitId, skill_id: i32, level: i32, func: i32) -> bool {
-        if skill_pet::handles(self.base_skill(skill_id)) && self.runs_d2r_added_skill(&self.skill_row(skill_id)) {
+        // Only the Warlock's own demons need the checks of their AI.
+        let wild = self.esr_combat() && matches!(func, 9 | 164) && self.ai_owner(player).is_none();
+        if !wild && skill_pet::handles(self.base_skill(skill_id)) && self.runs_d2r_added_skill(&self.skill_row(skill_id)) {
             return self.pet_attack(player, skill_id, level, func);
         }
         if self.st.rules.runs_d2r_added_content() && skill_id == self.fixed(skill_bind::BIND) {
@@ -1200,9 +1227,14 @@ impl Ctx<'_> {
             28 if skill_id == self.fixed(skill_sigil::ABYSS) && self.skill_row(skill_id).uses_d2r_schema() => {
                 self.st.rules.runs_d2r_added_content() && self.meteor(player, skill_id, level, &self.skill_row(skill_id))
             }
+            164 if self.runs_d2r_added_skill(&self.skill_row(skill_id)) && !(self.u(player).kind == UNIT_PLAYER && skill_id == self.fixed(skill_warlock_weapon::CLEAVE)) => {
+                self.cleave(player, skill_id, level)
+            }
             164 | 166 if self.st.rules.runs_d2r_added_content() && skill_warlock_weapon::handles(self.base_skill(skill_id), func) => {
                 self.warlock_weapon_attack(player, skill_id, level)
             }
+            153 if self.runs_d2r_added_skill(&self.skill_row(skill_id)) => self.death_explosion(player, skill_id, level, &self.skill_row(skill_id)),
+            172 if self.esr_combat() => self.mass_dig(player, skill_id, level, &self.skill_row(skill_id)),
             _ if skill_fire::handles_cast(self.base_skill(skill_id), func) => {
                 // A native spell must never fall through to a different classic
                 // handler that happens to use the same function number.
@@ -1220,6 +1252,10 @@ impl Ctx<'_> {
                 if !self.st.rules.uses_d2r34_rules() && self.get_target_ex(player).is_none() {
                     return false;
                 }
+                self.melee_attack_effect(player, skill_id)
+            }
+            1 if self.skill_row(skill_id).native => {
+                self.st.combat.do_done.insert(player);
                 self.melee_attack_effect(player, skill_id)
             }
             2 => {
@@ -1276,7 +1312,7 @@ impl Ctx<'_> {
             116 => self.druid_do(player, skill_id, level),
             114 | 115 | 119 => self.druid_do(player, skill_id, level) || self.st.rules.uses_d2r34_rules(),
             117 | 118 | 120..=124 | 145 | 146 => self.druid_do(player, skill_id, level) || !classic_player,
-            9 if self.st.rules.uses_d2r34_rules() && skill_bar::native_frenzy(self.base_skill(skill_id), &self.skill_row(skill_id)) => self.bar_do(player, skill_id, level),
+            9 if self.st.rules.uses_d2r34_rules() && skill_bar::native_frenzy(&self.skill_row(skill_id)) => self.bar_do(player, skill_id, level),
             9 | 70 | 71 | 74 if classic_player => self.bar_do(player, skill_id, level),
             9 | 68..=72 | 74..=78 | 168 | 170 => {
                 self.bar_do(player, skill_id, level);
@@ -1298,6 +1334,10 @@ impl Ctx<'_> {
 
     /// Run the skill at the supplied level. Periodic effects use the aura list's stored level.
     pub(super) fn spawn_missile_function_at(&mut self, player: UnitId, skill_id: i32, level: i32) {
+        self.as_own_cast(player, |ctx| ctx.in_cast(player, skill_id, Some(level), false, |ctx| ctx.run_skill_action(player, skill_id, level)));
+    }
+
+    fn run_skill_action(&mut self, player: UnitId, skill_id: i32, level: i32) {
         let row = self.skill_row(skill_id);
         if row.uses_d2r_schema() && (skill_sigil::is_sigil(self.base_skill(skill_id)) || skill_id == self.fixed(skill_sigil::ABYSS)) && !self.st.rules.runs_d2r_added_content() {
             return;
@@ -1366,6 +1406,7 @@ impl Ctx<'_> {
             if self.u(player).kind == UNIT_PLAYER && (row.anim != 18 || first) {
                 self.start_native_delays(player, skill_id, level, &row);
             }
+            self.start_shadow_delays(player, skill_id, level, &row);
             return;
         }
         let delay = if row.delay != -1 { self.skill_calc_value(player, row.delay, skill_id, level) } else { 0 };
@@ -2045,6 +2086,7 @@ impl Ctx<'_> {
             7 => Some(self.heal_target(guid, &flight, &row, target)),
             22 => Some(self.spawn_sub_missile_invert_frame_in_area(guid, &flight, &row)),
             9 | 10 | 20 => self.ama_hit_function(guid, target),
+            func if func > 60 && Some(func) == self.calc6_fury() => self.ama_hit_function(guid, target),
             17 | 18 | 21 | 26 => self.bar_hit_function(guid, target),
             3 | 36 | 37 => self.ass_hit_function(guid, target),
             34 | 42 if self.st.rules.runs_d2r_added_content() => self.warlock_weapon_impact(guid, &flight, &row, target),
@@ -2138,7 +2180,16 @@ impl Ctx<'_> {
         damage.hit_flags |= row.hit_flags as i32;
         damage.result_flags |= row.result_flags as u16;
         let at = cell(flight.fixed);
-        self.apply_area_damage(owner, at, radius, &damage);
+        if row.next_hit && self.tracks_hits() {
+            self.apply_area_effect(owner, at, radius, 0x8583, false, |ctx, target| {
+                ctx.mark_recent_hit(flight.cast, target, row.next_delay) && {
+                    ctx.apply_damage_to_target(owner, target, &mut damage.clone());
+                    true
+                }
+            });
+        } else {
+            self.apply_area_damage(owner, at, radius, &damage);
+        }
         if let Some(stored) = self.st.combat.flights.get_mut(&guid) {
             stored.seed = flight.seed;
         }
@@ -2268,6 +2319,12 @@ impl Ctx<'_> {
         match row.srv_dmg_func {
             15 if self.st.rules.runs_d2r_added_content() && row.uses_d2r_schema() && row.etype == etype::MAGIC => {
                 self.bolt_damage(flight, row, target, damage);
+            }
+            17 if self.st.rules.runs_d2r_added_content() && row.native && row.dmg_calc1 != u32::MAX => {
+                // The damage changes with the age of the missile.
+                let frame = Self::elapsed(flight);
+                let pct = self.eval_missile_frame_calc(flight.owner, Some(&mut flight.seed), row.dmg_calc1, row, flight.level, frame);
+                skill_warlock_weapon::scale_hit(damage, pct.max(0));
             }
             // Echo damage shares the post-block weapon-copy path with mirrored arrows.
             16 if self.st.rules.runs_d2r_added_content() && skill_warlock_weapon::echo_missile(self.base_skill(flight.skill), row) => {

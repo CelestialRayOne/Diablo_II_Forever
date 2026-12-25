@@ -478,6 +478,7 @@ impl Ctx<'_> {
         let town = self.restore_for_resurrection(player);
         self.st.combat.death.town_warps.push((player, town));
         self.set_idle_mode(player);
+        self.restart_carried_auras(player);
         true
     }
 

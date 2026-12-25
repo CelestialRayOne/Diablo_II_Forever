@@ -27,6 +27,62 @@ fn pair(generation: u64) -> Snapshot {
     Snapshot { generation, final_save: false, character: character(1114), stash: Stash::empty_bytes() }
 }
 
+/// A D2RLoader stash of many tabs: only what changed is sent, and the receiver has every byte.
+#[test]
+fn a_wide_stash_sends_only_its_changed_tabs() {
+    use d2_save::d2r::D2RLOADER_VERSION;
+    let snapshot = |generation, stash: &Stash| {
+        let mut out = Vec::new();
+        // the encoder needs no tables: these tabs hold gold only
+        struct Wide;
+        impl SaveTables for Wide {
+            fn base(&self, _: [u8; 4]) -> Option<BaseColumns> { None }
+            fn stat(&self, _: u16) -> Option<StatColumns> { None }
+            fn data_profile(&self) -> d2_tables::DataProfile { d2_tables::DataProfile::D2rLoader }
+        }
+        out.extend(stash.encode_native(&Wide).unwrap());
+        Snapshot { generation, final_save: false, character: Vec::new(), stash: out }
+    };
+    let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+    assert!(stash.reach(999) && !stash.reach(1000));
+    stash.pages[999].gold = 7;
+    stash.trim();
+    assert_eq!(stash.pages.len(), 1000);
+    let first = snapshot(1, &stash);
+    stash.pages[640].gold = 5;
+    let second = snapshot(2, &stash);
+    stash.pages[999].gold = 0;
+    stash.trim();
+    assert_eq!(stash.pages.len(), 641, "empty tabs at the end are not kept");
+    let third = snapshot(3, &stash);
+    let mut inbox = Inbox::realm();
+    let mut receive = |snapshot: &Snapshot, before: &[u8]| {
+        let frames = snapshot.frames_after(before).unwrap();
+        let got = frames.iter().filter_map(|f| inbox.push(f).unwrap()).collect::<Vec<_>>();
+        assert_eq!(got, [Update::Snapshot(snapshot.clone())]);
+        frames.iter().map(Vec::len).sum::<usize>()
+    };
+    let whole = receive(&first, &[]);
+    let changed = receive(&second, &first.stash);
+    assert!(whole > 60_000 && changed < 200, "{whole} then {changed} bytes");
+    // the tabs moved back in the file, so what follows them is sent again
+    assert!(receive(&third, &second.stash) < 200);
+    // a receiver without that snapshot refuses the stream
+    let mut fresh = Inbox::realm();
+    assert!(second.frames_after(&first.stash).unwrap().iter().any(|f| fresh.push(f).is_err()));
+
+    for page in [0, 4, 5, 252, 253, 500, 999] {
+        let slot = Slot { tab: Tab::Shared(page), x: 9, y: 8 };
+        for action in [Action::Move { from: slot, to: Slot { tab: Tab::Backpack, x: 1, y: 2 }, count: 0 },
+            Action::Gold { tab: slot.tab, amount: -3 }, Action::Sort { tab: slot.tab }]
+        {
+            let request = Request { nonce: 1, generation: 1, action };
+            assert_eq!(Request::decode(&request.encode().unwrap()).unwrap(), request);
+        }
+    }
+    assert!(Request { nonce: 1, generation: 1, action: Action::Sort { tab: Tab::Shared(1000) } }.encode().is_err());
+}
+
 #[test]
 fn shared_profile_requires_an_exact_34_selection() {
     assert_eq!(ALL_CAPABILITIES, 0x39f);
@@ -215,7 +271,7 @@ fn requests_are_canonical_and_have_stable_material_keys() {
         Action::Move { from: pack, to: material, count: 3 },
         Action::Gold { tab: Tab::Personal, amount: i32::MIN },
         Action::Deposit { from: Slot { y: 4, ..pack } },
-        Action::Sort { tab: Tab::Shared(5) },
+        Action::Sort { tab: Tab::Shared(1000) },
     ] { assert!(req(action).encode().is_err()); }
 }
 

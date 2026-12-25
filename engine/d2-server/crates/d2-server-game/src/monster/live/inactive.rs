@@ -444,6 +444,17 @@ impl Area {
 
 impl super::Ctx<'_> {
     /// Also used when a scripted departure frees its own unit inside a timer callback.
+    /// A treasure goblin leaves through its portal: no death, no loot, no experience.
+    pub(crate) fn goblin_left(&mut self, id: UnitId, guid: u32) {
+        self.st.combat.goblins.remove(&id);
+        let gone = self.st.units.get(id as usize).is_none_or(|u| u.guid != guid || u.room.is_none() || u.dead());
+        if !gone {
+            self.alloc_drlg_delete(id);
+            self.free_unit_nodes(id);
+            self.free_server_unit(id);
+        }
+    }
+
     pub(super) fn free_server_unit(&mut self, id: UnitId) {
         for kind in 0..=u8::MAX {
             self.timers.cancel(TimerFamily::Monster, id, kind);

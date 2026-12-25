@@ -2600,7 +2600,7 @@ fn native_frenzy_stacks_on_the_current_hit_and_resets_the_target_order() {
     for (skill, start, action) in [(147, 0, 9), (215, 64, 109), (328, 37, 109)] {
         let row = &shared().rules.skills[skill];
         assert_eq!((row.srvstfunc, row.srvdofunc), (start, action));
-        assert!(!skill_bar::native_frenzy(skill as i32, row));
+        assert!(!skill_bar::native_frenzy(row));
     }
     let roots = env::var_os("D2_SERVER_TEST_DATA_D2R_INSTALL").expect("set D2_SERVER_TEST_DATA_D2R_INSTALL");
     for path in env::split_paths(&roots) {
@@ -2621,7 +2621,7 @@ fn native_frenzy_stacks_on_the_current_hit_and_resets_the_target_order() {
             area.with_ctx(|ctx| {
                 let row = ctx.skill_row(skill);
                 assert_eq!((row.srvstfunc, row.srvdofunc), (67, 9));
-                assert!(skill_bar::native_frenzy(skill, &row));
+                assert!(skill_bar::native_frenzy(&row));
                 ctx.st.combat.current_skill.remove(&unit);
                 assert!(!ctx.dispatch_srvdofunc(unit, skill, 3, 9));
                 ctx.st.combat.current_skill.insert(unit, skill);

@@ -85,9 +85,9 @@ impl Frame {
             Self::Packet(packet) => packet.encode().len() <= PACKET_BYTES,
             Self::Group(packets) => fits_queue_group(packets),
             Self::QueuedGroup(bytes) => (1..=MAX_NODE_BYTES).contains(&bytes.len()),
-            // One native character, seven u16-sized sections and framing overhead.
+            // One native character, a stash at its limit and framing overhead.
             Self::Stash(batch) => {
-                !batch.is_empty() && batch.len() <= 8192
+                !batch.is_empty() && batch.len() <= stash::MAX_SNAPSHOT_FRAMES
                     && batch.iter().all(|bytes| {
                         matches!(stash::frame_len(bytes), Ok(Some(n)) if n == bytes.len())
                     })
@@ -904,6 +904,8 @@ fn write_job(
                     if state.closed.load(Ordering::Relaxed) {
                         return Ok(None);
                     }
+                    // a large stash takes longer than one write may; each part has the time of a write
+                    let deadline = if terminal { deadline } else { deadline.max(Instant::now() + SOCKET_WRITE_TIMEOUT) };
                     connection.send_queued_group(bytes, deadline)?;
                 }
                 true
@@ -1344,7 +1346,7 @@ mod tests {
         assert!(!Frame::Stash(Vec::new()).bounded());
         assert!(!Frame::Stash(vec![vec![stash::CONTROL]]).bounded());
         assert!(Frame::Stash(vec![result.clone()]).bounded());
-        assert!(!Frame::Stash(vec![result; 8193]).bounded());
+        assert!(!Frame::Stash(vec![result; stash::MAX_SNAPSHOT_FRAMES + 1]).bounded());
     }
 
     fn receive_packet(io: &PeerIo<'_>, timeout: Duration) -> Packet {

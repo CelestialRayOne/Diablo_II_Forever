@@ -279,6 +279,16 @@ fn defiler_links(mut area: Area) {
         ctx.apply_damage_to_unit(OWNER, ENEMY, &mut hit, true);
         let after = [ENEMY, second, third].map(|id| ctx.u(id).stat(stat::HITPOINTS));
         assert_eq!(after, [before[0] - 1500, before[1] - 390, before[2]]);
+        // One share per attacker and frame.
+        let poisoned = Damage { result_flags: 1, phys: 1000, pois: 100, pois_len: 50, ..Default::default() };
+        ctx.apply_damage_to_unit(OWNER, ENEMY, &mut poisoned.clone(), true);
+        assert_eq!(ctx.u(second).stat(stat::HITPOINTS), after[1]);
+        ctx.st.frame += 1;
+        assert!(!ctx.u(second).state(2));
+        ctx.apply_damage_to_unit(OWNER, ENEMY, &mut poisoned.clone(), true);
+        let after = [ENEMY, second, third].map(|id| ctx.u(id).stat(stat::HITPOINTS));
+        assert_eq!(after[1], before[1] - 390 - 260);
+        assert!(ctx.u(second).state(2), "poison travels over the link");
         let index = ctx.u(second).states.by_state(210).unwrap();
         ctx.remove_stat_list(second, index);
         assert!(!ctx.st.combat.sorc.unit_events[&second].iter().any(|e| e.func == 38));

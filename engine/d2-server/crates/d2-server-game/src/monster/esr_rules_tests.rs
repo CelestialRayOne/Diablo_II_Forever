@@ -2,6 +2,8 @@
 
 use super::warlock_weapon::{field, synthetic};
 use super::*;
+use super::skill_sor::{Other, UnitEvent};
+use crate::monster::live::{Herald, TerrorStats};
 use crate::monster::hit::StateArgs;
 use crate::monster::defense::calculate_resistance;
 use crate::monster::states::{Expire, flag as state_flag};
@@ -80,6 +82,226 @@ fn poison_immunity_refuses_poison() {
             ctx.apply_poison(Some(PLAYER), 100, 50, ZOMBIE);
             assert_eq!(ctx.u(ZOMBIE).state(2), poisoned, "{profile}");
         });
+    }
+}
+
+/// A Herald is a boss and a prime evil from the moment it becomes one (herald-bosses).
+#[test]
+fn a_herald_counts_as_a_boss_and_a_prime_evil() {
+    for (profile, counts) in [(VANILLA, false), (ESR, true)] {
+        let mut area = area(profile);
+        let mark = |herald| Some(TerrorStats { level: 1, experience: 0, players: 1, herald });
+        area.st.units[ZOMBIE as usize].terror = mark(None);
+        area.with_ctx(|ctx| assert!(!ctx.marked_boss(ZOMBIE) && !ctx.marked_prime_evil(ZOMBIE), "only terrorized"));
+        area.st.units[ZOMBIE as usize].terror = mark(Some(Herald { tier: 1, damage_percent: 0, treasure_level: 1, live_name: None }));
+        area.with_ctx(|ctx| assert_eq!((ctx.marked_boss(ZOMBIE), ctx.marked_prime_evil(ZOMBIE)), (counts, counts), "{profile}"));
+    }
+}
+
+/// A hexed monster is given the event function in Param1. When the hex's owner hits it, that casts the subskill
+/// (hex-debuff-installer and event function 33).
+#[test]
+fn a_hexed_monster_sets_off_the_subskill_of_whoever_hits_it() {
+    const HEX: i32 = 385;
+    const MARK: u32 = 199;
+    let run = |profile, chance: i32, knows: UnitId, attacker: UnitId| {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let rows = std::sync::Arc::make_mut(&mut rules.skills);
+        let (hundred, none) = (rows[HEX as usize].auralencalc, -1);
+        let row = &mut rows[HEX as usize];
+        row.param[0] = 33;
+        row.sumskill[0] = HEX;
+        row.sumskcalc[0] = hundred;
+        // The chance, no weapon needed, and the attacker casts.
+        row.aurastatcalc = [if chance == 0 { none } else { hundred }, none, hundred, none, none, none];
+        area.st.combat.skill_levels.entry(knows).or_default().insert(HEX, 1);
+        area.with_ctx(|ctx| {
+            let mut damage = Damage { result_flags: 1, ..Default::default() };
+            ctx.st.combat.sorc.add_event(PLAYER, UnitEvent { kind: 15, skill: HEX as i64, level: 1, func: 36, queue: 1, owner: 198 });
+            state(ctx, PLAYER, PLAYER, 198);
+            ctx.dispatch_sorc_events(15, PLAYER, Other::Unit(ZOMBIE), Some(&mut damage));
+            assert!(ctx.u(ZOMBIE).state(MARK), "{profile}");
+            let installed = ctx.st.combat.sorc.unit_events.get(&ZOMBIE).map_or(0, Vec::len);
+            // Draws until the seed is not zero for the chance of nothing.
+            let casts = (0..20).filter(|_| ctx.dispatch_sorc_events(2, ZOMBIE, Other::Unit(attacker), Some(&mut damage)) == 1).count();
+            assert!(ctx.st.combat.subskills.is_empty());
+            (installed, casts)
+        })
+    };
+    assert_eq!(run(VANILLA, 100, PLAYER, PLAYER), (0, 0));
+    assert_eq!(run(ESR, 100, PLAYER, PLAYER), (3, 20));
+    assert_eq!(run(ESR, 100, PLAYER, OTHER), (3, 0), "the attacker does not know the hex");
+    assert!(run(ESR, 0, PLAYER, PLAYER).1 < 5, "almost no chance");
+}
+
+/// Death stops the auras of charms, which only a change of gear used to start again (aura-reactivation).
+#[test]
+fn a_carried_aura_returns_after_a_resurrection() {
+    use crate::unit_timers::TimerFamily::Player;
+    use super::warlock_weapon::MIRROR;
+    const ITEM_AURA: u32 = 151;
+    for (profile, returns) in [(VANILLA, false), (ESR, true)] {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize];
+        (row.flags, row.aurastate) = (row.flags | 0x20, 100);
+        assert!(row.aura(), "the flag of an aura");
+        area.st.units[PLAYER as usize].item_stats.insert(StatKey::new(ITEM_AURA, MIRROR as u32), 3);
+        area.with_ctx(|ctx| ctx.restart_carried_auras(PLAYER));
+        assert_eq!(area.timers.pending_frame(Player, &PLAYER, aura::EVENT_PERIODIC_STATS) != 0, returns, "{profile}");
+    }
+}
+
+/// Turn the first zombie into a unique monster with one modifier, and run its spawn bonus.
+fn modified(profile: DataProfile, umod: u8, level: i32) -> Area {
+    let mut area = area(profile);
+    area.st.combat.summon.umods.insert(ZOMBIE, vec![umod]);
+    area.st.combat.summon.mon_type.insert(ZOMBIE, super::summon::montype::UNIQUE);
+    area.with_ctx(|ctx| {
+        ctx.um(ZOMBIE).set(stat::LEVEL, level);
+        ctx.umod_init(ZOMBIE, umod::UmodInit { umod, apply: true, ..Default::default() }, false);
+    });
+    area
+}
+
+/// The monster modifiers of ESR (monster-affixes).
+#[test]
+fn monster_modifiers_give_their_esr_bonuses() {
+    let stats = |umod, level, ids: &[u32]| {
+        let before = area(ESR);
+        let after = modified(ESR, umod, level);
+        ids.iter().map(|&id| after.st.units[ZOMBIE as usize].stat(id) - before.st.units[ZOMBIE as usize].stat(id)).collect::<Vec<_>>()
+    };
+    assert_eq!(stats(5, 100, &[25, 329, 483]), [100, 100, 100]);
+    assert_eq!(stats(5, 120, &[25, 329]), [200, 200], "five percent more for each level above 100");
+    assert_eq!(stats(6, 110, &[68, 105, 1029]), [25, 25, 50]);
+    assert_eq!(stats(28, 50, &[36, 31]), [0, 0], "Stone Skin has only its skill");
+    // Fire Enchanted keeps its damage and loses its resistance.
+    assert_eq!(stats(9, 50, &[39]), [0]);
+    let magic = modified(ESR, 8, 50);
+    let plain = area(ESR);
+    let (now, old) = (&magic.st.units[ZOMBIE as usize], &plain.st.units[ZOMBIE as usize]);
+    for resist in [36, 37, 39, 41, 43, 45] {
+        let gain = (95 - old.stat(resist)).clamp(0, 50);
+        assert_eq!(now.stat(resist) - old.stat(resist), gain, "{resist}");
+    }
+    assert_eq!(now.stat(142), (50 - (95 - old.stat(39)).clamp(0, 50)) / 2);
+}
+
+#[test]
+fn mana_burn_takes_a_share_of_all_mana_once_for_a_while() {
+    let mut area = modified(ESR, 25, 100);
+    let player = &mut area.st.units[PLAYER as usize];
+    player.set(9u32, 1000 << 8);
+    player.set(8u32, 900 << 8);
+    area.with_ctx(|ctx| {
+        for left in [700, 700] {
+            ctx.affix_landed(ZOMBIE, PLAYER);
+            assert_eq!(ctx.u(PLAYER).stat(8), left << 8);
+        }
+        ctx.st.frame += 50;
+        ctx.affix_landed(ZOMBIE, PLAYER);
+        assert_eq!(ctx.u(PLAYER).stat(8), 500 << 8);
+    });
+}
+
+#[test]
+fn a_struck_fire_enchanted_monster_casts_its_skill() {
+    for (profile, casts) in [(VANILLA, 0), (ESR, 1)] {
+        let mut area = modified(profile, 9, 50);
+        let rows = std::sync::Arc::make_mut(&mut area.st.combat.rules.as_mut().unwrap().skills);
+        rows[1] = SkillRow { item_effect: 1, ..rows[385] };
+        area.with_ctx(|ctx| {
+            ctx.affix_struck(ZOMBIE, PLAYER);
+            let queued = ctx.u(ZOMBIE).queue.iter().filter(|msg| matches!(msg, crate::monster::unit_queue::QueuedMsg::CastOnUnit { skill: 1, level: 50, .. }));
+            assert_eq!(queued.count(), casts, "{profile}");
+        });
+    }
+}
+
+#[test]
+fn an_aura_enchanted_monster_takes_the_mods_aura() {
+    let area = |profile| modified(profile, 30, 50);
+    area(ESR).with_ctx(|ctx| assert_eq!(ctx.affix_aura(ZOMBIE, 50, 7, -1), Some((1608, 50))));
+    area(VANILLA).with_ctx(|ctx| assert_eq!(ctx.affix_aura(ZOMBIE, 50, 7, -1), None));
+}
+
+/// Two reductions of a hit, one after the other: the Armor Shrine's and the damage reduction stat's (shrine-rework).
+#[test]
+fn an_armor_shrine_and_a_stat_take_a_share_off_every_hit() {
+    const POINTS: i32 = 100 << 8;
+    for (profile, both) in [(VANILLA, POINTS), (ESR, POINTS * 67 / 100 / 2)] {
+        area(profile).with_ctx(|ctx| {
+            state(ctx, ZOMBIE, ZOMBIE, 128);
+            ctx.um(ZOMBIE).set(1075u32, 50);
+            assert_eq!(hit(ctx, PLAYER, ZOMBIE, POINTS), both, "{profile}");
+        });
+    }
+}
+
+#[test]
+fn shrines_give_their_esr_bonuses() {
+    use crate::world::shrines::esr;
+    use d2_server_drlg::preset_resources::act1_town::moor_border::room_population::ShrineRow;
+    let row = |code| ShrineRow { code, arg0: 75, arg1: 0, duration: 1200, reset_minutes: 5 };
+    let given = |profile, code, stats: &[u32]| {
+        let mut area = area(profile);
+        area.st.units[PLAYER as usize].set(stat::MAXHP, 1000 << 8);
+        let before: Vec<_> = stats.iter().map(|&stat| area.st.units[PLAYER as usize].stat(stat)).collect();
+        let done = esr::apply(&mut area, PLAYER, (2, 9), row(code));
+        assert_eq!(done, profile == ESR, "{profile} {code}");
+        let unit = &area.st.units[PLAYER as usize];
+        stats.iter().zip(before).map(|(&stat, before)| unit.stat(stat) - before).collect::<Vec<_>>()
+    };
+    assert_eq!(given(VANILLA, 8, &[39, 40]), [0, 0]);
+    assert_eq!(given(ESR, 8, &[39, 40]), [75, 10]);
+    assert_eq!(given(ESR, 7, &[398, 832]), [50, 50]);
+    // Five percent of 1,000 life a second is 2 a frame.
+    assert_eq!(given(ESR, 13, &[74]), [2 << 8]);
+}
+
+#[test]
+fn a_shrine_reaches_the_users_summons_within_forty_yards() {
+    let shares = |profile, code, x| {
+        let mut area = area(profile);
+        summon(&mut area, 0);
+        let guid = area.st.units[OTHER as usize].guid;
+        area.st.units[PLAYER as usize].client = Some(0);
+        area.st.combat.summon.pets.insert(PLAYER, vec![super::summon::PetList { pets: vec![guid], ..Default::default() }]);
+        let at = area.st.units[OTHER as usize].pos;
+        area.with_ctx(|ctx| ctx.shares_shrine([at.0 + x, at.1], PLAYER, code))
+    };
+    assert_eq!(shares(VANILLA, 6, 0), []);
+    assert_eq!(shares(ESR, 6, 60), [(OTHER, 0)]);
+    assert_eq!(shares(ESR, 6, 61), []);
+    // Gems and explosions are not for summons.
+    assert_eq!(shares(ESR, 18, 0), []);
+    assert_eq!(shares(ESR, 21, 0), []);
+}
+
+/// A tick due in this frame stays due when a new hit poisons or burns the monster; the classic rule puts it off.
+#[test]
+fn a_new_hit_does_not_put_off_the_life_tick() {
+    use crate::unit_timers::TimerFamily::Monster;
+    for (profile, delay) in [(VANILLA, 1), (ESR, 0)] {
+        for burn in [false, true] {
+            let mut area = area(profile);
+            area.st.frame = 10;
+            let now = area.with_ctx(|ctx| {
+                // Scheduled a frame ago for this one.
+                let now = ctx.now() + 1;
+                ctx.set_event_kind(ZOMBIE, EVENT_STAT_REGEN, now, 0, 0);
+                ctx.st.frame = now;
+                if burn {
+                    ctx.apply_burning(PLAYER, 100, 50, ZOMBIE);
+                } else {
+                    ctx.apply_poison(Some(PLAYER), 100, 50, ZOMBIE);
+                }
+                now
+            });
+            assert_eq!(area.timers.pending_frame(Monster, &ZOMBIE, EVENT_STAT_REGEN) as u32, now + delay, "{profile} {burn}");
+        }
     }
 }
 
@@ -257,6 +479,42 @@ fn a_formula_replaces_the_weapon_damage_of_the_skill_that_runs() {
             // The next skill does not keep it.
             ctx.set_weapon_share(PLAYER, 0, 1);
             assert_eq!(ctx.skill_row(MIRROR).src_dam, 128);
+        });
+    }
+}
+
+/// The ninth formula turns a cast into lightning, with its physical damage, its missiles and its level.
+#[test]
+fn a_formula_decides_the_element_of_a_cast() {
+    use super::warlock_weapon::{ECHO, MIRROR};
+    for (profile, element) in [(VANILLA, 1), (ESR, 2)] {
+        let mut area = area(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let rows = std::sync::Arc::make_mut(&mut rules.skills);
+        let two = rows[ECHO as usize].calc[4];
+        let row = &mut rows[MIRROR as usize];
+        (row.calc[8], row.etype, row.hit_shift) = (two, 1, 0);
+        (row.min_dam, row.max_dam, row.emin, row.emax) = (100, 200, 10, 20);
+        rules.missiles[0].etype = 1;
+        area.st.combat.skill_levels.entry(PLAYER).or_default().insert(MIRROR, 1);
+        area.with_ctx(|ctx| {
+            ctx.um(PLAYER).set(cstat::PASSIVE_LTNG_MASTERY, 50);
+            ctx.um(PLAYER).set(layer(2, cstat::ITEM_ELEMSKILL), 2);
+            let mut level = 0;
+            ctx.in_cast(PLAYER, MIRROR, None, true, |ctx| {
+                level = skill_level(ctx.st, ctx.u(PLAYER), MIRROR);
+                assert_eq!(ctx.skill_row(MIRROR).etype, element, "{profile}");
+                assert_eq!(ctx.missile_row(0).unwrap().etype, element);
+                let damage = ctx.skill_damage(PLAYER, MIRROR, 1);
+                let expected = if element == 2 { (0, 0, 165, 330) } else { (100, 200, 10, 20) };
+                assert_eq!((damage.min, damage.max, damage.emin, damage.emax), expected, "{profile}");
+                let mut hit = Damage::default();
+                ctx.add_random_skill_damage(PLAYER, &mut hit, MIRROR, 1);
+                assert_eq!((hit.phys == 0, hit.ltng > 0), (element == 2, element == 2));
+            });
+            assert_eq!(level, if element == 2 { 3 } else { 1 }, "{profile}");
+            assert_eq!(ctx.skill_row(MIRROR).etype, 1, "only during the cast");
+            assert_eq!(ctx.missile_row(0).unwrap().etype, 1);
         });
     }
 }
@@ -925,4 +1183,32 @@ fn a_bound_demon_takes_a_summons_stats_and_keeps_what_affixes_added() {
         assert_eq!(ctx.stat_rules(ZOMBIE).class.id, 1433);
         assert_ne!(ctx.stat_rules(OTHER).class.id, 1433);
     });
+}
+
+/// A shadow warrior waits for its cooldowns, as a player does.
+#[test]
+fn a_shadow_warrior_waits_for_its_cooldowns() {
+    use super::warlock_weapon::{CLEAVE, ECHO, MIRROR};
+    for (profile, waits) in [(VANILLA, false), (ESR, true)] {
+        let mut area = area(profile);
+        for rules in std::iter::once(&mut area.st.rules) {
+            rules.ai.ai = 105;
+        }
+        let rows = std::sync::Arc::make_mut(&mut area.st.combat.rules.as_mut().unwrap().skills);
+        // MIRROR has both delays of 2 frames, CLEAVE its own, ECHO none.
+        let two = rows[ECHO as usize].calc[4];
+        (rows[MIRROR as usize].global_delay, rows[MIRROR as usize].delay) = (two, two);
+        rows[CLEAVE as usize].delay = two;
+        area.with_ctx(|ctx| {
+            assert!(ctx.shadow_may_use(ZOMBIE, MIRROR));
+            let row = ctx.skill_row(MIRROR);
+            ctx.start_shadow_delays(ZOMBIE, MIRROR, 1, &row);
+            assert_eq!(ctx.shadow_may_use(ZOMBIE, MIRROR), !waits, "{profile}");
+            assert_eq!(ctx.shadow_may_use(ZOMBIE, CLEAVE), !waits, "the shared delay");
+            assert!(ctx.shadow_may_use(ZOMBIE, ECHO), "a skill without a delay");
+            assert!(ctx.shadow_may_use(OTHER, MIRROR));
+            ctx.st.frame += 2;
+            assert!(ctx.shadow_may_use(ZOMBIE, MIRROR));
+        });
+    }
 }

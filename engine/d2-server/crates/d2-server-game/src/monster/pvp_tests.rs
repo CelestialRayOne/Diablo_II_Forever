@@ -45,3 +45,45 @@ fn player_damage_against_a_player_scales_to_seventeen_percent() {
     assert_eq!(apply_percent(0x20_0000, 0x11, 100), 356_507);
     assert_eq!(apply_percent(1, 0x11, 100), 0);
 }
+
+#[test]
+fn resurrected_reads_every_damage_share_from_the_difficulty_table() {
+    use crate::monster::defense::DamageShares;
+    let shares = DamageShares {
+        player_player: 1,
+        player_merc: 2,
+        player_prime: 3,
+        merc_player: 4,
+        merc_merc: 5,
+        merc_boss: 6,
+        merc_stun: 13,
+        prime_player: 7,
+        prime_merc: 8,
+        prime_pet: 9,
+        pet_player: 10,
+        react_player: 0,
+        react_monster: 0,
+    };
+    let prime = MultiplierUnit { boss: true, ..BIT7 };
+    for (attacker, defender, want) in [
+        (PLAYER, PLAYER, 1),
+        (PLAYER, MERC, 2),
+        (PLAYER, prime, 3),
+        (PLAYER, BOSS, 100),
+        (PLAYER, REVIVE, 100),
+        (MERC, PLAYER, 4),
+        (MERC, MERC, 5),
+        (MERC, prime, 6),
+        (MERC, BOSS, 6),
+        (MERC, MONSTER, 100),
+        (prime, PLAYER, 7),
+        (prime, MERC, 8),
+        (prime, REVIVE, 9),
+        (prime, MONSTER, 100),
+        (REVIVE, PLAYER, 10),
+        (REVIVE, prime, 100),
+        (MONSTER, PLAYER, 100),
+    ] {
+        assert_eq!(shares.of(attacker, defender), want, "{attacker:?} against {defender:?}");
+    }
+}

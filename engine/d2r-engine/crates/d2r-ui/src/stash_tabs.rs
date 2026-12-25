@@ -707,7 +707,7 @@ pub struct AdvancedCount {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StashCaps {
     /// Shared pages; 0: no Shared tab.
-    pub shared_pages: u8,
+    pub shared_pages: u16,
     /// Advanced stash counts; None: no Gems / Materials / Runes tabs.
     pub advanced: Option<Vec<AdvancedCount>>,
     /// The shared stash's gold as the server confirms it; None: not drawn.
@@ -740,7 +740,7 @@ pub struct AdvancedClick {
 pub enum TabsEvent {
     SelectTab(usize),
     /// Shared page (0-based) chosen with the arrows.
-    SharedPage(u8),
+    SharedPage(u16),
     /// A named server tab (index into [`StashTabs::named_tabs`]) chosen in the strip.
     NamedTab(usize),
 }
@@ -967,7 +967,7 @@ pub(crate) struct DrawSlotsResult {
 pub struct StashTabs {
     caps: StashCaps,
     tab: usize,
-    page: u8,
+    page: u16,
     sub_pages: Vec<(usize, usize)>,
     hovered_slot: Option<(String, Rect)>,
     layout: Option<Result<StashTabsLayout, String>>,
@@ -1098,15 +1098,15 @@ impl StashTabs {
     }
 
     /// The remembered Shared page only belongs to the Shared tab.
-    pub(crate) fn target(&self) -> (usize, u8) {
+    pub(crate) fn target(&self) -> (usize, u16) {
         if let Some(named) = self.named_selected {
-            (NAMED_TAB_VIEW, u8::try_from(named).unwrap_or(u8::MAX))
+            (NAMED_TAB_VIEW, u16::try_from(named).unwrap_or(u16::MAX))
         } else {
             (self.tab, if self.tab == SHARED { self.page } else { 0 })
         }
     }
 
-    pub fn page(&self) -> u8 {
+    pub fn page(&self) -> u16 {
         self.page
     }
 
@@ -1245,7 +1245,7 @@ impl StashTabs {
         }
     }
 
-    pub fn set_page(&mut self, page: u8) {
+    pub fn set_page(&mut self, page: u16) {
         if page < self.caps.shared_pages {
             self.page = page;
         }
@@ -1426,14 +1426,20 @@ impl StashTabs {
         if self.tab == SHARED {
             let n = self.caps.shared_pages;
             let at = |r: LRect| transform.rect(LRect { x: l.nav_at[0] + r.x, y: l.nav_at[1] + r.y, ..r });
-            for (arrow, dir) in [(&l.left, -1i16), (&l.right, 1)] {
+            // With many pages a held Shift turns ten of them, Ctrl a hundred, stopping at the first and the last.
+            let step = match modifiers {
+                Some((true, _)) if n > 100 => 100,
+                Some((_, true)) if n > 10 => 10,
+                _ => 1,
+            };
+            for (arrow, dir) in [(&l.left, -1i32), (&l.right, 1)] {
                 let Some(a) = arrow else { continue };
-                let next = i16::from(self.page) + dir;
-                let enabled = next >= 0 && next < i16::from(n);
+                let next = (i32::from(self.page) + dir * step).clamp(0, i32::from(n.max(1)) - 1);
+                let enabled = next != i32::from(self.page);
                 let r = at(a.rect);
                 let label_style = Style::new(crate::assets::Face::Exocet, 1., [0.; 4]);
                 if ui.button(&format!("stash/shared/{dir}"), &a.sheet, a.frames, [r.x, r.y], "", &label_style, enabled, false, None).clicked && enabled {
-                    self.page = next as u8;
+                    self.page = next as u16;
                     out.event = Some(TabsEvent::SharedPage(self.page));
                 }
             }

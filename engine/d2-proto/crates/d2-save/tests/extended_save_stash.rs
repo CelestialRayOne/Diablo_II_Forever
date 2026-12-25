@@ -1514,7 +1514,7 @@ fn d2rloader_material_stacks_pass_255_and_old_stacks_are_upgraded() {
         r
     };
     for size in [1, 255, 65_535, 1_000_000] {
-        let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+        let mut stash = Stash::empty_for(d2_save::d2r::D2RLOADER_VERSION);
         stash.materials.items = vec![rune(6, size)];
         let parsed = Stash::parse_native(&stash.encode_native(&t).unwrap(), &t).unwrap();
         assert_eq!(parsed, stash);
@@ -1528,7 +1528,7 @@ fn d2rloader_material_stacks_pass_255_and_old_stacks_are_upgraded() {
     };
     let old = rune(5, 200);
     assert!(write(&rune(5, 256)).is_err());
-    let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+    let mut stash = Stash::empty_for(d2_save::d2r::D2RLOADER_VERSION);
     stash.materials.items = vec![old.clone()];
     let mut bytes = Vec::new();
     for part in vanilla_sections_of(&stash, &write(&old).unwrap()) {
@@ -1632,10 +1632,38 @@ fn d2rloader_stash_round_trips_and_stays_apart_from_the_extended_stash() {
     assert!(ExtendedStash::parse(&bytes, &extended).is_err());
     assert!(ExtendedStash::empty(7, 0, 0).encode(&loader).is_err());
 
-    let fixed = Stash::empty_for(D2RLOADER_VERSION);
+    let fixed = Stash::empty_for(d2_save::d2r::D2RLOADER_VERSION);
     let bytes = fixed.encode_native(&loader).unwrap();
     assert_eq!(bytes, Stash::empty_bytes_for(D2RLOADER_VERSION));
     assert_eq!(Stash::parse_native(&bytes, &loader).unwrap(), fixed);
     assert_eq!(d2_save::stash::sections_any(&bytes).unwrap().1, D2RLOADER_VERSION);
     assert!(Stash::parse_native(&bytes, &extended).is_err());
+}
+
+/// Extra shared tabs, a section above 65,535 bytes, and an encoding after an edit of some tabs only.
+#[test]
+fn d2rloader_stash_grows_past_five_tabs_and_64_kb_sections() {
+    let t = d2rloader_tables();
+    let mut stash = Stash::empty_for(d2_save::d2r::D2RLOADER_VERSION);
+    assert!(stash.reach(20));
+    for (i, x) in [(7, 1), (20, 2)] {
+        let mut rune = compact_record(b"r01 ", x, 3, 5, Some(1));
+        rune.item.flags |= 0x80000;
+        rune.item.wide_format = Some(6);
+        stash.pages[i].items.push(rune);
+    }
+    let before = stash.encode_native(&t).unwrap();
+    assert_eq!(Stash::parse_native(&before, &t).unwrap(), stash);
+    let mut edit = stash.excerpt(&[7]);
+    assert!(edit.pages[20].items.is_empty());
+    let moved = edit.pages[7].items.pop().unwrap();
+    // material stacks enough for a section of more than two steps of the length
+    edit.materials.items = std::iter::repeat_n(moved, 12_000).collect();
+    assert!(stash.adopt(edit, &[7]));
+    let after = stash.encode_edited(&before, &[7], &t).unwrap();
+    assert!(after.len() > 130_000, "{}", after.len());
+    assert_eq!(after, stash.encode_native(&t).unwrap());
+    assert_eq!(Stash::parse_native(&after, &t).unwrap(), stash);
+    // the other versions keep five tabs
+    assert!(!Stash::empty_extended().reach(5) && !Stash::empty().reach(5));
 }

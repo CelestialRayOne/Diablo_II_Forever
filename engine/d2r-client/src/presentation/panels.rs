@@ -252,7 +252,7 @@ pub fn bank_caps_for(
     mode: d2r_ui::assets::UiMode,
 ) -> d2r_ui::stash_tabs::StashCaps {
     d2r_ui::stash_tabs::StashCaps {
-        shared_pages: u8::try_from(bank.pages.len()).unwrap_or(u8::MAX),
+        shared_pages: u16::try_from(bank.pages.len()).unwrap_or(u16::MAX),
         advanced: Some(bank_counts_for(bank_slots_for(assets, mode), bank, mode)),
         // draw_confirmed reads the visible page's own gold.
         shared_gold: None,

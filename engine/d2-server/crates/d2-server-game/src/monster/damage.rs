@@ -113,7 +113,12 @@ pub(crate) struct Damage {
     pub(crate) conv: u8,
     pub(crate) conv_pct: i32,
     pub(crate) overlay: i32,
+    /// Where [`RESULT_PULL`] drags the victim. Zero is the attacker's position.
+    pub(crate) pull: (i32, i32),
 }
+
+/// Result flag: the victim is moved to a point instead of away from the attacker.
+pub(crate) const RESULT_PULL: u16 = 0x40;
 
 pub(crate) trait DamageHost {
     /// How long poison made from physical damage lasts, where a mod takes it from the skill in use.
@@ -125,6 +130,10 @@ pub(crate) trait DamageHost {
         200
     }
     fn unit_type(&self, unit: UnitId) -> u32;
+    /// Damage a hireling adds to its weapon's.
+    fn hireling_damage(&self, _unit: UnitId) -> (i32, i32) {
+        (0, 0)
+    }
     fn seed_mut(&mut self, unit: UnitId) -> &mut Seed;
     /// Recalculate dual-wield weapon stats.
     fn recalc_dual_wield_weapon_stats(&mut self, unit: UnitId, reset: i32);
@@ -331,8 +340,9 @@ pub(crate) fn calculate_physical_damage(
     }
 
     let normal = a.mul(host.stat_unchecked(unit, stat::ITEM_NORMALDAMAGE), 0x100);
-    max = a.add(max, normal);
-    min = a.add(min, normal);
+    let (low, high) = host.hireling_damage(unit);
+    max = a.add(a.add(max, normal), a.shl(high, 8));
+    min = a.add(a.add(min, normal), a.shl(low, 8));
     if min < 1 {
         min = 0x100;
     }

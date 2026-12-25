@@ -655,9 +655,8 @@ impl Ctx<'_> {
                 && row.passivestate <= 0
             {
                 let count = self.st.rules.states.stats.len() as i32;
-                for i in 0..5 {
-                    let stat = row.passivestat[i];
-                    let value = self.pal_calc(unit, row.passivecalc[i], skill_id, level);
+                for (stat, formula) in summon::passive_slots(self.st, skill_id, row) {
+                    let value = self.pal_calc(unit, formula, skill_id, level);
                     if (value != 0 || self.esr_combat()) && stat > 0 && stat < count {
                         let list = &mut self.um(unit).states.lists[index];
                         list.set_stat(stat as u32, value, 0);
@@ -693,10 +692,10 @@ impl Ctx<'_> {
         if freeze {
             own.expire = Some(Expire::Freeze);
         }
-        for i in 0..5 {
-            own.stats[i] = row.passivestat[i];
+        for (i, (stat, formula)) in summon::passive_slots(self.st, skill_id, row).into_iter().enumerate() {
+            own.stats[i] = stat;
             if self.u(caster).kind != UNIT_PLAYER || mana >= cost {
-                own.calcs[i] = self.pal_calc(caster, row.passivecalc[i], skill_id, level);
+                own.calcs[i] = self.pal_calc(caster, formula, skill_id, level);
             }
         }
         self.apply_aura_state_to_target(caster, caster, &mut own);
@@ -1043,10 +1042,10 @@ impl Ctx<'_> {
         let mana = self.u(caster).stat(cstat::MANA);
         let delay = self.aura_delay(caster, row, skill_id, level);
         let mut own = AuraArg { skill: skill_id, level, delay, state: row.aurastate, ..AuraArg::default() };
-        for i in 0..5 {
-            own.stats[i] = row.passivestat[i];
-            if row.passivestat[i] >= 0 && (self.u(caster).kind != UNIT_PLAYER || mana >= cost) {
-                own.calcs[i] = self.pal_calc(caster, row.passivecalc[i], skill_id, level);
+        for (i, (stat, formula)) in summon::passive_slots(self.st, skill_id, row).into_iter().enumerate() {
+            own.stats[i] = stat;
+            if stat >= 0 && (self.u(caster).kind != UNIT_PLAYER || mana >= cost) {
+                own.calcs[i] = self.pal_calc(caster, formula, skill_id, level);
             }
         }
         self.apply_aura_state_to_target(caster, caster, &mut own);

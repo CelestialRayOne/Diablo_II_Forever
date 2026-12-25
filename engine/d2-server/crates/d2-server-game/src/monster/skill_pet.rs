@@ -221,47 +221,59 @@ impl Ctx<'_> {
         attached
     }
 
-    /// Share a fraction of each direct damage channel before resistance. Like
-    /// reflected hits, secondary hits skip on-hit effects and cannot feed back.
+    /// Pass part of a hit on to every linked unit near the victim, before resistances and with its
+    /// poison, cold and stun. Leech, conversion and knockback stay with the first victim. A unit
+    /// takes part once per attacker and frame.
     pub(super) fn health_link_event(&mut self, victim: UnitId, other: Other, damage: Option<&mut Damage>, event: UnitEvent) -> i32 {
         let (Other::Unit(attacker), Some(hit)) = (other, damage) else { return 0 };
-        if hit.result_flags & 0x20 != 0 {
+        let any = [hit.phys, hit.fire, hit.burn, hit.ltng, hit.mag, hit.cold, hit.pois, hit.dmg_total].into_iter().any(|v| v > 0);
+        if hit.result_flags & 0x21 != 1 || !any {
             return 0;
         }
-        let row = self.skill_row(self.fixed(HEALTH_LINK));
-        let states = &self.u(victim).states;
-        let Some(index) = states.by_state(row.auratargetstate as u32) else { return 0 };
-        let list = &states.lists[index];
-        if list.skill != self.fixed(HEALTH_LINK) as u32 || list.owner_type != UNIT_MONSTER || !self.pet_enemy(victim) {
+        let skill = self.fixed(HEALTH_LINK);
+        let row = self.skill_row(skill);
+        let state = row.auratargetstate as u32;
+        let Some(index) = self.u(victim).states.by_state(state) else { return 0 };
+        if !self.first_link_share(victim, attacker) {
             return 0;
         }
-        let Some(pet) = self.find_monster(list.owner_guid) else { return 0 };
-        if !self.active_demon(pet, 744) || !self.u(pet).state(row.aurastate as u32)
-            || !self.check_target_flags(pet, victim, row.aurafilter as u32)
-        {
+        let list = &self.u(victim).states.lists[index];
+        let caster = (list.owner_type == UNIT_MONSTER).then(|| self.find_monster(list.owner_guid)).flatten();
+        let Some(pet) = caster else {
+            self.remove_stat_list(victim, index);
             return 0;
-        }
-        let percent = self.skill_calc_value(pet, row.calc[0], self.fixed(HEALTH_LINK), event.level).clamp(0, 100);
-        let share = |value: i32| apply_percent(value.max(0), percent, 100);
-        let copy = Damage {
-            result_flags: 0x21, phys: share(hit.phys), mag: share(hit.mag), fire: share(hit.fire),
-            ltng: share(hit.ltng), cold: share(hit.cold), ..Damage::default()
         };
-        if (copy.phys | copy.mag | copy.fire | copy.ltng | copy.cold) == 0 {
-            return 0;
+        let radius = self.skill_calc_value(pet, row.aurarangecalc, skill, event.level);
+        let percent = self.skill_calc_value(pet, row.calc[0], skill, event.level) as f32 / 100.0;
+        let mut copy = Damage {
+            result_flags: hit.result_flags & !(8 | damage::RESULT_PULL) | 0x20,
+            life_leech: 0, mana_leech: 0, stam_leech: 0, conv: 0, conv_pct: 0, pull: (0, 0), ..hit.clone()
+        };
+        for field in [&mut copy.phys, &mut copy.fire, &mut copy.burn, &mut copy.ltng, &mut copy.mag, &mut copy.cold, &mut copy.pois] {
+            *field = (*field as f32 * percent) as i32;
         }
+        let at = self.u(victim).pos;
         let mut count = 0;
-        for enemy in self.linked_enemies(pet, &row) {
-            if enemy == victim || enemy == attacker || !self.check_target_flags(pet, enemy, row.aurafilter as u32)
-                || !self.can_attack_target(attacker, enemy)
-            {
-                continue;
+        self.apply_area_effect_from(aura::AreaSource::Actor { unit: pet, at }, radius, row.aurafilter as u32, false, |ctx, unit| {
+            if !ctx.u(unit).state(state) || !ctx.can_attack_target(attacker, unit) || !ctx.first_link_share(unit, attacker) {
+                return false;
             }
             let mut shared = copy.clone();
-            self.apply_damage_to_unit(attacker, enemy, &mut shared, true);
-            self.get_hit_calculation(attacker, enemy, &mut shared);
+            ctx.apply_damage_to_unit(attacker, unit, &mut shared, true);
+            ctx.get_hit_calculation(attacker, unit, &mut shared);
             count += 1;
-        }
+            true
+        });
         count
+    }
+
+    fn first_link_share(&mut self, unit: UnitId, attacker: UnitId) -> bool {
+        let now = self.now();
+        let (frame, seen) = &mut self.st.combat.link_shares;
+        if *frame != now {
+            *frame = now;
+            seen.clear();
+        }
+        seen.insert((unit, attacker))
     }
 }

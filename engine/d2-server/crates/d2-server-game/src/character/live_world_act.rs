@@ -930,6 +930,79 @@ impl LiveWorld {
         Ok(())
     }
 
+    /// Open and close the portals of ESR's treasure goblins, and take the goblins away with them.
+    pub(super) fn goblin_escapes(&mut self) {
+        let now = self.area.st.frame;
+        for mut escape in std::mem::take(&mut self.area.st.combat.escapes) {
+            let gone = now >= escape.leaves_at;
+            if gone {
+                self.area.with_ctx(|ctx| ctx.goblin_left(escape.unit, escape.guid));
+            }
+            if let Some(act) = self.act_of_global_room(escape.room as usize) {
+                let world = &mut self.acts[usize::from(act)].as_mut().expect("act slot loaded").world;
+                let (base, count) = (world.room_base, world.rooms.len());
+                let area = &mut self.area;
+                match escape.portal {
+                    Some((portal, _)) if gone => area.map_mut().with_act_slice(base, count, act, |map| world.free_object(map, portal)),
+                    Some((portal, open)) if open <= now => {
+                        if world.object(portal).is_some_and(|object| object.mode == 1) {
+                            world.change_object_mode(portal, 2);
+                        }
+                    }
+                    None if !escape.placed && !gone => {
+                        escape.placed = true;
+                        let room = escape.room as usize - base;
+                        let opened = area.map_mut().with_act_slice(base, count, act, |map| world.open_escape_portal(map, room, &escape.at));
+                        if let Ok(Some((portal, opening))) = opened {
+                            escape.portal = Some((portal, now + opening));
+                            crate::world::host::link_objects(world, &mut self.game, &[portal]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !gone {
+                self.area.st.combat.escapes.push(escape);
+            }
+        }
+    }
+
+    /// ESR's auto-waypoint: waypoints open for players who walk past them.
+    pub(super) fn open_waypoints_in_passing(&mut self) {
+        const FRAME_MS: i64 = 40;
+        let settings = self.area.st.rules.data_profile().settings();
+        let Some(plugin) = settings.plugin("auto-waypoint", "") else { return };
+        let number = |key, default, low, high| plugin.get(key).and_then(|v| v.as_integer()).unwrap_or(default).clamp(low, high);
+        if i64::from(self.game.frame) % (number("interval_ms", 250, 100, 2000) / FRAME_MS) != 0 {
+            return;
+        }
+        let radius = number("radius", 20, 3, 60) as i32;
+        let on = |key| plugin.get(key).and_then(|v| v.as_bool()) != Some(false);
+        let (light, announce) = (on("light_waypoint"), on("announce"));
+        for index in 0..self.slots.len() {
+            let Some(at) = self.slots[index].as_ref().map(|slot| slot.walker.path.subtile().map(i32::from)) else { continue };
+            let act = self.client_act(index);
+            if self.game.clients[index].connection_state != crate::egress::frame::STATE_IN_GAME || self.acts[usize::from(act)].is_none()
+                || self.player_unit_id(index).is_none_or(|unit| self.area.st.units[unit as usize].stat(crate::monster::live::stat::HITPOINTS) <= 0)
+            {
+                continue;
+            }
+            let Some((guid, level)) = self.act_slot(act).world.unopened_waypoint_near(index, at, radius) else { continue };
+            if !self.enable_level_waypoint(index, level) {
+                continue;
+            }
+            if light {
+                self.act_slot_mut(act).world.light_waypoint(guid);
+            }
+            let event = d2_gs::d2gs_send::EventMessage {
+                message_type: d2_gs::d2gs_events::WAYPOINT_FOUND, color: 2, arg: level as u32, ..Default::default()
+            };
+            if announce && let Ok(packet) = crate::egress::writers::system_message(&event) {
+                self.game.clients[index].queue_packet(&packet);
+            }
+        }
+    }
+
     /// Enable the level's waypoint for this difficulty. Return false for levels without a waypoint.
     pub(super) fn enable_level_waypoint(&mut self, client: usize, level: i32) -> bool {
         let Some(id) = self.acts.iter().find_map(|slot| slot.as_ref()?.world.waypoint_id(level)) else {

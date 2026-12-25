@@ -364,13 +364,14 @@ impl d2_mod::ModWorldBridge for LiveAreaWorldBridge {
             return Err(BridgeError::Denied("no shared stash is bound to this player".to_owned()));
         }
         let mut info = StashPageInfo {
-            page_count: d2_save::stash::SHARED_PAGES as u8,
+            page_count: d2_save::stash::SHARED_PAGES as u8, // corrected below for a longer stash
             page_width: SHARED_STASH_GRID,
             page_height: SHARED_STASH_GRID,
             items_per_page: Vec::new(),
         };
         if let Ok(view) = st.shared_for(player_unit_id) {
-            info.items_per_page = view.stash.pages.iter().map(|tab| u16::try_from(tab.items.len()).unwrap_or(u16::MAX)).collect();
+            info.page_count = u8::try_from(view.stash.pages.len()).unwrap_or(u8::MAX - 1);
+            info.items_per_page = view.stash.pages.iter().take(usize::from(info.page_count)).map(|tab| u16::try_from(tab.items.len()).unwrap_or(u16::MAX)).collect();
         }
         Ok(info)
     }

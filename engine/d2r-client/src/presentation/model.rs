@@ -733,7 +733,7 @@ mod tests {
                 classic_art: None,
                 usable: false,
                 hover: Default::default(),
-            }],
+            }].into(),
             ..Default::default()
         };
         let parts = StashParts::new(&view);
@@ -1944,7 +1944,7 @@ mod tests {
             [Some("data/global/items/invssd"), Some("items/armor/helmet/cap")]
         );
 
-        let stash_view = StashView { size: [10, 10], items: vec![sword], ..Default::default() };
+        let stash_view = StashView { size: [10, 10], items: vec![sword].into(), ..Default::default() };
         let stash = StashParts::new_for(&stash_view, classic);
         assert_eq!(stash.inventory().items[0].icon, Some("data/global/items/invssd"));
 

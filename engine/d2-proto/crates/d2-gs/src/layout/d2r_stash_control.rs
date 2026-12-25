@@ -122,6 +122,7 @@ impl Header {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Slot {
+    /// Shared tabs of a large stash follow after 7; the upper half of x then holds more of their number.
     pub tab: u8,
     pub x: u8,
     pub y: u8,
@@ -133,7 +134,6 @@ impl Slot {
         let mut v_tab: u8 = Default::default();
         {
             let e = r.int(1)? as u8;
-            if !((e as i64) <= 7i64) { return Err(Error::new(ErrorKind::Invalid, "tab: not valid (max)")); }
             v_tab = e;
         }
         let mut v_x: u8 = Default::default();

@@ -7,7 +7,7 @@
 //! unverified. The helper shares the corpse explosion roll and split.
 
 use super::skill_nec::CurseArgs;
-use super::skill_sor::UnitEvent;
+use super::skill_sor::{Other, UnitEvent};
 use super::summon::montype;
 use super::*;
 use crate::monster::ai::AiHost;
@@ -18,7 +18,7 @@ const RANCOR: i32 = 396;
 pub(super) const DEATH: i32 = 400;
 pub(super) const ABYSS: i32 = 402;
 const DEATH_EXPLOSION: i32 = 403;
-const INSTALL: i32 = 14;
+pub(super) const INSTALL: i32 = 14;
 
 pub(super) fn is_sigil(skill: i32) -> bool {
     matches!(skill, LETHARGY | RANCOR | DEATH)
@@ -59,7 +59,7 @@ impl Ctx<'_> {
         }
         if missile.srv_do_func == 39 {
             // Hit 11 creates the one-frame collapse. Both use the native
-            // radius and damage formulas. Pull displacement is unverified.
+            // radius and damage formulas.
             if flight.radius > 0 {
                 self.area_missile_pulse(guid, flight, missile, at);
             }
@@ -82,7 +82,7 @@ impl Ctx<'_> {
         let (stats, values, anim) = self.curse_stats(caster, skill, level, &row, 0);
         let args = CurseArgs {
             caster, skill, level, duration, register: false, anim, stats, values,
-            state: row.auratargetstate as u32, events: row.auraevent, funcs: row.auraeventfunc,
+            state: row.auratargetstate as u32, events: row.aura_events(),
         };
         let mut seed = flight.seed.clone();
         self.apply_area_effect(caster, at, range, row.aurafilter as u32, false, |ctx, target| {
@@ -111,7 +111,7 @@ impl Ctx<'_> {
             }
             if skill == ctx.fixed(RANCOR) {
                 ctx.rancor_ai(target, guid, &args, &row, &mut seed);
-            } else if skill == ctx.fixed(DEATH) && !refresh && row.auraevent4 == Some((INSTALL, 34)) {
+            } else if skill == ctx.fixed(DEATH) && !refresh && !ctx.esr_combat() && row.auraevent4 == Some((INSTALL, 34)) {
                 let event = UnitEvent { kind: INSTALL as u8, skill: i64::from(skill), level, func: 34, queue: 1, owner: i64::from(row.auratargetstate) };
                 ctx.sigil_event(target, None, event);
             }
@@ -143,6 +143,35 @@ impl Ctx<'_> {
             return;
         }
         self.confuse_target(target, args.duration);
+    }
+
+    /// Event function 34 of the game: a hit that leaves a monster under the attacker's calc1 percent of
+    /// its life (calc2 for champions, uniques and superuniques) kills it.
+    pub(super) fn cull_event(&mut self, target: UnitId, other: Other, damage: Option<&mut Damage>, event: UnitEvent) -> i32 {
+        let Other::Unit(attacker) = other else { return 0 };
+        if !matches!(self.u(attacker).kind, UNIT_PLAYER | UNIT_MONSTER) || self.u(target).kind != UNIT_MONSTER || self.mode_zero_death(target) {
+            return 0;
+        }
+        let row = self.skill_row(event.skill_id());
+        let elite = self.check_monster_type(target, montype::CHAMPION | montype::UNIQUE | montype::SUPERUNIQUE);
+        let percent = self.skill_calc_value(attacker, row.calc[usize::from(elite)], event.skill_id(), event.level);
+        let max = self.u(target).stat(stat::MAXHP) >> 8;
+        if percent <= 0 || max <= 0 {
+            return 0;
+        }
+        let hp = self.u(target).stat(stat::HITPOINTS);
+        let left = hp.saturating_sub(damage.as_ref().map_or(0, |hit| hit.dmg_total)).max(0) >> 8;
+        if i64::from(left) * 100 > i64::from(percent) * i64::from(max) {
+            return 1;
+        }
+        if let Some(hit) = damage {
+            hit.dmg_total = hit.dmg_total.max(hp);
+        } else {
+            let mut fatal = Damage { dmg_total: hp, ..Damage::default() };
+            self.apply_damage_to_unit(attacker, target, &mut fatal, false);
+            self.get_hit_calculation(attacker, target, &mut fatal);
+        }
+        1
     }
 
     /// Events 1 and 2 run after mitigation but before subtraction. Increase

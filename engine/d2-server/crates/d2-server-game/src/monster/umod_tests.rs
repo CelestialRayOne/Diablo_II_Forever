@@ -18,7 +18,7 @@ fn dm() -> Vec<[i32; 6]> {
 }
 
 fn env<'a>(rules: &'a UmodRules, dm: &'a [[i32; 6]], difficulty: u8, champion: bool) -> UmodEnv<'a> {
-    UmodEnv { difficulty, multiplayer: true, velocity: 6, base_id: 5, damage_regen: 0, monlvl_dm: dm, rules, champion }
+    UmodEnv { difficulty, multiplayer: true, velocity: 6, base_id: 5, damage_regen: 0, monlvl_dm: dm, rules, champion, no_resistances: false }
 }
 
 fn stats(pairs: &[(u32, i32)]) -> BTreeMap<StatKey, i32> {

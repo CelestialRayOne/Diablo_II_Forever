@@ -31,6 +31,9 @@ impl Ctx<'_> {
         if event.func == 40 && self.esr_combat() {
             return i32::from(damage.is_some_and(|d| self.absorb_every_type(unit, d, event)));
         }
+        if event.func == 33 && let Other::Unit(attacker) = other {
+            return i32::from(self.cast_subskill(unit, attacker, event));
+        }
         let applied = match (event.func, self.base_skill(event.skill_id()), other) {
             (36, BANE | SIPHON | PURGE, Other::Unit(target)) => {
                 // Melee attack events also fire for a miss. Explicit hex triggers can
@@ -112,6 +115,14 @@ impl Ctx<'_> {
                 self.um(target).states.lists[index].set_stat(stat as u32, value, 0);
             }
         }
+        // ESR registers whatever Param1 names, for each of its hexes (hex-debuff-installer).
+        if self.esr_combat() && row.param[0] == 33 {
+            for kind in [2, 1, 15] {
+                self.st.combat.sorc.add_event(target, UnitEvent {
+                    kind, skill: i64::from(skill), level, func: 33, queue: 1, owner: i64::from(row.auratargetstate),
+                });
+            }
+        }
         if skill == self.fixed(PURGE) && row.param[0] == 39 {
             let charges = self.skill_calc_value(unit, row.calc[2], skill, level);
             self.um(target).states.lists[index].set_stat(skill_druid::STAT_UNSENTPARAM1, charges, 0);
@@ -122,6 +133,56 @@ impl Ctx<'_> {
                 });
             }
         }
+        true
+    }
+
+    /// Event function 33: a chance to cast `sumskill1`. The four `aurastatcalc` columns are the chance, whether the
+    /// caster needs the passive's weapon, whether the other unit casts, and whether whoever set the state casts.
+    fn cast_subskill(&mut self, unit: UnitId, other: UnitId, event: UnitEvent) -> bool {
+        let (skill, level) = (event.skill_id(), event.level);
+        let row = self.skill_row(skill);
+        let (mut caster, mut target) = (unit, other);
+        if self.skill_calc_value(unit, row.aurastatcalc[2], skill, level) != 0 {
+            std::mem::swap(&mut caster, &mut target);
+        }
+        if !matches!(self.u(target).kind, UNIT_PLAYER | UNIT_MONSTER) {
+            return false;
+        }
+        if row.aurastatcalc[3] > 0 {
+            let owner = self.u(unit).states.by_state(event.owner as u32).map(|index| {
+                let list = &self.u(unit).states.lists[index];
+                (list.owner_type, list.owner_guid)
+            });
+            let Some(owner) = owner.and_then(|(kind, guid)| self.find_unit(kind, guid)).filter(|&u| !self.mode_zero_death(u)) else {
+                return false;
+            };
+            caster = owner;
+        }
+        let subskill = row.sumskill[0];
+        let known = self.combat_rules().is_some_and(|rules| usize::try_from(subskill).is_ok_and(|id| id < rules.skills.len()));
+        if !known || !matches!(self.u(caster).kind, UNIT_PLAYER | UNIT_MONSTER)
+            || !mon_skill::has_skill(self.st, caster, skill)
+            || self.st.combat.subskills.contains(&(caster, skill))
+        {
+            return false;
+        }
+        let level = if level < 0 { 1 } else { level };
+        let chance = self.skill_calc_value(caster, row.aurastatcalc[0], skill, level);
+        if chance < (self.um(caster).seed.draw() % 100) as i32 {
+            return false;
+        }
+        if self.skill_calc_value(caster, row.aurastatcalc[1], skill, level) > 0 && row.passiveitype > 0
+            && !self.st.combat.arms.get(&caster).is_some_and(|arms| {
+                arms.weapon.iter().chain(arms.other.iter()).any(|weapon| weapon.profile.is_a(row.passiveitype))
+            })
+        {
+            return false;
+        }
+        // The cast can hit the same unit and raise this event again.
+        self.st.combat.subskills.insert((caster, skill));
+        let sublevel = self.skill_calc_value(caster, row.sumskcalc[0], skill, level);
+        self.cast_on_target_unit(caster, subskill, sublevel, target, 0);
+        self.st.combat.subskills.remove(&(caster, skill));
         true
     }
 

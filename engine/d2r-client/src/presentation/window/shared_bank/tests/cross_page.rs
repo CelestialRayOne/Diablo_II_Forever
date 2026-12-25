@@ -64,7 +64,7 @@ fn cross_page_rejects_stale_or_non_grid_endpoints() {
         let bank = Arc::make_mut(changed.shared_bank.as_mut().unwrap());
         match change {
             0 => bank.pages[1].withdraw_only = true,
-            1 => bank.pages[0].items[0].location = Location::Bag { column: 0, row: 0 },
+            1 => Arc::make_mut(&mut bank.pages[0].items)[0].location = Location::Bag { column: 0, row: 0 },
             2 => bank.pages[1].incomplete_footprints = true,
             3 => bank.pages[0].opened += 1,
             4 => bank.pending = true,
@@ -81,15 +81,15 @@ fn cross_page_refuses_duplicate_unique_charm_on_destination_page() {
     let (mut snapshot, panel, carry, request) = setup();
     {
         let bank = Arc::make_mut(snapshot.shared_bank.as_mut().unwrap());
-        bank.pages[0].items[0].hover.base_code = Some("cm3".into());
-        bank.pages[0].items[0].hover.quality = Some(HoverQuality::Unique);
-        bank.pages[1].items[0].hover.base_code = Some("cm3".into());
-        bank.pages[1].items[0].hover.quality = Some(HoverQuality::Unique);
+        Arc::make_mut(&mut bank.pages[0].items)[0].hover.base_code = Some("cm3".into());
+        Arc::make_mut(&mut bank.pages[0].items)[0].hover.quality = Some(HoverQuality::Unique);
+        Arc::make_mut(&mut bank.pages[1].items)[0].hover.base_code = Some("cm3".into());
+        Arc::make_mut(&mut bank.pages[1].items)[0].hover.quality = Some(HoverQuality::Unique);
     }
     let dest = Target::current(&snapshot, &panel).unwrap();
     assert_eq!(carry.movement(&snapshot, dest, request), None, "cannot move duplicate unique grand charm onto page holding one");
 
     // Changing destination charm to a different unique charm (`cm1`) allows the move.
-    Arc::make_mut(snapshot.shared_bank.as_mut().unwrap()).pages[1].items[0].hover.base_code = Some("cm1".into());
+    Arc::make_mut(&mut Arc::make_mut(snapshot.shared_bank.as_mut().unwrap()).pages[1].items)[0].hover.base_code = Some("cm1".into());
     assert!(carry.movement(&snapshot, dest, request).is_some());
 }

@@ -340,3 +340,56 @@ mod tests {
         assert!((0..200).map(|seed| demon_aura(60, seed).unwrap().0).collect::<BTreeSet<_>>().len() > 10);
     }
 }
+
+/// monai.txt row of the Shadow Warrior.
+const SHADOW_WARRIOR: i16 = 105;
+/// The delay all skills of a unit share.
+const SHARED: i32 = -1;
+
+impl Ctx<'_> {
+    fn is_shadow_warrior(&self, unit: UnitId) -> bool {
+        self.esr_combat() && self.u(unit).kind == UNIT_MONSTER && self.st.class_rules(unit).ai.ai == SHADOW_WARRIOR
+    }
+
+    /// A shadow warrior follows a player's rules (shadow-warrior-fixes): the cooldowns of its skills and the
+    /// weapons they need.
+    pub(crate) fn shadow_may_use(&mut self, unit: UnitId, skill: i32) -> bool {
+        if !self.is_shadow_warrior(unit) {
+            return true;
+        }
+        let armed = self.st.loot.as_ref().is_none_or(|loot| {
+            let Some(rule) = loot.data.skill_rules.get(skill as usize) else { return true };
+            let items = self.st.combat.summon.equipment.get(&unit).map_or(&[][..], |items| items);
+            let class_id = self.u(unit).class_id;
+            crate::item::skill_use::Gear { tables: &loot.data.tables, items, class_id, primary: None, skills: &[] }.weapon_requirements(rule, skill)
+        });
+        if !armed {
+            return false;
+        }
+        let (guid, now) = (self.u(unit).guid, self.now());
+        let runs = |ctx: &Self, slot| ctx.st.combat.shadow_cooldowns.get(&(guid, slot)).is_some_and(|&end| now < end);
+        if runs(self, skill) {
+            return false;
+        }
+        if !runs(self, SHARED) {
+            return true;
+        }
+        let (row, level) = (self.skill_row(skill), skill_level(self.st, self.u(unit), skill));
+        [row.global_delay, row.delay].into_iter().all(|delay| delay < 0 || self.skill_calc_value(unit, delay, skill, level) <= 0)
+    }
+
+    /// Start the cooldowns of a skill a shadow warrior just used.
+    pub(super) fn start_shadow_delays(&mut self, unit: UnitId, skill: i32, level: i32, row: &SkillRow) {
+        if !self.is_shadow_warrior(unit) {
+            return;
+        }
+        let (guid, now) = (self.u(unit).guid, self.now());
+        for (slot, delay) in [(SHARED, row.global_delay), (skill, row.delay)] {
+            let frames = if delay < 0 { 0 } else { self.skill_calc_value(unit, delay, skill, level) };
+            if frames > 0 {
+                self.st.combat.shadow_cooldowns.retain(|_, &mut end| now < end);
+                self.st.combat.shadow_cooldowns.insert((guid, slot), now + frames as u32);
+            }
+        }
+    }
+}

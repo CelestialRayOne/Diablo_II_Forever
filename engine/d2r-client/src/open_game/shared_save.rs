@@ -239,6 +239,14 @@ impl SaveSink {
         result
     }
 
+    /// The stash file as it stands: before the first snapshot, what the server was given.
+    pub(crate) fn uploaded_stash(&self) -> io::Result<Vec<u8>> {
+        let state = self.lock();
+        let guards = state.shared_guards()?;
+        let slot = guards.stash()?;
+        Ok(slot.bytes().map(<[u8]>::to_vec).unwrap_or_default())
+    }
+
     fn prepare_upload(state: &SinkState) -> io::Result<Vec<u8>> {
         let guards = state.shared_guards()?;
         let slot = guards.stash()?;

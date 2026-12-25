@@ -36,8 +36,7 @@ types:
     seq:
       - id: tab
         type: u1
-        valid:
-          max: 7
+        doc: Shared tabs of a large stash follow after 7; the upper half of x then holds more of their number.
       - id: x
         type: u1
       - id: y

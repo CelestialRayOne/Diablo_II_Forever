@@ -621,7 +621,7 @@ impl Ctx<'_> {
     pub(super) fn esr_crushing_blow(&self, attacker: UnitId, target: UnitId, divisor: i32, ranged: bool) -> i32 {
         let share = if self.u(target).kind != UNIT_MONSTER || self.ass_is_hireling(target) {
             50
-        } else if self.st.class_rules(target).class.flag(crate::monster::tables::flag::BOSS) || self.check_monster_type(target, montype::SUPERUNIQUE) {
+        } else if self.marked_boss(target) || self.check_monster_type(target, montype::SUPERUNIQUE) {
             16
         } else if self.check_monster_type(target, montype::UNIQUE) {
             25

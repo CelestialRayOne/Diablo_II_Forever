@@ -627,12 +627,11 @@ impl Ctx<'_> {
 
     /// Apply passive stats and record the skill and level.
     pub(super) fn set_passive_stats(&mut self, unit: UnitId, index: usize, skill_id: i32, level: i32, row: &SkillRow) {
-        for k in 0..5 {
-            let id = row.passivestat[k];
+        for (id, formula) in summon::passive_slots(self.st, skill_id, row) {
             if id < 0 {
                 continue;
             }
-            let value = self.skill_calc_value(unit, row.passivecalc[k], skill_id, level);
+            let value = self.skill_calc_value(unit, formula, skill_id, level);
             self.um(unit).states.lists[index].set_stat(id as u32, value, 0);
         }
         let list = &mut self.um(unit).states.lists[index];
@@ -640,17 +639,21 @@ impl Ctx<'_> {
         list.set_stat(STAT_MODIFIER_LEVEL, level, 0);
     }
 
-    /// Replace queue-one events for this aura with up to three new handlers.
+    /// Replace queue-one events for this aura with the row's new handlers.
     pub(super) fn set_aura_events(&mut self, unit: UnitId, skill_id: i32, level: i32, row: &SkillRow) {
         if row.auraevent[0] < 0 {
             return;
         }
         self.st.combat.sorc.remove_events(unit, 1, row.aurastate);
-        for k in 0..3 {
-            if row.auraevent[k] < 0 {
+        for (kind, func) in row.aura_events() {
+            if kind < 0 {
                 break;
             }
-            let event = UnitEvent { kind: row.auraevent[k] as u8, skill: i64::from(skill_id), level, func: row.auraeventfunc[k], queue: 1, owner: i64::from(row.aurastate) };
+            // Without a caster an install event has no attacker and does nothing.
+            if kind == skill_sigil::INSTALL {
+                continue;
+            }
+            let event = UnitEvent { kind: kind as u8, skill: i64::from(skill_id), level, func, queue: 1, owner: i64::from(row.aurastate) };
             self.st.combat.sorc.add_event(unit, event);
         }
     }
@@ -964,7 +967,7 @@ impl Ctx<'_> {
         }
         let (min, max) = self.skill_calc(unit, |c| (c.calc_min_damage(skill_id, level), c.calc_max_damage(skill_id, level)));
         let roll = self.um(unit).seed.draw_below(max.wrapping_sub(min)) as i32;
-        damage.phys = damage.phys.wrapping_add(roll.wrapping_add(min));
+        self.add_skill_roll(unit, skill_id, damage, roll.wrapping_add(min));
     }
 
     /// Spawn three Hydra heads around a valid point outside town. Each gets its own class, skill,
@@ -1357,9 +1360,11 @@ impl Ctx<'_> {
                 3 => self.apply_hit_damage(unit, other, event),
                 24 => self.sor_aura_mana_absorb(unit, other, damage.as_deref_mut(), event),
                 25 => self.cyclone_armor_absorb(unit, other, damage.as_deref_mut(), event),
+                34 if self.esr_combat() => self.cull_event(unit, other, damage.as_deref_mut(), event),
                 33 | 34 if self.st.rules.runs_d2r_added_content() && event.skill_id() == self.fixed(skill_sigil::DEATH) => {
                     self.sigil_event(unit, damage.as_deref_mut(), event)
                 }
+                33 if self.esr_combat() => self.hex_event(unit, other, damage.as_deref_mut(), event),
                 36 | 37 | 39 | 40 if self.st.rules.runs_d2r_added_content() => self.hex_event(unit, other, damage.as_deref_mut(), event),
                 38 if self.st.rules.runs_d2r_added_content() && event.skill_id() == self.fixed(skill_pet::HEALTH_LINK) => {
                     self.health_link_event(unit, other, damage.as_deref_mut(), event)
@@ -1563,8 +1568,7 @@ impl Ctx<'_> {
         }
         let now = self.now();
         if self.u(victim).kind == UNIT_MONSTER {
-            self.remove_kind(victim, EVENT_STAT_REGEN);
-            self.set_event_kind(victim, EVENT_STAT_REGEN, now + 1, 0, 0);
+            self.ensure_monster_regen(victim);
         }
         let end = (now as i32).wrapping_add(frames);
         match self.u(victim).states.by_state(STATE_BURNING) {
@@ -1642,6 +1646,7 @@ impl Ctx<'_> {
             u.anim = AnimState::init(record, speed);
             u.do_update = true;
             self.st.combat.current_skill.insert(player, skill::ATTACK);
+        self.st.combat.begin_cast(player);
             self.st.combat.current_owner.remove(&player);
             self.st.combat.ranged.insert(player);
             self.st.combat.do_done.remove(&player);
@@ -1661,6 +1666,7 @@ impl Ctx<'_> {
         u.do_update = true;
         self.init_form_attack_frame(player, skill::ATTACK);
         self.st.combat.current_skill.insert(player, skill::ATTACK);
+        self.st.combat.begin_cast(player);
         self.st.combat.current_owner.remove(&player);
         self.st.combat.ranged.remove(&player);
         self.st.combat.do_done.remove(&player);
@@ -1693,6 +1699,7 @@ impl Ctx<'_> {
         u.anim = AnimState::init(record, speed);
         u.do_update = true;
         self.st.combat.current_skill.insert(player, skill::THROW);
+        self.st.combat.begin_cast(player);
         self.st.combat.current_owner.remove(&player);
         self.st.combat.ranged.insert(player);
         self.st.combat.do_done.remove(&player);

@@ -35,6 +35,9 @@ use crate::{
     seed::Seed,
 };
 
+#[path = "esr_shrines.rs"]
+pub(crate) mod esr;
+
 /// Player state IDs for shrine bonuses.
 pub(crate) mod shrine_state {
     pub(crate) const ARMOR: u32 = 128;
@@ -296,10 +299,34 @@ pub(crate) fn apply_shrine_effect(
     let Some(player_unit) = area.st.units.iter().find(|u| u.kind == UNIT_PLAYER && u.client == Some(client)).map(|u| u.id) else {
         return applied;
     };
-    let handler = shrine_handler(row.code);
-    applied.handler = Some(handler);
-    let owner = (u32::from(UNIT_OBJECT), shrine_guid);
+    applied.handler = Some(shrine_handler(row.code));
+    apply_to_unit(world, area, game, shrine_guid, client, player_unit, row, &mut applied);
+    let center = world.objects.iter().find(|object| object.guid == shrine_guid).map(|object| object.position);
+    let others = center.map(|center| area.with_ctx(|ctx| ctx.shares_shrine(center, player_unit, row.code)));
+    for (unit, client) in others.into_iter().flatten() {
+        apply_to_unit(world, area, game, shrine_guid, client, unit, row, &mut applied);
+    }
+    area.sync_players_out(game);
+    applied
+}
 
+/// Give one unit the effect. `client` is the player it belongs to.
+#[allow(clippy::too_many_arguments)]
+fn apply_to_unit(
+    world: &mut World<'_>,
+    area: &mut Area,
+    game: &mut Game,
+    shrine_guid: u32,
+    client: usize,
+    player_unit: UnitId,
+    row: ShrineRow,
+    applied: &mut ShrineApplied,
+) {
+    let handler = shrine_handler(row.code);
+    let owner = (u32::from(UNIT_OBJECT), shrine_guid);
+    if esr::apply(area, player_unit, owner, row) {
+        return;
+    }
     match handler {
         ShrineHandler::Refill => {
             refill_stat(area, player_unit, shrine_stat::HITPOINTS, shrine_stat::MAXHP);
@@ -395,10 +422,10 @@ pub(crate) fn apply_shrine_effect(
             }
         }
         ShrineHandler::Portal => {
-            apply_portal_shrine(world, area, game, client, player_unit, &mut applied);
+            apply_portal_shrine(world, area, game, client, player_unit, applied);
         }
         ShrineHandler::Gem => {
-            applied.items_dropped = apply_gem_shrine(area, game, client, player_unit);
+            applied.items_dropped += apply_gem_shrine(area, game, client, player_unit);
         }
         ShrineHandler::Storm => {
             applied.missiles_spawned = apply_storm_shrine(world, area, shrine_guid, player_unit, row);
@@ -433,9 +460,6 @@ pub(crate) fn apply_shrine_effect(
             applied.missiles_spawned = missiles;
         }
     }
-
-    area.sync_players_out(game);
-    applied
 }
 
 fn refill_stat(area: &mut Area, unit: UnitId, current_id: u32, max_id: u32) {

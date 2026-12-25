@@ -91,6 +91,10 @@ pub trait PopulateHost {
     fn shrine(&self, unit: usize) -> i32;
     /// Assign the shrine ID and its table record.
     fn set_shrine(&mut self, unit: usize, shrine: i32);
+    /// The shrine of the healing well a level must have.
+    fn well_shrine(&mut self) -> io::Result<i32> {
+        Ok(2)
+    }
     /// Change the unit's object class.
     fn set_class(&mut self, unit: usize, class: i32);
     /// Draw a shrine type from the shared control stream.
@@ -358,7 +362,8 @@ pub(crate) fn populate_fn2<H: PopulateHost + ?Sized>(host: &mut H, _density: u8,
                 let parm = row.parm1;
                 host.set_class(unit, if parm != 0 && parm < 0x23d { parm } else { 0x54 });
                 host.select_random_shrine_type(1, 2)?;
-                host.set_shrine(unit, 2);
+                let shrine = host.well_shrine()?;
+                host.set_shrine(unit, shrine);
                 true
             } else {
                 false

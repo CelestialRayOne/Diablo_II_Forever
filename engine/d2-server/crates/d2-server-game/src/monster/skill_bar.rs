@@ -169,9 +169,9 @@ pub(crate) fn leap_attack_point(unit: (i32, i32), target: (i32, i32), dist: i32)
     Some(((target.0 - unit.0) * 2 / dist + target.0, (target.1 - unit.1) * 2 / dist + target.1))
 }
 
-/// Barbarian Frenzy, MonFrenzy and BloodLordFrenzy share a start and action in native games.
-pub(super) fn native_frenzy(skill: i32, row: &SkillRow) -> bool {
-    matches!(skill, 147 | 215 | 328) && row.srvstfunc == 67 && row.srvdofunc == 9
+/// D2R replaced start 67 and action 9 for every skill that names them.
+pub(super) fn native_frenzy(row: &SkillRow) -> bool {
+    row.native && (row.srvstfunc == 67 || row.srvdofunc == 9)
 }
 
 fn frenzy_clock(anim: &anim::AnimState) -> (i32, i32) {
@@ -1190,6 +1190,26 @@ impl Ctx<'_> {
     /// drops with the caster as killer.
     fn find_item(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
         let Some(corpse) = self.get_target_ex(player) else { return false };
+        self.search_corpse(player, corpse, skill_id, level, row)
+    }
+
+    /// ESR's own action 172 (archaeology): Find Item on every corpse around the player.
+    pub(super) fn mass_dig(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
+        const MONSTER_CORPSES: u32 = 0x1002;
+        let radius = match self.st.rules.data_profile().settings().plugin_int("archaeology", "mass_dig", "radius") {
+            Some(radius) if radius > 0 => radius as i32,
+            _ => self.skill_calc_value(player, row.aurarangecalc, skill_id, level),
+        };
+        if radius < 1 {
+            return false;
+        }
+        self.apply_area_effect(player, (0, 0), radius.min(100), MONSTER_CORPSES, false, |ctx, corpse| {
+            ctx.search_corpse(player, corpse, skill_id, level, row)
+        });
+        true
+    }
+
+    fn search_corpse(&mut self, player: UnitId, corpse: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
         if !self.selectable_corpse(corpse) || self.u(corpse).state(STATE_CORPSE_NOSELECT) {
             return false;
         }
@@ -1410,7 +1430,7 @@ impl Ctx<'_> {
 
     /// Frenzy applies the previous hit's stack before selecting a second victim.
     fn frenzy(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
-        if self.st.rules.uses_d2r34_rules() && native_frenzy(self.base_skill(skill_id), row) {
+        if self.st.rules.uses_d2r34_rules() && native_frenzy(row) {
             return self.native_frenzy_swing(player, skill_id, level, row);
         }
         let Some((target, second)) = self.dual_swing_marker(player) else { return false };
@@ -1484,8 +1504,7 @@ impl Ctx<'_> {
             stats,
             values,
             state: row.auratargetstate as u32,
-            events: [0; 3],
-            funcs: [0; 3],
+            events: [(0, 0); 4],
         };
         // Even a resisted curse redirects the target and schedules a decision.
         self.apply_curse_to_unit(target, &curse);

@@ -396,12 +396,14 @@ impl Ctx<'_> {
         self.stop_monster_whirlwind(unit);
         if !self.st.combat.monskill.selected.remove(&unit) {
             self.st.combat.current_skill.remove(&unit);
+            self.st.combat.end_cast(unit);
         }
     }
 
     pub(crate) fn mon_clear_current_skill(&mut self, unit: UnitId) {
         self.stop_monster_whirlwind(unit);
         self.st.combat.current_skill.remove(&unit);
+        self.st.combat.end_cast(unit);
     }
 
     /// Combine class state and monster skill flags.
@@ -501,9 +503,11 @@ impl Ctx<'_> {
                     return;
                 }
             }
-            if !self.mon_fire_special_missile(unit, has_seq) {
-                self.process_skill_cast(unit);
-            }
+            self.as_own_cast(unit, |ctx| {
+                if !ctx.mon_fire_special_missile(unit, has_seq) {
+                    ctx.process_skill_cast(unit);
+                }
+            });
             return;
         };
         let flags = self.mon_skill_flags(unit, skill);
@@ -1209,6 +1213,7 @@ impl Ctx<'_> {
         let revive = i32::from(class.resurrect_skill);
         if revive > 0 && self.combat_rules().is_some_and(|r| (revive as usize) < r.skills.len()) && has_skill(self.st, target, revive) {
             self.st.combat.current_skill.insert(target, revive);
+            self.st.combat.begin_cast(target);
             self.st.combat.monskill.selected.insert(target);
         } else {
             self.st.combat.monskill.selected.remove(&target);
@@ -1440,8 +1445,7 @@ impl Ctx<'_> {
         let duration = self.skill_calc_value(unit, row.auralencalc, curse_skill, level);
         let mut stats = [-1; 6];
         let mut values = [0; 6];
-        let mut events = [0; 3];
-        let mut funcs = [0; 3];
+        let mut events = [(-1, 0); 4];
         let mut anim = false;
         match idx {
             0 => {
@@ -1453,14 +1457,10 @@ impl Ctx<'_> {
                 values[0] = -0x32;
             }
             2 => {
-                events[0] = 5;
-                funcs[0] = 4;
+                events[0] = (5, 4);
             }
             3 => {
-                events[0] = 1;
-                funcs[0] = 5;
-                events[1] = 2;
-                funcs[1] = 5;
+                events[..2].copy_from_slice(&[(1, 5), (2, 5)]);
             }
             4 => {
                 anim = true;
@@ -1486,7 +1486,6 @@ impl Ctx<'_> {
             values,
             state: row.auratargetstate as u32,
             events,
-            funcs,
         };
         self.apply_area_effect_from(aura::AreaSource::TargetOrCursor(unit), radius, 3, false, |ctx, target| {
             ctx.apply_curse_to_unit(target, &args)
@@ -1719,6 +1718,13 @@ impl Ctx<'_> {
                 self.remove_kind(m, super::summon::EVENT_AI_THINK);
                 self.set_event_kind(m, super::summon::EVENT_AI_THINK, next, 0, 0);
                 self.store_owner(m, Some(unit));
+                // bound-baal-ai: they fight on the side of the monster that made them.
+                let settings = self.st.rules.data_profile().settings();
+                let joins = settings.plugin("bound-baal-ai", "bound_baal_ai").and_then(|t| t.get("tentacles")?.as_bool());
+                let side = crate::monster::live::quest_hooks::alignment(self.st, unit);
+                if joins == Some(true) && side != 0 && self.u(unit).kind == UNIT_MONSTER {
+                    self.set_alignment(m, side, true);
+                }
             }
         }
         true
@@ -2145,10 +2151,12 @@ impl Ctx<'_> {
                     match h(1) {
                         Some((_, s)) => {
                             self.st.combat.current_skill.insert(u, s);
+                            self.st.combat.begin_cast(u);
                             self.st.combat.monskill.selected.insert(u);
                         }
                         None => {
                             self.st.combat.current_skill.remove(&u);
+                            self.st.combat.end_cast(u);
                         }
                     }
                 }
@@ -2280,9 +2288,11 @@ impl Ctx<'_> {
         let level = self.u(unit).stat(stat::LEVEL);
         let name_seed = self.st.combat.monskill.name_seed.get(&unit).copied().unwrap_or(0);
         let class_id = self.u(unit).class_id;
-        let (skill, skill_level) = aura_enchanted_pick(level, name_seed, boss_no, class_id);
-        // The lists name the game's own auras, which ESR moved.
-        let skill = self.fixed(skill);
+        let (skill, skill_level) = self.affix_aura(unit, level, name_seed, boss_no).unwrap_or_else(|| {
+            let (skill, level) = aura_enchanted_pick(level, name_seed, boss_no, class_id);
+            // The lists name the game's own auras, which ESR moved.
+            (self.fixed(skill), level)
+        });
         add_skill(self.st, unit, skill, skill_level);
         let previous = self.st.combat.right_skill.insert(unit, skill);
         self.select_right_aura(unit, previous, skill);

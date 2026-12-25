@@ -54,7 +54,7 @@ fn installed_95032_confirmed_stash_draw_commands() {
     // The entire area below BankTabs must contain exactly the expected text.
     let mut check = |panel: &mut StashPanel,
                      input: Input,
-                     confirmed: Option<(usize, u8)>,
+                     confirmed: Option<(usize, u16)>,
                      (column, row, gold_bank): (u8, u8, Option<u32>),
                      tab: usize,
                      page_number: u32,

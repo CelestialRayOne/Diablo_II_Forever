@@ -38,8 +38,7 @@ impl Ctx<'_> {
         }
         let now = self.now();
         if self.u(victim).kind == UNIT_MONSTER {
-            self.remove_kind(victim, EVENT_STAT_REGEN);
-            self.set_event_kind(victim, EVENT_STAT_REGEN, now + 1, 0, 0);
+            self.ensure_monster_regen(victim);
         }
         let end = (now as i32).wrapping_add(frames);
         match self.u(victim).states.by_state(STATE_POISON) {
@@ -73,6 +72,18 @@ impl Ctx<'_> {
                 self.poison_log(PoisonEvent::Apply { frame: now, victim, rate, until: end, created: false });
             }
         }
+    }
+
+    /// A hit makes a monster's life tick run. The classic rule starts it anew for the next frame, which takes away
+    /// the tick due in this one, so a fast attacker's poison and burns do less. Under the D2R 3.4 rule, which ESR
+    /// plays by, a tick that is already due stays.
+    pub(crate) fn ensure_monster_regen(&mut self, unit: UnitId) {
+        if self.esr_combat() && self.timers.pending(crate::unit_timers::TimerFamily::Monster, unit, EVENT_STAT_REGEN) != 0 {
+            return;
+        }
+        self.remove_kind(unit, EVENT_STAT_REGEN);
+        let frame = self.now() + 1;
+        self.set_event_kind(unit, EVENT_STAT_REGEN, frame, 0, 0);
     }
 
     /// Check whether any active state carries the specified flag.

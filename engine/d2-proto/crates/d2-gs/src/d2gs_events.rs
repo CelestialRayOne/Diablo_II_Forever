@@ -25,6 +25,9 @@
 #[cfg(any(feature = "client", feature = "server"))]
 use crate::d2gs_messages::s2c;
 
+/// This engine's own 0x5A type: a waypoint opened for the player as they walked by. `param` is its level.
+pub const WAYPOINT_FOUND: u8 = 0x40;
+
 /// One 0x5A event, typed by its type byte.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameEvent {

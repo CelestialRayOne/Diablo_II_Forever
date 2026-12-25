@@ -891,6 +891,7 @@ impl Ctx<'_> {
         let applied = self.st.combat.merc.tables.as_ref().and_then(|t| level_stats(t, expansion, kind, level, experience, max_level, skills_count));
         if let Some(applied) = applied {
             for &(id, value) in &applied.stats {
+                let id = self.hireling_stat_id(id);
                 self.um(unit).set(id, value);
             }
             // Append missing skills so selection and AI casts can find them.
@@ -953,8 +954,8 @@ impl Ctx<'_> {
             (0x1F, base(mstat::ARMORCLASS)),
             (0x0D, u.stat(mstat::EXPERIENCE)),
             (0x1E, u.stat(mstat::NEXTEXP)),
-            (0x15, base(mstat::SECONDARY_MINDAMAGE).wrapping_add(base(mstat::MINDAMAGE))),
-            (0x16, base(mstat::SECONDARY_MAXDAMAGE).wrapping_add(base(mstat::MAXDAMAGE))),
+            (0x15, base(self.hireling_stat_id(mstat::SECONDARY_MINDAMAGE)).wrapping_add(base(mstat::MINDAMAGE))),
+            (0x16, base(self.hireling_stat_id(mstat::SECONDARY_MAXDAMAGE)).wrapping_add(base(mstat::MAXDAMAGE))),
             (0x27, base(mstat::FIRERESIST)),
             (0x29, base(mstat::LIGHTRESIST)),
             (0x2B, base(mstat::COLDRESIST)),

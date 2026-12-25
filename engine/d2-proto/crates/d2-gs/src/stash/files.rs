@@ -1,8 +1,25 @@
+use std::borrow::Cow;
+
 use super::{CHECKPOINT, CHUNK, CONTROL, Control, decode_control, invalid, io, wire};
 use crate::layout::d2r_stash_chunk::{D2rStashChunk as Chunk, Header};
 use crate::open_game::D2R_UPLOAD_LIMIT;
 use d2_save::save_header::{MAGIC, checksum};
-use d2_save::stash::{SECTION_COUNT, Stash, sections_any, sections_for};
+use d2_save::d2r::D2RLOADER_VERSION;
+use d2_save::stash::{MAX_SHARED_PAGES, SECTION_COUNT, SHARED_PAGES, Stash, sections_any, sections_for};
+
+/// A file of this stream that stands for sections the receiver already has: `[SAME, count u16]`, the next `count`
+/// sections of the snapshot before this one. Only a D2RLoader stash, which can have [`MAX_SHARED_PAGES`] tabs, is sent
+/// this way. A real section starts with its magic word, and the checkpoint's CRC covers the joined result.
+const SAME: u8 = b'=';
+/// Bounds of a D2RLoader stash on the wire: one section, and all of them.
+const WIDE_SECTION_LIMIT: usize = 4 << 20;
+const WIDE_STASH_LIMIT: usize = 32 << 20;
+/// Most frames one snapshot takes: a stash at its limit in chunks of 255 bytes, a character and the controls.
+pub const MAX_SNAPSHOT_FRAMES: usize = WIDE_STASH_LIMIT / 255 + 8_192;
+
+fn is_wide(stash: &[u8]) -> bool {
+    stash.get(8..12) == Some(&D2RLOADER_VERSION.to_le_bytes()[..])
+}
 
 /// A full replacement, never a partial file. Realm clients receive an empty
 /// character field and must keep both images off local persistent storage.
@@ -39,14 +56,28 @@ fn check_character(bytes: &[u8]) -> io::Result<u32> {
     }
 }
 
-fn file_frames(character: &[u8], stash: &[u8]) -> io::Result<Vec<Vec<u8>>> {
-    let parts = if !character.is_empty() {
+fn file_frames(character: &[u8], stash: &[u8], before: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let sections = if !character.is_empty() {
         sections_for(stash, check_character(character)?)?
     } else {
         sections_any(stash)?.0
     };
+    let old = if is_wide(stash) && is_wide(before) { sections_any(before)?.0 } else { Vec::new() };
+    let mut parts: Vec<Cow<'_, [u8]>> = Vec::with_capacity(sections.len());
+    let mut at = 0;
+    while at < sections.len() {
+        let same = sections[at..].iter().zip(old.get(at..).unwrap_or_default()).take_while(|(a, b)| a == b).count();
+        if same == 0 {
+            parts.push(sections[at].into());
+            at += 1;
+        } else {
+            let [low, high] = (same as u16).to_le_bytes();
+            parts.push(vec![SAME, low, high].into());
+            at += same;
+        }
+    }
     let mut frames = Vec::new();
-    for file in std::iter::once(character).chain(parts) {
+    for file in std::iter::once(character).chain(parts.iter().map(|part| &part[..])) {
         for (i, data) in file.chunks(255).enumerate() {
             frames.push(Chunk {
                 header: Header { length: data.len() as u8, new_file: (i == 0).into() },
@@ -66,9 +97,9 @@ pub fn upload_frames(character: &[u8], stash: &[u8], generation: u64) -> io::Res
     }
     let version = check_character(character)?;
     if stash.is_empty() {
-        file_frames(character, &Stash::empty_bytes_for(version))
+        file_frames(character, &Stash::empty_bytes_for(version), &[])
     } else {
-        file_frames(character, stash)
+        file_frames(character, stash, &[])
     }
 }
 
@@ -84,10 +115,15 @@ impl Snapshot {
 
     /// The complete native stream, then its distinct server confirmation.
     pub fn frames(&self) -> io::Result<Vec<Vec<u8>>> {
+        self.frames_after(&[])
+    }
+
+    /// [`Self::frames`] for a receiver whose last snapshot had the stash `before`. Empty: it has none.
+    pub fn frames_after(&self, before: &[u8]) -> io::Result<Vec<Vec<u8>>> {
         if self.generation == 0 {
             return Err(invalid("missing checkpoint generation"));
         }
-        let mut frames = file_frames(&self.character, &self.stash)?;
+        let mut frames = file_frames(&self.character, &self.stash, before)?;
         frames.push(Control {
             header: wire::Header { kind: CHECKPOINT, generation: self.generation },
             checkpoint: Some(wire::Checkpoint { final_save: self.final_save.into(), crc32: self.crc() }),
@@ -103,14 +139,15 @@ impl Snapshot {
 struct Stream {
     character: Vec<u8>,
     stash: Vec<u8>,
-    lengths: [usize; SECTION_COUNT],
+    lengths: Vec<usize>,
     files: usize,
     continued: bool,
     ended: bool,
 }
 
 impl Stream {
-    fn push(&mut self, frame: &[u8], realm: bool) -> io::Result<bool> {
+    /// `before`: the stash of the last snapshot.
+    fn push(&mut self, frame: &[u8], realm: bool, before: &[u8]) -> io::Result<bool> {
         if self.ended || frame.len() > 258 {
             return Err(invalid("unexpected save chunk"));
         }
@@ -121,7 +158,7 @@ impl Stream {
         let start = packet.header.new_file == 1;
         let char_files = usize::from(!realm);
         if packet.data.is_empty() {
-            if start || self.files != char_files + SECTION_COUNT {
+            if start || self.files < char_files || self.lengths.len() < SECTION_COUNT {
                 return Err(invalid("premature or invalid save terminator"));
             }
             let slices = if !realm {
@@ -129,17 +166,33 @@ impl Stream {
             } else {
                 sections_any(&self.stash)?.0
             };
-            if self.lengths != slices.map(<[u8]>::len) {
+            if !slices.iter().map(|part| part.len()).eq(self.lengths.iter().copied()) {
                 return Err(invalid("stash boundaries disagree with file lengths"));
             }
             self.ended = true;
             return Ok(true);
         }
         if start {
-            if self.files >= char_files + SECTION_COUNT {
+            let limit = if is_wide(&self.stash) { MAX_SHARED_PAGES } else { SHARED_PAGES } + SECTION_COUNT - SHARED_PAGES;
+            if self.lengths.len() >= limit {
                 return Err(invalid("too many save files"));
             }
             self.files += 1;
+            if self.files > char_files {
+                if let [SAME, low, high] = packet.data[..] {
+                    let old = if is_wide(before) { sections_any(before)?.0 } else { Vec::new() };
+                    let (at, count) = (self.lengths.len(), usize::from(u16::from_le_bytes([low, high])));
+                    let same = old.get(at..at + count).filter(|same| !same.is_empty())
+                        .ok_or_else(|| invalid("unknown stash sections named as unchanged"))?;
+                    for part in same {
+                        self.lengths.push(part.len());
+                        self.stash.extend_from_slice(part);
+                    }
+                    self.continued = false;
+                    return Ok(false);
+                }
+                self.lengths.push(0);
+            }
         } else if !self.continued {
             return Err(invalid("unexpected file continuation"));
         }
@@ -150,9 +203,10 @@ impl Stream {
             }
             self.character.extend(packet.data);
         } else {
-            let length = &mut self.lengths[self.files - char_files - 1];
+            let length = self.lengths.last_mut().ok_or_else(|| invalid("unexpected file continuation"))?;
             *length += packet.data.len();
-            if *length > u16::MAX as usize {
+            let wide = is_wide(&self.stash) && self.stash.len() <= WIDE_STASH_LIMIT;
+            if *length > if wide { WIDE_SECTION_LIMIT } else { usize::from(u16::MAX) } {
                 return Err(invalid("oversized stash section"));
             }
             self.stash.extend(packet.data);
@@ -178,7 +232,7 @@ impl Upload {
             return Err(invalid("paired upload already closed"));
         }
         self.closed = true;
-        if self.stream.push(frame, false)? {
+        if self.stream.push(frame, false, &[])? {
             return Ok(Some(std::mem::take(&mut self.stream).finish(0, false)));
         }
         self.closed = false;
@@ -195,14 +249,22 @@ pub struct Inbox {
     stream: Stream,
     closed: bool,
     awaiting_snapshot: bool,
+    /// The stash of the last snapshot.
+    stash: Vec<u8>,
 }
 
 impl Inbox {
     pub fn new(generation: u64) -> Self {
         Self {
             realm: false, generation, stream: Stream::default(), last_nonce: 0,
-            closed: false, awaiting_snapshot: false,
+            closed: false, awaiting_snapshot: false, stash: Vec::new(),
         }
+    }
+
+    /// For an owner that has uploaded `stash` itself: the first snapshot names what the server left as it was.
+    pub fn after_upload(stash: &[u8]) -> Self {
+        let stash = if stash.is_empty() { Stash::empty_bytes_for(D2RLOADER_VERSION) } else { stash.to_vec() };
+        Self { stash, ..Self::new(0) }
     }
 
     pub fn realm() -> Self {
@@ -224,7 +286,7 @@ impl Inbox {
     fn receive(&mut self, frame: &[u8]) -> io::Result<Option<Update>> {
         match frame.first().copied() {
             Some(CHUNK) => {
-                self.stream.push(frame, self.realm)?;
+                self.stream.push(frame, self.realm, &self.stash)?;
                 return Ok(None);
             }
             Some(CONTROL) => (),
@@ -259,6 +321,9 @@ impl Inbox {
         self.generation = generation;
         self.awaiting_snapshot = false;
         self.closed = snapshot.final_save;
+        if is_wide(&snapshot.stash) {
+            self.stash.clone_from(&snapshot.stash);
+        }
         Ok(Some(Update::Snapshot(snapshot)))
     }
 }

@@ -2090,7 +2090,7 @@ fn knockback_keeps_the_walk_origin_and_restores_its_speed_on_the_next_move() {
     walk.set_velocities(0x600);
     area.mirror_player_path(0, &walk);
 
-    area.with_ctx(|ctx| ctx.player_knockback(0, 1));
+    area.with_ctx(|ctx| ctx.player_knockback(0, 1, None));
     let start = area.take_player_combat_path(0).unwrap();
     assert_eq!((start.fixed, start.target), (walk.fixed, [97, 100]));
     assert_eq!((start.velocity, start.velocity_xy), (0x1000, [-0x6000, 0]));

@@ -311,6 +311,8 @@ pub struct PopulationTables {
     groups: Vec<ObjectGroup>,
     /// Shrine pools by effect class in table order.
     shrine_pools: [Vec<usize>; 5],
+    /// The rows a shrine of any kind draws from.
+    any_shrine: Vec<usize>,
     shrine_levels: Vec<u32>,
     shrine_rows: Vec<ShrineRow>,
     umods: Vec<UmodRow>,
@@ -466,10 +468,12 @@ impl PopulationTables {
             .iter()
             .map(|s| u32::from_le_bytes(word(s, 0xb4)))
             .collect();
-        let shrine_rows = shrines
+        let shrine_rows: Vec<_> = shrines
             .iter()
             .map(|s| ShrineRow { code: s[0], arg0: i32_at(s, 4), arg1: i32_at(s, 8), duration: i32_at(s, 0xc), reset_minutes: s[0x10] })
             .collect();
+        let mut any_shrine: Vec<_> = (1..shrine_rows.len()).collect();
+        remove_shrines(archives.data_profile(), &shrine_rows, &mut any_shrine, &mut shrine_pools);
         let umods = read_table(archives, MONUMOD_MEMBER)?;
         let umods = compiled_rows::<MONUMOD_RECORD_SIZE>(&umods.bytes, MONUMOD_MEMBER)?
             .iter()
@@ -510,6 +514,7 @@ impl PopulationTables {
             objects,
             groups,
             shrine_pools,
+            any_shrine,
             shrine_levels,
             shrine_rows,
             umods,
@@ -629,6 +634,12 @@ impl PopulationTables {
     /// ordinary modifiers on the unit seed, including the draw bounded by one. Stop on zero or when
     /// all nine slots are full. Exclude each selection from subsequent draws.
     pub fn roll_and_assign_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool) -> bool {
+        self.roll_more_umods(seed, class, difficulty, expansion, umods, champion, 0)
+    }
+
+    /// [`Self::roll_and_assign_umods`] with `extra` modifiers for a unique boss.
+    #[allow(clippy::too_many_arguments)]
+    fn roll_more_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool, extra: usize) -> bool {
         if difficulty >= 3 {
             return false;
         }
@@ -645,7 +656,7 @@ impl PopulationTables {
             return true;
         }
         let roll = seed.draw_below(1) as usize;
-        let mut rolls = roll + 1 + usize::from(difficulty);
+        let mut rolls = roll + 1 + usize::from(difficulty) + extra;
         if rolls + active > 8 {
             rolls = 9 - active;
         }
@@ -1466,6 +1477,8 @@ pub struct MoorPopulation<'t> {
     near_initialized: Vec<bool>,
     /// Levels of the current terror zone.
     pub terror_levels: Vec<u32>,
+    /// Modifiers a unique boss gets on top of its difficulty's number.
+    pub extra_umods: usize,
     combined: bool,
     /// Rooms allocated during the search for a spawn location.
     external: Vec<usize>,
@@ -1692,6 +1705,7 @@ impl<'t> MoorPopulation<'t> {
             town_border: vec![false; stage.rooms.len()],
             near_initialized: vec![false; stage.rooms.len()],
             terror_levels: Vec::new(),
+            extra_umods: 0,
             combined,
             external: Vec::new(),
             cain_start: None,
@@ -3948,7 +3962,7 @@ impl<'t> MoorPopulation<'t> {
         let class = self.units[unit].class;
         let (difficulty, expansion) = (self.difficulty, self.expansion);
         let mut umods = self.spawn_data(unit).umods;
-        let became_champion = tables.roll_and_assign_umods(&mut self.units[unit].seed, class, difficulty, expansion, &mut umods, champion);
+        let became_champion = tables.roll_more_umods(&mut self.units[unit].seed, class, difficulty, expansion, &mut umods, champion, self.extra_umods);
         if became_champion {
             self.spawn_data(unit).monster_type |= MONTYPE_CHAMPION;
         }
@@ -4237,6 +4251,52 @@ impl<'t> MoorPopulation<'t> {
         let pick = self.room_seed(room).draw_below(i32::from(count as u8)) as usize;
         let class = *umon.get(pick).ok_or_else(|| unsupported("umon pick past the 25 columns"))?;
         Ok(self.tables.monster(class).is_ok().then_some(class))
+    }
+
+    /// evil-urn: urns are rarer on the lower difficulties. The tables hold the chance of Hell.
+    fn keeps_urn(&mut self, room: usize, class: i32) -> bool {
+        let settings = self.tables.data_profile().settings();
+        let Some(chances) = settings.plugin("evil-urn", "spawn_chance") else { return true };
+        let number = |key: &str| chances.get(key).and_then(|v| v.as_integer());
+        if !chances.get("object_ids").and_then(|v| v.as_array()).is_some_and(|ids| ids.iter().any(|id| id.as_integer() == Some(class.into()))) {
+            return true;
+        }
+        let key = ["normal_percent", "nightmare_percent", "hell_percent"][usize::from(self.difficulty.min(2))];
+        let (Some(table), Some(wanted)) = (number("txt_percent"), number(key)) else { return true };
+        wanted >= table || i64::from(self.room_seed(room).draw()) % table.max(1) < wanted
+    }
+
+    /// The monster an opened urn spawns: a weighted pick among the kinds of its level that can walk, without the
+    /// ones an urn must never spawn (evil-urn). The game itself always takes the first.
+    pub fn urn_monster(&mut self, kinds: &[i32]) -> Option<i32> {
+        const WALK: usize = 2;
+        let settings = self.tables.data_profile().settings();
+        let listed = |class: i32| {
+            settings.plugin("evil-urn", "blocklist").and_then(|t| t.get("blocked_monster_ids")?.as_array())
+                .is_some_and(|ids| ids.iter().any(|id| id.as_integer() == Some(class.into())))
+        };
+        let mut kinds: Vec<_> = kinds.iter().copied().filter(|&class| self.monster_mode_flag(class, WALK) && !listed(class)).collect();
+        let Some(roll) = settings.plugin("evil-urn", "monster_roll") else { return kinds.first().copied() };
+        let default = roll.get("default_weight").and_then(|v| v.as_integer()).unwrap_or(100);
+        let pairs = roll.get("monster_weights").and_then(|v| v.as_array()).map_or(&[][..], Vec::as_slice);
+        // One pair may stand without a list around it.
+        let own = |class: i32| {
+            let flat: Vec<_> = pairs.iter().filter_map(|v| v.as_integer()).collect();
+            let nested = pairs.iter().filter_map(|v| Some((v.as_array()?.first()?.as_integer()?, v.as_array()?.get(1)?.as_integer()?)));
+            let flat = flat.first().copied().zip(flat.get(1).copied());
+            nested.chain(flat).filter(|&(id, _)| id == i64::from(class)).last().map(|(_, weight)| weight)
+        };
+        let weight = |class: i32| own(class).unwrap_or(default).clamp(0, 1_000_000);
+        kinds.retain(|&class| weight(class) > 0);
+        if kinds.len() < 2 {
+            return kinds.first().copied();
+        }
+        let total: i64 = kinds.iter().map(|&class| weight(class)).sum();
+        let mut left = i64::from(self.control_seed().draw()) % total;
+        kinds.into_iter().find(|&class| {
+            left -= weight(class);
+            left < 0
+        })
     }
 
     /// ESR puts more monsters and packs in terror zones. The numbers go back when the zone moves on.
@@ -4529,7 +4589,7 @@ impl<'t> MoorPopulation<'t> {
                 } else {
                     let mut tries = 8;
                     loop {
-                        id = c.draw_below(tables.shrine_levels.len() as i32 - 1) as usize + 1;
+                        id = tables.any_shrine[c.draw_below(tables.any_shrine.len() as i32) as usize];
                         if level_id >= level_min(id) {
                             break;
                         }
@@ -4539,12 +4599,7 @@ impl<'t> MoorPopulation<'t> {
                         }
                     }
                 }
-                state.shrine = match id {
-                    5 => 3,
-                    4 => 2,
-                    0x10 => 0x12,
-                    other => other as i32,
-                };
+                state.shrine = final_shrine(id) as i32;
             }
             // Urn and chest rolls always use Normal MonLvl[0], even on higher difficulties and in
             // expansion games. Sparkly chests set their flag after ordinary chest initialization.
@@ -4867,6 +4922,14 @@ impl<'t> MoorPopulation<'t> {
         }
     }
 
+    /// The shrine of a level's one certain healing well.
+    fn well_shrine(&mut self) -> io::Result<i32> {
+        if self.tables.shrine_pools[2].iter().any(|&id| final_shrine(id) == 2) {
+            return Ok(2);
+        }
+        Ok(final_shrine(self.select_random_shrine_type(1, 2)?) as i32)
+    }
+
     /// Try five control-stream positions inside the room, checking the footprint enlarged by six.
     fn place_random(&mut self, room: usize, class: i32, [mx, my]: [i32; 2]) -> io::Result<Option<usize>> {
         let (origin, size, _) = self.geometry(room);
@@ -5046,6 +5109,7 @@ impl<'t> MoorPopulation<'t> {
                         7 => {
                             self.populate_fn7(room, class, 100)?;
                         }
+                        9 if !self.keeps_urn(room, class) => {}
                         1 | 2 | 4 | 5 | 8 | 9 => {
                             let mut host = RoomHost { population: self, room, wild: w };
                             let populate = match row.populate {
@@ -5439,8 +5503,42 @@ impl PopulateHost for RoomHost<'_, '_> {
     fn select_random_shrine_type(&mut self, level: u32, category: u8) -> io::Result<i32> {
         self.population.select_random_shrine_type(level, category).map(|id| id as i32)
     }
+    fn well_shrine(&mut self) -> io::Result<i32> {
+        self.population.well_shrine()
+    }
     fn level_rng(&mut self) -> &mut LevelObjectRng {
         &mut self.population.wild[self.wild].objects
+    }
+}
+
+/// The game never places the two exchange shrines or Enirhs.
+fn final_shrine(id: usize) -> usize {
+    match id {
+        4 => 2,
+        5 => 3,
+        0x10 => 0x12,
+        other => other,
+    }
+}
+
+/// shrine-rework: take the shrines the mod does not want out of every pool. A pool left with none draws from all
+/// the others.
+fn remove_shrines(profile: d2_server_data::DataProfile, rows: &[ShrineRow], any: &mut Vec<usize>, pools: &mut [Vec<usize>; 5]) {
+    let settings = profile.settings();
+    let Some(codes) = settings.plugin("shrine-rework", "removal").and_then(|t| t.get("removed_shrine_codes")?.as_array()) else { return };
+    let removed: Vec<_> = codes.iter().filter_map(|code| code.as_integer()).collect();
+    // An entry of 0 in a pool is read as row 1.
+    let kept = |&id: &usize| rows.get(final_shrine(id.max(1))).is_some_and(|row| !removed.contains(&i64::from(row.code)));
+    let others: Vec<_> = any.iter().copied().filter(|id| kept(id) && final_shrine(*id) == *id).collect();
+    if others.is_empty() {
+        return;
+    }
+    any.retain(kept);
+    for pool in pools.iter_mut().filter(|pool| !pool.is_empty()) {
+        pool.retain(kept);
+        if pool.is_empty() {
+            pool.clone_from(&others);
+        }
     }
 }
 

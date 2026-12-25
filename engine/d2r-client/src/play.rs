@@ -1446,6 +1446,8 @@ struct Network {
     /// The stash as the server opened it (0x77 16) and its published views (module note).
     stash: StashSession,
     stash_views: StashViews,
+    #[cfg(d2r_world_host)]
+    bank_cache: shared_projection::Cache,
     stash_open: crate::stash_pick::StashOpenConfirmation,
     /// ui: the Horadric Cube as the server opened it (0x77 21) and its published views (`crate::cube_view`).
     cube: CubeSession,
@@ -8742,7 +8744,17 @@ impl Network {
         Ok(())
     }
 
+    /// Say which waypoints opened as the player walked by.
+    fn announce_waypoints(&mut self, now: u64) {
+        for level in std::mem::take(&mut self.wire.found_waypoints) {
+            let area = self.pointer.portals().level_name(Some(level)).unwrap_or_else(|| format!("area {level}"));
+            self.wire.log.push_local_notice(format!("{area}: waypoint unlocked"), 2, now);
+            self.wire.bump_for_notice();
+        }
+    }
+
     fn finish_revive_observe(&mut self, now: u64) {
+        self.announce_waypoints(now);
         if let Some(code) = self.npc_revive.take_refused() {
             eprintln!("npc menu: Resurrect refused with 0x2A result {code}");
             self.revive_requests.rearm();
@@ -9931,6 +9943,8 @@ impl PlayNetwork {
                 player: None,
                 stash: StashSession::default(),
                 stash_views: StashViews::default(),
+                #[cfg(d2r_world_host)]
+                bank_cache: Default::default(),
                 stash_open: Default::default(),
                 cube: CubeSession::default(),
                 cube_views: CubeViews::default(),
@@ -10528,7 +10542,9 @@ impl PlayNetwork {
                 let chronicle = None;
                 #[cfg(d2r_world_host)]
                 let shared_bank = if stash.is_some() && shared_negotiated {
-                    net.stash_views.publish_shared(shared_session::current(), &mut net.world.items, shared_projection::project)
+                    net.stash_views.publish_shared(shared_session::current(), &mut net.world.items, |generation, bytes, pending, limits, items| {
+                        shared_projection::project(&mut net.bank_cache, generation, bytes, pending, limits, items)
+                    })
                 } else {
                     None
                 };
@@ -11688,6 +11704,8 @@ mod melee_hold_tests {
                 player: Some(HERO),
                 stash: StashSession::default(),
                 stash_views: StashViews::default(),
+                #[cfg(d2r_world_host)]
+                bank_cache: Default::default(),
                 stash_open: Default::default(),
                 cube: CubeSession::default(),
                 cube_views: CubeViews::default(),

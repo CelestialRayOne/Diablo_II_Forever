@@ -108,7 +108,7 @@ fn shared_stash_pages_and_cube_unique_charm_rules() {
     tabs.set_caps(StashCaps { shared_pages: 3, advanced: None, shared_gold: Some(250_000), cube: false });
     assert_eq!(tabs.tab(), PERSONAL);
     assert!(tabs.select(SHARED));
-    for page in 0..3u8 {
+    for page in 0..3 {
         tabs.set_page(page);
         assert_eq!(tabs.page(), page);
         assert_eq!(tabs.gold(), Some(250_000));

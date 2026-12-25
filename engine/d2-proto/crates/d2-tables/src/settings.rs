@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
 
-use toml::{Table, Value};
+pub use toml::{Table, Value};
 
 use crate::{DataProfile, GoldLimits};
 

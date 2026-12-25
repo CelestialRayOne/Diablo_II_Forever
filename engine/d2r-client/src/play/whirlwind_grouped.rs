@@ -70,6 +70,8 @@ fn audio_fixture_net(session: Session, world: ClientWorld, sounds: ItemSounds) -
         player: None,
         stash: StashSession::default(),
         stash_views: StashViews::default(),
+        #[cfg(d2r_world_host)]
+        bank_cache: Default::default(),
         stash_open: Default::default(),
         cube: CubeSession::default(),
         cube_views: CubeViews::default(),

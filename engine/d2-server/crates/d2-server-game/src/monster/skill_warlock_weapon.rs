@@ -5,7 +5,7 @@ use super::*;
 
 const ECHO: i32 = 388;
 const WARP: i32 = 390;
-const CLEAVE: i32 = 391;
+pub(super) const CLEAVE: i32 = 391;
 const MIRROR: i32 = 392;
 
 pub(super) fn handles(skill: i32, func: i32) -> bool {
@@ -80,7 +80,7 @@ pub(super) fn inside_arc(origin: (i32, i32), aim: (i32, i32), point: (i32, i32),
     angle * f64::from(total) <= std::f64::consts::PI * f64::from(slices)
 }
 
-fn scale_hit(hit: &mut Damage, percent: i32) {
+pub(super) fn scale_hit(hit: &mut Damage, percent: i32) {
     for field in [&mut hit.phys, &mut hit.mag, &mut hit.fire, &mut hit.ltng, &mut hit.cold, &mut hit.pois, &mut hit.burn] {
         *field = apply_percent(*field, percent, 100);
     }
@@ -145,12 +145,13 @@ impl Ctx<'_> {
         if skill == self.fixed(CLEAVE) {
             let origin = self.u(player).pos;
             let total = self.skill_calc_value(player, row.calc[5], skill, level);
-            let reach = self.melee_range_plus_four(player);
+            let extra = self.skill_calc_value(player, row.calc[6], skill, level);
+            let reach = self.melee_range_plus_four(player) + extra;
             self.apply_area_effect(player, origin, reach, row.aurafilter as u32, false, |ctx, victim| {
                 if !inside_arc(origin, aim, ctx.u(victim).pos, count, total) {
                     return false;
                 }
-                ctx.warlock_swing(player, victim, skill, tohit, bonus, None)
+                ctx.warlock_swing(player, victim, skill, tohit, bonus, None, 1 + extra)
             });
             return true;
         }
@@ -165,7 +166,7 @@ impl Ctx<'_> {
             if arms.drawn_bow().is_none() {
                 for index in 0..count {
                     let copy = (index > 0 || row.param[10] == 0).then_some((level, percent));
-                    if !self.warlock_swing(player, victim, skill, tohit, bonus, copy) {
+                    if !self.warlock_swing(player, victim, skill, tohit, bonus, copy, 1) {
                         break;
                     }
                 }
@@ -197,11 +198,41 @@ impl Ctx<'_> {
         launched
     }
 
-    fn warlock_swing(&mut self, player: UnitId, victim: UnitId, skill: i32, tohit: i32, bonus: i32, copy: Option<(i32, i32)>) -> bool {
+    /// Start 68 for every other unit and skill: calc3 is the attack rate of this swing.
+    pub(super) fn fast_swing_start(&mut self, unit: UnitId, skill: i32, level: i32, row: &SkillRow) -> bool {
+        self.ensure_sequence_rate(unit, skill, level, row);
+        if self.u(unit).kind == UNIT_MONSTER {
+            self.update_anim_speed(unit);
+        }
+        true
+    }
+
+    /// Do 164 hits everything in an arc of calc5 out of calc6, calc7 further than a normal swing.
+    pub(super) fn cleave(&mut self, unit: UnitId, skill: i32, level: i32) -> bool {
+        let row = self.skill_row(skill);
+        let (origin, aim) = (self.u(unit).pos, self.target_or_cursor(unit));
+        if level <= 0 || aim.0 == 0 || aim.1 == 0 || self.mode_zero_death(unit) || self.unit_in_town(unit) {
+            return false;
+        }
+        self.st.combat.do_done.insert(unit);
+        let [slices, total, extra] = [4, 5, 6].map(|k| self.skill_calc_value(unit, row.calc[k], skill, level));
+        let reach = self.melee_range_plus_four(unit) + extra;
+        self.apply_area_effect(unit, origin, reach, row.aurafilter as u32, false, |ctx, victim| {
+            if ctx.mode_zero_death(unit) || !inside_arc(origin, aim, ctx.u(victim).pos, slices, total) {
+                return false;
+            }
+            ctx.skill_melee_swing(unit, victim, skill, level, &row);
+            true
+        });
+        true
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn warlock_swing(&mut self, player: UnitId, victim: UnitId, skill: i32, tohit: i32, bonus: i32, copy: Option<(i32, i32)>, reach: i32) -> bool {
         let row = self.skill_row(skill);
         if self.mode_zero_death(player) || self.mode_zero_death(victim)
             || !self.has_warlock_weapon(player, skill, &row)
-            || !HitHost::in_melee_range(self, player, victim, 1)
+            || !HitHost::in_melee_range(self, player, victim, reach)
         {
             return false;
         }
@@ -261,7 +292,8 @@ impl Ctx<'_> {
             }
             return Some(1);
         }
-        if flight.skill != self.fixed(WARP) || row.srv_hit_func != 42 {
+        // Any skill may name the warp; ESR's Warshrike does.
+        if row.srv_hit_func != 42 || flight.skill != self.fixed(WARP) && !self.esr_combat() {
             return None;
         }
         let at = cell(flight.fixed);
@@ -272,9 +304,9 @@ impl Ctx<'_> {
         {
             return Some(1);
         }
-        let skill = self.skill_row(self.fixed(WARP));
+        let skill = self.skill_row(flight.skill);
         let radius = if row.hit_par1 > 0 { row.hit_par1 } else {
-            self.skill_calc_value(owner, skill.aurarangecalc, self.fixed(WARP), flight.level)
+            self.skill_calc_value(owner, skill.aurarangecalc, flight.skill, flight.level)
         };
         let mut hit = self.missile_set_damage(&mut flight.clone(), None);
         hit.result_flags |= row.result_flags as u16;

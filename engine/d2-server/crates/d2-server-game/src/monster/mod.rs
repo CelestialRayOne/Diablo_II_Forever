@@ -19,6 +19,7 @@ mod ai_boss;
 mod ai_shadow;
 mod ai_move;
 mod ai_scan;
+mod ai_goblin;
 mod ai_special;
 mod ai_uber;
 pub(crate) mod anim;

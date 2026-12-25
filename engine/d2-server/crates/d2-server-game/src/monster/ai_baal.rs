@@ -292,6 +292,9 @@ pub(super) fn evaluate_combat_action<H: AiHost>(
 
 /// Spawn one clone at a time with a third of Baal's life.
 fn spawn_clone<H: AiHost>(h: &mut H, m: &mut AiMonster) -> bool {
+    if sides_with_players(h, m, "clone") {
+        return false;
+    }
     let me = m.id;
     let mut living = 0;
     if let Some(owner) = owner_unit(h, m, me)
@@ -483,9 +486,35 @@ pub(super) fn execute_action<H: AiHost>(
 }
 
 /// Choose a target within range without an anchor.
-pub(super) fn select_target_baal<H: AiHost>(h: &mut H, m: &AiMonster) -> (Option<UnitId>, i32, i32) {
+pub(super) fn select_target_baal<H: AiHost>(h: &mut H, m: &mut AiMonster) -> (Option<UnitId>, i32, i32) {
+    if sides_with_players(h, m, "targeting") {
+        return allied_target(h, m);
+    }
     select_target_with(h, m, None, within_boss_range::<H>, calculate_risk_baal::<H>)
 }
+
+/// bound-baal-ai: whether the rule `key` is on and this Baal is not hostile.
+fn sides_with_players<H: AiHost>(h: &H, m: &AiMonster, key: &str) -> bool {
+    h.alignment(m.id) != 0
+        && h.mod_settings().plugin("bound-baal-ai", "bound_baal_ai").and_then(|t| t.get(key)?.as_bool()) == Some(true)
+}
+
+/// The target any other ally of the players would pick, its risk and the number of enemies in reach.
+fn allied_target<H: AiHost>(h: &mut H, m: &mut AiMonster) -> (Option<UnitId>, i32, i32) {
+    let Some(target) = super::ai::find_best_target(h, m, &mut AiParam::default()) else { return (None, 0, 0) };
+    let risk = calculate_risk_baal(h, m.id, target, None);
+    let nearby = h.room(m.id).map(|room| h.adjacent_rooms(room)).unwrap_or_default();
+    let mut enemies = 0;
+    for unit in nearby.into_iter().flat_map(|room| h.room_units(room)).collect::<Vec<_>>() {
+        if super::ai_scan::can_target_unit(h, m, unit) && super::ai::get_distance(h, unit, m.id) <= ALLY_REACH {
+            enemies += 1;
+        }
+    }
+    (Some(target), risk, enemies.max(1))
+}
+
+/// How far an ally of the players looks for enemies.
+const ALLY_REACH: i32 = 0x23;
 
 /// Baal's combat decision.
 pub(super) fn baal_crab<H: AiHost>(h: &mut H, m: &mut AiMonster, _p: &AiParam) {

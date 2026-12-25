@@ -20,7 +20,11 @@ pub(crate) fn install(sink: Option<Arc<SaveSink>>) -> Guard {
     ACTIVE.with_borrow_mut(|slot| {
         assert!(slot.is_none(), "nested shared stash session");
         *slot = Some(State {
-            inbox: if sink.is_some() { Inbox::new(0) } else { Inbox::realm() },
+            inbox: match &sink {
+                // without the file every snapshot must be whole, and one that is not ends the session
+                Some(sink) => sink.uploaded_stash().map_or_else(|_| Inbox::new(0), |stash| Inbox::after_upload(&stash)),
+                None => Inbox::realm(),
+            },
             sink,
             published: None,
             chronicle: Default::default(),

@@ -366,9 +366,14 @@ pub(crate) fn installed_combat_rules(archives: &mut DataSource, difficulty_index
     let overlay = read(r"data\global\excel\overlay.bin")?;
     let skilldesc = read(crate::item::skill_select::SKILLDESC_MEMBER)?;
     let skill_ext = native.then(|| read(r"data\global\excel\skills_ext.bin")).transpose()?;
+    let difficulty_ext = native.then(|| read(r"data\global\excel\difficultylevels_ext.bin")).transpose()?;
     let tables = LootData::load(archives)?.tables;
     let resist_penalty = crate::monster::states::resist_penalty(&difficulty, difficulty_index)?;
     let mut rules = combat_rules(&charstats, &difficulty, &missiles, &skills, &skill_code, &miss_code, &tables, &anim, difficulty_index)?;
+    if let Some(extra) = difficulty_ext {
+        let merc_boss = rules.hireable_boss_damage_percent;
+        rules.damage_shares = Some(crate::monster::live::combat::tables::damage_shares(&extra, difficulty_index, merc_boss)?);
+    }
     if let Some(extra) = skill_ext {
         crate::monster::live::combat::tables::load_native_parameters(&mut rules, &charstats, &skills, &extra, &missiles)?;
         let (_, rows) = table_records(&levels, "levels.bin", LEVEL_RECORD_SIZE)?;

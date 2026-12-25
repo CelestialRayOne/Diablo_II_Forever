@@ -267,6 +267,7 @@ impl Ctx<'_> {
         let Some(tables) = self.st.combat.merc.tables.as_ref() else { return };
         if let Some(applied) = level_stats(tables, expansion, kind, level, experience, max_level, skills_count) {
             for (id, value) in applied.stats {
+                let id = self.hireling_stat_id(id);
                 self.um(unit).set(id, value);
             }
             for (skill, value) in applied.skills {

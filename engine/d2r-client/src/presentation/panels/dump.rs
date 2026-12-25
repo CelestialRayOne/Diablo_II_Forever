@@ -87,7 +87,7 @@ fn panels_gpu_dump() {
         stash.set_open(true);
         stash.tabs.set_caps(super::stash_caps());
         assert!(stash.tabs.select(tab) || tab == 0, "tab {tab} enabled by the capability");
-        stash.tabs.set_page(page);
+        stash.tabs.set_page(page.into());
         let mut gold = GoldDropDialog::default();
         gold.open_transfer(Some(9322));
         overlay.custom(&input, w, h, |u| {

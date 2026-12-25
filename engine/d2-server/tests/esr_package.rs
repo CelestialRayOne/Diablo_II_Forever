@@ -72,6 +72,12 @@ fn read_frame(inbound: &mut Inbound<TcpStream>) -> Result<Msg, String> {
         let mut byte = [0];
         inbound.read_exact(&mut byte).map_err(|e| format!("{e} after {buffer:02x?}"))?;
         buffer.push(byte[0]);
+        if matches!(buffer[0], d2_gs::stash::CHUNK | d2_gs::stash::CONTROL) {
+            if d2_gs::stash::frame_len(&buffer).map_err(|e| e.to_string())? == Some(buffer.len()) {
+                return Ok(Msg::Raw(buffer));
+            }
+            continue;
+        }
         if matches!(buffer[0], d2r::TERROR_ZONE | d2r::WARLOCK_STATE | d2r::WARLOCK_SKILL_SUCCESS | d2r::MONSTER_STATUS | d2r::HIRELING_SPEEDS | d2r::DIFFICULTY_SCALING | d2r::MOD_MESSAGE) {
             if d2r::frame_len(&buffer).map_err(|e| e.to_string())?.is_some() {
                 return d2r::Event::decode(&buffer).map(|_| Msg::Raw(buffer)).map_err(|e| e.to_string());
@@ -97,6 +103,10 @@ struct Wire {
 
 impl Wire {
     fn connect(address: SocketAddr) -> Self {
+        Self::connect_with(address, ALL_CAPABILITIES)
+    }
+
+    fn connect_with(address: SocketAddr, capabilities: u32) -> Self {
         let mut socket = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
         socket.set_nodelay(true).unwrap();
         socket.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -104,7 +114,7 @@ impl Wire {
             mods: manifest.mods.iter().map(|e| d2r::ClientModEntry { mod_id: e.mod_id.clone(), version: e.min_version.clone() }).collect(),
             refusal_reason: None,
         };
-        d2r::exchange_client_mods(&mut socket, Profile::for_data_profile(BUILD, ALL_CAPABILITIES, PROFILE), accept).unwrap();
+        d2r::exchange_client_mods(&mut socket, Profile::for_data_profile(BUILD, capabilities, PROFILE), accept).unwrap();
         let writer = Arc::new(Mutex::new(socket.try_clone().unwrap()));
         let mut inbound = Inbound::new(socket);
         let mut greeting = [0; 2];
@@ -186,15 +196,18 @@ impl Wire {
 
     /// The first client creates the game; later ones join it.
     fn join(&mut self, name: &str, class: u8, save: &[u8], first: bool) -> u32 {
+        let parts = open_game::upload_parts_d2r(save).unwrap();
+        self.join_with(name, class, parts.into_iter().map(|part| ClientMessage::SaveUpload(part).encode()).collect(), first)
+    }
+
+    fn join_with(&mut self, name: &str, class: u8, upload: Vec<Vec<u8>>, first: bool) -> u32 {
         let game = c2s::NewGame { game_name: b"Esr".to_vec(), game_type: 2, class_id: class, client_name: name.as_bytes().to_vec(), game_flags: EXPANSION, ..Default::default() }.with_d2r_terror_zones(true);
         self.send(if first {
             ClientMessage::NewGame(game)
         } else {
             ClientMessage::JoinGame(open_game::join_request(0, class, true, 0, name.as_bytes()))
         });
-        for part in open_game::upload_parts_d2r(save).unwrap() {
-            self.send(ClientMessage::SaveUpload(part));
-        }
+        self.raw(&upload.concat());
         self.server("0x02 load successful", |m| matches!(m, ServerMessage::LoadSuccessful(_)).then_some(()));
         self.pinging.store(true, Ordering::Release);
         self.send(ClientMessage::JoinAct(c2s::JoinAct {}));
@@ -525,8 +538,14 @@ struct Control {
 
 impl Control {
     fn spawn(game: &Path, mods: &Path) -> (Self, SocketAddr) {
+        Self::spawn_with(game, mods, &[])
+    }
+
+    fn spawn_with(game: &Path, mods: &Path, options: &[&str]) -> (Self, SocketAddr) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_d2-server"))
-            .args(["serve-control", "--debug-commands", "--data-dir"])
+            .arg("serve-control")
+            .args(options)
+            .args(["--debug-commands", "--data-dir"])
             .arg(game)
             .arg("--mods-dir")
             .arg(mods)
@@ -898,4 +917,153 @@ fn esr_gold_is_picked_up_from_farther_away() {
     assert_eq!(wire.position(owner), Some(away), "no walk to the pile");
     let saved = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
     assert_eq!(saved_stat(&saved, 14), 100_000, "the dropped gold is back");
+}
+
+/// A stash with every one of its 1,000 shared tabs full: it loads, a rune goes into the last tab and out again,
+/// gold too, each answer carries only what changed, and the time of an action stays small.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_a_thousand_shared_tabs_are_used() {
+    use d2_gs::stash::{Action, Inbox, Request, Slot, Snapshot, Tab, Update, upload_frames};
+    use d2_save::stash::Stash;
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (_control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let t = tables.save_tables();
+    let hero = native_starter::create(&mut source, "Hoarder", 1, false, false, 7, 1_700_000_000).unwrap();
+    let mut hero = D2rSave::parse_extended(&hero, t).unwrap();
+    // An empty backpack, so every cell is free.
+    hero.items.player.items.clear();
+    hero.items.player.count = 0;
+    let hero = hero.encode_extended(t).unwrap();
+    let ring = |x: u32, y: u32| {
+        let mut item = amulet("rin", 0, 1);
+        (item.x, item.y, item.page) = (x as _, y as _, 5);
+        item.ext.as_mut().unwrap().seed = 1 + x + 10 * y;
+        Record { item: d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() }
+    };
+    let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+    assert!(stash.reach(999));
+    let full: Vec<Record> = (0..100).map(|i| ring(i % 10, i / 10)).collect();
+    for page in &mut stash.pages {
+        page.items.clone_from(&full);
+        page.gold = 10;
+    }
+    // room for the ring that travels
+    stash.pages[998].items.pop();
+    let bytes = stash.encode_native(t).unwrap();
+    eprintln!("ESR DATA stash: {} bytes", bytes.len());
+
+    let mut wire = Wire::connect_with(address, d2r::STASH_CAPABILITIES);
+    let started = Instant::now();
+    let owner = wire.join_with("Hoarder", 1, upload_frames(&hero, &bytes, 0).unwrap(), true);
+    let mut inbox = Inbox::after_upload(&bytes);
+    // the updates so far, and the bytes they took
+    let updates = |wire: &mut Wire, inbox: &mut Inbox| {
+        let (mut out, mut size) = (Vec::new(), 0);
+        let mut i = 0;
+        while i < wire.seen.len() {
+            if matches!(&wire.seen[i], Msg::Raw(f) if matches!(f[0], d2_gs::stash::CHUNK | d2_gs::stash::CONTROL)) {
+                let Some(Msg::Raw(frame)) = wire.seen.remove(i) else { unreachable!() };
+                size += frame.len();
+                out.extend(inbox.push(&frame).unwrap());
+            } else {
+                i += 1;
+            }
+        }
+        (out, size)
+    };
+    let next = |wire: &mut Wire, inbox: &mut Inbox| -> (Option<bool>, Snapshot, usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        let (mut accepted, mut total) = (None, 0);
+        loop {
+            let (got, size) = updates(wire, inbox);
+            total += size;
+            for update in got {
+                match update {
+                    Update::Result { accepted: ok, .. } => accepted = Some(ok),
+                    Update::Snapshot(snapshot) => return (accepted, snapshot, total),
+                    Update::Rewards { .. } => {}
+                }
+            }
+            if accepted == Some(false) {
+                panic!("the action was refused");
+            }
+            assert!(Instant::now() < deadline, "no snapshot");
+            wire.settle(Duration::from_millis(5));
+        }
+    };
+    let (_, first, size) = next(&mut wire, &mut inbox);
+    eprintln!("ESR DATA joined with it after {:?}; first snapshot {size} bytes", started.elapsed());
+    assert_eq!(first.stash, bytes);
+
+    // to the stash in the town, and open it
+    wire.settle(Duration::from_millis(800));
+    let (id, x, y) = wire.seen.iter().find_map(|m| match m {
+        Msg::Server(ServerMessage::WorldObject(o)) if o.object == 0x10b => Some((o.unit_id, o.x, o.y)),
+        _ => None,
+    }).expect("the stash is in sight");
+    eprintln!("ESR DATA stash object {id} at {x},{y}, hero {:?}", wire.position(owner));
+    {
+        let (dx, dy) = (2, 2);
+        wire.send(ClientMessage::Move(MoveCommand::Run(Position { x: x + dx, y: y + dy })));
+        wire.settle(Duration::from_millis(2500));
+        wire.send(ClientMessage::Interact(c2s::Interact { unit_type: 2, unit_id: id }));
+        wire.seen.retain(|m| matches!(m, Msg::Raw(f) if matches!(f[0], d2_gs::stash::CHUNK | d2_gs::stash::CONTROL)));
+        wire.settle(Duration::from_millis(300));
+        wire.server("the open stash", |m| matches!(m, ServerMessage::TradeAction(t) if t.action == 16).then_some(()));
+    }
+
+    let mut generation = first.generation;
+    while let (Some(Update::Snapshot(s)), _) = { let (mut got, n) = updates(&mut wire, &mut inbox); (got.pop(), n) } {
+        generation = s.generation;
+    }
+    let mut last = first.stash;
+    let (from, to) = (Slot { tab: Tab::Shared(500), x: 4, y: 5 }, Slot { tab: Tab::Shared(998), x: 9, y: 9 });
+    let bag = Slot { tab: Tab::Backpack, x: 9, y: 3 };
+    let actions = [
+        Action::Move { from, to: bag, count: 0 },
+        Action::Move { from: bag, to, count: 0 },
+        Action::Gold { tab: Tab::Shared(999), amount: -10 },
+        Action::Gold { tab: Tab::Shared(700), amount: 10 },
+        Action::Sort { tab: Tab::Shared(500) },
+    ];
+    for (nonce, action) in (1..).zip(actions) {
+        let sent = Instant::now();
+        wire.raw(&Request { nonce, generation, action }.encode().unwrap());
+        let (accepted, snapshot, size) = next(&mut wire, &mut inbox);
+        eprintln!("ESR DATA {action:?}: {accepted:?} after {:?}, {size} bytes", sent.elapsed());
+        assert_eq!(accepted, Some(true));
+        assert!(size < 20_000 && snapshot.stash != last, "only the change travels");
+        (generation, last) = (snapshot.generation, snapshot.stash);
+    }
+    let end = Stash::parse_native(&last, t).unwrap();
+    assert_eq!([500, 998].map(|i| end.pages[i].items.len()), [99, 100]);
+    assert_eq!([999, 700].map(|i: usize| end.pages[i].gold), [0, 20]);
+}
+
+/// Waypoints open for a hero who comes near them, once each, and light up for all to see.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_waypoints_open_in_passing() {
+    let (mut control, mut wire, _) = rich_sorceress("Miser");
+    let found = |wire: &Wire| wire.seen.iter().filter_map(|m| match m {
+        Msg::Server(ServerMessage::GameEvent(e)) if e.event_type == d2_gs::d2gs_events::WAYPOINT_FOUND => Some(e.payload[1]),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let levels = [3u8, 4, 5, 6, 27, 29, 32, 35];
+    let mut visit = || {
+        wire.seen.clear();
+        for level in levels {
+            control.debug(json!({"op": "warp", "name": "Miser", "level": level}));
+            wire.settle(Duration::from_millis(900));
+        }
+        found(&wire)
+    };
+    let (first, again) = (visit(), visit());
+    eprintln!("ESR DATA waypoints opened in passing: {first:?}, then {again:?}");
+    assert!(!first.is_empty() && first.iter().all(|level| levels.contains(level)));
+    assert!(again.is_empty(), "each only once");
 }

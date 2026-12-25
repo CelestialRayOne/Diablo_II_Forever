@@ -120,6 +120,10 @@ fn should_cast_skill<H: AiHost>(
     if handle == 0 {
         return false;
     }
+    // Before any roll, so that a refusal costs the shadow nothing.
+    if !h.shadow_may_use(m.id, skill) {
+        return false;
+    }
     if h.call(B::SkillsGetCharClassFromSkillId, &[skill]) != h.unit_class(owner) {
         return false;
     }
@@ -266,6 +270,11 @@ fn shadow_warrior_attack<H: AiHost>(h: &mut H, m: &mut AiMonster, owner: UnitId,
     let cast_id = h.call(B::GetSkillId, &[skill]);
     if h.call(B::SkillsGetSkillWeaponClass, &[me, skill]) == 1 && !engaged {
         command_run_to_unit_direct(h, m, Some(target));
+        return true;
+    }
+    // Attack is picked without a check.
+    if !h.shadow_may_use(m.id, cast_id) {
+        plan_next_ai_move(h, m, 10);
         return true;
     }
     let skill_mode = h.call(B::SkillGetMode, &[skill]) as u8;

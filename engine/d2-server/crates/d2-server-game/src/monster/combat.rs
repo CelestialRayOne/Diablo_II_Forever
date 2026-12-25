@@ -47,6 +47,10 @@ pub(crate) use skill_cast::MissileArgs;
 mod skill_bonus;
 #[path = "esr_combat.rs"]
 pub(crate) mod esr_combat;
+#[path = "esr_affixes.rs"]
+pub(crate) mod esr_affixes;
+#[path = "esr_element.rs"]
+pub(crate) mod esr_element;
 #[path = "esr_charge.rs"]
 pub(crate) mod esr_charge;
 #[path = "esr_demons.rs"]
@@ -196,6 +200,7 @@ pub(crate) mod cstat {
     pub(crate) const MAXDURABILITY: u32 = 73;
     pub(crate) const ADDCLASSSKILLS: u32 = 83;
     pub(crate) const LASTBLOCKFRAME: u32 = 95;
+    pub(crate) const LASTHITREACTFRAME: u32 = 183;
     pub(crate) const NONCLASSSKILL: u32 = 97;
     pub(crate) const FASTERGETHITRATE: u32 = 99;
     pub(crate) const SKILL_POISON_OVERRIDE_LENGTH: u32 = 101;
@@ -362,6 +367,8 @@ pub(crate) struct MissileRow {
     pub(crate) min_lev_dam: [i32; 5],
     pub(crate) max_lev_dam: [i32; 5],
     pub(crate) dmg_sym_per_calc: i32,
+    /// The physical damage of this missile is dealt as `etype` (`esr_element`). Not a column.
+    pub(crate) physical_to_element: bool,
     pub(crate) etype: i32,
     pub(crate) emin: i32,
     pub(crate) emax: i32,
@@ -562,6 +569,11 @@ pub(crate) struct SkillRow {
 }
 
 impl SkillRow {
+    /// The four `auraevent` and `auraeventfunc` pairs; an empty one is (-1, 0).
+    pub(crate) fn aura_events(&self) -> [(i32, i32); 4] {
+        std::array::from_fn(|k| if k < 3 { (self.auraevent[k], self.auraeventfunc[k]) } else { self.auraevent4.unwrap_or((-1, 0)) })
+    }
+
     pub(crate) const fn uses_d2r_schema(&self) -> bool {
         self.native
     }
@@ -636,6 +648,8 @@ pub(crate) struct CombatRules {
     pub(crate) death_exp_penalty: i32,
     /// DifficultyLevels.txt boss damage percentage for hirelings.
     pub(crate) hireable_boss_damage_percent: i32,
+    /// Resurrected's own columns of that row.
+    pub(crate) damage_shares: Option<crate::monster::defense::DamageShares>,
     /// The AnimData records per class: `GH`, `BL`, `DT` (HTH).
     pub(crate) gethit: Vec<AnimRecord>,
     pub(crate) block: Vec<AnimRecord>,
@@ -862,16 +876,19 @@ pub(super) struct Flight {
     pub(super) room_link: u64,
     /// Damage stats attached to the missile.
     stats: BTreeMap<StatKey, i32>,
-    /// Missile unit flags 1 (weapon damage) and 2.
+    /// Missile unit flags 1 (weapon damage), 2 and 4 (has pulled).
     unit_flags: u32,
     /// Skill bonus to the missile's hit chance.
     tohit: i32,
     /// Creation damage bonus, already in `stats`, that the missiles it spawns inherit (`skill_bonus`).
     bonus: i32,
+    element: Option<esr_element::CastElement>,
     weapon_copy: Option<Box<skill_warlock_weapon::WeaponCopy>>,
     /// Source skill and level.
     skill: i32,
     level: i32,
+    /// The use of a skill this missile came from ([`CombatState::begin_cast`]).
+    cast: i32,
     /// Path flag 8 records a cell change on the last step.
     moved: bool,
     /// Total duration. Subtract the current frame to get the remaining lifetime.
@@ -913,12 +930,6 @@ impl Flight {
         row.collision && (self.velocity != 0
             || matches!(self.missile, missile::FISSURE_CRACK | missile::VOLCANO)
             || added_content && row.uses_d2r_schema() && self.missile == missile::ICE_CRACK)
-    }
-
-    /// Cold Fissure, Fire Twisters and Colossal Volcano can overlap on one
-    /// victim. Volcano's controller and its fire pools share the casting skill.
-    fn uses_native_next_hit(&self, fixed: &FixedRows) -> bool {
-        matches!(fixed.base_skill(self.skill), 406 | 412 | 413) || skill_fire::uses_next_hit(self, fixed)
     }
 
     fn stat(&self, key: impl Into<StatKey>) -> i32 {
@@ -1048,6 +1059,9 @@ pub(crate) struct CombatState {
     pub(crate) skill_spends: BTreeMap<UnitId, BTreeMap<i32, Vec<i32>>>,
     /// The skill that runs now and its weapon damage share, when a formula sets it (ESR).
     pub(crate) weapon_share: Option<(i32, i32)>,
+    /// The element of the cast that runs now, and of each unit's last cast.
+    cast_element: Option<esr_element::CastElement>,
+    cast_elements: BTreeMap<UnitId, esr_element::CastElement>,
     /// Skill currently in use.
     pub(crate) current_skill: BTreeMap<UnitId, i32>,
     /// Skill ID and owning item GUID for the active charged skill.
@@ -1058,6 +1072,17 @@ pub(crate) struct CombatState {
     pub(crate) do_done: BTreeSet<UnitId>,
     /// ESR: the frame from which a unit's chance to cast a skill works again.
     pub(crate) proc_cooldowns: BTreeMap<(UnitId, i32), u32>,
+    /// ESR: the frame from which a monster modifier works again, by unit, modifier and skill (-1 for all of them).
+    pub(crate) affix_cooldowns: BTreeMap<(UnitId, u8, i32), u32>,
+    /// The frame a shadow warrior may use a skill again. Skill -1 is the delay all its skills share.
+    pub(crate) shadow_cooldowns: BTreeMap<(u32, i32), u32>,
+    /// ESR's treasure goblins, and those on their way out.
+    pub(crate) goblins: BTreeMap<UnitId, crate::monster::ai::Goblin>,
+    pub(crate) escapes: Vec<crate::monster::ai::Escape>,
+    /// A monster modifier is casting its skill.
+    pub(crate) affix_casting: bool,
+    /// Units casting the subskill of a skill right now.
+    pub(crate) subskills: BTreeSet<(UnitId, i32)>,
     /// ESR: players whose skill cooldowns end on the next frame.
     pub(crate) cooldown_resets: BTreeSet<UnitId>,
     /// ESR: the life regeneration each monster had when it was last looked at.
@@ -1084,8 +1109,15 @@ pub(crate) struct CombatState {
     /// The missile GUID counter.
     pub(crate) missile_counter: u32,
     pub(super) flights: BTreeMap<u32, Flight>,
-    /// Native NextHit is shared across casters of the same skill.
-    native_next_hit: BTreeMap<(i32, UnitId), u32>,
+    /// Resurrected's NextHit: everything from one use of a skill shares the delay on a victim, and
+    /// other uses, even of the same skill by the same caster, have their own. Until when, by use and
+    /// victim.
+    recent_hits: BTreeMap<(i32, UnitId), u32>,
+    /// The units that shared a hit over Health Link in a frame, and whose hit it was.
+    link_shares: (u32, BTreeSet<(UnitId, UnitId)>),
+    /// The use each unit is in the middle of, and the last number given out.
+    casts: BTreeMap<UnitId, i32>,
+    last_cast: i32,
     /// Direct client sends of this frame (0x3E, 0x75, 0x5A), queued after the timer dispatch.
     pub(crate) direct: Vec<(usize, Vec<u8>)>,
     /// Owner stat changes for each client this frame.
@@ -1190,9 +1222,20 @@ impl super::Area {
 }
 
 impl CombatState {
+    /// A new use of a skill starts. Its missiles share one hit delay.
+    pub(super) fn begin_cast(&mut self, unit: UnitId) {
+        self.last_cast = self.last_cast.wrapping_add(1) & 0x3FFF_FFFF;
+        self.casts.insert(unit, self.last_cast);
+    }
+
+    pub(super) fn end_cast(&mut self, unit: UnitId) {
+        self.casts.remove(&unit);
+    }
+
     /// A basic melee swing replaces any ranged or item-owned cast.
     pub(super) fn select_melee_attack(&mut self, player: UnitId) {
         self.current_skill.insert(player, skill::ATTACK);
+        self.begin_cast(player);
         self.current_owner.remove(&player);
         self.ranged.remove(&player);
         self.do_done.remove(&player);
@@ -1290,11 +1333,19 @@ impl Default for CombatState {
             skill_levels: BTreeMap::new(),
             skill_spends: BTreeMap::new(),
             weapon_share: None,
+            cast_element: None,
+            cast_elements: BTreeMap::new(),
             current_skill: BTreeMap::new(),
             current_owner: BTreeMap::new(),
             ranged: BTreeSet::new(),
             do_done: BTreeSet::new(),
             proc_cooldowns: BTreeMap::new(),
+            affix_cooldowns: BTreeMap::new(),
+            shadow_cooldowns: BTreeMap::new(),
+            goblins: BTreeMap::new(),
+            escapes: Vec::new(),
+            affix_casting: false,
+            subskills: BTreeSet::new(),
             cooldown_resets: BTreeSet::new(),
             last_regen: BTreeMap::new(),
             shielded_drains: BTreeMap::new(),
@@ -1308,7 +1359,10 @@ impl Default for CombatState {
             game_seed: crate::seed::streams::GameStream::new(Seed::from_words(0, 0)),
             missile_counter: 0,
             flights: BTreeMap::new(),
-            native_next_hit: BTreeMap::new(),
+            recent_hits: BTreeMap::new(),
+            link_shares: Default::default(),
+            casts: BTreeMap::new(),
+            last_cast: 0,
             direct: Vec::new(),
             changed: Vec::new(),
             frame_changed: BTreeMap::new(),
@@ -1638,8 +1692,14 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
     } else {
         let code = miss_code.unwrap_or(&[]);
         (source, src_miss_dmg, etype) = (row.src_damage, row.src_miss_dmg, row.etype);
-        (calc_min, calc_max) = skill_cast::missile_physical_damage(code, row, level, Some(seed), skill_eval.as_deref_mut());
+        let (physical_min, physical_max) = skill_cast::missile_physical_damage(code, row, level, Some(seed), skill_eval.as_deref_mut());
         let (mut lo, mut hi, len) = skill_cast::missile_elemental_damage(code, row, level, Some(seed), skill_eval);
+        if row.physical_to_element {
+            (calc_min, calc_max) = (0, 0);
+            (lo, hi) = (lo.wrapping_add(physical_min), hi.wrapping_add(physical_max));
+        } else {
+            (calc_min, calc_max) = (physical_min, physical_max);
+        }
         if row.flags & 0x100 != 0
             && let Some(id) = mastery_stat(row.etype, row.uses_d2r_schema())
         {
@@ -2064,6 +2124,31 @@ pub(crate) fn overlay_packet(unit_type: u8, guid: u32, overlay: u16) -> Vec<u8> 
 pub(super) enum HitSource {
     Unit(UnitId),
     Object(i32),
+}
+
+/// Hit recovery, a block, a dodge or a knockback keeps a player from being thrown into another.
+fn is_reacting(st: &crate::monster::live::State, player: UnitId) -> bool {
+    match st.units[player as usize].mode {
+        pmode::GETHIT | pmode::BLOCK | pmode::KNOCKBACK => true,
+        pmode::SKILL1 => {
+            let row = |&id: &i32| st.combat.rules.as_ref().and_then(|rules| rules.skills.get(usize::try_from(id).ok()?));
+            st.combat.current_skill.get(&player).and_then(row).is_some_and(|row| row.passive())
+        }
+        _ => false,
+    }
+}
+
+/// Resurrected's players remember when their last reaction ended.
+pub(super) fn note_reactions(st: &mut crate::monster::live::State) {
+    if st.combat.rules.as_ref().is_none_or(|rules| rules.damage_shares.is_none()) {
+        return;
+    }
+    for player in 0..st.units.len() as UnitId {
+        if st.units[player as usize].kind == UNIT_PLAYER && is_reacting(st, player) {
+            let frame = st.frame as i32;
+            st.units[player as usize].set(cstat::LASTHITREACTFRAME, frame);
+        }
+    }
 }
 
 /// Death event 0x5A uses type 6, color 4, killer class or -1, killer type and two zero-padded
@@ -2723,7 +2808,11 @@ fn own_skill_base(st: &State, unit: &Unit, skill_id: i32) -> Option<i32> {
 fn own_skill_level(st: &State, unit: &Unit, skill_id: i32) -> Option<i32> {
     let base = own_skill_base(st, unit, skill_id)?;
     let row = st.combat.rules.as_ref().and_then(|r| r.skills.get(skill_id as usize));
-    let bonus = row.map_or(0, |row| skill_level_bonus(unit, skill_id, base, row));
+    let element = st.combat.cast_element.map_or(0, |cast| cast.of(skill_id));
+    let bonus = row.map_or(0, |row| match element {
+        0 => skill_level_bonus(unit, skill_id, base, row),
+        etype => skill_level_bonus(unit, skill_id, base, &SkillRow { etype, ..*row }),
+    });
     Some(base.wrapping_add(bonus).clamp(0, st.rules.experience.max_level(0).max(0)))
 }
 
@@ -2767,7 +2856,7 @@ pub(super) fn end_frame(st: &mut State) {
     st.combat.overlays.clear();
     if st.rules.runs_d2r_added_content() {
         let frame = st.frame;
-        st.combat.native_next_hit.retain(|_, until| (until.wrapping_sub(frame) as i32) > 0);
+        st.combat.recent_hits.retain(|_, until| (until.wrapping_sub(frame) as i32) >= 0);
     }
 }
 
@@ -2833,11 +2922,16 @@ impl Ctx<'_> {
         if let Some((_, share)) = self.st.combat.weapon_share.filter(|&(skill, _)| skill == skill_id) {
             row.src_dam = share;
         }
+        if let Some(element) = self.st.combat.cast_element.map(|e| e.of(skill_id)).filter(|&element| element > 0) {
+            row.etype = element;
+        }
         row
     }
 
     fn missile_row(&self, id: usize) -> Option<MissileRow> {
-        self.combat_rules().and_then(|r| r.missiles.get(id)).copied()
+        let mut row = self.combat_rules().and_then(|r| r.missiles.get(id)).copied()?;
+        self.apply_missile_element(&mut row);
+        Some(row)
     }
 
     fn unported(&mut self, unit: UnitId, what: &'static str) {
@@ -2938,6 +3032,7 @@ impl Ctx<'_> {
         u.anim = AnimState::init(record, speed);
         u.do_update = true;
         self.st.combat.current_skill.insert(player, skill_id);
+        self.st.combat.begin_cast(player);
         self.st.combat.current_owner.remove(&player);
         self.st.combat.ranged.insert(player);
         self.st.combat.do_done.remove(&player);
@@ -3348,6 +3443,10 @@ impl Ctx<'_> {
     /// Point launch (flags 0x21) assigns a GUID and uses one game draw for the seed. Set velocity,
     /// range and activation before damage stats and pierce.
     pub(crate) fn creating_missile(&mut self, player: UnitId, args: &MissileArgs) -> Option<u32> {
+        self.in_cast(player, args.skill, Some(args.level), false, |ctx| ctx.create_missile(player, args))
+    }
+
+    fn create_missile(&mut self, player: UnitId, args: &MissileArgs) -> Option<u32> {
         let owner = missile_owner(self.st, player)?;
         let (id, level, quantity) = (args.id, args.level, args.quantity);
         let mut aim = args.aim;
@@ -3450,9 +3549,11 @@ impl Ctx<'_> {
             unit_flags,
             tohit: 0,
             bonus,
+            element: self.st.combat.cast_element,
             weapon_copy: None,
             skill: args.skill,
             level,
+            cast: self.cast_id(player),
             moved: false,
             total: range,
             target_xy: (0, 0),
@@ -3475,7 +3576,7 @@ impl Ctx<'_> {
         if !self.native_area_missile(id, args.skill, row.srv_do_func)
             && !(self.st.rules.runs_d2r_added_content() && (skill_bind::channel_missile(self.base_skill(args.skill), self.base_missile(id), row.srv_do_func)
                 || skill_warlock_weapon::echo_missile(self.base_skill(args.skill), &row)
-                || skill_fire::wave_handler(self.base_skill(args.skill), self.base_missile(id), row.srv_do_func)))
+                || skill_fire::wave_handler(&row)))
         {
             self.missile_do_created(player, &row);
         }
@@ -3607,11 +3708,14 @@ impl Ctx<'_> {
         let mut fallback_seed = seed.clone();
         let d2r34_rules = self.st.rules.uses_d2r34_rules();
         let data_profile = self.st.rules.data_profile();
+        let element = self.st.combat.cast_element;
         let (damage, unported) = {
             let mut view = skill_cast::UnitView::new(self.st, player);
             // Stat reads and synergy calculations take turns using the same unit view.
             // This includes combat, passive and item lists once at launch.
-            let calc = std::cell::RefCell::new(skills::SkillCalc::new(&rows, &skill_code, &mut view).with_d2r34_rules(d2r34_rules).with_data_profile(data_profile));
+            let mut calc = skills::SkillCalc::new(&rows, &skill_code, &mut view).with_d2r34_rules(d2r34_rules).with_data_profile(data_profile);
+            calc.element = element;
+            let calc = std::cell::RefCell::new(calc);
             let read = |id| calc.borrow().unit.stat(id);
             let owner = Owner { stat: &read, class, weapon: weapon.as_ref(), other: other.as_ref(), bonus, skill, merc };
             let mut skill_eval = |skill, code| calc.borrow_mut().missile_skill_param(row.skill, level, skill, code);
@@ -3707,6 +3811,11 @@ impl Ctx<'_> {
     /// Step, check range and room, then test each entered cell once active. A wall or leaving the
     /// area ends flight.
     pub(super) fn missile_step_with(&mut self, guid: u32, tower_chest: &mut super::TimerChestHandler<'_>) {
+        let Some((owner, cast, element)) = self.st.combat.flights.get(&guid).map(|flight| (flight.owner, flight.cast, flight.element)) else { return };
+        self.as_cast(owner, cast, |ctx| ctx.with_element(element, |ctx| ctx.step_missile(guid, tower_chest)));
+    }
+
+    fn step_missile(&mut self, guid: u32, tower_chest: &mut super::TimerChestHandler<'_>) {
         let Some(mut flight) = self.st.combat.flights.get(&guid).cloned() else {
             self.timers.cancel(TimerFamily::Missile, guid, 0);
             return;
@@ -3730,7 +3839,7 @@ impl Ctx<'_> {
             self.miasma_step(guid, &mut flight, &row);
         } else if self.st.rules.runs_d2r_added_content() && skill_sigil::handles(self.base_skill(flight.skill), row.srv_do_func) {
             self.sigil_step(guid, &mut flight, &row);
-        } else if self.st.rules.runs_d2r_added_content() && skill_fire::wave_handler(self.base_skill(flight.skill), self.base_missile(flight.missile), row.srv_do_func) {
+        } else if self.st.rules.runs_d2r_added_content() && skill_fire::wave_handler(&row) {
             if self.wave_step(guid, &flight, &row) {
                 self.st.combat.source_missile = prev_src;
                 return;
@@ -4065,6 +4174,11 @@ impl Ctx<'_> {
     /// Result 1 keeps the missile and 2 removes it. Remaining pierces extend flight. A hit handler
     /// can override the removal flags.
     fn hits(&mut self, guid: u32, target: Option<UnitId>, force: bool) -> (i32, bool) {
+        let element = self.st.combat.flights.get(&guid).and_then(|flight| flight.element);
+        self.with_element(element, |ctx| ctx.resolve_hits(guid, target, force))
+    }
+
+    fn resolve_hits(&mut self, guid: u32, target: Option<UnitId>, force: bool) -> (i32, bool) {
         let Some(mut flight) = self.st.combat.flights.get(&guid).cloned() else { return (2, false) };
         let Some(row) = self.missile_row(flight.missile) else { return (2, false) };
         let owner = flight.owner;
@@ -4112,13 +4226,23 @@ impl Ctx<'_> {
         let mut skip_hit = false;
         if let Some(t) = target {
             if row.to_hit && (!registered || !hit::roll_attack_hit(self, owner, t, flight.tohit, true)) {
-                self.mark_missile_hit(&flight, &row, Some(t));
+                let marks_last = self.tracks_hits();
+                if !marks_last {
+                    self.mark_missile_hit(&flight, &row, Some(t));
+                }
                 // Dispatch event 0 to the target after a miss.
                 self.dispatch_sorc_events(0, t, skill_sor::Other::Missile(guid), None);
                 if !row.always_explode || row.srv_hit_func <= 0 {
+                    if marks_last {
+                        self.mark_missile_hit(&flight, &row, Some(t));
+                    }
                     return (2, false);
                 }
-                return match self.missile_hit_function(guid, Some(t)) {
+                let result = self.missile_hit_function(guid, Some(t));
+                if marks_last {
+                    self.mark_missile_hit(&flight, &row, Some(t));
+                }
+                return match result {
                     Some(r) if r & 4 != 0 || flight.separate_contacts() => (1, false),
                     // ESR: a burst missile that misses flies on.
                     Some(2) if row.srv_hit_func == 29 && self.esr_combat() => (1, false),
@@ -4134,7 +4258,8 @@ impl Ctx<'_> {
             skip_hit = true;
         }
         if !skip_hit {
-            if hit_result & 2 != 0 {
+            let marks_last = hit_result & 2 != 0 && self.tracks_hits();
+            if hit_result & 2 != 0 && !marks_last {
                 self.mark_missile_hit(&flight, &row, target);
             }
             if hit_result & 2 != 0
@@ -4144,7 +4269,11 @@ impl Ctx<'_> {
                 self.dispatch_sorc_events(0, t, skill_sor::Other::Missile(guid), None);
             }
             if hit_result & 2 != 0 && row.srv_hit_func > 0 {
-                match self.missile_hit_function(guid, target) {
+                let result = self.missile_hit_function(guid, target);
+                if marks_last {
+                    self.mark_missile_hit(&flight, &row, target);
+                }
+                match result {
                     Some(r) => {
                         kill_flags = r;
                         if r & 4 != 0 {
@@ -4157,6 +4286,9 @@ impl Ctx<'_> {
                     Some(f) => flight = f.clone(),
                     None => return (2, landed),
                 }
+            }
+            if marks_last && row.srv_hit_func <= 0 {
+                self.mark_missile_hit(&flight, &row, target);
             }
             if kill_flags & 2 != 0
                 && let Some(t) = target
@@ -4209,31 +4341,67 @@ impl Ctx<'_> {
     }
 
     fn next_hit_blocked(&self, flight: &Flight, target: &Unit) -> bool {
-        if self.st.rules.runs_d2r_added_content() && flight.uses_native_next_hit(self.fixed_rows()) {
-            return self.native_hit_pending(flight.skill, target.id);
+        if self.tracks_hits() && !flight.separate_contacts() {
+            return self.recently_hit(flight.cast, target.id);
         }
         flight.recent_contact(target)
     }
 
-    fn native_hit_pending(&self, skill: i32, target: UnitId) -> bool {
-        self.st.combat.native_next_hit.get(&(skill, target))
-            .is_some_and(|until| (until.wrapping_sub(self.now()) as i32) > 0)
+    /// Resurrected keeps hit delays per use of a skill instead of as a state on the victim.
+    pub(super) fn tracks_hits(&self) -> bool {
+        self.st.rules.runs_d2r_added_content()
     }
 
-    fn mark_native_hit(&mut self, skill: i32, target: UnitId, delay: i32) -> bool {
-        if self.native_hit_pending(skill, target) {
+    /// The use of a skill a unit is in the middle of, -1 for none.
+    pub(super) fn cast_id(&self, unit: UnitId) -> i32 {
+        self.st.combat.casts.get(&unit).copied().unwrap_or(-1)
+    }
+
+    /// Run something the unit does on the side, such as an item's spell, as a use of its own.
+    pub(super) fn as_own_cast<R>(&mut self, unit: UnitId, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.cast_id(unit);
+        self.st.combat.begin_cast(unit);
+        let out = f(self);
+        self.restore_cast(unit, saved);
+        out
+    }
+
+    /// Run a missile's effects as part of the use that launched it.
+    pub(super) fn as_cast<R>(&mut self, unit: UnitId, cast: i32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.cast_id(unit);
+        self.restore_cast(unit, cast);
+        let out = f(self);
+        self.restore_cast(unit, saved);
+        out
+    }
+
+    fn restore_cast(&mut self, unit: UnitId, cast: i32) {
+        if cast < 0 {
+            self.st.combat.end_cast(unit);
+        } else {
+            self.st.combat.casts.insert(unit, cast);
+        }
+    }
+
+    /// The delay's last frame still blocks.
+    pub(super) fn recently_hit(&self, cast: i32, target: UnitId) -> bool {
+        self.st.combat.recent_hits.get(&(cast, target))
+            .is_some_and(|until| (until.wrapping_sub(self.now()) as i32) >= 0)
+    }
+
+    pub(super) fn mark_recent_hit(&mut self, cast: i32, target: UnitId, delay: i32) -> bool {
+        if self.recently_hit(cast, target) {
             return false;
         }
         let expiry = self.now().wrapping_add(delay as u32);
-        self.st.combat.native_next_hit.insert((skill, target), expiry);
+        self.st.combat.recent_hits.insert((cast, target), expiry);
         true
     }
 
     fn mark_missile_hit(&mut self, flight: &Flight, row: &MissileRow, target: Option<UnitId>) {
-        if self.st.rules.runs_d2r_added_content() && flight.uses_native_next_hit(self.fixed_rows()) {
-            // Ring's area handler marks every eligible victim, including the direct contact.
-            if row.next_hit && self.base_skill(flight.skill) != skill_fire::RING && let Some(t) = target {
-                self.mark_native_hit(flight.skill, t, row.next_delay);
+        if self.tracks_hits() && !flight.separate_contacts() {
+            if row.next_hit && let Some(t) = target {
+                self.mark_recent_hit(flight.cast, t, row.next_delay);
             }
             return;
         }
@@ -4542,12 +4710,26 @@ impl Ctx<'_> {
         }
         let flags = damage.result_flags;
         let frame = self.now();
+        // Resurrected: no reaction during another one, nor right after it. A block or a dodge also
+        // waits for a swing or cast that has not reached its action frame.
+        let shares = self.st.combat.rules.as_ref().and_then(|rules| rules.damage_shares);
+        let open = shares.is_none_or(|shares| {
+            let by_player = matches!(source, HitSource::Unit(attacker) if self.u(attacker).kind == UNIT_PLAYER);
+            let buffer = if by_player { shares.react_player } else { shares.react_monster };
+            let last = self.u(victim).stat(cstat::LASTHITREACTFRAME);
+            !is_reacting(self.st, victim) && frame as i32 >= last.wrapping_add(buffer)
+        });
+        let committed = shares.is_some() && self.timers.pending(TimerFamily::Player, victim, EVENT_MODE_CHANGE) as i32 > 0;
         if flags & 0x80 != 0 || flags & 0x100 != 0 {
             let state = if flags & 0x80 != 0 { STATE_DODGE } else { STATE_AVOID };
             if let HitSource::Unit(attacker) = source
                 && let Some(skill_id) = self.passive_state_skill(victim, state)
             {
-                self.dodge_reaction(victim, attacker, skill_id);
+                // Param8 of the skill can turn the animation off.
+                let animates = shares.is_none() || open && !committed && self.skill_row(skill_id).param[7] != 1;
+                if !(animates && self.dodge_reaction(victim, attacker, skill_id)) && shares.is_some() && self.skill_row(skill_id).stsound > 0 {
+                    attach_player_sound(self.st, victim, EVADE_EVENT_SOUND);
+                }
             }
             return;
         }
@@ -4559,7 +4741,7 @@ impl Ctx<'_> {
             return;
         }
         if flags & 0x8010 != 0 {
-            if flags & 0x4000 != 0 {
+            if flags & 0x4000 != 0 || !open || committed {
                 return;
             }
             let last = self.u(victim).stat(cstat::LASTBLOCKFRAME);
@@ -4580,15 +4762,22 @@ impl Ctx<'_> {
             self.player_death(victim, Some(source));
             return;
         }
-        if flags & 8 != 0 {
+        if flags & 8 != 0 && open {
             if let HitSource::Unit(attacker) = source {
-                self.player_knockback(victim, attacker);
+                self.player_knockback(victim, attacker, None);
+            }
+            return;
+        }
+        if shares.is_some() && flags & super::damage::RESULT_PULL != 0 && open {
+            if let HitSource::Unit(attacker) = source {
+                let to = self.pull_point(attacker, damage);
+                self.player_knockback(victim, attacker, Some(to));
             }
             return;
         }
         if flags & 4 != 0 {
             let stunned = self.u(victim).state(STATE_STUNNED);
-            if stunned || !self.should_skip_hit_recovery(victim, damage) {
+            if open && (stunned || !self.should_skip_hit_recovery(victim, damage)) {
                 self.move_to_location(victim, pmode::GETHIT);
                 return;
             }
@@ -4627,7 +4816,8 @@ impl Ctx<'_> {
 
     /// After interruption and cancellation checks, start knockback on path 8 with distance 5 away
     /// from the attacker. Skip repeated knockback and return to idle if the path is empty.
-    fn player_knockback(&mut self, victim: UnitId, attacker: UnitId) {
+    /// A pull goes to `to` instead.
+    fn player_knockback(&mut self, victim: UnitId, attacker: UnitId, to: Option<(i32, i32)>) {
         if !self.try_interrupt_mode(victim, pmode::KNOCKBACK) {
             return;
         }
@@ -4641,12 +4831,16 @@ impl Ctx<'_> {
         // before it runs the closure.
         let path = self.um(victim).path.dynamic.as_mut().expect("knockback path");
         path.restore_velocity_and_path_type();
-        path.set_target(Some(TargetRef { kind, id: attacker }));
+        match to {
+            Some((x, y)) => path.set_sp1(x as u16, y as u16),
+            None => path.set_target(Some(TargetRef { kind, id: attacker })),
+        }
         path.set_path_type(8);
         // The knockback path halves the requested distance.
         path.set_dist(5);
         let points = super::with_dynamic_path(self.st, victim, |path, env| path.calculate_path(env, false));
         self.st.combat.current_skill.remove(&victim);
+        self.st.combat.end_cast(victim);
         if points == 0 {
             self.set_idle_mode(victim);
             return;
@@ -4693,9 +4887,9 @@ impl Ctx<'_> {
     /// Dodge and Avoid set flag 4 to echo the cast to the owner. After interruption and
     /// cancellation checks, start Skill1 against the attacker. Attack rate only applies with flag
     /// byte 2 bit 3.
-    fn dodge_reaction(&mut self, victim: UnitId, attacker: UnitId, skill_id: i32) {
+    fn dodge_reaction(&mut self, victim: UnitId, attacker: UnitId, skill_id: i32) -> bool {
         if !self.try_interrupt_mode(victim, pmode::SKILL1) {
-            return;
+            return false;
         }
         self.cancel_interaction(victim);
         let record = self.st.combat.arms.get(&victim).map_or_else(AnimRecord::default_record, |a| a.skill1.clone());
@@ -4710,6 +4904,7 @@ impl Ctx<'_> {
         u.combat_queue.clear();
         u.do_update = true;
         self.st.combat.current_skill.insert(victim, skill_id);
+        self.st.combat.begin_cast(victim);
         self.st.combat.cast_to_owner.insert(victim);
         self.st.combat.ranged.insert(victim);
         self.st.combat.do_done.remove(&victim);
@@ -4717,6 +4912,7 @@ impl Ctx<'_> {
         self.remove_kind(victim, EVENT_MODE_CHANGE);
         self.remove_kind(victim, EVENT_END_ANIM);
         self.setup_anim_events(victim, 0);
+        true
     }
 
     /// Compare the unsigned frame to the animation end plus five. A missing timer reads zero.
@@ -4816,6 +5012,7 @@ impl Ctx<'_> {
         // The new path's owner queues the movement update. The old area path must stay silent.
         u.do_update = false;
         self.st.combat.current_skill.remove(&player);
+        self.st.combat.end_cast(player);
         self.st.combat.ranged.remove(&player);
         self.st.combat.skill_params.remove(&player);
         self.st.combat.cast_to_owner.remove(&player);
@@ -5096,6 +5293,7 @@ impl Ctx<'_> {
         u.do_update = true;
         u.anim.seq = None;
         self.st.combat.current_skill.remove(&player);
+        self.st.combat.end_cast(player);
         self.st.combat.ranged.remove(&player);
         self.st.combat.skill_params.remove(&player);
         self.st.combat.cast_to_owner.remove(&player);

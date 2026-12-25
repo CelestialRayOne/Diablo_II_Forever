@@ -1545,13 +1545,13 @@ impl Ctx<'_> {
             state: row.aurastate as u32,
         };
         let Some(index) = self.set_state_with_expiry_list(args, Expire::Default) else { return false };
-        for k in 1..5 {
-            if row.passivestat[k] < 0 {
+        for (id, formula) in summon::passive_slots(self.st, skill_id, row).into_iter().skip(1) {
+            if id < 0 {
                 continue;
             }
-            let value = self.skill_calc_value(player, row.passivecalc[k], skill_id, level);
+            let value = self.skill_calc_value(player, formula, skill_id, level);
             if value != 0 {
-                self.um(player).states.lists[index].set_stat(row.passivestat[k] as u32, value, 0);
+                self.um(player).states.lists[index].set_stat(id as u32, value, 0);
             }
         }
         let list = &mut self.um(player).states.lists[index];

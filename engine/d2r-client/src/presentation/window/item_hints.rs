@@ -314,7 +314,7 @@ impl StashEquip {
         } else {
             let (items, at) = match self.destination {
                 StashPlace::Inventory(at) => (&inv.items, at),
-                StashPlace::Stash { column, row } => (&stash.items, Location::Bag { column, row }),
+                StashPlace::Stash { column, row } => (&*stash.items, Location::Bag { column, row }),
             };
             if !items.iter().any(|i| i.id == self.displaced && i.location == at) {
                 return None;
@@ -715,7 +715,7 @@ mod tests {
             let mut sword = item(11, [2, 3], Location::Bag { column: 0, row: 0 }, "crs");
             sword.hover.identified = identified;
             let bag = frame(InventoryView { size: inv.size, items: vec![worn.clone(), sword.clone()] }, None);
-            let stash = StashView { size: [10, 10], items: vec![sword.clone()], opened: 7, ..Default::default() };
+            let stash = StashView { size: [10, 10], items: vec![sword.clone()].into(), opened: 7, ..Default::default() };
             assert_eq!(shift_equip_from_bag(&sword, &bag, &tables, false).is_some(), allowed, "bag {identified:?}");
             assert_eq!(shift_equip_from_stash(&sword, &stash, &inv, &tables, false).is_some(), allowed, "stash {identified:?}");
         }
@@ -905,7 +905,7 @@ mod tests {
         let worn = item(20, [2, 2], Location::Equipment(body_loc::HEAD), "cap");
         let stashed = item(21, [2, 2], Location::Bag { column: 1, row: 1 }, "cap");
         let inv = InventoryView { size: [10, 4], items: vec![worn.clone()] };
-        let stash = StashView { size: [10, 10], items: vec![stashed.clone()], opened: 7, ..Default::default() };
+        let stash = StashView { size: [10, 10], items: vec![stashed.clone()].into(), opened: 7, ..Default::default() };
         let plan = shift_equip_from_stash(&stashed, &stash, &inv, &tables, false).unwrap();
         assert_eq!(plan.action, Action::MoveItem(MoveRequest { item_id: 20, from: worn.location, to: Location::Bag { column: 0, row: 0 } }));
         let follow = plan.follow.unwrap();
@@ -931,7 +931,7 @@ mod tests {
             displaced: 20, destination: StashPlace::Stash { column: 0, row: 3 }, ..
         }))));
         // and nothing when the stash has no room either
-        let packed = StashView { size: [3, 3], items: vec![stashed.clone(), item(51, [1, 3], Location::Bag { column: 0, row: 0 }, "rin")], opened: 7, ..Default::default() };
+        let packed = StashView { size: [3, 3], items: vec![stashed.clone(), item(51, [1, 3], Location::Bag { column: 0, row: 0 }, "rin")].into(), opened: 7, ..Default::default() };
         assert_eq!(shift_equip_from_stash(&stashed, &packed, &full_bag, &tables, false), None);
         // Nothing worn: one stash move.
         let bare = InventoryView { size: [10, 4], items: vec![] };
@@ -960,7 +960,7 @@ mod tests {
         let worn = item(20, [2, 2], Location::Equipment(body_loc::HEAD), "cap");
         let stashed = item(21, [2, 2], Location::Bag { column: 0, row: 0 }, "cap");
         let full_bag = InventoryView { size: [2, 2], items: vec![worn.clone(), item(50, [2, 2], Location::Bag { column: 0, row: 0 }, "rin")] };
-        let stash = StashView { size: [4, 4], items: vec![stashed.clone()], opened: 7, ..Default::default() };
+        let stash = StashView { size: [4, 4], items: vec![stashed.clone()].into(), opened: 7, ..Default::default() };
         let plan = shift_equip_from_stash(&stashed, &stash, &full_bag, &tables, false).unwrap();
         let mut before = Snapshot { stash: Some(stash.clone().into()), ..frame(full_bag.clone(), None) };
         before.equip_arrivals[usize::from(body_loc::HEAD - 1)] = Some((20, 1));

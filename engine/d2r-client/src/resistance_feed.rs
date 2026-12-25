@@ -20,6 +20,7 @@
 //! ([`ResistanceFeed::attack_ratings`], `character_attack`) and their damage ranges ([`ResistanceFeed::attack_damages`],
 //! `character_damage`), computed together under one memo.
 
+use d2r_ui::character_panel::resistance::ResistanceRules;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
@@ -183,6 +184,8 @@ pub struct ResistanceFeed {
     ops: Option<OpRules>,
     /// Every op row, for the Advanced Stats totals.
     all_ops: Option<OpRules>,
+    /// The installed difficulty penalties; None falls back to Resurrected's own numbers.
+    difficulty_rules: Option<ResistanceRules>,
     /// `character_stats::HiddenPassives`; None when its tables could not be read (no Advanced Stats total).
     hidden: Option<HiddenPassives>,
     /// `character_defense::DefenseRules` (itemstatcost.txt and states.txt).
@@ -316,6 +319,9 @@ impl ResistanceFeed {
                 let read = |p: &str| CatalogFiles::read(files, p).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
                 let numbering = feed.select_state_columns(columns);
                 feed.items = ItemRules::parse(&text, &read);
+                feed.difficulty_rules = read(d2r_ui::character_panel::resistance::DIFFICULTY_LEVELS).and_then(|txt| {
+                    ResistanceRules::parse(&txt).map_err(|e| eprintln!("hireling resistances: {e}; using the original penalties")).ok()
+                });
                 use crate::skill_requirements::{PLAYERCLASS, SKILLS};
                 let tables = (read(character_stats::STATES), read(SKILLS), read(PLAYERCLASS));
                 let charstats_txt = read(character_attack::CHARSTATS);
@@ -717,11 +723,15 @@ impl ResistanceFeed {
         // 3. Four Resistances in HirelingView order: [Fire (39/40), Cold (43/44), Lightning (41/42), Poison (45/46)]
         const ELEMENTS: [(u16, u16); 4] = [(39, 40), (43, 44), (41, 42), (45, 46)];
         let penalty = difficulty.zip(expansion).and_then(|(d, exp)| {
+            if let Some(rules) = &self.difficulty_rules {
+                let row = rules.difficulties.get(d)?;
+                return Some((if exp { row.penalty } else { row.penalty_classic }, row.floor));
+            }
             let row = if exp { [0, -40, -100] } else { [0, -20, -50] };
-            row.get(d).copied()
+            row.get(d).map(|&penalty| (penalty, -100))
         });
         let resists = std::array::from_fn(|i| {
-            let (base_r, pen) = (base_resists[i]?, penalty?);
+            let (base_r, (pen, floor)) = (base_resists[i]?, penalty?);
             let (res_id, max_id) = ELEMENTS[i];
             let relevant = |id: u16| {
                 id == res_id
@@ -738,7 +748,7 @@ impl ResistanceFeed {
             let total_r = reduced.get(&res_id).copied().flatten()?;
             let max_bonus = reduced.get(&max_id).copied().flatten()?;
             let cap = (75 + max_bonus).min(95);
-            Some((total_r + pen).clamp(-100, cap))
+            Some((total_r + pen).min(cap).max(floor))
         });
 
         (max_life, strength, dexterity, resists)

@@ -208,6 +208,15 @@ impl std::fmt::Debug for SummonRules {
     }
 }
 
+/// The 14 passive stats of a skill with their formulas. The classic tables have 5.
+pub(super) fn passive_slots(st: &State, skill_id: i32, row: &SkillRow) -> [(i32, i32); 14] {
+    let more = st.combat.rules.as_ref().and_then(|r| r.summon.native_passives.get(skill_id as usize));
+    std::array::from_fn(|k| match k {
+        0..5 => (row.passivestat[k], row.passivecalc[k]),
+        _ => more.map_or((-1, -1), |slots| slots[k - 5]),
+    })
+}
+
 pub(super) fn native_passives(bytes: &[u8]) -> io::Result<Vec<[(i32, i32); 9]>> {
     use crate::item::tables::{i16_at, i32_at};
 
@@ -1513,12 +1522,13 @@ impl Ctx<'_> {
     /// Copy only the owner's bonuses selected by the summon skill at cast time.
     pub(super) fn apply_summon_passives(&mut self, owner: UnitId, summon: UnitId, skill_id: i32, level: i32, row: &SkillRow) {
         let stat_count = self.summon_rules().map_or(0, |r| r.stat_events.len() as i32);
+        let esr = self.esr_combat();
         let extra = self.summon_rules().filter(|_| self.st.rules.uses_d2r34_rules())
             .and_then(|r| r.native_passives.get(skill_id as usize)).copied();
         let binds = skill_id == self.fixed(skill_bind::BIND);
         let bonuses = extra.into_iter().flatten().filter(|&(id, _)| {
             // Native summons specify individual sunder, mastery and pierce formulas.
-            matches!(id, 187 | 189..=193 | 329..=336)
+            esr || matches!(id, 187 | 189..=193 | 329..=336)
                 && !(binds && row.passivestat.contains(&id))
         });
         for (id, calc) in row.passivestat.into_iter().zip(row.passivecalc).chain(bonuses) {
@@ -2148,6 +2158,7 @@ impl Ctx<'_> {
         for &init in &t.umod_inits {
             self.umod_init(unit, init, true);
         }
+        self.affix_minion(unit, &t.umod_inits);
         self.st.combat.monskill.name_seed.insert(unit, t.name_seed);
         if let Some(boss_no) = t.boss_no {
             self.st.combat.monskill.boss_no.insert(unit, boss_no);

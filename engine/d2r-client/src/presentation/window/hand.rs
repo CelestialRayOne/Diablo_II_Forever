@@ -456,7 +456,7 @@ impl CtrlClick {
             FromStash => {
                 let v = s.stash.as_ref().ok_or("no stash")?;
                 let l = ui.stash_layout.as_ref().ok_or("no stash layout")?;
-                (&v.items, v.size, &l.grid, l.transform(extent))
+                (&*v.items, v.size, &l.grid, l.transform(extent))
             }
             FromCube => {
                 let v = s.cube.as_ref().ok_or("no Cube")?;

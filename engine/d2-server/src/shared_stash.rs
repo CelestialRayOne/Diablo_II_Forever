@@ -13,7 +13,7 @@ use d2_gs::stash::{Request, Snapshot};
 use d2_save::stash::Stash;
 
 use crate::{
-    character::{live_world::{AccountStash, LiveWorld}, native_load::NativeTables},
+    character::{live_world::{AccountStash, LiveWorld, touched_pages}, native_load::NativeTables},
     multi_peer::Peer,
 };
 
@@ -72,6 +72,8 @@ impl StashImage {
 pub(crate) struct SharedStash {
     pub(crate) value: Stash,
     image: StashImage,
+    /// The stash of the last snapshot sent; the next one leaves out what is the same.
+    sent: Arc<[u8]>,
     /// Taken once when the controller receives the attached seat.
     pub(crate) baseline: Option<(u64, Vec<u8>)>,
     generation: u64,
@@ -93,9 +95,12 @@ impl SharedStash {
         if value.encode_native(tables.save_tables())? != data {
             return Err(invalid("stash cannot be restored losslessly"));
         }
+        let bytes_now: Arc<[u8]> = data.into();
         Ok(Self {
             value,
-            image: StashImage { bytes: data.into(), nonce: 0, confirmed: Arc::default() },
+            // An owner that uploaded the stash has it already.
+            sent: if realm { Vec::new().into() } else { Arc::clone(&bytes_now) },
+            image: StashImage { bytes: bytes_now, nonce: 0, confirmed: Arc::default() },
             baseline: revision.map(|version| (version, bytes)),
             generation: 0,
             result: None,
@@ -128,10 +133,14 @@ impl SharedStash {
         if self.closed || self.generation == 0 || self.result.is_some() || self.pending() {
             return Err(invalid("stash is not ready for an action"));
         }
+        let mut edited = touched_pages(request.action);
+        let pages = self.value.pages.len();
         let accepted = request.generation == self.generation && !self.due
             && world.apply_shared_stash(peer, &mut self.value, request.action)?;
+        edited.extend(pages..self.value.pages.len());
+        self.value.trim();
         if accepted {
-            self.image.bytes = self.value.encode_native(tables.save_tables())?.into();
+            self.encode(&edited, tables)?;
             self.image.nonce = request.nonce;
             self.due = true;
         }
@@ -144,10 +153,21 @@ impl SharedStash {
         ModStash { stash: self, tables }
     }
 
+    /// The new bytes after an edit of `pages` and the materials.
+    fn encode(&mut self, pages: &[usize], tables: &NativeTables) -> io::Result<()> {
+        self.image.bytes = self.value.encode_edited(&self.image.bytes, pages, tables.save_tables())?.into();
+        Ok(())
+    }
+
     /// Book the payments made with shared gold since the last frame.
     pub(crate) fn settle_gold(&mut self, world: &mut LiveWorld, tables: &NativeTables, peer: Peer) -> io::Result<()> {
-        if !self.closed && world.settle_shared_gold(peer, &mut self.value) {
-            self.image.bytes = self.value.encode_native(tables.save_tables())?.into();
+        if self.closed {
+            return Ok(());
+        }
+        let before: Vec<u32> = self.value.pages.iter().map(|tab| tab.gold).collect();
+        if world.settle_shared_gold(peer, &mut self.value) {
+            let paid: Vec<usize> = (0..before.len()).filter(|&i| self.value.pages[i].gold != before[i]).collect();
+            self.encode(&paid, tables)?;
             self.due = true;
         }
         Ok(())
@@ -186,7 +206,8 @@ impl SharedStash {
                 character,
                 stash: self.image.bytes.to_vec(),
             };
-            batch.extend(snapshot.frames()?);
+            batch.extend(snapshot.frames_after(&self.sent)?);
+            self.sent = Arc::clone(&self.image.bytes);
             self.generation = generation;
             self.due = false;
             self.closed = terminal;
@@ -214,6 +235,7 @@ impl AccountStash for ModStash<'_> {
 
     fn edited(&mut self) -> io::Result<()> {
         let stash = &mut *self.stash;
+        stash.value.trim();
         stash.image.bytes = stash.value.encode_native(self.tables.save_tables())?.into();
         stash.due = true;
         Ok(())
@@ -229,6 +251,7 @@ mod tests {
         SharedStash {
             value: Stash::empty(),
             image: StashImage { bytes: Stash::empty_bytes().into(), nonce: 0, confirmed: Arc::default() },
+            sent: Vec::new().into(),
             baseline: Some((0, Vec::new())),
             generation: 0,
             result: None,

@@ -1409,7 +1409,7 @@ impl PortalBinding {
 
     /// The installed level name of `level` (levels.txt `LevelName`), for the
     /// "<level> Waypoint" hover title (`object_labels::ObjectLabelCatalog::titled`).
-    pub(crate) fn level_name(&self, level: Option<u16>) -> Option<String> {
+    pub fn level_name(&self, level: Option<u16>) -> Option<String> {
         self.tables.as_ref()?.level_name(level?, None)
     }
 

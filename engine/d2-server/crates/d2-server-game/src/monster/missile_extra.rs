@@ -610,6 +610,7 @@ impl Ctx<'_> {
             25 => self.hit_spawn_directional_sub_missiles(&flight, &row, target),
             27 => 1, // No hit effect.
             28 => self.hit_apply_terror_near_minion(&flight, target),
+            30 if self.st.rules.runs_d2r_added_content() => self.hit_area_stun(guid, &flight, &row, target),
             31 => self.hit_leech_hp_to_owner(guid, &flight, &row, target),
             32 => self.hit_spawn_portal_on_wall_hit(guid, &flight, &row, target),
             33 => self.hit_release_room(&flight, target),
@@ -618,6 +619,7 @@ impl Ctx<'_> {
             40 => self.hit_cast_scatter_missiles(guid, &flight, &row),
             43 => self.hit_heal_target_random(guid, &flight, &row, target),
             44 => self.area_splash_damage(guid, &flight, &row, target),
+            49 => 1, // The game's own handler is empty.
             50 => self.hit_block_hit_until_frame(&flight, &row, target),
             52 if self.esr_combat() => self.hit_curse_enemy(&flight, target),
             52 => self.hit_spawn_eight_direction_sub_missiles(&flight, &row),
@@ -629,6 +631,29 @@ impl Ctx<'_> {
             _ => return None,
         };
         Some(out)
+    }
+
+    /// Hit 30 damages an area and stuns for the second parameter; calc1 and calc2 stand in for the parameters.
+    fn hit_area_stun(&mut self, guid: u32, flight: &Flight, row: &MissileRow, target: Option<UnitId>) -> u32 {
+        let skill = self.skill_row(flight.skill);
+        let mut either = |par: i32, calc| {
+            if par > 0 { par } else { self.skill_calc_value(flight.owner, calc, flight.skill, flight.level) }
+        };
+        let (radius, stun) = (either(row.hit_par1, skill.calc[0]), either(row.hit_par2, skill.calc[1]));
+        if radius <= 0 || stun <= 0 || !self.missile_owner_present(flight.owner) {
+            return 1;
+        }
+        let mut flight = flight.clone();
+        let mut damage = self.missile_set_damage(&mut flight, target);
+        if let Some(stored) = self.st.combat.flights.get_mut(&guid) {
+            stored.seed = flight.seed.clone();
+        }
+        damage.hit_flags |= row.hit_flags as i32;
+        damage.result_flags |= row.result_flags as u16 | 1;
+        damage.stun_len = stun;
+        damage.hit_class = 0x60;
+        self.apply_area_damage(flight.owner, cell(flight.fixed), radius, &damage);
+        1
     }
 
     /// Hit 5 steps through the 64 spread directions using the first hit parameter as stride, at

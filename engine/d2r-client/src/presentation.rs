@@ -642,8 +642,9 @@ pub struct StashView {
     /// The server's stash grid (1.14d: `d2r_ui::stash_panel::server_grid`, 6 x 4 Classic / 6 x 8 Expansion); the
     /// installed art grid is the panel's own.
     pub size: [u8; 2],
-    /// Items at `Location::Bag` cells = stash cells (top-left), by the bag view's rules.
-    pub items: Vec<ItemView>,
+    /// Items at `Location::Bag` cells = stash cells (top-left), by the bag view's rules. Shared, since a bank of many
+    /// tabs is published again after every action.
+    pub items: std::sync::Arc<Vec<ItemView>>,
     /// An own stash footprint is unknown or partly outside the published grid.
     pub incomplete_footprints: bool,
     /// Shared tab permission, independent of carried gold and available gold space.
@@ -1963,7 +1964,7 @@ pub fn offline_snapshot() -> Snapshot {
             items: vec![
                 stashed(20, "Healing Potion", 0, 0, "data/hd/global/ui/items/misc/potion/healing_potion.sprite"),
                 stashed(21, "Eye", 2, 1, "data/hd/global/ui/items/misc/body_part/eye.sprite"),
-            ],
+            ].into(),
             incomplete_footprints: false,
             withdraw_only: false,
             gold_bank: Some(gold_bank),

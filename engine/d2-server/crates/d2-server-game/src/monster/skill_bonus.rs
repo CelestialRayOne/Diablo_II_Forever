@@ -36,6 +36,10 @@ impl Ctx<'_> {
 
     /// Run the skill's effect by function index.
     pub(super) fn dispatch_srvdofunc(&mut self, player: UnitId, skill_id: i32, level: i32, func: i32) -> bool {
+        self.in_cast(player, skill_id, Some(level), false, |ctx| ctx.dispatch_bonus_srvdofunc(player, skill_id, level, func))
+    }
+
+    fn dispatch_bonus_srvdofunc(&mut self, player: UnitId, skill_id: i32, level: i32, func: i32) -> bool {
         self.set_weapon_share(player, skill_id, level);
         if !self.esr_bonuses() || !matches!(func, 17 | 43 | 173..=175) {
             return self.dispatch_game_srvdofunc(player, skill_id, level, func);
