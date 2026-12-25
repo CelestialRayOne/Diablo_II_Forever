@@ -130,6 +130,24 @@ pub fn model_entity(def: &Value) -> Result<(String, [f32; 3], [f32; 4], [f32; 3]
     Ok((file, pos, rot, scale, root.0, root.1))
 }
 
+/// The colour tints of the missile models whose entity has variants, by model.
+static TINTS: Mutex<BTreeMap<String, Arc<Vec<u8>>>> = Mutex::new(BTreeMap::new());
+
+/// Missiles have no TransLvl, so they take the `level0` entry of their variants.
+fn note_tint(model: &str, def: &Value, read: Read) {
+    let rows = crate::map_cows::variant_table(def.to_string().as_bytes(), read)
+        .and_then(|table| table.map_or(Ok(None), |(_, table)| crate::map_cold::variant_rows(&table, 0, true)));
+    match rows {
+        Ok(Some(rows)) => drop(TINTS.lock().unwrap_or_else(|e| e.into_inner()).insert(model.to_owned(), Arc::new(rows.to_vec()))),
+        Ok(None) => {}
+        Err(e) => println!("906 monfx model missile {model}: no tint ({e})"),
+    }
+}
+
+pub fn tint_of(model: &str) -> Option<Arc<Vec<u8>>> {
+    TINTS.lock().unwrap_or_else(|e| e.into_inner()).get(model).cloned()
+}
+
 /// Rows of `names` that are model missiles (Ok) or why not (Err).
 pub fn model_rows(read: Read, names: &[String]) -> Vec<(String, Result<ModelRow, String>)> {
     let txt = match read(MISSILES_TXT) {
@@ -156,6 +174,7 @@ pub fn model_rows(read: Read, names: &[String]) -> Vec<(String, Result<ModelRow,
                 } else {
                     return Err(format!("{file}: model not readable (nor _lod0)"));
                 };
+                note_tint(&model, &def, read);
                 Ok(ModelRow { missile: name.to_ascii_lowercase(), entity, model, position, orientation, scale, root_override, do_not_inherit_rotation: dnir, vel: int(row, "Vel").unwrap_or(0), range: int(row, "Range").unwrap_or(0) })
             })();
             (name.clone(), r)

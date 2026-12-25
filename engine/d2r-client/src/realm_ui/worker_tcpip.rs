@@ -21,6 +21,8 @@ use d2_gs::open_game::{D2R_UPLOAD_LIMIT, OPEN_GAME_ID, UPLOAD_LIMIT};
 
 use super::game_return::{Game, GameReturns};
 use super::{Cmd, GameGeneration, JoinedGame, Reply, ReturnTo, ReturnedGame, Worker};
+use crate::own_games;
+use d2r_ui::options::store::extras;
 use crate::open_game::{self as open, OpenGame, SaveSink, SinkReport};
 use crate::realm_ui::offline_roster::{self, LocalCharacter};
 use crate::realm_ui::refusals;
@@ -116,6 +118,8 @@ struct HostedRun {
     id: String,
     plan: StopPlan,
     character: String,
+    /// The router's port of a public game, closed with the game.
+    _port: Option<own_games::router::OpenPort>,
 }
 
 /// The game handed to the window: its save sink and, when hosted, its game on the warm server.
@@ -357,6 +361,7 @@ fn host_spec(c: &LocalCharacter, difficulty: u8, choice: HostChoice, requested: 
     HostSpec {
         bind: tcpip::bind(choice),
         seats: if choice.public { 8 } else { 1 },
+        map_seed: None,
         game: GameSpec {
             name: server::game_name(&c.row.name),
             difficulty,
@@ -408,7 +413,9 @@ impl<L: server::Launch> Tcpip<L> {
             Err(e) => return failure(e),
         };
         let Some(game) = self.returns.reserve(ReturnTo::CharacterSelect) else { return failure("A game is still running.") };
-        let spec = host_spec(&c, difficulty, choice, terror_zones);
+        self.copy_saves(&c);
+        let mut spec = host_spec(&c, difficulty, choice, terror_zones);
+        spec.map_seed = own_games::maps::of_next_game(&c.path, &save, difficulty);
         let mut status = |w: Waiting| {
             let text = match w {
                 Waiting::Loading(t) => format!("The game server is loading its data ({} s)", t.as_secs()),
@@ -429,9 +436,27 @@ impl<L: server::Launch> Tcpip<L> {
         eprintln!("tcpip-ui: game {} listening on {} after {} ms", hosted.id, hosted.addr, started.elapsed().as_millis());
         let plan = if choice.public { StopPlan::PUBLIC } else { StopPlan::PRIVATE };
         let local = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
-        let run = HostedRun { id: hosted.id, plan, character: c.row.name.clone() };
+        let lan = own_games::lan_address().filter(|_| choice.public).map(|ip| std::net::SocketAddrV4::new(ip, port));
+        own_games::announce(lan);
+        let mapped = lan.is_some() && extras::on(extras::ids::PORT_MAPPING);
+        let _port = mapped.then(|| own_games::router::OpenPort::start(port, |outside| {
+            // Behind a second router the address of the own network is the better one.
+            if own_games::router::reachable(*outside.ip()) {
+                own_games::announce(Some(outside));
+            }
+        })).flatten();
+        let run = HostedRun { id: hosted.id, plan, character: c.row.name.clone(), _port };
         let policy = if choice.public { d2_mod::SessionPolicy::LanHost } else { d2_mod::SessionPolicy::SinglePlayer };
         self.hand_over(game, &c, save, local, Some(run), policy)
+    }
+
+    /// Keeps the hero and the stash it shares as they are before a game.
+    fn copy_saves(&self, c: &LocalCharacter) {
+        #[cfg(d2r_world_host)]
+        let stash = c.native_edition.and_then(|edition| open::stash_path(&c.path, edition, c.row.hardcore));
+        #[cfg(not(d2r_world_host))]
+        let stash: Option<PathBuf> = None;
+        own_games::backups::before_game(&c.path, stash.as_deref());
     }
 
     fn join(&mut self, character: &str, address: &str) -> Reply {
@@ -480,6 +505,8 @@ impl<L: server::Launch> Tcpip<L> {
             return failure(connection_notice(false, &detail));
         }
         let Some(game) = self.returns.reserve(ReturnTo::CharacterSelect) else { return failure("A game is still running.") };
+        self.copy_saves(&c);
+        own_games::announce(Some(resolved));
         self.hand_over(game, &c, save, resolved, None, d2_mod::SessionPolicy::ServerManaged)
     }
 
@@ -501,6 +528,7 @@ impl<L: server::Launch> Tcpip<L> {
             let _ = tx.send(failure(err));
             return;
         }
+        own_games::maps::forget(&c.path);
         eprintln!("tcpip-ui: deleted character {:?} ({})", c.row.name, c.path.display());
         let listed = self.saves.read();
         let looks = local_looks(&listed);
@@ -681,6 +709,8 @@ impl<L: server::Launch> Tcpip<L> {
                 }
             }
         }
+        // After the port: its opening may still announce an address.
+        own_games::announce(None);
         let notices = notices(&report, run.selected.row.expansion);
         (notices, (host_ok && final_save(started, &report)).then_some(run))
     }
@@ -1777,6 +1807,7 @@ mod hosted_accounting_tests {
             let spec = HostSpec {
                 bind: "127.0.0.1:0".parse().unwrap(),
                 seats: 8,
+                map_seed: None,
                 game: GameSpec {
                     name: "Test".into(),
                     difficulty: 0,
@@ -1803,6 +1834,7 @@ mod hosted_accounting_tests {
                     id: hosted.id.clone(),
                     plan: StopPlan::PUBLIC,
                     character: game.character.clone(),
+                    _port: None,
                 }),
             });
 

@@ -21,6 +21,9 @@ pub fn set_data_profile(profile: DataProfile) -> Result<(), String> {
     }
     match DATA_PROFILE.set(profile) {
         Ok(()) => {
+            if profile.is_d2rloader() {
+                d2r_game::missile_collision::set_esr_rules();
+            }
             let gold = profile.gold();
             d2r_ui::stash_panel::set_gold_limits(gold.per_level as u32, gold.stash as u32);
             Ok(())

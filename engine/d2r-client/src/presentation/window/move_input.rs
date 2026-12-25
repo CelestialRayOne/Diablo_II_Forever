@@ -246,11 +246,16 @@ pub fn world_audio_ready() -> bool {
 pub fn press_plane(configured: bool, bounds: bool) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let on = *ON.get_or_init(|| std::env::var_os("D2R_MOVE_PRESS_PLANE").is_none_or(|value| value != "0"));
-    press_plane_rule(configured, bounds, WORLD_SHOWN.load(std::sync::atomic::Ordering::Relaxed), on && held_plane_on())
+    press_plane_rule(configured, bounds, void_clicks(), WORLD_SHOWN.load(std::sync::atomic::Ordering::Relaxed), on && held_plane_on())
 }
 
-fn press_plane_rule(configured: bool, bounds: bool, shown: bool, on: bool) -> bool {
-    on && configured && !bounds && shown
+/// ESR: a new press outside the playable area walks toward it, as a held walk does.
+fn void_clicks() -> bool {
+    crate::native_profile::data_profile().is_d2rloader()
+}
+
+fn press_plane_rule(configured: bool, bounds: bool, void: bool, shown: bool, on: bool) -> bool {
+    on && configured && (!bounds || void) && shown
 }
 
 /// One line when a run of plane-target frames begins and one when it ends (`bounds`: the frame had the drawn
@@ -1048,11 +1053,12 @@ mod tests {
 
     #[test]
     fn a_new_press_takes_the_plane_only_on_a_shown_world_without_bounds() {
-        assert!(press_plane_rule(true, false, true, true));
-        assert!(!press_plane_rule(true, true, true, true), "with bounds the drawn terrain decides");
-        assert!(!press_plane_rule(true, false, false, true), "a loading screen takes no walk press");
-        assert!(!press_plane_rule(false, false, true, true), "no world configured");
-        assert!(!press_plane_rule(true, false, true, false), "the off switch");
+        assert!(press_plane_rule(true, false, false, true, true));
+        assert!(!press_plane_rule(true, true, false, true, true), "with bounds the drawn terrain decides");
+        assert!(press_plane_rule(true, true, true, true, true), "ESR walks toward a press off the terrain");
+        assert!(!press_plane_rule(true, false, false, false, true), "a loading screen takes no walk press");
+        assert!(!press_plane_rule(false, false, false, true, true), "no world configured");
+        assert!(!press_plane_rule(true, false, false, true, false), "the off switch");
     }
 
     #[test]

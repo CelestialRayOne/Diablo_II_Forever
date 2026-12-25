@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use d2_gs::stash::{Inbox, Snapshot, Update};
 use d2_gs::{
     d2gs::Position,
     d2gs_compression::Inbound,
@@ -926,12 +927,68 @@ fn esr_gold_is_picked_up_from_farther_away() {
     assert_eq!(saved_stat(&saved, 14), 100_000, "the dropped gold is back");
 }
 
+/// The stash updates so far, and the bytes they took.
+fn stash_updates(wire: &mut Wire, inbox: &mut Inbox) -> (Vec<Update>, usize) {
+    let (mut out, mut size) = (Vec::new(), 0);
+    let mut i = 0;
+    while i < wire.seen.len() {
+        if matches!(&wire.seen[i], Msg::Raw(f) if matches!(f[0], d2_gs::stash::CHUNK | d2_gs::stash::CONTROL)) {
+            let Some(Msg::Raw(frame)) = wire.seen.remove(i) else { unreachable!() };
+            size += frame.len();
+            out.extend(inbox.push(&frame).unwrap());
+        } else {
+            i += 1;
+        }
+    }
+    (out, size)
+}
+
+/// The next state of the stash after the answer to an action, if there was one.
+fn next_stash(wire: &mut Wire, inbox: &mut Inbox) -> (Option<bool>, Snapshot, usize) {
+    let deadline = Instant::now() + TIMEOUT;
+    let (mut accepted, mut total) = (None, 0);
+    loop {
+        let (got, size) = stash_updates(wire, inbox);
+        total += size;
+        for update in got {
+            match update {
+                Update::Result { accepted: ok, .. } => accepted = Some(ok),
+                Update::Snapshot(snapshot) => return (accepted, snapshot, total),
+                Update::Rewards { .. } => {}
+            }
+        }
+        if accepted == Some(false) {
+            panic!("the action was refused");
+        }
+        assert!(Instant::now() < deadline, "no snapshot");
+        wire.settle(Duration::from_millis(5));
+    }
+}
+
+/// Walks to the stash of the town and opens it.
+fn open_stash(wire: &mut Wire, owner: u32) {
+    let (id, x, y) = wire.seen.iter().find_map(|m| match m {
+        Msg::Server(ServerMessage::WorldObject(o)) if o.object == 0x10b => Some((o.unit_id, o.x, o.y)),
+        _ => None,
+    }).expect("the stash is in sight");
+    eprintln!("ESR DATA stash object {id} at {x},{y}, hero {:?}", wire.position(owner));
+    {
+        let (dx, dy) = (2, 2);
+        wire.send(ClientMessage::Move(MoveCommand::Run(Position { x: x + dx, y: y + dy })));
+        wire.settle(Duration::from_millis(2500));
+        wire.send(ClientMessage::Interact(c2s::Interact { unit_type: 2, unit_id: id }));
+        wire.seen.retain(|m| matches!(m, Msg::Raw(f) if matches!(f[0], d2_gs::stash::CHUNK | d2_gs::stash::CONTROL)));
+        wire.settle(Duration::from_millis(300));
+        wire.server("the open stash", |m| matches!(m, ServerMessage::TradeAction(t) if t.action == 16).then_some(()));
+    }
+}
+
 /// A stash with every one of its 1,000 shared tabs full: it loads, a rune goes into the last tab and out again,
 /// gold too, each answer carries only what changed, and the time of an action stays small.
 #[test]
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_a_thousand_shared_tabs_are_used() {
-    use d2_gs::stash::{Action, Inbox, Request, Slot, Snapshot, Tab, Update, upload_frames};
+    use d2_gs::stash::{Action, Request, Slot, Tab, upload_frames};
     use d2_save::stash::Stash;
     let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
     let (_control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
@@ -997,64 +1054,16 @@ fn esr_a_thousand_shared_tabs_are_used() {
     let started = Instant::now();
     let owner = wire.join_with("Hoarder", 1, upload_frames(&hero, &bytes, 0).unwrap(), true);
     let mut inbox = Inbox::after_upload(&bytes);
-    // the updates so far, and the bytes they took
-    let updates = |wire: &mut Wire, inbox: &mut Inbox| {
-        let (mut out, mut size) = (Vec::new(), 0);
-        let mut i = 0;
-        while i < wire.seen.len() {
-            if matches!(&wire.seen[i], Msg::Raw(f) if matches!(f[0], d2_gs::stash::CHUNK | d2_gs::stash::CONTROL)) {
-                let Some(Msg::Raw(frame)) = wire.seen.remove(i) else { unreachable!() };
-                size += frame.len();
-                out.extend(inbox.push(&frame).unwrap());
-            } else {
-                i += 1;
-            }
-        }
-        (out, size)
-    };
-    let next = |wire: &mut Wire, inbox: &mut Inbox| -> (Option<bool>, Snapshot, usize) {
-        let deadline = Instant::now() + TIMEOUT;
-        let (mut accepted, mut total) = (None, 0);
-        loop {
-            let (got, size) = updates(wire, inbox);
-            total += size;
-            for update in got {
-                match update {
-                    Update::Result { accepted: ok, .. } => accepted = Some(ok),
-                    Update::Snapshot(snapshot) => return (accepted, snapshot, total),
-                    Update::Rewards { .. } => {}
-                }
-            }
-            if accepted == Some(false) {
-                panic!("the action was refused");
-            }
-            assert!(Instant::now() < deadline, "no snapshot");
-            wire.settle(Duration::from_millis(5));
-        }
-    };
-    let (_, first, size) = next(&mut wire, &mut inbox);
+    let (_, first, size) = next_stash(&mut wire, &mut inbox);
     eprintln!("ESR DATA joined with it after {:?}; first snapshot {size} bytes", started.elapsed());
     assert_eq!(first.stash, bytes);
 
     // to the stash in the town, and open it
     wire.settle(Duration::from_millis(800));
-    let (id, x, y) = wire.seen.iter().find_map(|m| match m {
-        Msg::Server(ServerMessage::WorldObject(o)) if o.object == 0x10b => Some((o.unit_id, o.x, o.y)),
-        _ => None,
-    }).expect("the stash is in sight");
-    eprintln!("ESR DATA stash object {id} at {x},{y}, hero {:?}", wire.position(owner));
-    {
-        let (dx, dy) = (2, 2);
-        wire.send(ClientMessage::Move(MoveCommand::Run(Position { x: x + dx, y: y + dy })));
-        wire.settle(Duration::from_millis(2500));
-        wire.send(ClientMessage::Interact(c2s::Interact { unit_type: 2, unit_id: id }));
-        wire.seen.retain(|m| matches!(m, Msg::Raw(f) if matches!(f[0], d2_gs::stash::CHUNK | d2_gs::stash::CONTROL)));
-        wire.settle(Duration::from_millis(300));
-        wire.server("the open stash", |m| matches!(m, ServerMessage::TradeAction(t) if t.action == 16).then_some(()));
-    }
+    open_stash(&mut wire, owner);
 
     let mut generation = first.generation;
-    while let (Some(Update::Snapshot(s)), _) = { let (mut got, n) = updates(&mut wire, &mut inbox); (got.pop(), n) } {
+    while let (Some(Update::Snapshot(s)), _) = { let (mut got, n) = stash_updates(&mut wire, &mut inbox); (got.pop(), n) } {
         generation = s.generation;
     }
     let mut last = first.stash;
@@ -1070,7 +1079,7 @@ fn esr_a_thousand_shared_tabs_are_used() {
     for (nonce, action) in (1..).zip(actions) {
         let sent = Instant::now();
         wire.raw(&Request { nonce, generation, action }.encode().unwrap());
-        let (accepted, snapshot, size) = next(&mut wire, &mut inbox);
+        let (accepted, snapshot, size) = next_stash(&mut wire, &mut inbox);
         eprintln!("ESR DATA {action:?}: {accepted:?} after {:?}, {size} bytes", sent.elapsed());
         assert_eq!(accepted, Some(true));
         assert!(size < 20_000 && snapshot.stash != last, "only the change travels");
@@ -1106,7 +1115,7 @@ fn esr_a_thousand_shared_tabs_are_used() {
     ];
     for (nonce, action) in (10..).zip(actions) {
         wire.raw(&Request { nonce, generation, action }.encode().unwrap());
-        let (accepted, snapshot, _) = next(&mut wire, &mut inbox);
+        let (accepted, snapshot, _) = next_stash(&mut wire, &mut inbox);
         eprintln!("ESR DATA {action:?}: {:?}", counts(&snapshot.stash));
         assert_eq!(accepted, Some(true));
         (generation, last) = (snapshot.generation, snapshot.stash);
@@ -1205,8 +1214,9 @@ fn esr_specializations_are_learned_and_saved() {
     let mut save = native_starter::create(&mut source, "Learner", 1, false, false, 7, 1_700_000_000).unwrap();
     assert_eq!(own(&save, &tables), [0, 0, 0, 0, 0, 5], "a new character has five respecs");
     // This player keeps the game open between the visits.
+    let starter = native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap();
     let mut watcher = Wire::connect(address);
-    watcher.join("Watcher", 1, &native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap(), true);
+    watcher.join("Watcher", 1, &starter, true);
     let play = |save: &[u8], says: &[&str]| {
         let mut wire = Wire::connect(address);
         wire.join("Learner", 1, save, false);
@@ -1478,8 +1488,9 @@ fn esr_items_of_high_skills_load_and_a_bad_character_is_refused() {
     let (_host, address) = Host::spawn(&required("D2_SERVER_TEST_DATA_D2R"), &required("D2_SERVER_ESR_MODS_DIR"));
     let mut source = DataRoot::native_d2r(&required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     // This player keeps the game open.
+    let starter = native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap();
     let mut watcher = Wire::connect(address);
-    watcher.join("Watcher", 1, &native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap(), true);
+    watcher.join("Watcher", 1, &starter, true);
     let items = |save: &[u8]| D2rSave::parse_extended(save, tables.save_tables()).unwrap().items.player.items.len();
     let held = items(&save);
     let visit = |save: &[u8]| {
@@ -1501,7 +1512,6 @@ fn esr_items_of_high_skills_load_and_a_bad_character_is_refused() {
     let mut refused = Wire::connect(address);
     refused.send(ClientMessage::JoinGame(open_game::join_request(0, 1, true, 0, name.as_bytes())));
     refused.raw(&open_game::upload_parts_d2r(&broken).unwrap().into_iter().flat_map(|part| ClientMessage::SaveUpload(part).encode()).collect::<Vec<_>>());
-    refused.server("0x02 load successful", |m| matches!(m, ServerMessage::LoadSuccessful(_)).then_some(()));
     let closed = std::iter::from_fn(|| refused.inbox.recv_timeout(TIMEOUT).ok()).any(|m| {
         assert!(!matches!(m, Msg::Server(ServerMessage::LoadComplete(_))));
         matches!(m, Msg::Closed(_))
@@ -1674,4 +1684,136 @@ fn esr_crossbows_fire_and_reload_bolts() {
     wire.settle(Duration::from_secs(9));
     assert_eq!(bolts(&mut control), 3);
     println!("ESR PASS crossbow bolts {left:?}");
+}
+
+/// A charm gives its bonus on the charm inventory and nothing in the backpack; other items do not go there.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_charms_work_in_the_charm_inventory_only() {
+    const MANA_PERCENT: u32 = 77;
+    const CHARM_PAGE: u32 = 6;
+    let name = "Charmer";
+    let (mut control, mut wire, tables) = sorceress_with(name, |save| {
+        save.items.player.items.clear();
+        save.items.player.count = 0;
+    });
+    let mana = |control: &mut Control| control.debug(json!({"op": "stat", "name": name, "stat": MANA_PERCENT, "param": 0}))["value"].as_i64().unwrap();
+    let lift = |control: &mut Control, wire: &mut Wire, spawn: Value| {
+        let item = control.debug(spawn)["guid"].as_u64().unwrap() as u32;
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 1 }));
+        wire.settle(Duration::from_millis(500));
+        item
+    };
+    let put = |wire: &mut Wire, item_id: u32, (x, y): (u32, u32), page: u32| {
+        wire.send(ClientMessage::ItemToBuffer(c2s::ItemToBuffer { item_id, x, y, page }));
+        wire.settle(Duration::from_millis(500));
+    };
+    let charm = lift(&mut control, &mut wire, json!({"op": "spawn-item", "name": name, "code": "cm3", "quality": "unique", "row": 2, "level": 80}));
+    put(&mut wire, charm, (0, 0), 0);
+    assert_eq!(mana(&mut control), 0, "a charm in the backpack does nothing");
+    wire.send(ClientMessage::PickupBufferItem(c2s::PickupBufferItem { item_id: charm }));
+    wire.settle(Duration::from_millis(400));
+    put(&mut wire, charm, (7, 5), CHARM_PAGE);
+    assert!((6..=12).contains(&mana(&mut control)), "it works on the last cells of the 8x8 page: {}", mana(&mut control));
+    let ring = lift(&mut control, &mut wire, json!({"op": "spawn-item", "name": name, "code": "rin", "quality": "magic", "level": 1}));
+    put(&mut wire, ring, (0, 0), CHARM_PAGE);
+    put(&mut wire, ring, (3, 0), 0);
+    let bytes = wire.leave();
+    let saved = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
+    let mut places: Vec<_> = saved.items.player.items.iter()
+        .filter_map(|r| Some((item_from_d2r(&r.item, tables.save_tables()).ok()?.0.code_str().trim().to_string(), r.item.stored.as_ref().map(|at| (at.page, at.x, at.y)))))
+        .collect();
+    places.sort();
+    println!("ESR DATA charm page {places:?}");
+    assert_eq!(places.len(), 2);
+    drop(control);
+    let (mut control, address) = Control::spawn(&required("D2_SERVER_TEST_DATA_D2R"), &required("D2_SERVER_ESR_MODS_DIR"));
+    let mut wire = Wire::connect(address);
+    wire.join(name, 1, &bytes, true);
+    wire.settle(Duration::from_millis(500));
+    assert!((6..=12).contains(&mana(&mut control)), "it still works after a reload");
+    println!("ESR PASS charm inventory");
+}
+
+/// The Rerolling Orb key takes the chosen items of the backpack and, at the open stash, those of the shared tabs. An
+/// item picked up afterwards enters the Chronicle.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_the_orb_key_stores_items_and_finds_enter_the_chronicle() {
+    use d2_gs::stash::upload_frames;
+    use d2_save::stash::{ChronicleKind, Stash};
+    use d2_tables::orb_store::{Choices, Group};
+    let name = "Roller";
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (mut control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let t = tables.save_tables();
+    let item = |code: &str, quality: Quality, page: u32, (x, y): (u32, u32)| {
+        let mut item = amulet(code, 0, 1);
+        (item.x, item.y, item.page) = (x as _, y as _, page as _);
+        let ext = item.ext.as_mut().unwrap();
+        (ext.seed, ext.quality) = (1 + x + 10 * y, quality);
+        Record { item: d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() }
+    };
+    let (magic, normal) = (|| Quality::Magic { prefix: 1, suffix: 0 }, || Quality::Normal(Default::default()));
+    let mut hero = D2rSave::parse_extended(&native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap(), t).unwrap();
+    hero.items.player.items = vec![item("box", normal(), 1, (0, 0)), item("rin", magic(), 1, (4, 0)), item("rin", normal(), 1, (5, 0)), item("amu", magic(), 1, (6, 0))];
+    hero.items.player.count = 4;
+    let hero = hero.encode_extended(t).unwrap();
+    let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+    stash.pages[2].items = vec![item("t01", normal(), 5, (4, 4))];
+    stash.pages[1].items = vec![item("rin", magic(), 5, (0, 0)), item("rin", normal(), 5, (1, 0))];
+    let bytes = stash.encode_native(t).unwrap();
+
+    let mut wire = Wire::connect_with(address, d2r::STASH_CAPABILITIES);
+    let owner = wire.join_with(name, 1, upload_frames(&hero, &bytes, 0).unwrap(), true);
+    let mut inbox = Inbox::after_upload(&bytes);
+    assert_eq!(next_stash(&mut wire, &mut inbox).1.stash, bytes);
+    wire.settle(Duration::from_millis(800));
+    let mut choices = Choices::default();
+    choices.store(Group::Magic, 0);
+    let key = format!("/store-orb {}", choices.0);
+    let latest = |wire: &mut Wire, inbox: &mut Inbox| {
+        wire.settle(Duration::from_millis(500));
+        stash_updates(wire, inbox).0.into_iter().rev().find_map(|update| if let Update::Snapshot(snapshot) = update { Some(snapshot) } else { None })
+    };
+    // The orb is in a tab, which is out of reach here.
+    wire.say(&key);
+    assert!(latest(&mut wire, &mut inbox).is_none_or(|snapshot| snapshot.stash == bytes));
+
+    open_stash(&mut wire, owner);
+    latest(&mut wire, &mut inbox);
+    wire.say(&key);
+    let snapshot = latest(&mut wire, &mut inbox).expect("the tabs changed");
+    let after = Stash::parse_native(&snapshot.stash, t).unwrap();
+    let codes = |items: &[Record]| {
+        let mut codes: Vec<_> = items.iter().map(|r| (item_from_d2r(&r.item, t).unwrap().0.code_str().trim().to_string(), r.item.stored.as_ref().map(|at| (at.page, at.x, at.y)))).collect();
+        codes.sort();
+        codes
+    };
+    assert_eq!(codes(&after.pages[2].items), [("t01".into(), Some((5, 4, 4)))], "the orb is back in its cell");
+    assert_eq!(codes(&after.pages[1].items), [("rin".into(), Some((5, 1, 0)))], "the magic ring is gone");
+    let stored = |record: &Record| {
+        let (item, _) = item_from_d2r(&record.item, t).unwrap();
+        format!("{:?}", item.ext.unwrap().lists)
+    };
+    println!("ESR DATA the orb holds {}", stored(&after.pages[2].items[0]));
+    assert_ne!(stored(&after.pages[2].items[0]), stored(&stash.pages[2].items[0]));
+
+    // The drop of this unique ring arrives identified.
+    let ring = control.debug(json!({"op": "spawn-item", "name": name, "code": "rin", "quality": "unique", "level": 80}))["guid"].as_u64().unwrap() as u32;
+    wire.settle(Duration::from_millis(300));
+    wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: ring, to_cursor: 0 }));
+    let snapshot = latest(&mut wire, &mut inbox).expect("the Chronicle changed");
+    let found = Stash::parse_native(&snapshot.stash, t).unwrap().chronicle_entries().unwrap();
+    assert_eq!(found.iter().map(|entry| entry.kind).collect::<Vec<_>>(), [ChronicleKind::Unique], "{found:?}");
+    let saved = D2rSave::parse_extended(&wire.leave(), t).unwrap();
+    let held = codes(&saved.items.player.items);
+    println!("ESR DATA held {held:?}");
+    assert_eq!(held.iter().filter(|(code, _)| code == "rin").count(), 2, "the plain ring and the unique one");
+    assert!(held.contains(&("amu".into(), Some((1, 6, 0)))) && held.contains(&("rin".into(), Some((1, 5, 0)))));
+    println!("ESR PASS orb key and Chronicle");
 }

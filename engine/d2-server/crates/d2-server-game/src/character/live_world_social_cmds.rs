@@ -8,6 +8,7 @@ use crate::egress::{
 };
 use d2_gs::d2gs_messages::{ServerMessage, s2c};
 
+use super::live_world_console::{self, WorldCommand};
 use super::{
     LiveWorld, PLAYER_UNIT_TYPE, STAT_EXPERIENCE, STAT_GOLD, STAT_HITPOINTS, STAT_LEVEL,
     STAT_MANA, STAT_MAXHP, STAT_MAXMANA, STAT_MAXSTAMINA, live_party,
@@ -380,7 +381,17 @@ impl LiveWorld {
         if let Some(stat) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/perk ")) && self.perk_command(index, stat) {
             return true;
         }
+        if let Some(choices) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/store-orb ")) && settings.orb_store.is_some() && self.orb_command(index, choices) {
+            return true;
+        }
         if let Some(choice) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/ascend ")) && self.ascendancy_command(index, choice) {
+            return true;
+        }
+        if let Some(key) = crate::item::belt_refill::BeltKey::from_command(command) && self.area.st.rules.data_profile().is_d2rloader() {
+            self.belt_key(index, key);
+            return true;
+        }
+        if let Some(choice) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/cheats ")) && self.cheats_command(index, choice) {
             return true;
         }
         if command.eq_ignore_ascii_case(b"/stance") && self.area.st.rules.data_profile().is_d2rloader() {
@@ -411,6 +422,7 @@ impl LiveWorld {
             Respec,
             KillAll,
             Help,
+            World(Result<WorldCommand, &'static str>),
         }
         let Ok(text) = std::str::from_utf8(raw) else {
             return false;
@@ -437,6 +449,8 @@ impl LiveWorld {
             DevCmd::KillAll
         } else if cmd.eq_ignore_ascii_case("/devhelp") || cmd.eq_ignore_ascii_case("/debug") {
             DevCmd::Help
+        } else if let Some(command) = live_world_console::parse(&cmd.to_ascii_lowercase(), rest) {
+            DevCmd::World(command)
         } else {
             return false;
         };
@@ -456,10 +470,12 @@ impl LiveWorld {
             DevCmd::Level => self.dev_cmd_level(index, rest),
             DevCmd::Respec => self.dev_cmd_respec(index, rest),
             DevCmd::KillAll => self.dev_cmd_killall(index, rest),
-            DevCmd::Help => self.send_system_chat(
-                Some(index),
-                b"Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall",
-            ),
+            DevCmd::Help => {
+                self.send_system_chat(Some(index), b"Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall");
+                self.send_system_chat(Some(index), live_world_console::HELP.as_bytes());
+            }
+            DevCmd::World(Ok(command)) => self.world_command(index, command),
+            DevCmd::World(Err(usage)) => self.send_system_chat(Some(index), format!("Usage: {usage}").as_bytes()),
         }
         true
     }

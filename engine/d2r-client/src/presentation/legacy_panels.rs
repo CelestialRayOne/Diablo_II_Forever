@@ -369,7 +369,7 @@ impl LegacyPanelsBridge {
             dexterity: m.dexterity,
             damage: m.damage.first().copied(),
             defense: m.defense,
-            resistances: m.resistances,
+            resistances: std::array::from_fn(|i| m.resistances[i]),
             equipment: &merc_items,
         });
 

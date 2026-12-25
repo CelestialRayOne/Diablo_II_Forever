@@ -1203,6 +1203,23 @@ fn classic_grid_icon_centering_4frame_button_hover_and_tab_tooltip_scale() {
 }
 
 #[test]
+fn a_layout_can_move_the_gold_onto_plates_of_its_own() {
+    use crate::assets::GameReader;
+    let assets = Assets::load(Box::new(GameReader::new().expect("installed game files"))).unwrap();
+    let mut tree = crate::inventory_layout::merged(&assets, layout_file_for(Variant::Expansion, UiMode::Hd), 0);
+    let read = |tree: &serde_json::Value| StashLayout::from_tree(tree, &assets.profile, Variant::Expansion).unwrap();
+    let own = read(&tree);
+    let contained = crate::jsonc::find(&tree, "basicstash_container").and_then(|c| crate::jsonc::fields(c, &assets.profile, "gold_amount")).unwrap();
+    assert_eq!(own.gold_amount.unwrap().rect, crate::jsonc::rect_of(contained.get("rect")), "the game's own stays");
+    assert!(own.plates.is_none());
+    let children = tree["children"].as_array_mut().unwrap();
+    children.insert(0, serde_json::json!({"name": "gold_amount", "fields": {"rect": {"x": 489, "y": 1596}}}));
+    children.insert(0, serde_json::json!({"name": "GoldSearchPlates", "fields": {"rect": {"x": 362, "y": 1527}, "filename": "plates"}}));
+    let moved = read(&tree);
+    assert_eq!((moved.gold_amount.unwrap().rect.x, moved.plates.as_ref().unwrap().at), (489., [362., 1527.]));
+}
+
+#[test]
 fn the_stash_search_shows_rows_over_the_grid_and_fades_the_rest() {
     use crate::assets::{GameReader, Sheet};
     use crate::stash_search::{Glow, SearchLayout};

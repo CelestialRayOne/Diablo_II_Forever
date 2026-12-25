@@ -1055,7 +1055,7 @@ fn trace_monster_admission(event: &WorldEvent, sequence: Option<u64>) {
 #[cfg(feature = "client")]
 fn decode_for_session(data: &[u8], profile: Option<crate::d2r::Profile>) -> io::Result<Option<(WorldEvent, usize)>> {
     use crate::d2r::{
-        self, CAP_DIFFICULTY_SCALING, CAP_HIRELING_SPEEDS, CAP_MOD_PROTOCOL, CAP_MONSTER_STATUS,
+        self, CAP_D2RLOADER, CAP_DIFFICULTY_SCALING, CAP_HIRELING_SPEEDS, CAP_MOD_PROTOCOL, CAP_MONSTER_STATUS,
         CAP_TERROR_ZONES, CAP_WARLOCK,
     };
     let Some(&opcode) = data.first() else { return Ok(None) };
@@ -1069,6 +1069,7 @@ fn decode_for_session(data: &[u8], profile: Option<crate::d2r::Profile>) -> io::
         d2r::TERROR_ZONE => CAP_TERROR_ZONES,
         d2r::WARLOCK_STATE | d2r::WARLOCK_SKILL_SUCCESS => CAP_WARLOCK,
         d2r::MONSTER_STATUS => CAP_MONSTER_STATUS,
+        d2r::MONSTER_DETAILS | d2r::SHEET_HANDS => CAP_D2RLOADER,
         d2r::HIRELING_SPEEDS => CAP_HIRELING_SPEEDS,
         d2r::DIFFICULTY_SCALING => CAP_DIFFICULTY_SCALING,
         d2r::MOD_MESSAGE => CAP_MOD_PROTOCOL,

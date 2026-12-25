@@ -546,6 +546,18 @@ impl Area {
         {
             self.with_ctx(|ctx| ctx.place_dead_monster(index as UnitId));
         }
+        if let Some(name) = record.terror.and_then(|terror| terror.herald?.live_name) {
+            // It comes back as an ordinary monster, so it still needs its rank and its modifiers.
+            let id = index as UnitId;
+            self.st.units[index].terror = record.terror;
+            let modifiers: Vec<u8> = record.umods.iter().copied().take_while(|&id| id != 0).collect();
+            self.st.combat.summon.umods.insert(id, modifiers.clone());
+            self.with_ctx(|ctx| {
+                ctx.set_monster_data_flags(id, 1 | super::combat::summon::montype::UNIQUE, true);
+                ctx.st.combat.monskill.name_seed.insert(id, name);
+                ctx.init_herald_umods(id, &modifiers, name);
+            });
+        }
         let unit = &mut self.st.units[index];
         // Mark the monster as restored and initialized.
         unit.resurrect = true;
@@ -564,17 +576,16 @@ impl Area {
             if let Some(herald) = record.terror.and_then(|terror| terror.herald) {
                 // Life was saved after all modifiers. Restore the other tier
                 // effects without looking up the current zone or boosting again.
-                unit.states.set(&self.st.rules.states, super::HERALD, true);
                 unit.set(crate::item::tc::native::HERALD_TIER, herald.tier);
                 unit.set(super::combat::cstat::DAMAGEPERCENT, herald.damage_percent);
-                if let Some(name) = herald.live_name {
-                    unit.summoner = true;
-                    unit.set(stat::HPREGEN, 0);
-                    self.st.combat.monskill.name_seed.insert(unit.id, name);
-                    self.st.combat.summon.mon_type.insert(unit.id, 1 | super::combat::summon::montype::UNIQUE);
-                    let modifiers = record.umods.iter().copied().take_while(|&id| id != 0).collect();
-                    self.st.combat.summon.umods.insert(unit.id, modifiers);
+                for mastery in super::ELEMENT_MASTERIES {
+                    unit.set(mastery, unit.stat(mastery).saturating_add(herald.boost));
                 }
+                if !herald.follower {
+                    unit.states.set(&self.st.rules.states, super::HERALD, true);
+                    unit.set(stat::HPREGEN, 0);
+                }
+                unit.summoner |= herald.live_name.is_some();
             }
             unit.set(stat::LEVEL, record.level);
             unit.set(stat::EXPERIENCE, record.experience);

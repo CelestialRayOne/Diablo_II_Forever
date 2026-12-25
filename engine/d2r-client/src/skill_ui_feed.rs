@@ -33,6 +33,7 @@ pub fn skills_view_inputs(world: &ClientWorld) -> (Option<SkillDescInputs>, Vec<
         ))
     });
     if let Some(inputs) = inputs.as_mut() {
+        inputs.difficulty = world.quest_difficulty().unwrap_or(0);
         for (&id, &level) in &levels.ranks {
             inputs.ranks.entry(id).or_insert(DescRank { hard: Some(0), effective: None }).effective = Some(level);
         }

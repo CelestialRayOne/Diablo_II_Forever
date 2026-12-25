@@ -94,6 +94,10 @@ pub struct MissileRow {
     pub collide_type: u8,
     pub collide_kill: bool,
     pub collide_friend: bool,
+    /// ESR: `CollideFriend` 1 hits only units the owner cannot attack; 2 and up hit both sides.
+    pub friends_only: bool,
+    /// ESR's `CollisionOverlap`: the first tick also hits a unit on the starting cell.
+    pub overlap: bool,
     pub last_collide: bool,
     /// `Collision`: the missile leaves its own footprint (`COLLIDE_MISSILE`) in the grid.
     pub collision: bool,
@@ -136,7 +140,23 @@ fn int(s: &str) -> i32 {
     s.trim().parse().unwrap_or(0)
 }
 
+static ESR_RULES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Rows read from now on follow ESR's meaning of `CollideFriend` and `CollisionOverlap`.
+pub fn set_esr_rules() {
+    ESR_RULES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn esr_rules() -> bool {
+    ESR_RULES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl MissileRow {
+    /// Whether the missile can hit a unit its owner can attack, or one the owner cannot.
+    pub fn takes_side(&self, hostile: bool) -> bool {
+        if hostile { !self.friends_only } else { self.collide_friend }
+    }
+
     /// Reads one row. Missing or empty columns read as 0 or "".
     pub fn from_tsv(t: &Tsv, row: &[String]) -> Self {
         let g = |c: &str| t.get(row, c);
@@ -159,6 +179,8 @@ impl MissileRow {
             collide_type: i("CollideType").clamp(0, 255) as u8,
             collide_kill: b("CollideKill"),
             collide_friend: b("CollideFriend"),
+            friends_only: esr_rules() && i("CollideFriend") == 1,
+            overlap: esr_rules() && b("CollisionOverlap"),
             last_collide: b("LastCollide"),
             collision: b("Collision"),
             client_col: b("ClientCol"),

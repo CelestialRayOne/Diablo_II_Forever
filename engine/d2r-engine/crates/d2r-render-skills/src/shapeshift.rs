@@ -196,6 +196,8 @@ pub struct Tables {
     /// `forms` that a skill of that class can apply (skills.txt `charclass` + `aurastate` naming a gfxtype-1 disguise
     /// state).
     pub class_forms: BTreeMap<u8, Vec<usize>>,
+    /// State -> (colorpri, colorshift).
+    pub colours: BTreeMap<u16, (i32, u32)>,
     pub notes: Vec<String>,
 }
 
@@ -232,10 +234,13 @@ impl Tables {
             .map(|o| o.iter().filter_map(|(k, v)| Some((k.to_ascii_lowercase(), v.as_str()?.to_string()))).collect())
             .unwrap_or_default();
         for (i, r) in table(states).iter().enumerate() {
+            let Ok(state) = u16::try_from(i) else { continue };
+            if let Some(shift) = col(r, "colorshift").parse().ok().filter(|&s| s > 0) {
+                t.colours.insert(state, (col(r, "colorpri").parse().unwrap_or(0), shift));
+            }
             if col(r, "disguise") != "1" {
                 continue;
             }
-            let Ok(state) = u16::try_from(i) else { continue };
             let gfxtype: u8 = col(r, "gfxtype").parse().unwrap_or(0);
             let mut form = None;
             if gfxtype == 1 {
@@ -302,6 +307,11 @@ impl Tables {
             Err(e) => t.notes.push(format!("{PLAYERCLASS}: {e} (no form prefetch)")),
         }
         Ok(t)
+    }
+
+    /// The body colour of a unit with `states`: the highest colorpri, then the lowest row.
+    pub fn tint(&self, states: &[u16]) -> Option<u32> {
+        states.iter().filter_map(|s| self.colours.get(s).map(|&(pri, shift)| (pri, std::cmp::Reverse(*s), shift))).max().map(|(_, _, shift)| shift)
     }
 
     /// The forms each player class can take: skills.txt rows of `charclass` whose `aurastate` is a form's state name.
@@ -450,6 +460,11 @@ pub fn note_cast_level(player: u32, skill: u32, level: u8) {
     with(|st| {
         st.levels.insert((player, skill), level);
     });
+}
+
+/// The level the last cast packet of `player`'s `skill` named.
+pub fn level_of(player: u32, skill: u32) -> Option<u8> {
+    with(|st| st.levels.get(&(player, skill)).copied())
 }
 
 /// The local hero's planned cast level of `skill` (None: unknown).
@@ -864,23 +879,7 @@ fn unit(st: &mut State, s: &Shaped, skill_anim: &BTreeMap<u32, u8>, rewinds: &BT
     t.last = s.ground_hd;
     let states_vec: Vec<u16> = st.states.get(&s.id).map(|set| set.iter().copied().collect()).unwrap_or_default();
     let states_slice = states_vec.as_slice();
-    let color_shift = if states_slice.iter().any(|st_id| matches!(*st_id, 1 | 11 | 44 | 90)) {
-        Some(108)
-    } else if states_slice.contains(&2) {
-        Some(104)
-    } else if states_slice.contains(&192) {
-        Some(103)
-    } else if states_slice.contains(&193) {
-        Some(106)
-    } else if states_slice.contains(&194) {
-        Some(107)
-    } else if states_slice.contains(&119) {
-        Some(73)
-    } else if states_slice.contains(&91) {
-        Some(100)
-    } else {
-        None
-    };
+    let color_shift = st.tables.as_ref().and_then(|t| t.as_ref().ok()).and_then(|t| t.tint(states_slice));
     let fade_u32: Vec<u32> = states_slice.iter().copied().map(u32::from).collect();
     let ghostly_mode = crate::equip::ethereal::unit_see_through_mode(false, &fade_u32);
     let unit = ExternalUnit { monstats: form.monstats.clone(), pos: crate::unit_ray::feet(s.ground_hd, y), facing: Some(t.facing), mode, clip_t: t.clip_t, life: 1.0, rh: None, sh: None, ghostly_mode, parts: None, color_shift };
@@ -969,6 +968,13 @@ mod tests {
         assert_eq!(MONMODES[usize::from(convert_mode(3, few))], "WL");
         // No flags at all: NU.
         assert_eq!(convert_mode(7, 0), 1);
+    }
+
+    #[test]
+    fn a_form_takes_the_colour_of_its_strongest_state() {
+        let states = "state\tdisguise\tcolorpri\tcolorshift\nnone\t\t\t\ncold\t\t100\t108\npoison\t\t95\t104\nform\t1\t100\t115\n";
+        let t = Tables::parse(states, "Id\n", "Id\n", "Name\n", "skill\n", None, None);
+        assert_eq!((t.tint(&[2, 3]), t.tint(&[1, 3]), t.tint(&[0])), (Some(115), Some(108), None));
     }
 
     /// The ConvertMode order: the first disguise state the unit has decides; gfxtype 0 is skipped, gfxtype 2 draws
@@ -1167,7 +1173,7 @@ Attack1	A1
     fn installed_forms_and_form_kind_load() {
         let read = installed_read();
         let t = Tables::read(&read).unwrap();
-        let forms: Vec<(u8, &str, &str, &str)> = t.forms.iter().map(|f| (f.state, f.state_name.as_str(), f.monstats.as_str(), f.hd_dir.as_str())).collect();
+        let forms: Vec<(u16, &str, &str, &str)> = t.forms.iter().map(|f| (f.state, f.state_name.as_str(), f.monstats.as_str(), f.hd_dir.as_str())).collect();
         println!("SHAPE forms {forms:?} disguise {:?} notes {:?}", t.disguise, t.notes);
         assert!(forms.contains(&(139, "wolf", "wolf", "wolf")) && forms.contains(&(140, "bear", "bear", "bear")), "{forms:?}");
         for f in t.forms.iter().filter(|f| f.monstats == "wolf" || f.monstats == "bear") {

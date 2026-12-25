@@ -27,6 +27,7 @@ use d2r_game::walkability::CollisionGrid;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+pub mod clipvfx;
 pub mod blizzard;
 pub mod state;
 pub mod curse_area;
@@ -433,15 +434,12 @@ fn castable_from(presenter: Presenter, skill: u32) -> std::result::Result<(), St
     }
 }
 
-/// skills.txt level the generic presenter resolves at (the table chain's own level).
-const GENERIC_LEVEL: u32 = super::cast::SKILL_LEVEL as u32;
-
 /// Which presenter draws a skill id: the retail hand-coded one, the data-driven [`GenericCast`], or none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Presenter {
     /// The id still names the installed game's skill: `lookup_skill`, `classfx` and the cast table, unchanged.
     Retail,
-    /// A repurposed or mod-added id whose function ids all resolve: [`generic_cast`] draws it.
+    /// A repurposed or mod-added id: [`generic_cast`] draws it.
     Generic,
     /// Neither draws it; the reason names the skill row and the unported or refused function ids, or the missing overlay row.
     Withheld(String),
@@ -451,12 +449,64 @@ pub enum Presenter {
 #[derive(Clone)]
 pub struct GenericCast {
     plan: Arc<generic::GenericPlan>,
+    /// Plans the skill again at another level; None in a fixture.
+    kit: Option<Arc<generic::Kit>>,
+    /// Programs that only a high level draws.
+    late: Arc<Vec<MissilePlan>>,
+    clips: Arc<clipvfx::Clips>,
+    /// The arc (degrees) its clip sweeps.
+    arc: Option<i32>,
 }
 
+pub use generic::Caster;
+
 impl GenericCast {
-    /// Resolve `skill`: creation, `cltdofunc` and every missile's client functions; `Err` names the first unported or refused id.
+    /// Resolve `skill` at level 1: creation, `cltdofunc` and every missile's client functions. A function that is not ported leaves its
+    /// missile without that behaviour ([`Self::gaps`]); `Err` when nothing of the skill can be drawn.
     pub fn resolve(read: Read, skill: u32) -> std::result::Result<Self, String> {
-        generic::plan(read, skill, GENERIC_LEVEL).map(|plan| Self { plan: Arc::new(plan) })
+        let clips = clipvfx::clips_of(read, skill);
+        let overlay = || generic::Tables::read(read).is_ok_and(|t| t.skill(skill).is_ok_and(|row| row.get("castoverlay").is_some_and(|name| !name.trim().is_empty())));
+        let (kit, plan, high) = generic::Kit::new(read, skill, !clips.is_empty() || overlay())?;
+        let mut late: Vec<MissilePlan> = high.iter().flat_map(|p| p.plans()).filter(|p| !p.program.is_empty()).cloned().collect();
+        late.extend(clipvfx::plans(&clips, skill, &plan.name));
+        late.extend(kit.events.iter().flat_map(|p| p.plans()).filter(|p| !p.program.is_empty()).cloned());
+        let arc = clipvfx::arc_at(&kit, skill, 1, None);
+        Ok(Self { plan: Arc::new(plan), kit: Some(Arc::new(kit)), late: Arc::new(late), clips, arc })
+    }
+
+    /// The client functions this skill's chain names that are not ported.
+    pub fn gaps(&self) -> &[String] {
+        self.kit.as_ref().map_or(&[], |kit| &kit.gaps)
+    }
+
+    /// The skill as `caster` casts it at level `lvl`: missile counts, ranges and speeds follow the level.
+    pub fn at_level(&self, read: Read, lvl: u32, caster: Option<Arc<Caster>>) -> Self {
+        let Some(kit) = &self.kit else { return self.clone() };
+        if caster.is_none() && lvl == self.plan.lvl {
+            return self.clone();
+        }
+        let arc = clipvfx::arc_at(kit, self.plan.skill, lvl.max(1), caster.clone());
+        match kit.plan(read, self.plan.skill, lvl.max(1), caster) {
+            Ok(plan) => Self { plan: Arc::new(plan), arc, ..self.clone() },
+            Err(_) => Self { arc, ..self.clone() },
+        }
+    }
+
+    /// What a server event with `param` of the skill draws, one cast per released charge.
+    pub fn events(&self, read: Read, lvl: u32, caster: Option<Arc<Caster>>, param: u8) -> Vec<std::result::Result<Self, String>> {
+        let Some((kit, row)) = self.kit.as_ref().and_then(|kit| Some((kit, kit.skill(self.plan.skill)?))) else { return Vec::new() };
+        let plan = |n| kit.event(read, self.plan.skill, lvl.max(1), caster.clone(), n);
+        generic::event::charges(row, lvl.max(1), caster.clone(), param).filter_map(plan).map(|plan| Ok(Self { plan: Arc::new(plan?), ..self.clone() })).collect()
+    }
+
+    /// Whether a held cast of it runs its client function again and again (cltdofunc 24).
+    pub fn is_channel(&self) -> bool {
+        self.plan.layers.iter().any(|b| matches!(b, generic::Bound::CltDo(_, layer) if layer.func == 24))
+    }
+
+    /// The effects the drawn clip of this cast spawns on the caster.
+    pub fn clip_units(&self, cast: &CastInput, drawn: &clipvfx::Drawn) -> Vec<EffectUnit> {
+        clipvfx::units(&self.clips, self.arc, cast, drawn)
     }
 
     pub fn skill(&self) -> u32 {
@@ -477,7 +527,7 @@ impl GenericCast {
     pub fn pack_plan(&self) -> MissilePlan {
         let mut top = self.plan.base.clone();
         let mut seen: BTreeSet<String> = top.all().iter().map(|p| p.program.clone()).collect();
-        for p in self.plan.plans() {
+        for p in self.plan.plans().into_iter().chain(self.late.iter()) {
             if !p.program.is_empty() && seen.insert(p.program.clone()) {
                 top.subs.push(unit_sub(p.clone()));
             }
@@ -512,6 +562,63 @@ impl GenericCast {
         }
         Ok(out)
     }
+}
+
+/// Every unit of one generic cast (the cast's units and their range-end contacts) as a live particle instance or queued model missile;
+/// all of them start or none do. Returns the unit count.
+pub fn start_generic(streamer: &mut super::ParticleStreamer, root: &std::path::Path, cast: &GenericCast, input: &CastInput) -> std::result::Result<usize, String> {
+    let mut units = cast.spawn(input)?;
+    let contacts = cast.ground_hits(input, &units)?;
+    units.extend(contacts);
+    start_units(streamer, root, units)
+}
+
+pub fn start_units(streamer: &mut super::ParticleStreamer, root: &std::path::Path, units: Vec<EffectUnit>) -> std::result::Result<usize, String> {
+    if units.is_empty() {
+        return Err("the presenter spawned no unit".into());
+    }
+    let total = units.len();
+    let mut particle_units = Vec::new();
+    let mut model_units = Vec::new();
+    for unit in units {
+        if !unit.is_visible() {
+            return Err(format!("unit {:?} has neither a particle program nor a model missile", unit.label));
+        }
+        if !unit.program.is_empty() {
+            particle_units.push(unit);
+        } else {
+            model_units.push(unit);
+        }
+    }
+    let mut verified_models = Vec::with_capacity(model_units.len());
+    if !model_units.is_empty() {
+        if !modelmissile::modelmissile_on() {
+            return Err(format!("model missiles off ({}=0)", modelmissile::OFF_ENV_MODELMISSILE));
+        }
+        for unit in model_units {
+            let missile = unit
+                .missile
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .ok_or_else(|| format!("model missile unit {:?} has no missile row", unit.label))?
+                .to_owned();
+            if !modelmissile::is_registered(&missile) {
+                return Err(format!("model missile {missile} is not registered"));
+            }
+            verified_models.push((missile, unit));
+        }
+    }
+    let mut started = Vec::with_capacity(particle_units.len());
+    for unit in particle_units {
+        let program = unit.program.clone();
+        started.push(super::cast::CastFx::equipment_fx(root, &streamer.catalogue, unit).map_err(|e| format!("{program}: {e}"))?);
+    }
+    streamer.casts.extend(started);
+    for (missile, unit) in verified_models {
+        let queued = modelmissile::queue_motion_launch(&missile, unit.anchor, unit.motion, unit.life_s, unit.delay_s);
+        debug_assert!(queued, "validated model missile {missile} failed to queue");
+    }
+    Ok(total)
 }
 
 /// The units of `units` in order, each distinct start once: same missile row, program, anchor, delay, life, offset, path, scale, tracking and end behavior.
@@ -591,10 +698,95 @@ pub fn generic_cast(skill: u32) -> Option<GenericCast> {
     resolved(skill).1
 }
 
+static LOCAL_CASTER: Mutex<Option<Arc<Caster>>> = Mutex::new(None);
+
+/// The skills (id, hard rank, level) and stats (id, total) the local player's formulas read from now on.
+pub fn note_local_caster(skills: &[(u32, i32, i32)], stats: &[(u16, i32)]) {
+    static NAMES: std::sync::OnceLock<Option<[std::collections::HashMap<i32, String>; 2]>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let game = d2r_assets::gamefiles::active()?;
+        let names = |file: &str, id: &str, name: &str| {
+            let rows = super::cast::tsv_rows(&game.read(file).ok()?);
+            Some(rows.iter().filter_map(|r| Some((super::cast::int(r, id)?, r.get(name)?.to_ascii_lowercase()))).collect())
+        };
+        Some([names(super::cast::SKILLS_TXT, "*Id", "skill")?, names("data/global/excel/itemstatcost.txt", "*ID", "Stat")?])
+    });
+    let Some([skill_names, stat_names]) = names else { return };
+    let caster = Caster {
+        skills: skills.iter().filter_map(|&(id, rank, level)| Some((skill_names.get(&(id as i32))?.clone(), (rank, level)))).collect(),
+        stats: stats.iter().filter_map(|&(id, value)| Some((stat_names.get(&i32::from(id))?.clone(), value))).collect(),
+    };
+    if let Ok(mut local) = LOCAL_CASTER.lock()
+        && local.as_deref() != Some(&caster)
+    {
+        *local = Some(Arc::new(caster));
+    }
+}
+
+fn local_caster() -> Option<Arc<Caster>> {
+    LOCAL_CASTER.lock().ok()?.clone()
+}
+
+/// [`generic_cast`] as a unit casts it: at `level` (None: level 1), with the local player's ranks and stats when `local`.
+pub fn generic_cast_at(skill: u32, level: Option<u32>, local: bool) -> Option<GenericCast> {
+    let cast = generic_cast(skill)?;
+    let Some(game) = d2r_assets::gamefiles::active() else { return Some(cast) };
+    let read = |rel: &str| game.read(rel).map_err(|e| format!("{rel}: {e}"));
+    Some(cast.at_level(&read, level.unwrap_or(1), local_caster().filter(|_| local)))
+}
+
+static ITEM_CASTS: Mutex<BTreeMap<u32, Option<GenericCast>>> = Mutex::new(BTreeMap::new());
+
+/// The generic presenter of `skill` for an item's cast. A cast without a pose has no use for the hand-coded presenter of a retail
+/// skill, which follows the caster's clip.
+fn item_cast(skill: u32, read: Read) -> Option<GenericCast> {
+    if !d2r_assets::skill_identity::retail(skill) {
+        return generic_cast(skill);
+    }
+    ITEM_CASTS.lock().ok()?.entry(skill).or_insert_with(|| GenericCast::resolve(read, skill).ok()).clone()
+}
+
+/// Draws a server event of a skill at world point `at`: the skill an item casts from `from`, else its `0xA3` program.
+pub fn start_event(streamer: &mut super::ParticleStreamer, root: &std::path::Path, event: &crate::world_frame::SkillEvent, from: Option<[f32; 3]>, at: [f32; 3]) -> std::result::Result<(), String> {
+    let game = d2r_assets::gamefiles::active().ok_or("no game files are active")?;
+    let read = |rel: &str| game.read(rel).map_err(|e| format!("{rel}: {e}"));
+    let caster = local_caster().filter(|_| event.own);
+    let casts = match from {
+        Some(_) => item_cast(event.skill, &read).map(|cast| Ok(cast.at_level(&read, event.level, caster))).into_iter().collect(),
+        None => generic_cast(event.skill).map_or_else(Vec::new, |cast| cast.events(&read, event.level, caster, event.param)),
+    };
+    if casts.is_empty() {
+        return Err("nothing to draw".into());
+    }
+    let input = CastInput::at_once(from.unwrap_or(at), at);
+    casts.into_iter().try_for_each(|cast| start_generic(streamer, root, &cast?, &input).map(drop))
+}
+
+/// The formula in `column` of the active skills.txt row of `skill` at `level`, for the local player. A blank cell is 0.
+pub fn skill_formula(skill: u32, level: u32, column: &str) -> Option<i32> {
+    static ROWS: Mutex<BTreeMap<u32, Arc<generic::Row>>> = Mutex::new(BTreeMap::new());
+    let known = ROWS.lock().ok()?.get(&skill).cloned();
+    let row = match known {
+        Some(row) => row,
+        None => {
+            let bytes = d2r_assets::gamefiles::active()?.read(super::cast::SKILLS_TXT).ok()?;
+            let rows = super::cast::tsv_rows(&bytes);
+            let row = Arc::new(rows.iter().find(|r| super::cast::int(r, "*Id") == Some(skill as i32))?.clone());
+            ROWS.lock().ok()?.insert(skill, row.clone());
+            row
+        }
+    };
+    let text = row.get(column).map_or("", |v| v.trim());
+    if text.is_empty() { Some(0) } else { generic::row_formula(&row, level, local_caster(), text).ok() }
+}
+
 /// Forget the resolved presenters and the WITHHELD lines already said (world reset, overlay change).
 pub fn reset_generic() {
     if let Ok(mut g) = GENERIC.lock() {
         g.clear();
+    }
+    if let Ok(mut casts) = ITEM_CASTS.lock() {
+        casts.clear();
     }
     WITHHELD.clear();
 }
@@ -655,6 +847,25 @@ pub struct CastInput {
     /// The plan's static collision grid (BMCOL, origin world (0,0), 2 world units per cell) for
     /// `missile_collision::trace`; None without a plan grid or with `D2R_CAST_COLLIDE=0`.
     pub grid: Option<Arc<CollisionGrid>>,
+}
+
+impl CastInput {
+    /// A cast without a pose from `origin` at `target`.
+    pub fn at_once(origin: [f32; 3], target: [f32; 3]) -> Self {
+        let (dx, dz) = (target[0] - origin[0], target[2] - origin[2]);
+        let len = dx.hypot(dz);
+        Self {
+            origin,
+            target,
+            facing: if len > 1e-6 { [dx / len, 0.0, dz / len] } else { [0.0, 0.0, 1.0] },
+            release: Release { time: 0.0, bone: String::new(), offset: [0.0; 3] },
+            release_rel: None,
+            clip: String::new(),
+            clip_s: 0.0,
+            caster: None,
+            grid: collision(),
+        }
+    }
 }
 
 /// collide hand-over: the viewer's plan collision grid (main.rs, `generated::plan_collision`).
@@ -1277,7 +1488,8 @@ mod generic_host_tests {
     use super::super::cast::{MISSILES_JSON, MISSILES_TXT, SKILLS_TXT};
     use serde_json::json;
 
-    const SKILLS: &str = "skill\t*Id\tsrvdofunc\tsrvmissile\tcltdofunc\n\
+    const SKILLS: &str = "skill\t*Id\tsrvdofunc\tsrvmissile\tcltdofunc\tcltmissilea\tcalc1\tcalc2\n\
+        mod_fan\t905\t8\t\t17\tsubone\t1+clc2+stat('extra'.accr)\tskill('retail_bolt'.blvl)+1\n\
         retail_bolt\t901\t\tgenbolt\t\n\
         mod_bolt\t902\t\tgenbolt\t\n\
         mod_unported\t903\t17\t\t\n\
@@ -1305,7 +1517,7 @@ mod generic_host_tests {
         presenter_with(&|rel| files.get(rel).cloned().ok_or(format!("{rel}: missing")), skill, retail)
     }
 
-    fn cast() -> CastInput {
+    pub(super) fn cast() -> CastInput {
         let release = super::super::cast::Release { time: 0.2, bone: String::new(), offset: [0.0; 3] };
         CastInput { origin: [0.0; 3], target: [20.0, 0.0, 0.0], facing: [1.0, 0.0, 0.0], release, release_rel: None, clip: "cast".into(), clip_s: 0.5, caster: None, grid: None }
     }
@@ -1345,9 +1557,28 @@ mod generic_host_tests {
     fn unported_function_ids_are_withheld_naming_the_skill_and_the_id() {
         let unported = reason(903);
         assert!(unported.contains("skill 903 mod_unported") && unported.contains("srvdofunc 17"), "{unported}");
-        let cast = reason(904);
-        assert!(cast.contains("skill 904 mod_unknown_cast") && cast.contains("cltdofunc 4242"), "{cast}");
-        assert_eq!(castable_from(Presenter::Withheld(cast.clone()), 904), Err(cast));
+        assert_eq!(castable_from(Presenter::Withheld(unported.clone()), 903), Err(unported));
+    }
+
+    #[test]
+    fn a_missing_cast_function_still_draws_the_created_missile() {
+        let (presenter, cast_fx) = presented(904, false);
+        assert_eq!(presenter, Presenter::Generic);
+        let generic = cast_fx.unwrap();
+        assert_eq!(generic.gaps().len(), 1);
+        assert!(generic.gaps()[0].contains("cltdofunc 4242"));
+        assert_eq!(generic.spawn(&cast()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn counts_follow_the_level_and_the_caster() {
+        let files = files();
+        let read = |rel: &str| files.get(rel).cloned().ok_or(format!("{rel}: missing"));
+        let fan = GenericCast::resolve(&read, 905).unwrap();
+        let count = |lvl, caster| fan.at_level(&read, lvl, caster).spawn(&cast()).unwrap().len();
+        assert_eq!((count(1, None), count(3, None)), (3, 5));
+        let caster = Caster { skills: [("retail_bolt".to_string(), (4, 6))].into(), stats: [("extra".to_string(), 2)].into() };
+        assert_eq!(count(1, Some(Arc::new(caster))), 1 + (4 + 1) + 2);
     }
 
     #[test]
@@ -1405,14 +1636,14 @@ mod generic_host_tests {
         ]);
         let read = |rel: &str| files.get(rel).cloned().ok_or(format!("{rel}: missing"));
         let tables = generic::Tables::read(&read).unwrap();
-        let cx = generic::Ctx { read: &read, tables: &tables, skill: tables.skill(902).unwrap(), id: 902, name: "mod_bolt", lvl: GENERIC_LEVEL };
+        let cx = generic::Ctx { read: &read, tables: &tables, skill: tables.skill(902).unwrap(), id: 902, name: "mod_bolt", lvl: 1 };
         let flight = |name: &str| cx.flight_plan(tables.missile(name).unwrap(), 0).unwrap();
         let mut base = flight("bolta");
         for name in ["boltb", "multi", "scaleddup"] {
             base.subs.push(super::super::cast::SubPlan { role: SubRole::Unit, plan: flight(name) });
         }
         let layers = ["bolta", "boltb", "multi", "scaleddup"].into_iter().flat_map(|n| generic::missile_layers(&cx, n).unwrap()).collect();
-        GenericCast { plan: Arc::new(generic::GenericPlan { skill: 902, name: "mod_bolt".into(), lvl: GENERIC_LEVEL, base, create: &generic::create::TABLE_CREATE, layers }) }
+        GenericCast { kit: None, late: Default::default(), clips: Default::default(), arc: None, plan: Arc::new(generic::GenericPlan { skill: 902, name: "mod_bolt".into(), lvl: 1, base, create: &generic::create::TABLE_CREATE, layers }) }
     }
 
     fn placed(cast_fx: &GenericCast, missile: &str, anchor: [f32; 3]) -> Vec<EffectUnit> {

@@ -76,6 +76,8 @@ pub struct CollisionMap {
     /// Optional act filter for position-only `room_at(x, y)` lookups while executing
     /// act-scoped unit/client logic in a multi-act game.
     pub active_act: Option<u8>,
+    /// ESR: a clicked walk may aim at a point in no room; it ends at the wall.
+    pub void_targets: bool,
 }
 
 impl CollisionMap {
@@ -172,6 +174,7 @@ impl CollisionMap {
             adjacent: local_adjacent,
             room_acts: Vec::new(),
             active_act: None,
+            void_targets: self.void_targets,
         };
         let res = f(&mut local);
         for (dst, src) in self.rooms[base..end].iter_mut().zip(local.rooms) {

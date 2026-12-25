@@ -1200,19 +1200,25 @@ impl Ctx<'_> {
         if aim.0 == 0 || aim.1 == 0 {
             return false;
         }
-        let rules = self.sorc_rules();
-        let src_level = self
-            .u(player)
-            .room
-            .and_then(|r| self.st.ai.rooms.get(&r).map(|room| room.level))
-            .unwrap_or(self.st.combat.level_id);
-        let rule = rules.level_teleport.get(src_level as usize).copied().unwrap_or(1);
-        if rule == 0 {
+        let rule = self.teleport_rule(self.u(player).room);
+        if rule == 0 || rule == 2 && self.teleport_blocked(player, aim) {
             return false;
         }
-        if rule == 2 && crate::monster::live::ai_view::collides_to(self.st, self.u(player), aim.0, aim.1, 0x804) {
-            return false;
-        }
+        self.relocate_player(player, aim)
+    }
+
+    /// The Teleport rule of a room's level.
+    pub(super) fn teleport_rule(&self, room: Option<u32>) -> u8 {
+        let level = room.and_then(|room| self.st.ai.rooms.get(&room)).map_or(self.st.combat.level_id, |room| room.level);
+        self.combat_rules().and_then(|rules| rules.sorc.level_teleport.get(level as usize)).copied().unwrap_or(1)
+    }
+
+    /// Whether something stands between the player and the point, for rule 2.
+    pub(super) fn teleport_blocked(&self, player: UnitId, aim: (i32, i32)) -> bool {
+        crate::monster::live::ai_view::collides_to(self.st, self.u(player), aim.0, aim.1, 0x804)
+    }
+
+    pub(super) fn relocate_player(&mut self, player: UnitId, aim: (i32, i32)) -> bool {
         let from = self.u(player).pos;
         let old_room = self.st.map.room_at(from.0, from.1);
         let room = self.st.map.room_at(aim.0, aim.1).or_else(|| self.st.map.find_better_nearby_room(old_room, aim.0, aim.1));

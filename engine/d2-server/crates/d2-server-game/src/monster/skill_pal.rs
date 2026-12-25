@@ -4,7 +4,7 @@ use crate::stat_key::StatKey;
 use super::aura::{AuraArg, list_stat};
 use super::skill_sor::{STAT_MODIFIER_LEVEL, STAT_MODIFIER_SKILL};
 use super::*;
-use crate::monster::damage::{DamageHost, calculate_physical_damage};
+use crate::monster::damage::{DamageHost, PhysicalBounds, calculate_physical_damage, physical_bounds};
 use crate::monster::live::{EVENT_REMOVE_STATE, STATE_SHATTER, with_dynamic_path};
 use crate::monster::states::{Expire, StatList};
 
@@ -588,17 +588,7 @@ impl Ctx<'_> {
             damage.result_flags = self.pal_hit_check(player, target, 0);
         } else {
             let Some(shield) = self.pal_shield(player) else { return false };
-            let (mut min, mut max) = (shield.profile.min_dam << 8, shield.profile.max_dam << 8);
-            if self.u(player).state(STATE_HOLYSHIELD)
-                && let Some(index) = self.u(player).states.by_state(STATE_HOLYSHIELD)
-            {
-                let list = &self.u(player).states.lists[index];
-                let (skill, lvl) = (list.skill as i32, list.skill_level);
-                // A shield rules out the two-handed weapon damage branch.
-                let (weapon_min, weapon_max) = (self.u(player).stat(stat::MINDAMAGE), self.u(player).stat(stat::MAXDAMAGE));
-                min += self.skill_calc(player, |c| c.calc_min_damage_with(skill, lvl, Some(weapon_min)));
-                max += self.skill_calc(player, |c| c.calc_max_damage_with(skill, lvl, Some(weapon_max)));
-            }
+            let (min, max) = self.smite_damage(player, &shield);
             let pct = self.pal_calc(player, row.calc[0], skill_id, level);
             damage.phys = calculate_physical_damage(self, player, false, Some(shield.guid), min, max, pct, 0, 0x80) as i32;
             let stun = self.pal_calc(player, row.calc[1], skill_id, level);
@@ -618,6 +608,32 @@ impl Ctx<'_> {
         self.calculate_and_apply_damage(player, target, &mut damage, 0x80);
         self.process_combat_queue_entry(player, target);
         true
+    }
+
+    /// The shield's damage with what Holy Shield adds, in 256ths.
+    fn smite_damage(&mut self, player: UnitId, shield: &Equipped) -> (i32, i32) {
+        let (mut min, mut max) = (shield.profile.min_dam << 8, shield.profile.max_dam << 8);
+        if self.u(player).state(STATE_HOLYSHIELD)
+            && let Some(index) = self.u(player).states.by_state(STATE_HOLYSHIELD)
+        {
+            let list = &self.u(player).states.lists[index];
+            let (skill, lvl) = (list.skill as i32, list.skill_level);
+            // A shield rules out the two-handed weapon damage branch.
+            let (weapon_min, weapon_max) = (self.u(player).stat(stat::MINDAMAGE), self.u(player).stat(stat::MAXDAMAGE));
+            min += self.skill_calc(player, |c| c.calc_min_damage_with(skill, lvl, Some(weapon_min)));
+            max += self.skill_calc(player, |c| c.calc_max_damage_with(skill, lvl, Some(weapon_max)));
+        }
+        (min, max)
+    }
+
+    /// The damage of Smite, `None` for every other skill and without a shield.
+    pub(super) fn shield_bash_bounds(&mut self, player: UnitId, skill: i32, level: i32) -> Option<PhysicalBounds> {
+        const SMITE: i32 = 150;
+        let row = self.skill_row(skill);
+        let shield = self.pal_shield(player).filter(|_| row.srvdofunc == SMITE)?;
+        let pct = self.pal_calc(player, row.calc[0], skill, level);
+        let bounds = self.smite_damage(player, &shield);
+        Some(physical_bounds(self, player, false, Some(shield.guid), bounds, pct))
     }
 
     /// Frames until the next periodic aura pulse.

@@ -541,6 +541,8 @@ struct Voice {
     /// (a held voice does not count down). At 0 the voice ends through the row's `Fade Out` (see
     /// [`Mixer::set_duration`]).
     life: Option<u64>,
+    /// sounds.txt `Solo`: the sounds without it are quieter while this one plays.
+    solo: bool,
 }
 impl Voice {
     /// Frame `i` of the source, or None past a non-looping end.
@@ -680,6 +682,8 @@ pub struct Mixer {
     /// sample frames toward silence on a half-second linear ramp.
     music_ducked: bool,
     music_duck_position: u32,
+    /// Gain of the sounds without `Solo`, 1 while no `Solo` sound plays.
+    solo_gain: f32,
     /// Pause holds Sound-class voices outside the menu and Bestiary; their buses still apply normally.
     pub hold_sound: bool,
     /// live (options row Sound On off): the output is silent, every voice plays on unheard (taps and the
@@ -781,6 +785,7 @@ impl Mixer {
             bestiary_target: [1.0; 2],
             music_ducked: false,
             music_duck_position: 0,
+            solo_gain: 1.0,
             hold_sound: false,
             mute: false,
             bypass_compressors: false,
@@ -1057,7 +1062,7 @@ impl Mixer {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.voices.push(Voice { id, scope, src: Source::Pending, spec, pos: 0.0, step: 0.0, env: 0.0, env_step: 0.0, done: false, priority, dist2: 0.0, matrix: None, ramp: None, mono: false, steer: None, life: None });
+        self.voices.push(Voice { id, scope, src: Source::Pending, spec, pos: 0.0, step: 0.0, env: 0.0, env_step: 0.0, done: false, priority, dist2: 0.0, matrix: None, ramp: None, mono: false, steer: None, life: None, solo: false });
         Some(id)
     }
     /// load: give a reserved voice its source; it starts at its first frame now (the fade-in starts
@@ -1135,6 +1140,20 @@ impl Mixer {
             }
             None => false,
         }
+    }
+    /// Mark a voice as a sounds.txt `Solo` one (speech). While it is heard every other sound falls to 70%, 2% per
+    /// counter tick, and comes back at the same rate (game exe 0x14019f360 and 0x1401febc7).
+    pub fn set_solo(&mut self, id: u64, solo: bool) {
+        if let Some(v) = self.voices.iter_mut().find(|v| v.id == id) {
+            v.solo = solo;
+        }
+    }
+    /// The solo gain at the end of the next `frames`.
+    fn next_solo_gain(&self, frames: usize) -> f32 {
+        let heard = |v: &Voice| v.matrix.is_none_or(|m| m.iter().any(|g| *g > 0.0));
+        let solo = self.voices.iter().any(|v| v.solo && !v.done && !matches!(v.src, Source::Pending) && heard(v));
+        let step = 0.02 * COUNTER_HZ as f32 * frames as f32 / self.rate.max(1) as f32;
+        if solo { (self.solo_gain - step).max(0.7) } else { (self.solo_gain + step).min(1.0) }
     }
     /// duration: output frames the voice may still play before its `Duration` ends it (None: no limit or
     /// no such voice).
@@ -1350,6 +1369,7 @@ impl Mixer {
         // Sound-class voices neither sound nor advance.
         let (cg0, cg1) = (self.class_gain, self.class_target);
         let (bg0, bg1) = (self.bestiary_gain, self.bestiary_target);
+        let (sg0, sg1) = (self.solo_gain, self.next_solo_gain(frames));
         let inv = if frames > 0 { 1.0 / frames as f32 } else { 0.0 };
         // gains: each bus's chain product of runtime multipliers (its own and every ancestor's), last block
         // and target; a voice's gain ramps with it like the class gain.
@@ -1383,8 +1403,9 @@ impl Mixer {
                 VoiceScope::Cinematic => (bg0[1], bg1[1]),
                 _ => (1.0, 1.0),
             };
-            let c0 = cg0[class] * m0 * b0;
-            let dc = (cg1[class] * m1 * b1 - c0) * inv;
+            let (s0, s1) = if v.solo { (1.0, 1.0) } else { (sg0, sg1) };
+            let c0 = cg0[class] * m0 * b0 * s0;
+            let dc = (cg1[class] * m1 * b1 * s1 - c0) * inv;
             let dst: &mut Vec<[f32; 2]> = match v.spec.bus {
                 Some(i) if i < self.buses.len() => &mut self.buses[i].buf,
                 _ => &mut direct,
@@ -1511,6 +1532,7 @@ impl Mixer {
             // The ramp reached its target.
             self.class_gain = cg1;
             self.bestiary_gain = bg1;
+            self.solo_gain = sg1;
             for b in &mut self.buses {
                 b.mul = b.mul_target; // gains
             }

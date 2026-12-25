@@ -29,6 +29,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 #[cfg(not(target_arch = "wasm32"))]
 pub mod audio;
 pub mod display;
+pub mod extras; // The Extras page: a player's own choices in a modded game
 pub mod file;
 pub mod record;
 pub mod gameplay;
@@ -167,6 +168,7 @@ pub fn viewer_defs() -> Vec<Def> {
     .chain(gameplay::defs())
     .chain(viewer::defs())
     .chain(online::defs())
+    .chain(extras::defs())
     .chain([viewer::BESTIARY_DLSS_NR_DEF])
     .collect()
 }
@@ -337,6 +339,11 @@ impl Store {
     /// The viewer's store over memory only (nothing read or written: tests, previews).
     pub fn memory() -> Store {
         Store::load(Box::new(MemBackend::default()), |_| None)
+    }
+
+    /// Every known option.
+    pub fn defs(&self) -> &[Def] {
+        &self.defs
     }
 
     pub fn def(&self, id: &str) -> Option<&Def> {
@@ -677,6 +684,10 @@ pub fn get_i64(id: &str) -> Option<i64> {
 
 pub fn get_bool(id: &str) -> Option<bool> {
     global().and_then(|s| s.read().ok().map(|s| s.get_bool(id)))
+}
+
+pub fn get_word(id: &str) -> Option<String> {
+    global().and_then(|s| s.read().ok().and_then(|s| s.get(id).as_str().map(str::to_owned)))
 }
 
 #[cfg(test)]

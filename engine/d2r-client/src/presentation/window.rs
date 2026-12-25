@@ -153,6 +153,8 @@
 //!   last `Publisher` dropped), whichever comes first; it never waits on the network.
 
 use super::{ActionSender, GroundChannel, GroundDispatch};
+use crate::charm_actions::{CharmMove, CharmTarget};
+use crate::mods::feature_keys::{self, FeatureKey};
 use crate::play::ground_route::{GroundLive, GroundQueued};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -685,6 +687,22 @@ struct AutomapInfo<'a> {
     custom_players: Option<u8>,
     level_name: Option<&'a str>,
     mod_name: Option<&'a str>,
+    /// What others type to join this game.
+    game_id: Option<&'a str>,
+}
+
+/// The lines the player wants beside the automap of a modded game. The mod decides only about its own name.
+fn modded_automap(of_mod: &d2_tables::settings::AutomapSettings) -> d2_tables::settings::AutomapSettings {
+    use d2r_ui::options::store::extras::{ids, on};
+    d2_tables::settings::AutomapSettings {
+        area: on(ids::AUTOMAP_AREA),
+        version: on(ids::AUTOMAP_VERSION),
+        difficulty: on(ids::AUTOMAP_DIFFICULTY),
+        address: on(ids::AUTOMAP_ADDRESS),
+        game_type: on(ids::AUTOMAP_GAME_TYPE),
+        game_id: on(ids::AUTOMAP_GAME_ID),
+        mod_name: of_mod.mod_name,
+    }
 }
 
 impl AutomapInfo<'_> {
@@ -707,6 +725,7 @@ impl AutomapInfo<'_> {
                 ", ",
             ),
             join(vec![named(self.game_name), address.map(|a| format!("on {a}"))], " "),
+            named(self.game_id.filter(|_| show.game_id)).map(|id| format!("Join with {id}")),
             join(
                 vec![
                     named(self.mod_name.filter(|_| show.mod_name)),
@@ -1295,6 +1314,7 @@ struct UiState {
     message_log: super::message_log::MessageLogPresenter,
     /// The chat input box (`super::chat_box` note).
     chat_box: super::chat_box::ChatBox,
+    console: super::console::Console,
     /// The in-game chat window and friends panel (`super::chat_window` note).
     chat_window: super::chat_window::ChatWindow,
     /// The player trade panel (`super::trade` note).
@@ -1346,6 +1366,7 @@ struct UiState {
     stance_press: bool,
     esr_keys: crate::ui::esr_keys::EsrKeys,
     stash_finder: stash_search::Finder,
+    feature_presses: Vec<FeatureKey>,
     mod_pad: Option<crate::ui::gamepad::GamepadLayer>,
     mod_pad_bindings: d2r_ui::bindings::PadBindings,
     mod_state: mod_layer::ModLayerState,
@@ -1369,6 +1390,8 @@ struct UiState {
     hand_force: Option<u16>,
     #[cfg(feature = "world")]
     fury_candidate: Option<crate::monster_view::ActorKey>,
+    /// The monster the character panel measures the player against: the one last pointed at.
+    last_enemy: Option<model::LastEnemy>,
     #[cfg(feature = "world")]
     fury_display: Option<super::fury_observer::Displayed>,
     presented_players: PresentedPlayers,
@@ -1661,9 +1684,12 @@ impl UiState {
         let input = mod_key_input(vk, self.ctrl, self.shift);
         let was_held = self.mod_keys.is_held("esr", "stance-dance");
         let before = crate::ui::esr_keys::EsrKeys::held(&self.mod_keys);
+        let features = FeatureKey::ALL.map(|key| (key, self.mod_keys.is_held(feature_keys::OWNER, key.id())));
         let consumed = self.mod_keys.on_input(d2_mod::global_hooks(), self.overlay.options.mod_bindings(), input, pressed);
         self.stance_press |= !was_held && self.mod_keys.is_held("esr", "stance-dance");
         self.esr_keys.event(before, crate::ui::esr_keys::EsrKeys::held(&self.mod_keys));
+        let pressed = features.into_iter().filter(|(key, held)| !held && self.mod_keys.is_held(feature_keys::OWNER, key.id()));
+        self.feature_presses.extend(pressed.map(|(key, _)| key));
         consumed
     }
 
@@ -4651,6 +4677,7 @@ impl App {
             party,
             message_log,
             chat_box,
+            console: Default::default(),
             chat_window,
             trade,
             hire,
@@ -4684,6 +4711,7 @@ impl App {
             stance_press: false,
             esr_keys: Default::default(),
             stash_finder: Default::default(),
+            feature_presses: Vec::new(),
             mod_pad: None,
             mod_pad_bindings: Default::default(),
             mod_state: Default::default(),
@@ -4701,6 +4729,7 @@ impl App {
             hand_force: None,
             #[cfg(feature = "world")]
             fury_candidate: None,
+            last_enemy: None,
             #[cfg(feature = "world")]
             fury_display: None,
             presented_players: Default::default(),
@@ -5741,6 +5770,13 @@ impl App {
             }
             (picks, labels, ui.loot.alerts().map(str::to_owned).collect::<Vec<_>>())
         };
+        let mut ground_labels = ground_labels;
+        if let Some(rules) = crate::native_profile::data_profile().settings().chronicle.as_ref().filter(|rules| rules.mark_drops)
+            && let (Some(items), Some(view)) = (ui.snapshot.ground_items.as_deref(), ui.snapshot.chronicle.as_deref())
+        {
+            let line = format!("{}{}", rules.color, ui.overlay.assets.text("@chronicle-tracker:ChronicleTrackerLabel"));
+            crate::ground_pick::mark_unfound(&mut ground_labels, items, &line, |find| crate::chronicle::lacks(&view.progress, find));
+        }
         // The Show Items key / side-mouse state of this frame (`d2r_ui::ground_labels`: Hold / Toggle / Timed).
         let (show_held, show_pressed) = ui.show_items_keys.take_for_mode(
             d2r_ui::ground_labels::show_items_keys(&ui.keys),
@@ -6105,7 +6141,7 @@ impl App {
                 super::HoverField::Value(c) if c.current >= 0 => u32::try_from(c.current).ok(),
                 _ => None,
             };
-            d2r_ui::inventory::ItemVisual { ethereal, quantity }
+            d2r_ui::inventory::ItemVisual { ethereal, quantity, ..Default::default() }
         });
         ui.page_carry = cross.filter(|_| cross_item.is_some());
         let stash_cube_carrying = stash_cube_inv.as_ref().is_some_and(|c| ui.stash.carrying_cube(c));
@@ -6154,8 +6190,15 @@ impl App {
         };
         ui.vendor.block_input(gold_was_open || notice_modal);
         let pages_handle = crate::mods::player_pages_handle();
-        if crate::mods::has_active_mods() || !ui.inv_tabs.pages().is_empty() {
+        let charm_page = crate::native_profile::data_profile().settings().charm_page;
+        if crate::mods::has_active_mods() || charm_page.is_some() || !ui.inv_tabs.pages().is_empty() {
             extra_pages::sync_tabs(&mut ui.inv_tabs, &pages_handle);
+        }
+        if let Some(page) = charm_page
+            && ui.inv_tabs.charm_panel.is_none()
+        {
+            ui.inv_tabs.charm_panel = d2r_ui::charm_page::CharmPanel::load(&ui.overlay.assets, d2r_ui::inventory_layout::GridDims::new(page.size.0, page.size.1), page.button)
+                .map(|panel| (d2_tables::charm_page::PAGE, panel));
         }
         let extent = [w as f32, h as f32];
         let over_extra = ui.panel.is_open()
@@ -6264,6 +6307,9 @@ impl App {
         };
         let mod_overlays = &mut ui.mod_overlays;
         let inv_tabs = &mut ui.inv_tabs;
+        inv_tabs.carried = held.as_ref().and_then(|item| item.size).or_else(|| {
+            ui.panel.selected_item(&inventory).and_then(|id| inventory.items.iter().find(|i| i.id == id)).map(|i| i.size)
+        });
         let mut side_panel_event = None;
         let mut inv_toggle_clicked = false;
         let mut named_nav = None;
@@ -6300,7 +6346,11 @@ impl App {
             ui.snapshot
                 .inventory
                 .as_deref()
-                .map_or_else(Default::default, |inv| model::item_visuals(&inv.items))
+                .map_or_else(Default::default, |inv| {
+                    let mut visuals = model::item_visuals(&inv.items);
+                    extra_pages::mark_idle_charms(charm_page, &inv.items, &mut visuals);
+                    visuals
+                })
         } else {
             Default::default()
         });
@@ -6397,6 +6447,8 @@ impl App {
         let binds = crate::ui::skill_keys::bind_row(crate::ui::skill_keys::binds_shown(&ui.overlay.options.store), &ui.snapshot,
             |id| ui.tables.skill(id).and_then(|s| s.icon.as_ref()).map(|i| d2r_ui::playtest_hud::Icon { sheet: &i.sheet, frame: i.frame }), |id, source| skill_red.unusable(id, source), |id| ui.tables.bolts_of(&ui.snapshot, id), &ui.skill_keys);
         let mut sheet = skills.as_ref().map_or_else(d2r_ui::character_panel::CharacterSheet::default, |s| model::character_sheet(&ui.snapshot, &ui.tables, s));
+        let last_enemy = ui.last_enemy.clone();
+        sheet.fight = last_enemy.as_ref().map(|enemy| enemy.fight(&sheet));
         sheet.mod_buttons = ui.mod_windows.buttons(&ui.snapshot.hud.attributes);
         if char_open && model::running_defense_on() {
             let at = Instant::now();
@@ -6429,7 +6481,9 @@ impl App {
                 let modded = profile.self_sized_stats();
                 let text = |key: &str| ui.overlay.assets.text(key);
                 let game_type = text("@strexpansionchar1");
+                let game_id = crate::own_games::game_id();
                 let info = AutomapInfo {
+                    game_id: game_id.as_deref(),
                     game_name: config.game_name.as_deref(),
                     address: config.direct_address,
                     difficulty: ui.snapshot.difficulty,
@@ -6438,7 +6492,7 @@ impl App {
                     level_name,
                     mod_name: crate::mods::active_mod_name(),
                 };
-                if modded { info.modded_lines(show) } else { info.lines(show) }
+                if modded { info.modded_lines(&modded_automap(show)) } else { info.lines(show) }
             } else {
                 level_name.map(|s| vec![s.to_string()]).unwrap_or_default()
             }
@@ -6514,6 +6568,8 @@ impl App {
         let party_local_area = ui.snapshot.world_level.and_then(|id| tables.level_name(id));
         let trading = ui.trade.ui_flag;
         let (message_log, wire_view, chat_box) = (&mut ui.message_log, ui.snapshot.wire.clone(), &ui.chat_box);
+        let console = &mut ui.console;
+        console.hear(wire_view.as_deref().map_or(&[], |v| v.lines.as_slice()));
         #[cfg(not(feature = "world"))]
         let _ = &message_log;
         #[cfg(feature = "world")]
@@ -6600,6 +6656,7 @@ impl App {
         let held_visual = ui.snapshot.cursor_item.as_ref().map(|c| d2r_ui::inventory::ItemVisual {
             ethereal: c.ethereal,
             quantity: c.quantity,
+            ..Default::default()
         });
         let mut frame_cursor_mode = d2r_ui::hand_cursor::CursorMode::Hand;
         trace::mark(trace::Mark::UiCustomStart);
@@ -7514,16 +7571,30 @@ impl App {
                 {
                     ui.fury_candidate = Some(*hit);
                 }
-                let imm_line = hovered.as_mut().and_then(|title| {
-                    monster_hover_line(
-                        title, hovered_key, wire_view.as_deref(), native_caps, title_difficulty, &|k| u.assets.strings.get(k).cloned(),
-                    )
-                });
-                target_layout.draw_ui(
-                    u,
-                    target_strings,
-                    model::monster_target_with_additional(hovered.as_ref(), imm_line.as_deref()).as_ref(),
-                );
+                if let (Some(bar), Some(settings)) = (&target_layout.bar, super::monster_bar::BarSettings::active()) {
+                    let details = hovered_key.zip(wire_view.as_deref()).zip(native_caps)
+                        .and_then(|((key, wire), caps)| crate::monster_view::native_hover_details(key, wire, caps));
+                    if let (Some(title), Some((details, _))) = (&hovered, details) && let Some(enemy) = model::LastEnemy::new(&title.name, details) {
+                        ui.last_enemy = Some(enemy);
+                    }
+                    if let (Some(title), Some(target)) = (hovered.as_ref(), model::monster_target(hovered.as_ref())) {
+                        let text = super::monster_bar::bar_text(
+                            settings, title, details, &|k| u.assets.strings.get(k).cloned(), &|id| tables.skill_name(id),
+                        );
+                        bar.draw(u, target_layout, target_strings, &settings.sizes, &target, &text);
+                    }
+                } else {
+                    let imm_line = hovered.as_mut().and_then(|title| {
+                        monster_hover_line(
+                            title, hovered_key, wire_view.as_deref(), native_caps, title_difficulty, &|k| u.assets.strings.get(k).cloned(),
+                        )
+                    });
+                    target_layout.draw_ui(
+                        u,
+                        target_strings,
+                        model::monster_target_with_additional(hovered.as_ref(), imm_line.as_deref()).as_ref(),
+                    );
+                }
                 // Ground hover name banner for other players and player corpses (suppressed while dead).
                 let local_dead = ui.snapshot.movement.is_some_and(|m| matches!(m.life, crate::play::movement::LifeState::Dead | crate::play::movement::LifeState::Resurrecting));
                 if !has_object_title
@@ -7901,9 +7972,14 @@ impl App {
                 } else {
                     hero_level
                 };
-                let show_rolls = &crate::native_profile::data_profile().settings().items;
-                let rolls_shown = show_rolls.stat_ranges && (show_rolls.stat_ranges_always || ctrl_held);
-                let rolls_of = |i: &super::ItemView| if show_rolls.stat_ranges { roll_ranges(i, item_requirements.as_deref()) } else { Default::default() };
+                let rolls_wanted = {
+                    use d2r_ui::options::store::extras;
+                    extras::word(extras::ids::ITEM_ROLLS)
+                };
+                let has_rolls = crate::native_profile::data_profile().settings().items.stat_ranges && rolls_wanted != "off";
+                let rolls_always = rolls_wanted == "always";
+                let rolls_shown = has_rolls && (rolls_always || ctrl_held);
+                let rolls_of = |i: &super::ItemView| if has_rolls { roll_ranges(i, item_requirements.as_deref()) } else { Default::default() };
                 let item_rolls = rolls_of(item);
                 let mut tooltip_viewer = if on_hireling {
                     item_stat_lines::StatViewer::from_level(char_level)
@@ -8009,7 +8085,7 @@ impl App {
                 }
                 let mut hint_rows: Vec<item_tooltip::Line<'_>> =
                     quick_rows.into_iter().map(|t| item_tooltip::Line::new(t, Tint::Substring)).collect();
-                if !item_rolls.is_empty() && !show_rolls.stat_ranges_always {
+                if !item_rolls.is_empty() && !rolls_always {
                     hint_rows.push(item_tooltip::Line::new("Ctrl: possible rolls", Tint::Substring));
                 }
                 // The shop's lines (`super::vendor` note); ui: a store card takes the retail order and grey.
@@ -8318,6 +8394,10 @@ impl App {
             if chat_visible {
                 chat_whisper = u.with_pointer_blocked(chat_pointer_blocked, |u| chat_window.draw_open(u, chat_box.open_text(), &mut over_panel));
             }
+            if let Some(font) = chat_box.style() {
+                console.draw(u, font, [w as f32, h as f32]);
+            }
+            over_panel |= console.contains(u.input.cursor);
             // "You have died / Press ESC to continue." + CONTINUE button from youdiedmodalhd.json.
             if death_banner_on() {
                 let hardcore = ui.snapshot.party.as_deref().and_then(|p| p.hardcore).unwrap_or(false);
@@ -9338,7 +9418,16 @@ impl App {
             })
             && let Some(items) = extra_items.as_ref()
         {
-            match extra_pages::ctrl_click_fit(&pages_handle, &ui.inv_tabs, items, item.id, item.size) {
+            let charms = extra_pages::charm_layout(charm_page).filter(|layout| layout.page == items.page);
+            let outcome = match &charms {
+                Some(layout) => {
+                    let to = extra_pages::first_free(layout, items, item.size);
+                    sent.extend(to.map(|(x, y)| Action::MoveCharm(CharmMove { item_id: item.id, to: CharmTarget::Page { x, y } })));
+                    extra_pages::Outcome::Idle(extra_pages::Idle::NoFit)
+                }
+                None => extra_pages::ctrl_click_fit(&pages_handle, &ui.inv_tabs, items, item.id, item.size),
+            };
+            match outcome {
                 extra_pages::Outcome::Failed(error) => {
                     let text = error.to_string();
                     ui.message_log.push_local(&text, 1);
@@ -9351,6 +9440,18 @@ impl App {
         }
         if let Some(event) = side_panel_event {
             match event {
+                d2r_ui::inventory_tabs::SidePanelEvent::Cell(click) if click.page == d2_tables::charm_page::PAGE && charm_page.is_some() => {
+                    let local = ui.panel.selected_item(&inventory).and_then(|id| inventory.items.iter().find(|i| i.id == id)).map(|i| (i.id, i.size));
+                    let carried = held_id.map(|id| (id, held_size.unwrap_or([1, 1]))).or(local);
+                    let bag = |size: [u8; 2]| item_hints::bag_cell_for(ui.snapshot.inventory.as_deref()?, size, &[], None);
+                    let request = extra_pages::charm_layout(charm_page).zip(extra_items.as_ref())
+                        .and_then(|(layout, items)| extra_pages::charm_click(&layout, items, carried, click, item_ctrl, bag));
+                    if let Some(request) = request {
+                        sent.push(Action::MoveCharm(request));
+                        ui.panel.clear_local_selection();
+                        ui.panel.forget_press();
+                    }
+                }
                 d2r_ui::inventory_tabs::SidePanelEvent::Close => {}
                 d2r_ui::inventory_tabs::SidePanelEvent::PageSelected(_)
                 | d2r_ui::inventory_tabs::SidePanelEvent::SummaryMode(_) => {}
@@ -9547,6 +9648,12 @@ impl App {
         let transmute_held = crate::ui::esr_keys::EsrKeys::held(&ui.mod_keys)[1];
         if ui.esr_keys.transmute(crate::native_profile::data_profile().settings(), transmute_held, Instant::now()) {
             sent.push(Action::CubeTransmute { key: true });
+        }
+        for key in std::mem::take(&mut ui.feature_presses) {
+            match key {
+                FeatureKey::CharmPage => ui.toggle_extra_side_panel(),
+                key => sent.extend(key.command().as_deref().and_then(crate::wire::chat_input::server_command).map(Action::Wire)),
+            }
         }
         if std::mem::take(&mut ui.stance_press) {
             sent.extend(crate::wire::chat_input::server_command("/stance").map(Action::Wire));
@@ -12053,6 +12160,16 @@ impl App {
                             eprintln!("hand: R40 IdTarget no active item_targeting (targeting={:?})", ui.snapshot.item_targeting);
                         }
                     }
+                    AuditAction::Console { typed } => {
+                        use super::chat_box::ChatKey;
+                        if !ui.console.is_open() && console_on() {
+                            console_toggle(ui);
+                        }
+                        if ui.console.is_open() && !typed.is_empty() {
+                            console_key(ui, &self.actions, ChatKey::Text(typed.replace('+', " ")));
+                            console_key(ui, &self.actions, ChatKey::Enter);
+                        }
+                    }
                     AuditAction::Zoom => {
                         let ok = crate::ui::live::zoom_command();
                         eprintln!("hand: R69 Zoom ran={ok} scale={:.3}", crate::ui::live::camera_zoom_scale());
@@ -14084,7 +14201,65 @@ impl App {
         true
     }
 
+    /// The keys and the wheel of the console: Ctrl and the key left of 1 open and close it, and while it is open it
+    /// takes every key. True: the event is used up.
+    fn console_event(&mut self, event: &WindowEvent) -> bool {
+        use super::chat_box::ChatKey;
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let Some(ui) = self.ui.as_mut().filter(|ui| ui.overlay.screen == Screen::Closed) else { return false };
+        let event = match event {
+            WindowEvent::MouseWheel { delta, .. } if ui.console.contains(ui.cursor.map(|c| c as f32)) => {
+                ui.console.wheel(match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y.signum() as i32,
+                    MouseScrollDelta::PixelDelta(p) => p.y.signum() as i32,
+                });
+                self.redraw();
+                return true;
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => event,
+            _ => return false,
+        };
+        let key = if event.physical_key == PhysicalKey::Code(KeyCode::Backquote) && ui.ctrl && !ui.alt {
+            if event.repeat || !(ui.console.is_open() || console_on()) {
+                return false;
+            }
+            None
+        } else if ui.console.is_open() {
+            Some(event.logical_key.as_ref())
+        } else {
+            return false;
+        };
+        let Some(key) = key else {
+            console_toggle(ui);
+            self.redraw();
+            return true;
+        };
+        let key = match key {
+            Key::Named(NamedKey::Enter) => ChatKey::Enter,
+            Key::Named(NamedKey::Escape) => ChatKey::Escape,
+            Key::Named(NamedKey::Backspace) => ChatKey::Backspace,
+            Key::Named(NamedKey::Delete) => ChatKey::Delete,
+            Key::Named(NamedKey::ArrowLeft) => ChatKey::Left,
+            Key::Named(NamedKey::ArrowRight) => ChatKey::Right,
+            Key::Named(NamedKey::Home) => ChatKey::Home,
+            Key::Named(NamedKey::End) => ChatKey::End,
+            Key::Named(NamedKey::ArrowUp) => ChatKey::Up,
+            Key::Named(NamedKey::ArrowDown) => ChatKey::Down,
+            Key::Named(NamedKey::Tab) => ChatKey::Text("\t".into()),
+            _ => match &event.text {
+                Some(text) => ChatKey::Text(text.to_string()),
+                None => return true,
+            },
+        };
+        console_key(ui, &self.actions, key);
+        self.redraw();
+        true
+    }
+
     fn dispatch_window_event(&mut self, event: WindowEvent) {
+        if self.console_event(&event) {
+            return;
+        }
         #[cfg(feature = "world")]
         if let Some(ui) = &mut self.ui && ui.fury_display.is_some()
             && (self.shared.ended() || self.occluded || self.surface_occluded || self.stop_intent.is_some()
@@ -14929,48 +15104,7 @@ impl App {
                             return;
                         }
                         Some(ChatOutcome::Client(cmd)) => {
-                            use crate::wire::chat_input::ClientCommand;
-                            match cmd {
-                                ClientCommand::ToggleFps => {
-                                    ui.fps_overlay = !ui.fps_overlay;
-                                    let msg = if ui.fps_overlay {
-                                        "FPS display enabled."
-                                    } else {
-                                        "FPS display disabled."
-                                    };
-                                    ui.message_log.push_local(msg, 4);
-                                    ui.chat_window.push_local(msg, [0.95, 0.85, 0.45, 1.0]);
-                                }
-                                ClientCommand::ToggleNoPickup => {
-                                    ui.nopickup = !ui.nopickup;
-                                    let msg = if ui.nopickup {
-                                        "Item pickup disabled (hold Show Items to pick up)."
-                                    } else {
-                                        "Item pickup enabled."
-                                    };
-                                    ui.message_log.push_local(msg, 4);
-                                    ui.chat_window.push_local(msg, [0.95, 0.85, 0.45, 1.0]);
-                                }
-                                ClientCommand::Help => {
-                                    ui.message_log.push_local(IN_GAME_HELP, 4);
-                                    ui.chat_window.push_local(IN_GAME_HELP, [0.95, 0.85, 0.45, 1.0]);
-                                    if ui.chat_window.is_linked() {
-                                        ui.chat_window.realm_command("/help".into());
-                                    }
-                                }
-                                ClientCommand::SetPlayers(scaling) => {
-                                    write_store_players_scaling(&ui.overlay.options.store, scaling);
-                                    ui.last_difficulty_scaling = Some(scaling);
-                                    let _ = self.actions.send(Action::SetDifficultyScaling(scaling));
-                                    let msg = scaling.notice_text();
-                                    ui.message_log.push_local(msg.clone(), 4);
-                                    ui.chat_window.push_local(msg, [0.95, 0.85, 0.45, 1.0]);
-                                }
-                                ClientCommand::Reply { .. }
-                                | ClientCommand::ReplyUsage
-                                | ClientCommand::PlayersUsage
-                                | ClientCommand::PlayersInvalid => {}
-                            }
+                            run_client_command(ui, &self.actions, cmd);
                             self.redraw();
                             return;
                         }
@@ -15061,7 +15195,7 @@ impl App {
                 // Unified layout-aware VK resolution (logical -> unmodified -> physical W3C code).
                 let Some(vk) = key_vk(&event) else { return };
                 // Classic `G` key instant 3D HD <-> Legacy 2D graphics toggle (guarded by focus/chat/modal checks).
-                if !event.repeat && !ui.shift && !ui.ctrl && !ui.alt && vk == u16::from(b'G') {
+                if !event.repeat && !ui.shift && !ui.ctrl && !ui.alt && vk == u16::from(b'G') && crate::display::legacy_key_on() {
                     let text_focused = (chat_key_repeat_on() && text_input_owns_keys(ui))
                         || ui.chat_box.is_open()
                         || ui.chat_window.wants_keys();
@@ -17748,6 +17882,86 @@ fn non_mod_text_input_owns_keys(ui: &UiState) -> bool {
         || crate::mods::with_reference_panels(|host| host.any_open())
 }
 
+/// The mod has a console and the player wants it.
+fn console_on() -> bool {
+    use d2r_ui::options::store::extras;
+    crate::native_profile::data_profile().settings().console && extras::on(extras::ids::CONSOLE)
+}
+
+fn console_toggle(ui: &mut UiState) {
+    // A key held while the console opens is released into it.
+    ui.moves.clear();
+    ui.show_items_keys.clear();
+    ui.ui.quick.release_all();
+    ui.chat_box.close();
+    ui.console.toggle(ui.snapshot.wire.as_deref().map_or(&[], |v| v.lines.as_slice()));
+}
+
+fn console_key(ui: &mut UiState, actions: &ActionSender, key: super::chat_box::ChatKey) {
+    use super::chat_box::ChatKey;
+    use super::console::{Effect, Facts, Voice};
+    let effect = {
+        let Ok(options) = ui.overlay.options.store.read() else { return };
+        let tables = &ui.tables;
+        let facts = Facts { options: &options, areas: &|id| tables.level_name(id), game_id: crate::own_games::game_id() };
+        if key == ChatKey::Text("\t".into()) {
+            ui.console.complete(&facts);
+            Effect::None
+        } else {
+            ui.console.key(key, &facts)
+        }
+    };
+    match effect {
+        Effect::None => {}
+        Effect::Send(command) => {
+            let _ = actions.send(Action::Wire(command));
+        }
+        Effect::Client(command) => {
+            let said = run_client_command(ui, actions, command);
+            ui.console.print(&said, Voice::Answer);
+        }
+        Effect::Set { id, value } => {
+            if let Ok(mut store) = ui.overlay.options.store.write() {
+                store.set(id, value);
+                if let Err(why) = store.save() {
+                    ui.console.print(&format!("The option was not kept: {why}"), Voice::Wrong);
+                }
+            }
+        }
+    }
+}
+
+/// Runs a command of this client from the chat box or the console and gives what it said.
+fn run_client_command(ui: &mut UiState, actions: &ActionSender, command: crate::wire::chat_input::ClientCommand) -> String {
+    use crate::wire::chat_input::ClientCommand;
+    let said = match command {
+        ClientCommand::ToggleFps => {
+            ui.fps_overlay = !ui.fps_overlay;
+            if ui.fps_overlay { "FPS display enabled." } else { "FPS display disabled." }.to_owned()
+        }
+        ClientCommand::ToggleNoPickup => {
+            ui.nopickup = !ui.nopickup;
+            if ui.nopickup { "Item pickup disabled (hold Show Items to pick up)." } else { "Item pickup enabled." }.to_owned()
+        }
+        ClientCommand::Help => {
+            if ui.chat_window.is_linked() {
+                ui.chat_window.realm_command("/help".into());
+            }
+            IN_GAME_HELP.to_owned()
+        }
+        ClientCommand::SetPlayers(scaling) => {
+            write_store_players_scaling(&ui.overlay.options.store, scaling);
+            ui.last_difficulty_scaling = Some(scaling);
+            let _ = actions.send(Action::SetDifficultyScaling(scaling));
+            scaling.notice_text()
+        }
+        ClientCommand::Reply { .. } | ClientCommand::ReplyUsage | ClientCommand::PlayersUsage | ClientCommand::PlayersInvalid => return String::new(),
+    };
+    ui.message_log.push_local(said.clone(), 4);
+    ui.chat_window.push_local(said.clone(), [0.95, 0.85, 0.45, 1.0]);
+    said
+}
+
 fn text_input_owns_keys(ui: &UiState) -> bool {
     non_mod_text_input_owns_keys(ui)
         || ui.mod_overlays.as_ref().is_some_and(|overlays| overlays.captures_keyboard())
@@ -20380,7 +20594,7 @@ mod world_drop_tests {
             dexterity: Some(150),
             damage: vec![],
             defense: Some(900),
-            resistances: [Some(75); 4],
+            resistances: [Some(75); 6],
             skills: vec![],
             class_icon: Some("act2hireableicon".into()),
             life_percent: Some(100),
@@ -20444,22 +20658,26 @@ mod world_drop_tests {
             custom_players: None,
             level_name: Some("Blood Moor"),
             mod_name: Some("Eastern Sun Resurrected"),
+            game_id: Some("ABCD-EFGH"),
         };
+        // Without a stored choice the player gets ESR's lines, and the mod's name follows the mod.
+        assert_eq!(modded_automap(&d2_tables::GameSettings::D2RLOADER.automap), d2_tables::GameSettings::D2RLOADER.automap);
         let mut show = d2_tables::GameSettings::D2RLOADER.automap;
         let lines = |i: &AutomapInfo<'_>, show: &_| i.modded_lines(show);
         assert_eq!(
             lines(&info, &show),
-            ["Blood Moor", "Nightmare", "Camp on 192.168.1.20", "Eastern Sun Resurrected"]
+            ["Blood Moor", "Nightmare", "Camp on 192.168.1.20", "Join with ABCD-EFGH", "Eastern Sun Resurrected"]
         );
         // The host's own connection says nothing useful.
         let host = AutomapInfo { address: Some(std::net::Ipv4Addr::LOCALHOST), ..info };
         assert!(!lines(&host, &show).iter().any(|l| l.contains("127.")));
         (show.game_type, show.version) = (true, true);
         let all = lines(&AutomapInfo { custom_players: Some(4), ..info }, &show);
-        assert_eq!((all.len(), all[1].as_str()), (4, "Nightmare, EXPANSION, 4 players"));
-        assert!(all[3].starts_with("Eastern Sun Resurrected, engine "));
+        assert_eq!((all.len(), all[1].as_str()), (5, "Nightmare, EXPANSION, 4 players"));
+        assert!(all[4].starts_with("Eastern Sun Resurrected, engine "));
         (show.area, show.version, show.difficulty, show.address, show.game_type, show.mod_name) =
             (false, false, false, false, false, false);
+        show.game_id = false;
         assert_eq!(lines(&info, &show), ["Camp"]);
         assert_eq!(info.lines(&d2_tables::GameSettings::VANILLA.automap), ["Game: Camp", "Nightmare", "Blood Moor"]);
     }
@@ -20881,7 +21099,7 @@ mod slot_tests {
         let mut wire = WireView::default();
         let base = TargetView {
             name: "The Countess".into(), rank: TargetRank::SuperUnique, life: 0.75, corpse: false,
-            descriptor: Some("Demon Fire Enchanted".into()), immunity_masks: [0, 0, 3],
+            descriptor: Some("Demon Fire Enchanted".into()), immunity_masks: [0, 0, 3], bar: Default::default(),
         };
         let lookup = |k: &str| Some(if k == "strChatLevel" { "%d livello" } else { k }.to_owned());
         let draw = |wire: Option<&WireView>, actor, caps| {
@@ -20946,7 +21164,7 @@ mod slot_tests {
             rank: crate::presentation::TargetRank::SuperUnique,
             corpse: false,
             descriptor: Some("Demon Fire Enchanted Magic Resistant".into()),
-            immunity_masks: [0b00_0001, 0b00_0001, 0b00_0011],
+            immunity_masks: [0b00_0001, 0b00_0001, 0b00_0011], bar: Default::default(),
         };
         assert_eq!(t.immunity_mask(Some(0)), 0b00_0001);
         assert_eq!(t.immunity_mask(Some(2)), 0b00_0011);

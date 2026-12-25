@@ -10,7 +10,7 @@ use crate::{
 fn zone() -> ActiveZone {
     let tier = HeraldTier {
         curve: Some(HeraldCurve { asymptote: 200.0, slope: 0.0, midpoint: 0.0, vertical_shift: 0.0 }),
-        health_percent: 100, damage_percent: 50, treasure_level: 3,
+        health_percent: 100, damage_percent: 50, treasure_level: 3, ..Default::default()
     };
     ActiveZone {
         id: "test".into(),
@@ -21,6 +21,9 @@ fn zone() -> ActiveZone {
         herald_levels: [(2, "a", 1.0), (3, "a", 3.0), (4, "b", 1.0)].into_iter().map(|(level_id, group, weight)| {
             HeraldLevel { level_id, zone_data_id: group.into(), zone_completion_weight: weight }
         }).collect(),
+        umod_boosts: Vec::new(),
+        always_umods: Vec::new(),
+        level_rules: Vec::new(),
     }
 }
 
@@ -286,4 +289,118 @@ fn installed_ordinary_kill_spawns_a_new_unique_on_frame_125() {
         let output = MonsterOutput { st: &mut area.st };
         assert_ne!(output.umod_block(2).unwrap().monster_type & montype::UNIQUE, 0);
     }
+}
+
+/// The tables, the calendar's Hell zone with the Moor in it, and an area of ESR's game.
+fn esr_encounter() -> (Area, Game, ActiveZone) {
+    use crate::live_handoff::LiveGame;
+
+    let mut source = crate::item::esr_data_tests::source();
+    let mut active = Calendar::load(&mut source).unwrap().unwrap().active(1_764_892_800, "rotw", 2, false).unwrap();
+    active.levels = vec![2];
+    active.level_rules.clear();
+    let (combat, _) = crate::world::generated::installed_combat_rules(&mut source, 2).unwrap();
+    let classes = combat.summon.classes.clone().unwrap();
+    let mut rules = classes.rules(5, LiveGame { difficulty: 2, expansion: true, multiplayer: true }).unwrap();
+    rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+    let (mut area, game) = encounter(rules, &active, 2);
+    let (table, rows) = classes.spawn_tables().unwrap();
+    area.set_monstats(table, rows);
+    area.st.combat.rules = Some(combat);
+    area.set_population_tables(Arc::new(PopulationTables::read(&mut source).unwrap()));
+    (area, game, active)
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_a_herald_rolls_its_modifiers_and_leads_followers() {
+    let (mut area, game, active) = esr_encounter();
+    let tier = active.herald_tiers[1].clone();
+    let forced: Vec<u8> = tier.umod_boosts.iter().filter(|boost| boost.behavior == 1).map(|boost| boost.unique_mod).collect();
+    assert!(!forced.is_empty() && !tier.minions.is_empty());
+    area.st.zone_umod = Some(0);
+    let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
+    let leader = area.with_ctx(|ctx| ctx.spawn_herald(pending, 2)).unwrap();
+    let umods = area.st.combat.summon.umods[&leader].clone();
+    assert!((tier.min_unique_mods..=tier.max_unique_mods).contains(&(umods.len() as u32)), "{umods:?}");
+    assert!(forced.iter().all(|umod| umods.contains(umod)), "{umods:?}");
+    let followers: Vec<UnitId> = (leader + 1..area.st.units.len() as UnitId).collect();
+    let group = &tier.minions[0];
+    assert!((group.min..=group.max).contains(&(followers.len() as i32)));
+    let damage = |area: &Area, id: UnitId| ELEMENT_MASTERIES.map(|stat| area.st.units[id as usize].stat(stat));
+    for &id in &followers {
+        assert_ne!(area.monster_type_flags(id) & montype::MINION, 0);
+        assert!(area.with_ctx(|ctx| ctx.ai_owner(id) == Some(leader) && !ctx.herald_leader(id)));
+        let unit = &area.st.units[id as usize];
+        assert_eq!((unit.stat(HERALD_TIER), unit.state(HERALD)), (2, false));
+        assert!(damage(&area, id).iter().all(|&bonus| bonus >= tier.minion_damage_percent));
+    }
+    let unit = &area.st.units[leader as usize];
+    assert_eq!((unit.stat(HERALD_TIER), unit.state(HERALD), unit.stat(stat::HPREGEN)), (2, true, 0));
+    assert!(damage(&area, leader).iter().all(|&bonus| bonus >= tier.damage_percent));
+
+    // It leaves with its room and comes back the same.
+    let (bonus, max) = (damage(&area, leader), unit.stat(stat::MAXHP));
+    let save = inactive::SaveRules { save_monsters: true, restore: 1 };
+    let record = area.save_or_free_monster(leader, &save, &mut || 0).unwrap();
+    let spec = SpawnSpec { x: record.pos.0, y: record.pos.1, ..spawn(record.guid) };
+    area.add_spawns_with_restores(&game, &[spec], 1, std::slice::from_ref(&record));
+    area.restore_monster(&record, &|_| true);
+    let back = area.st.units.len() as UnitId - 1;
+    assert_eq!((damage(&area, back), area.st.units[back as usize].stat(stat::MAXHP)), (bonus, max));
+    assert_eq!(area.st.combat.summon.umods[&back], umods);
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_a_herald_has_two_different_auras() {
+    let (mut area, _, _) = esr_encounter();
+    let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
+    let leader = area.with_ctx(|ctx| ctx.spawn_herald(pending, 2)).unwrap();
+    area.with_ctx(|ctx| {
+        for seed in 1..200 {
+            let (first, _) = ctx.affix_aura(leader, 90, seed, -1).unwrap();
+            let (second, level) = ctx.affix_herald_aura(leader, 90, seed, first).unwrap();
+            assert!(first != second && level > 0);
+        }
+        // Another monster has one.
+        let other = ctx.spawn_monster_at_room_pos(0, 0, (120, 110), 5, mode::NEUTRAL, 3, 0).unwrap();
+        assert_eq!(ctx.affix_herald_aura(other, 90, 7, -1), None);
+    });
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_ordinary_monsters_of_a_terror_zone_share_a_modifier() {
+    let (mut area, _, active) = esr_encounter();
+    let shared = area.st.zone_umod.unwrap();
+    assert!(active.always_umods.iter().any(|umod| umod.unique_mod == i32::from(shared)));
+    area.set_terror_zone(Some(&active), 79);
+    assert_eq!(area.st.zone_umod, Some(shared));
+    area.with_ctx(|ctx| {
+        for (x, flags, want) in [(110, 0, Some(vec![shared])), (116, ELITE, None), (122, 2, None)] {
+            let unit = ctx.spawn_monster_at_room_pos(0, 0, (x, 110), 5, mode::NEUTRAL, 3, flags).unwrap();
+            assert_eq!(ctx.st.combat.summon.umods.get(&unit).cloned(), want, "flags {flags:#x}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_modifier_boosts_force_and_forbid() {
+    use crate::terror_zone::UmodBoost;
+
+    let tables = PopulationTables::read(&mut crate::item::esr_data_tests::source()).unwrap();
+    let roll = |seed: u32, boosts: &[UmodBoost]| {
+        let mut umods = [0; 9];
+        tables.roll_unique_umods(&mut Seed::from_initial(seed), 5, 2, true, &mut umods, (3, 3), boosts);
+        umods
+    };
+    let has = |umod: u8, boosts: &[UmodBoost]| (1..100).filter(|&seed| roll(seed, boosts).contains(&umod)).count();
+    let boost = |boost, behavior| [UmodBoost { unique_mod: 5, boost, behavior }];
+    let plain = has(5, &[]);
+    assert!(plain > 0 && plain < 99);
+    assert!(has(5, &boost(100, 0)) > plain);
+    assert_eq!((has(5, &boost(0, 1)), has(5, &boost(0, 2))), (99, 0));
+    assert_eq!(roll(9, &boost(0, 1))[0], 5);
 }

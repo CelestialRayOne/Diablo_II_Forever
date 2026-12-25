@@ -218,6 +218,8 @@ pub struct MonsterEntry {
     /// Monstats `Velocity` (the base walk speed, D2Common `UNITS_GetBaseVelocity`); `None` when
     /// the cell is empty or not a number.
     pub velocity: Option<i32>,
+    /// monstats `Run`.
+    pub run: Option<i32>,
     /// Monstats2 `SizeX` of the `MonStatsEx` row (D2Common `UNITS_GetUnitSizeX` reads
     /// `UNITS_GetMonStats2TxtRecordFromMonsterId`, no `Id` fallback); `None` when there is no such row or number.
     pub size_x: Option<i32>,
@@ -239,6 +241,8 @@ pub struct MonsterEntry {
     pub hidedead: bool,
     /// Installed monstats `primeevil` flag (Act Bosses, Diablo Clone, Baal Clone, Ubers, Colossal Ancients).
     pub prime_evil: bool,
+    /// The text of monstats `DescStr`, what the class is known for.
+    pub description: Option<String>,
     /// Installed `monstats.txt` base resistances per difficulty (`[Normal, Nightmare, Hell]`)
     /// in `[Fire, Cold, Lightning, Poison, Physical, Magic]` order matching `ui.json` `strScaryMonDesc1..=6`.
     pub resists: [[i16; 6]; 3],
@@ -484,12 +488,14 @@ impl MonsterCatalog {
                 name_file,
                 hd_token: tokens.get(&id.to_ascii_lowercase()).cloned(),
                 velocity: get("Velocity").trim().parse().ok(),
+                run: get("Run").trim().parse().ok(),
                 size_x,
                 walk_mode,
                 pet_pattern: (get("npc").trim() == "1" || get("inTown").trim() == "1") && get("interact").trim() != "1",
                 pet_presence: (get("npc").trim() == "1" || get("inTown").trim() == "1") && get("interact").trim() != "1",
                 hidedead,
                 prime_evil: get("primeevil").trim() == "1",
+                description: lookup(&strings, &get("DescStr")).1.filter(|text| !text.trim().is_empty()),
                 resists,
                 id,
             };

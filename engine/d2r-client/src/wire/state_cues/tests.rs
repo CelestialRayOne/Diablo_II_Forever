@@ -208,3 +208,11 @@ fn paladin_aura_rapid_switch_back_and_delayed_off_does_not_double_play() {
         assert!(c.sounds.is_empty());
     }
 }
+
+#[test]
+fn a_hex_colours_the_weapon_and_a_warlock_without_one_has_state_eight() {
+    let rows = StateRows::parse(b"state\tonsound\toffsound\tnotondead\tvfxweaponstate\nnone\t\t\t\t\nhexbane\t\t\t\t1\nhexpurge\t\t\t\t4\n").unwrap();
+    assert_eq!(rows.player_weapon_state(Some(7), |_| true), 5);
+    assert_eq!(rows.player_weapon_state(Some(7), |state| state == 0), 8);
+    assert_eq!(rows.player_weapon_state(Some(1), |_| false), 0);
+}

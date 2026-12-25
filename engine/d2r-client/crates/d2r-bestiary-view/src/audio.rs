@@ -1889,6 +1889,11 @@ impl Audio {
                 m.set_duration(v, row.duration);
             }
         }
+        if let Some(v) = id.filter(|_| row.solo) {
+            if let Ok(mut m) = cost::lock(&self.mixer) {
+                m.set_solo(v, true);
+            }
+        }
         if let (Some(v), Some(mut p)) = (id, placed) {
             p.voice = v;
             self.placed.push(p);
@@ -8528,6 +8533,7 @@ sorceress {sorc:?}");
             ("videooptionspanel_hd.json", include_str!("../../../../d2r-engine/crates/d2r-ui/layouts/videooptionspanelhd.json")),
             ("gameplayoptionspanel_hd.json", include_str!("../../../../d2r-engine/crates/d2r-ui/layouts/gameplayoptionspanelhd.json")),
             ("vieweroptionspanel_hd.json", include_str!("../../../../d2r-engine/crates/d2r-ui/layouts/vieweroptionspanelhd.json")),
+            ("extrasoptionspanel_hd.json", include_str!("../../../../d2r-engine/crates/d2r-ui/layouts/extrasoptionspanelhd.json")),
         ] {
             texts.push((f.to_string(), t.to_string()));
         }

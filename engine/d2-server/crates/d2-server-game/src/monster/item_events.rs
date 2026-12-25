@@ -536,7 +536,7 @@ impl Ctx<'_> {
         if cur_hp >= max_hp {
             return 0;
         }
-        let new_hp = cur_hp.wrapping_add(val.wrapping_shl(8)).max(0).min(max_hp);
+        let new_hp = cur_hp.saturating_add(val.wrapping_shl(8)).max(0).min(max_hp);
         self.um(unit).set(stat::HITPOINTS, new_hp);
         self.set_unit_overlay(unit, 0x97);
         1

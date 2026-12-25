@@ -113,9 +113,9 @@ pub struct HirelingSheet<'a> {
     /// minimum, maximum per weapon
     pub damage: Measured<[u32; 2]>,
     pub defense: Option<i32>,
-    /// The shown values, fire, cold, lightning, poison (penalty, cap and floor applied by the product, as for the
-    /// character sheet).
-    pub resistances: [Option<i32>; 4],
+    /// The shown values, fire, cold, lightning, poison, magic, physical (penalty, cap and floor applied by the product,
+    /// as for the character sheet).
+    pub resistances: [Option<i32>; 6],
     /// `HrSkillIcon` frames of `Skill0..2` (module note: `skilldesc.txt` `HireableIconCel`).
     pub skill_icons: [Option<u32>; 3],
     /// Equipped items at [`Location::Equipment`] (`bodylocs.txt` row); items elsewhere are ignored.
@@ -414,6 +414,8 @@ fn content(path: &str, sheet: &HirelingSheet<'_>, text: &dyn Fn(&str) -> String)
         ("ColdText", _) => resistance(1),
         ("LightningText", _) => resistance(2),
         ("PoisonText", _) => resistance(3),
+        ("MagicText", _) => resistance(4),
+        ("PhysicalText", _) => resistance(5),
         _ => Content::Layout,
     }
 }

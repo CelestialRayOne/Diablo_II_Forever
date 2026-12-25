@@ -152,6 +152,8 @@ pub struct GameSettings {
     pub stash: StashSettings,
     /// Life, level, auras and resistances on the monster health bar.
     pub monster_hud: bool,
+    /// The in-game console, and the cheats it can turn on in an own game.
+    pub console: bool,
     pub gold_pickup: Option<GoldPickup>,
     pub formula_stats: FormulaStats,
     /// Items that need a perk (ESR).
@@ -161,6 +163,12 @@ pub struct GameSettings {
     pub crossbow: Option<crate::crossbow::CrossbowRules>,
     /// How belts share and refill their columns.
     pub belts: Option<crate::belts::BeltRules>,
+    /// How the Chronicle fills and marks drops.
+    pub chronicle: Option<crate::chronicle_tracker::Tracker>,
+    /// What the Rerolling Orb key takes.
+    pub orb_store: Option<crate::orb_store::OrbStore>,
+    /// The page of its own for charms.
+    pub charm_page: Option<crate::charm_page::CharmPage>,
     /// What stacked materials turn into.
     pub conversions: Option<crate::conversions::Conversions>,
     pub socket_perks: Option<crate::socket_perks::SocketPerks>,
@@ -217,12 +225,16 @@ impl GameSettings {
         player: PlayerSettings { respec: false, drop_mercenary_equipment: false },
         stash: VANILLA_STASH,
         monster_hud: false,
+        console: false,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
         unusable_items: None,
         craft_perks: None,
         crossbow: None,
         belts: None,
+        chronicle: None,
+        orb_store: None,
+        charm_page: None,
         conversions: None,
         socket_perks: None,
         dig_perks: None,
@@ -243,12 +255,16 @@ impl GameSettings {
         automap: AutomapSettings { address: true, game_id: true, mod_name: true, ..VANILLA_AUTOMAP },
         stash: StashSettings { shared_gold_pays: true, ..VANILLA_STASH },
         monster_hud: false,
+        console: true,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
         unusable_items: None,
         craft_perks: None,
         crossbow: None,
         belts: None,
+        chronicle: None,
+        orb_store: None,
+        charm_page: None,
         conversions: None,
         socket_perks: None,
         dig_perks: None,
@@ -274,6 +290,8 @@ impl GameSettings {
             files.insert(stem.strip_prefix(AUTHOR).unwrap_or(stem).to_owned(), text);
         }
         let (mut settings, problems) = Self::parse(files)?;
+        let table = std::fs::read_to_string(package.join(crate::charm_page::TABLE)).ok();
+        settings.charm_page = crate::charm_page::read(&settings, table.as_deref());
         settings.decide();
         Ok(Some((settings, problems)))
     }
@@ -317,6 +335,9 @@ impl GameSettings {
         settings.socket_perks = crate::socket_perks::SocketPerks::read(settings.plugin("jeweler", ""), settings.plugin("archaeology", ""));
         settings.crossbow = crate::crossbow::read(&settings);
         settings.belts = crate::belts::read(&settings);
+        settings.chronicle = crate::chronicle_tracker::read(&settings);
+        settings.orb_store = crate::orb_store::read(&settings);
+        settings.charm_page = crate::charm_page::read(&settings, None);
         settings.conversions = settings.plugin("material-upgrade", "").and_then(crate::conversions::Conversions::read);
         settings.dig_perks = crate::dig_perks::DigPerks::read(settings.plugin("archaeology", ""));
         settings.unusable_items = settings.plugin("unusable-items", "").map(crate::unusable_items::UnusableItems::read);
@@ -427,6 +448,8 @@ impl GameSettings {
             });
         });
         section("monster_hud", &mut |s| s.bool("enabled", &mut self.monster_hud));
+        let developer = file.table.get("d2rloader").and_then(|t| t.get("developer")).and_then(Value::as_table).unwrap_or(&none);
+        Section { file: LOADER_FILE, name: "developer", table: developer, problems: file.problems }.bool("enable_console", &mut self.console);
     }
 
     /// Plugins that set the same limits as D2RLoader have the last word.

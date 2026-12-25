@@ -1,5 +1,5 @@
 //! pCltDoFunc tail: the classic client missile functions outside the basic, firewall and nova families, as data-driven handlers.
-use super::{func_of, lookup, misshits, missdos, Bound, Ctx, FuncKind, GenericPlan, Hit, Launch, Layer, MissDo, Registry, Row};
+use super::{Bound, Ctx, formula, func_of, FuncKind, GenericPlan, Hit, Launch, Layer, MissDo, Registry, Row};
 use crate::map_particles::cast::{int, Creation, MissilePlan};
 use crate::map_particles::castapi::blizzard::{children as fall_children, Field, FIXTURE_SEED};
 use crate::map_particles::castapi::chargedbolt::{cell_centre_world, world_cell, Seed, PATH_HIGH_SEED};
@@ -7,7 +7,6 @@ use crate::map_particles::castapi::druid::{cell_children, cell_free, col, erupti
 use crate::map_particles::castapi::firewall::{dir_q12, firewall_velocity};
 use crate::map_particles::castapi::{CastInput, EffectMotion, EffectUnit, Fixed};
 use crate::map_particles::diablo::CLASSIC_HZ;
-use d2r_game::missile_unit_hit::eval_skill_calc;
 use std::sync::Arc;
 
 const N_RANGE: usize = 0;
@@ -151,13 +150,8 @@ fn slot(row: &Row, column: &str) -> Option<String> {
     col(row, column).map(str::to_string)
 }
 
-fn skill_params(cx: &Ctx) -> [i32; 8] {
-    std::array::from_fn(|k| int(cx.skill, &format!("Param{}", k + 1)).unwrap_or(0))
-}
-
 fn skill_calc(cx: &Ctx, column: &str) -> Result<i32, String> {
-    let formula = cx.skill.get(column).map(String::as_str).unwrap_or("");
-    eval_skill_calc(formula, &skill_params(cx), cx.lvl as i32, &|_| Some(cx.lvl as i32)).map_err(|e| format!("skills.txt {column}: {e}"))
+    formula(cx, cx.skill.get(column).map(String::as_str).unwrap_or("")).map_err(|e| format!("skills.txt {column}: {e}"))
 }
 
 /// The missile `Range`: an integer, or a skill formula (`par1+2`, `25+15*lvl`) at the cast level; a `skill('X'.lvl)` term reads that level too.
@@ -168,7 +162,7 @@ fn range_of(cx: &Ctx, row: &Row) -> Result<i32, String> {
     }
     match raw.parse::<i32>() {
         Ok(n) => Ok(n.max(1)),
-        Err(_) => eval_skill_calc(raw, &skill_params(cx), cx.lvl as i32, &|_| Some(cx.lvl as i32)).map(|n| n.max(1)).map_err(|e| format!("missile {} Range: {e}", name_of(row))),
+        Err(_) => formula(cx, raw).map(|n| n.max(1)).map_err(|e| format!("missile {} Range: {e}", name_of(row))),
     }
 }
 
@@ -197,17 +191,15 @@ fn kid_of(cx: &Ctx, layer: &mut Layer, own_name: &str, name: &str, falling: bool
     let r = resolved_row.as_ref().unwrap_or(row);
     let vel = int(r, "Vel").unwrap_or(0) + cx.lvl as i32 * int(r, "VelLev").unwrap_or(0) / 8;
     let mut kid = Kid { name: name_of(row), vel, plan: None, motion: None, hit: None };
-    match func_of(row, FuncKind::MissDo)? {
-        None | Some(1) => {
+    match super::do_layer(cx, row)?.filter(|(_, l)| l.func != 1) {
+        None => {
             let range = if falling { landing_frames(row) } else { range_of(cx, row)? };
             if let Some(p) = super::create::child_row_plan(cx, row, Some(range))? {
                 kid.plan = Some(layer.plans.len());
                 layer.plans.push(p);
             }
         }
-        Some(f) => {
-            let h = lookup(FuncKind::MissDo, f, missdos(), |h| h.ids(), |h| h.refused()).map_err(|e| format!("missile {name}: {e}"))?;
-            let child_layer = h.plan(cx, f, row)?;
+        Some((h, child_layer)) => {
             if !child_layer.plans.iter().any(|p| p.missile.eq_ignore_ascii_case(&kid.name))
                 && let Some(p) = super::create::child_row_plan(cx, row, None)?
             {
@@ -217,10 +209,9 @@ fn kid_of(cx: &Ctx, layer: &mut Layer, own_name: &str, name: &str, falling: bool
             layer.children.push(Bound::MissDo(h, child_layer));
         }
     }
-    if let Some(f) = func_of(row, FuncKind::MissHit)? {
-        let h = lookup(FuncKind::MissHit, f, misshits(), |h| h.ids(), |h| h.refused()).map_err(|e| format!("missile {name}: {e}"))?;
+    if let Some(hit) = super::hit_layer(cx, row)? {
         kid.hit = Some(layer.children.len());
-        layer.children.push(Bound::MissHit(h, h.plan(cx, f, row)?));
+        layer.children.push(hit);
     }
     Ok(kid)
 }
@@ -231,7 +222,7 @@ fn falling_ids(cx: &Ctx, row: &Row) -> Result<((i32, i32), Vec<Option<String>>),
     let lo = id_of(&first)?;
     let hi = slot(row, "CltSubMissile2").map(|n| id_of(&n)).transpose()?.map_or(lo, |h| h.max(lo));
     let names = (lo..=hi)
-        .map(|id| cx.tables.missiles.iter().find(|r| int(r, "*ID") == Some(id)).map(|r| Some(name_of(r))).ok_or(format!("missiles.txt has no id {id}")))
+        .map(|id| cx.tables.missile_of_id(id).map(|r| Some(name_of(r))).ok_or(format!("missiles.txt has no id {id}")))
         .collect::<Result<_, _>>()?;
     Ok(((lo, hi), names))
 }
@@ -785,7 +776,7 @@ mod tests {
     use crate::map_particles::cast::{Release, MISSILES_JSON, MISSILES_TXT, SKILLS_TXT};
     use crate::map_particles::castapi::druid::orbit;
     use crate::map_particles::castapi::firewall::maker;
-    use crate::map_particles::generic::{audit, coverage, create, missdo, missile_layers, FuncKind, Tables};
+    use crate::map_particles::generic::{audit, coverage, create, missdo, missile_layers, Tables};
     use serde_json::json;
     use std::collections::BTreeMap;
 

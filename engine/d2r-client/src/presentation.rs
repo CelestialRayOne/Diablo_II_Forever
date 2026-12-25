@@ -22,6 +22,7 @@ pub mod cube;
 pub mod hireling;
 pub mod party; // The Party screen (partypanelhd.json) with the session roster
 pub mod message_log; // The game message lines (hudmessagepanelhd.json)
+pub mod console; // The command line of a modded game (Ctrl and the key left of 1)
 pub mod chat_box; // The chat input box (chatpanelhd.json)
 pub mod chat_window;
 pub mod trade; // The player trade panel (tradelayouthd.json)
@@ -40,6 +41,7 @@ pub mod terror_shake;
 pub mod level_banner; // the level entry title (hudlevelnameshd.json)
 pub mod level_up;
 pub mod model;
+pub mod monster_bar; // The rows of a mod's bar over a monster (monster-display.toml)
 #[cfg(feature = "world")]
 pub mod npc_body_frame;
 pub mod fury_observer;
@@ -200,6 +202,8 @@ pub struct Snapshot {
     /// controls visibility. Leave the rating blank if inputs are missing or a rule is unsupported, including
     /// dual wielding, weapon masteries, skill formulas and uncertain skill levels.
     pub attack_ratings: [Option<u32>; 2],
+    /// A mod's server tells these itself; they fill what is blank above and in `attack_damages`.
+    pub sheet_hands: Option<d2_gs::d2r::SheetHands>,
     /// Character sheet damage ranges include elemental bonuses for Attack and `descdam` 7 skills with a
     /// plain level formula in `ddam calc` (Jab, Impale and Fend). The skill's `descdam` controls visibility.
     /// Leave the range blank for unknown inputs, other skills, dual wielding, masteries, poison or
@@ -279,6 +283,8 @@ pub struct Snapshot {
     /// Global skill delay cooldown (`STATE_SKILLDELAY` 121 or active local delay timer) is running;
     /// `ui::skill_use` tints every delayed skill red on the HUD and active skill bar.
     pub skill_delay_active: bool,
+    /// A mod's skills whose cooldown runs, red as well.
+    pub cooling_skills: Vec<u16>,
     /// The connected cast guard's equipment result, published with the confirmed hand skills.
     pub weapon_skills: Option<crate::casts::WeaponSkillAvailability>,
     /// The local hero placed by the server in this act.
@@ -342,8 +348,8 @@ pub struct HirelingView {
     /// 0, 1 or 2 ranges (min, max): missing, one weapon, two.
     pub damage: Vec<[u32; 2]>,
     pub defense: Option<i32>,
-    /// fire, cold, lightning, poison as shown (penalty and caps applied by the owner).
-    pub resistances: [Option<i32>; 4],
+    /// fire, cold, lightning, poison, magic, physical as shown (penalty and caps applied by the owner).
+    pub resistances: [Option<i32>; 6],
     /// skills.txt ids of the hireling's skills in the installed hireling.txt `Skill1..6` order, only when every
     /// installed row of its class (and the game's Version) lists the same skills; otherwise empty
     /// (`crate::hireling_feed::HirelingTables::skills`).
@@ -379,7 +385,7 @@ impl HirelingView {
         [Option<u32>; 2],
         Vec<[u32; 2]>,
         Option<i32>,
-        [Option<i32>; 4],
+        [Option<i32>; 6],
         Vec<u16>,
         (Option<String>, Option<u16>, Option<bool>, bool),
     ) {
@@ -806,6 +812,20 @@ pub struct TargetView {
     /// Precomputed 6-bit immunity masks per difficulty (`[Normal, Nightmare, Hell]`) from
     /// installed `monstats.txt` resistances + unique modifiers (`umods`).
     pub immunity_masks: [u8; 3],
+    /// What a mod's bar says beside the name.
+    pub bar: BarFacts,
+}
+
+/// The parts of a monster's description, apart from the single line [`TargetView::descriptor`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BarFacts {
+    pub boss: bool,
+    /// "Demon" or "Undead".
+    pub kind: Option<String>,
+    /// monstats `DescStr`.
+    pub description: Option<String>,
+    /// Modifier number and word.
+    pub modifiers: Vec<(u8, String)>,
 }
 
 impl TargetView {
@@ -905,6 +925,13 @@ pub enum NameStatus {
     Provisional,
 }
 
+/// A set item, unique or runeword as the Chronicle knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Find {
+    Known(d2r_ui::chronicle::model::Key),
+    Unidentified,
+}
+
 /// What the packets decoded about one item for its hover description; `None` / [`HoverField::Unknown`] = not decoded
 /// (left out, never guessed). Defense and requirements are not decoded yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -943,6 +970,10 @@ pub struct ItemHover {
     pub runeword: Option<bool>,
     /// Itemtypes `rune` is in the base row's type chain; `None` when itemtypes.txt was not read.
     pub rune: Option<bool>,
+    /// Itemtypes `char` is in the base row's type chain.
+    pub charm: bool,
+    /// What the Chronicle would list the item as.
+    pub find: Option<Find>,
     /// The resolved base row's installed `EventItem` flag.
     pub event_item: Option<bool>,
     /// Socket total (the count the item keeps) and filled count; `Absent` without the socketed flag.
@@ -1297,6 +1328,8 @@ pub enum Action {
     /// page 3 at the footprint's top-left cell (`crate::cube_actions::plan_cube_cursor_place`; the local cursor item,
     /// own cube items, one request at a time).
     PlaceCursorInCube { item_id: u32, column: u8, row: u8 },
+    /// A move to, from or within the charm inventory (`crate::charm_actions::plan`).
+    MoveCharm(crate::charm_actions::CharmMove),
     /// A click on our trade grid (`crate::trade_actions::TradeItemMove`): the game state owner
     /// plans it with the trade planner while the trade screen is open.
     TradeItem(crate::trade_actions::TradeItemMove),
@@ -1947,7 +1980,7 @@ pub fn offline_snapshot() -> Snapshot {
         rank: TargetRank::Normal,
         corpse: false,
         descriptor: None,
-        immunity_masks: [0; 3],
+        immunity_masks: [0; 3], bar: Default::default(),
     });
     let gold = 1234;
     let level = hud.attributes.get(&12).copied().unwrap_or(1);
@@ -2066,6 +2099,7 @@ pub fn offline_snapshot() -> Snapshot {
         vital_maxima: [None; 3],
         vital_max_stamina_q8: None,
         attack_ratings: [None; 2],
+        sheet_hands: None,
         attack_damages: [None; 2],
         // AUTHORED offline hireling (D2R_CLIENT_OFFLINE_HIRELING=1): a Rogue Scout (installed hireling.txt Class 271),
         // level 9, life 120 / 150, no name, skills or items.
@@ -2168,6 +2202,7 @@ pub fn offline_snapshot() -> Snapshot {
         den_of_evil_available: None,
         hero_town: false,
         skill_delay_active: false,
+        cooling_skills: Vec::new(),
         weapon_skills: None,
         world_hero: None,
         world_rooms: Vec::new(),

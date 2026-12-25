@@ -12,6 +12,7 @@ use std::sync::Arc;
 pub(crate) mod cltdo_a;
 pub(crate) mod cltdo_b;
 pub(crate) mod create;
+pub(crate) mod event;
 pub(crate) mod lob;
 pub(crate) mod misshit;
 pub(crate) mod missdo;
@@ -45,6 +46,122 @@ impl PlanGuard {
             Ok(Self)
         })
     }
+}
+
+/// What the caster's formulas read: rank and level of its skills, and its stats, by lower-case name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Caster {
+    pub skills: std::collections::HashMap<String, (i32, i32)>,
+    pub stats: std::collections::HashMap<String, i32>,
+}
+
+thread_local! {
+    static CASTER: RefCell<Option<Arc<Caster>>> = const { RefCell::new(None) };
+    /// While a plan tolerates them: the client functions it had to leave out.
+    static GAPS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// While a plan is recorded: the missiles.txt rows it read.
+    static TOUCHED: RefCell<Option<BTreeSet<String>>> = const { RefCell::new(None) };
+}
+
+/// A missing client function leaves its missile without that behaviour while a plan tolerates gaps, else it is an error.
+fn tolerate<T>(found: Result<Option<T>, String>) -> Result<Option<T>, String> {
+    found.or_else(|e| GAPS.with_borrow_mut(|gaps| match gaps {
+        Some(gaps) => {
+            gaps.push(e);
+            Ok(None)
+        }
+        None => Err(e),
+    }))
+}
+
+/// `text` with the terms that name other cells of the row written out: `clcN` (calcN), `astN` (aurastatcalcN), Param9 and up.
+fn written_out(skill: &Row, text: &str, depth: usize) -> String {
+    let word_of = |word: &str| -> String {
+        let low = word.to_ascii_lowercase();
+        let number = |head: &str| low.strip_prefix(head)?.parse::<u32>().ok();
+        let cell = number("clc").map(|n| format!("calc{n}")).or_else(|| number("ast").map(|n| format!("aurastatcalc{n}")));
+        match cell {
+            Some(cell) if depth > 0 => {
+                let inner = skill.get(&cell).map_or("", |v| v.trim().trim_matches('"'));
+                if inner.is_empty() { "0".into() } else { format!("({})", written_out(skill, inner, depth - 1)) }
+            }
+            _ if low == "sksrc" => "skill".into(),
+            _ => match number("par").filter(|n| *n > 8 && *n < 30) {
+                Some(n) => int(skill, &format!("Param{n}")).unwrap_or(0).to_string(),
+                None => word.into(),
+            },
+        }
+    };
+    let (mut out, mut word, mut quoted) = (String::new(), String::new(), false);
+    for c in text.chars().chain(['\0']) {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        // `skill('X'.clc3)` means the cell of X, not of this row.
+        out += &if quoted || out.ends_with("'.") { std::mem::take(&mut word) } else { word_of(&std::mem::take(&mut word)) };
+        quoted ^= c == '\'';
+        if c != '\0' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A skills.txt or missiles.txt formula at the cast's level. Without a known caster every skill it names has that level and every stat is 0.
+pub(crate) fn formula(cx: &Ctx, text: &str) -> Result<i32, String> {
+    row_formula(cx.skill, cx.lvl, CASTER.with_borrow(Clone::clone), text)
+}
+
+pub(crate) fn row_formula(row: &Row, lvl: u32, caster: Option<Arc<Caster>>, text: &str) -> Result<i32, String> {
+    row_formula_at(row, lvl, caster, text, 0)
+}
+
+/// `text` with the cells of other skills it names (`skill('X'.clc6)`, `skill('X'.par3)`) worked out at the caster's level of them.
+fn other_cells(row: &Row, lvl: u32, caster: &Option<Arc<Caster>>, text: &str, depth: usize) -> Result<String, String> {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find("skill('") {
+        let (before, call) = rest.split_at(at);
+        let Some((name, (cell, after))) = call["skill('".len()..].split_once("'.").and_then(|(name, tail)| Some((name, tail.split_once(')')?))) else { break };
+        out += before;
+        rest = after;
+        if matches!(cell.trim().to_ascii_lowercase().as_str(), "lvl" | "blvl") {
+            out += &call[..call.len() - after.len()];
+            continue;
+        }
+        if depth > 6 {
+            return Err(format!("{text}: skills name each other in a ring"));
+        }
+        let own = row.get("skill").is_some_and(|own| own.eq_ignore_ascii_case(name));
+        let other = if own { None } else { Some(calc_row(name).ok_or_else(|| format!("skills.txt has no row {name}"))?) };
+        let level = caster.as_ref().map_or(lvl, |c| c.skills.get(&name.to_ascii_lowercase()).map_or(0, |s| s.1.max(0) as u32));
+        out += &format!("({})", row_formula_at(other.as_deref().unwrap_or(row), level, caster.clone(), cell, depth + 1)?);
+    }
+    Ok(out + rest)
+}
+
+/// The formula cells and parameters of the active skills.txt row `name`.
+fn calc_row(name: &str) -> Option<Arc<Row>> {
+    static ROWS: std::sync::OnceLock<std::collections::HashMap<String, Arc<Row>>> = std::sync::OnceLock::new();
+    let game = d2r_assets::gamefiles::active()?;
+    let rows = ROWS.get_or_init(|| {
+        let rows = super::cast::tsv_rows(&game.read(super::cast::SKILLS_TXT).unwrap_or_default());
+        let cell = |k: &str| k.starts_with("calc") || k.starts_with("Param") || k.starts_with("aurastatcalc");
+        rows.iter().map(|r| {
+            let kept = r.iter().filter(|(k, v)| cell(k) && !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
+            (r.get("skill").map_or(String::new(), |s| s.to_ascii_lowercase()), Arc::new(kept))
+        }).collect()
+    });
+    rows.get(&name.to_ascii_lowercase()).cloned()
+}
+
+fn row_formula_at(row: &Row, lvl: u32, caster: Option<Arc<Caster>>, text: &str, depth: usize) -> Result<i32, String> {
+    let params: [i32; 8] = std::array::from_fn(|k| int(row, &format!("Param{}", k + 1)).unwrap_or(0));
+    let text = written_out(row, text.trim().trim_matches('"'), 4);
+    let text = other_cells(row, lvl, &caster, &text, depth)?;
+    let skill = |name: &str| Some(caster.as_ref().map_or(lvl as i32, |c| c.skills.get(&name.to_ascii_lowercase()).map_or(0, |s| s.0)));
+    let stat = |name: &str, _: &str| Some(caster.as_ref().and_then(|c| c.stats.get(&name.to_ascii_lowercase()).copied()).unwrap_or(0));
+    d2r_game::missile_unit_hit::eval_skill_calc_env(&text, &params, lvl as i32, &d2r_game::missile_unit_hit::SkillCalcEnv { skill: &skill, stat: &stat, edmn: None, edmx: None })
 }
 
 impl Drop for PlanGuard {
@@ -97,8 +214,19 @@ impl Tables {
         self.skills.iter().find(|r| int(r, "*Id") == Some(id as i32)).ok_or(format!("skills.txt has no row {id}"))
     }
     pub(crate) fn missile(&self, name: &str) -> Result<&Row, String> {
-        self.missiles.iter().find(|r| r.get("Missile").is_some_and(|m| m.eq_ignore_ascii_case(name))).ok_or(format!("missiles.txt has no row {name}"))
+        touched(self.missiles.iter().find(|r| r.get("Missile").is_some_and(|m| m.eq_ignore_ascii_case(name)))).ok_or(format!("missiles.txt has no row {name}"))
     }
+    /// The missiles.txt row of missile number `id`.
+    pub(crate) fn missile_of_id(&self, id: i32) -> Option<&Row> {
+        touched(self.missiles.iter().find(|r| int(r, "*ID") == Some(id)))
+    }
+}
+
+fn touched(row: Option<&Row>) -> Option<&Row> {
+    if let Some(name) = row.and_then(|r| r.get("Missile")) {
+        TOUCHED.with_borrow_mut(|t| t.as_mut().map(|t| t.insert(name.clone())));
+    }
+    row
 }
 
 /// What a handler's `plan` sees: the tables and the skill row being resolved.
@@ -123,7 +251,7 @@ impl Ctx<'_> {
     }
     /// A standing unit of the missile row `missile` (explosion, hit sub-missile): no motion, its Range is its clock.
     pub(crate) fn unit_plan(&self, missile: &str) -> Result<MissilePlan, String> {
-        explosion_plan(self.read, &self.tables.map, &self.tables.missiles, missile, self.id, self.name)
+        explosion_plan(self.read, &self.tables.map, std::slice::from_ref(self.tables.missile(missile)?), missile, self.id, self.name)
     }
     /// A standing unit of the overlays.txt overlay `overlay` (target or hit overlay).
     pub(crate) fn overlay_plan(&self, overlay: &str) -> Result<MissilePlan, String> {
@@ -356,6 +484,12 @@ impl std::fmt::Debug for GenericPlan {
 }
 
 impl GenericPlan {
+    /// A skill without a missile: its cast overlay and the effects of its clip are all it draws.
+    fn bare(skill: u32, name: &str) -> Self {
+        let base = MissilePlan { missile: String::new(), ..super::castapi::diabclip::clip_plan(skill, name, "", 0.0) };
+        Self { skill, name: name.to_owned(), lvl: 1, base, create: &CLIENT_ONLY, layers: Vec::new() }
+    }
+
     /// Every program plan to pack and bind: the creation chain plus the plans of every layer.
     pub(crate) fn plans(&self) -> Vec<&MissilePlan> {
         fn walk<'a>(layers: &'a [Bound], out: &mut Vec<&'a MissilePlan>) {
@@ -612,15 +746,23 @@ pub(crate) fn straight_units(plan: &MissilePlan, cast: &CastInput, launch: &Laun
 pub(crate) fn missile_layers(cx: &Ctx, name: &str) -> Result<Vec<Bound>, String> {
     let row = cx.tables.missile(name)?;
     let mut out = Vec::new();
-    if let Some(f) = func_of(row, FuncKind::MissDo)? {
-        let h = lookup(FuncKind::MissDo, f, missdos(), |h| h.ids(), |h| h.refused()).map_err(|e| format!("missile {name}: {e}"))?;
-        out.push(Bound::MissDo(h, h.plan(cx, f, row)?));
-    }
-    if let Some(f) = func_of(row, FuncKind::MissHit)? {
-        let h = lookup(FuncKind::MissHit, f, misshits(), |h| h.ids(), |h| h.refused()).map_err(|e| format!("missile {name}: {e}"))?;
-        out.push(Bound::MissHit(h, h.plan(cx, f, row)?));
-    }
+    out.extend(do_layer(cx, row)?.map(|(h, l)| Bound::MissDo(h, l)));
+    out.extend(hit_layer(cx, row)?);
     Ok(out)
+}
+
+/// The `pCltDoFunc` layer of a missile row.
+pub(crate) fn do_layer(cx: &Ctx, row: &Row) -> Result<Option<(&'static dyn MissDo, Layer)>, String> {
+    let name = row.get("Missile").map_or("", String::as_str);
+    let Some(f) = func_of(row, FuncKind::MissDo)? else { return Ok(None) };
+    tolerate(lookup(FuncKind::MissDo, f, missdos(), |h| h.ids(), |h| h.refused()).map_err(|e| format!("missile {name}: {e}")).and_then(|h| Ok(Some((h, h.plan(cx, f, row)?)))))
+}
+
+/// The `pCltHitFunc` layer of a missile row.
+pub(crate) fn hit_layer(cx: &Ctx, row: &Row) -> Result<Option<Bound>, String> {
+    let name = row.get("Missile").map_or("", String::as_str);
+    let Some(f) = func_of(row, FuncKind::MissHit)? else { return Ok(None) };
+    tolerate(lookup(FuncKind::MissHit, f, misshits(), |h| h.ids(), |h| h.refused()).map_err(|e| format!("missile {name}: {e}")).and_then(|h| Ok(Some(Bound::MissHit(h, h.plan(cx, f, row)?)))))
 }
 
 /// The plan and its sub-plans that are missiles.txt rows (the caster overlay layers are not).
@@ -634,14 +776,84 @@ fn row_plans(plan: &MissilePlan) -> Vec<&MissilePlan> {
 
 /// Resolve skill `skill` at level `lvl`: cast (`cltdofunc`), creation (`srvdofunc`, optional when a `cltdofunc` layer plans a program) and every missile's client functions.
 pub(crate) fn plan(read: Read, skill: u32, lvl: u32) -> Result<GenericPlan, String> {
-    let tables = Tables::read(read)?;
-    let row = tables.skill(skill)?;
+    plan_from(read, &Tables::read(read)?, skill, lvl)
+}
+
+/// Everything a skill needs to be planned again at another level: the rows its chain names, and nothing else of the tables.
+pub(crate) struct Kit {
+    tables: Tables,
+    /// The client functions the first plan had to leave out.
+    pub(crate) gaps: Vec<String>,
+    /// What the server's events of the skill draw, for their programs.
+    pub(crate) events: Vec<GenericPlan>,
+}
+
+/// Highest level a skill's chain is looked up at, so that a missile that first appears at a high level is loaded too.
+const KIT_LEVEL: u32 = 60;
+
+impl Kit {
+    /// The plans of `skill` at level 1 and at a high level, with the rows both read. A `bare` skill may draw no missile at all.
+    pub(crate) fn new(read: Read, skill: u32, bare: bool) -> Result<(Self, GenericPlan, Option<GenericPlan>), String> {
+        let tables = Tables::read(read)?;
+        TOUCHED.set(Some(BTreeSet::new()));
+        GAPS.set(Some(Vec::new()));
+        let high = plan_from(read, &tables, skill, KIT_LEVEL);
+        GAPS.set(Some(Vec::new()));
+        let low = plan_from(read, &tables, skill, 1);
+        let events: Vec<GenericPlan> = (0..=3).flat_map(|n| [1, KIT_LEVEL].map(|lvl| event::plan(read, &tables, skill, lvl, n))).flatten().flatten().collect();
+        let gaps = GAPS.take().unwrap_or_default();
+        let names = TOUCHED.take().unwrap_or_default();
+        let (low, high) = match (low, high) {
+            (Ok(low), high) => (low, high.ok()),
+            (Err(_), Ok(high)) => (high, None),
+            (Err(_), Err(_)) if bare || !events.is_empty() => (GenericPlan::bare(skill, tables.skill(skill)?.get("skill").map_or("", String::as_str)), None),
+            (Err(e), Err(_)) => return Err(gaps.into_iter().next().map_or(e.clone(), |gap| format!("{gap}; {e}"))),
+        };
+        let missiles = tables.missiles.iter().filter(|r| r.get("Missile").is_some_and(|m| names.contains(m))).cloned().collect();
+        let letters = |s: &str| s.bytes().filter(|b| *b != b'_').map(|b| b.to_ascii_lowercase()).collect::<Vec<u8>>();
+        let flat: Vec<Vec<u8>> = names.iter().map(|n| letters(n)).collect();
+        let map = tables.map.as_object().into_iter().flatten().filter(|(k, _)| flat.iter().any(|f| k.bytes().filter(|b| *b != b'_').eq(f.iter().copied())));
+        let map = Value::Object(map.map(|(k, v)| (k.clone(), v.clone())).collect());
+        let skills = vec![tables.skill(skill)?.clone()];
+        Ok((Self { tables: Tables { skills: Rows::new(skills), missiles: Rows::new(missiles), map }, gaps, events }, low, high))
+    }
+
+    /// The skill's own skills.txt row.
+    pub(crate) fn skill(&self, skill: u32) -> Option<&Row> {
+        self.tables.skill(skill).ok()
+    }
+
+    /// The plan at level `lvl` for `caster`.
+    pub(crate) fn plan(&self, read: Read, skill: u32, lvl: u32, caster: Option<Arc<Caster>>) -> Result<GenericPlan, String> {
+        Self::planned(caster, || plan_from(read, &self.tables, skill, lvl))
+    }
+
+    /// The plan of charge `n` of a server event ([`event::plan`]).
+    pub(crate) fn event(&self, read: Read, skill: u32, lvl: u32, caster: Option<Arc<Caster>>, n: u8) -> Option<Result<GenericPlan, String>> {
+        Self::planned(caster, || event::plan(read, &self.tables, skill, lvl, n))
+    }
+
+    fn planned<T>(caster: Option<Arc<Caster>>, plan: impl FnOnce() -> T) -> T {
+        CASTER.set(caster);
+        GAPS.set(Some(Vec::new()));
+        let found = plan();
+        GAPS.set(None);
+        CASTER.set(None);
+        found
+    }
+}
+
+fn plan_from(read: Read, tables: &Tables, skill: u32, lvl: u32) -> Result<GenericPlan, String> {
+    plan_row(read, tables, tables.skill(skill)?, skill, lvl)
+}
+
+fn plan_row(read: Read, tables: &Tables, row: &Row, skill: u32, lvl: u32) -> Result<GenericPlan, String> {
     let name = row.get("skill").map(String::as_str).unwrap_or("");
-    let cx = Ctx { read, tables: &tables, skill: row, id: skill, name, lvl };
+    let cx = Ctx { read, tables, skill: row, id: skill, name, lvl };
     let mut layers = Vec::new();
     if let Some(f) = func_of(row, FuncKind::CltDo)? {
-        let h = lookup(FuncKind::CltDo, f, cltdos(), |h| h.ids(), |h| h.refused())?;
-        layers.push(Bound::CltDo(h, h.plan(&cx, f)?));
+        let layer = lookup(FuncKind::CltDo, f, cltdos(), |h| h.ids(), |h| h.refused()).and_then(|h| Ok(Some(Bound::CltDo(h, h.plan(&cx, f)?))));
+        layers.extend(tolerate(layer)?);
     }
     let first_layer_plan = |layers: &[Bound]| layers.iter().flat_map(|b| b.parts().1.plans.first()).next().cloned();
     let (create, base, client_only) = match creator_of(row).and_then(|create| create.plan(&cx).map(|base| (create, base))) {
@@ -670,6 +882,15 @@ pub(crate) fn plan(read: Read, skill: u32, lvl: u32) -> Result<GenericPlan, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_formula_reads_the_cells_of_a_named_skill() {
+        let row = Row::from([("skill", "Flame Wave"), ("calc3", "lvl*par2"), ("Param2", "3")].map(|(k, v)| (k.to_owned(), v.to_owned())));
+        assert_eq!(row_formula(&row, 2, None, "25+skill('Flame Wave'.clc3)*25"), Ok(175));
+        assert_eq!(row_formula(&row, 2, None, "skill('Flame Wave'.blvl)+1"), Ok(3));
+        let ring = Row::from([("skill", "Ring"), ("calc3", "skill('Ring'.clc3)")].map(|(k, v)| (k.to_owned(), v.to_owned())));
+        assert!(row_formula(&ring, 2, None, "clc3").is_err());
+    }
     use serde_json::json;
     use std::collections::BTreeMap;
 

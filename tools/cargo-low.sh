@@ -3,6 +3,7 @@
 # With LANE=<name> it works on the source and the build folder of lanes/<name>. At most four builds run at once.
 R="E:/diablo 2 forever"; W="$R${LANE:+/lanes/$LANE}"
 export RUSTUP_HOME="$R/tools/rustup" CARGO_HOME="$R/tools/cargo" CARGO_TARGET_DIR="$W/engine/target/$1" CARGO_BUILD_JOBS=4 CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
+[ -n "$LANE" ] && export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 cd "$W/engine/$1" || exit 1
 shift
 free=$(df -BG --output=avail /e | tail -1 | tr -dc 0-9)

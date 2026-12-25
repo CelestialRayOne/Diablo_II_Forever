@@ -6,9 +6,9 @@ use std::time::Instant;
 
 use d2_gs::d2gs::{Position, WorldEvent};
 use d2_gs::d2r::{
-    CAP_DIFFICULTY_SCALING, CAP_HIRELING_SPEEDS, CAP_MOD_PROTOCOL, CAP_MONSTER_STATUS,
-    CAP_TERROR_ZONES, CAP_WARLOCK, DIFFICULTY_SCALING, Event, HIRELING_SPEEDS, MOD_MESSAGE, MONSTER_STATUS,
-    TerrorZone, WarlockState,
+    CAP_D2RLOADER, CAP_DIFFICULTY_SCALING, CAP_HIRELING_SPEEDS, CAP_MOD_PROTOCOL, CAP_MONSTER_STATUS,
+    CAP_TERROR_ZONES, CAP_WARLOCK, DIFFICULTY_SCALING, Event, HIRELING_SPEEDS, MOD_MESSAGE, MONSTER_DETAILS, MONSTER_STATUS,
+    MonsterDetails, SHEET_HANDS, SheetHands, TerrorZone, WarlockState,
 };
 use d2_gs::hirelings::PetPacket;
 use d2_gs::monsters::{MonsterPacket, ServerUnitId};
@@ -28,6 +28,7 @@ pub(super) fn event_capability(op: u8) -> Option<u32> {
         TERROR_ZONE => Some(CAP_TERROR_ZONES),
         WARLOCK_STATE | WARLOCK_SUCCESS => Some(CAP_WARLOCK),
         MONSTER_STATUS => Some(CAP_MONSTER_STATUS),
+        MONSTER_DETAILS | SHEET_HANDS => Some(CAP_D2RLOADER),
         HIRELING_SPEEDS => Some(CAP_HIRELING_SPEEDS),
         DIFFICULTY_SCALING => Some(CAP_DIFFICULTY_SCALING),
         MOD_MESSAGE => Some(CAP_MOD_PROTOCOL),
@@ -136,6 +137,10 @@ pub struct NativeView {
     pub warlock_successes: VecDeque<WarlockSuccess>,
     /// Current assigned monsters by server GUID, scoped to this observer.
     pub monster_status: BTreeMap<u32, MonsterStatus>,
+    /// The bar's numbers for the same monsters, each with the spawn it belongs to.
+    pub monster_details: BTreeMap<u32, (u32, MonsterDetails)>,
+    /// The player's own, for the character panel.
+    pub sheet_hands: Option<SheetHands>,
     /// Current assigned hireling base+gear speeds by server GUID, scoped to this observer.
     pub hireling_speeds: BTreeMap<u32, HirelingSpeeds>,
     /// Last authoritative monster difficulty scaling state from native S2C `0xE8`.
@@ -176,7 +181,7 @@ impl NativeView {
         if unit_type != npc_services::UNIT_MONSTER {
             return false;
         }
-        let status = self.monster_status.remove(&id).is_some();
+        let status = self.monster_status.remove(&id).is_some() | self.monster_details.remove(&id).is_some();
         let speeds = self.hireling_speeds.remove(&id).is_some();
         status || speeds
     }
@@ -221,7 +226,8 @@ impl Wire {
     pub(super) fn reset_monster_status(&mut self, unloaded: bool) -> (bool, bool) {
         // ClientWorld keeps the previous registry until the next act arrives.
         self.monster_status_unloaded = unloaded;
-        let status_changed = !self.native.monster_status.is_empty();
+        let status_changed = !self.native.monster_status.is_empty() || !self.native.monster_details.is_empty();
+        self.native.monster_details.clear();
         let speeds_cleared = !self.native.hireling_speeds.is_empty();
         self.native.monster_status.clear();
         self.native.hireling_speeds.clear();
@@ -246,6 +252,13 @@ impl Wire {
         }
         if caps & CAP_MONSTER_STATUS == 0 && !self.native.monster_status.is_empty() {
             self.native.monster_status.clear();
+            changed = true;
+        }
+        if caps & CAP_D2RLOADER == 0 && self.native.sheet_hands.take().is_some() {
+            changed = true;
+        }
+        if caps & CAP_D2RLOADER == 0 && !self.native.monster_details.is_empty() {
+            self.native.monster_details.clear();
             changed = true;
         }
         if caps & CAP_HIRELING_SPEEDS == 0 && !self.native.hireling_speeds.is_empty() {
@@ -301,7 +314,8 @@ impl Wire {
             }
             // Even a second assignment without an intervening removal is a fresh spawn.
             WorldEvent::Monster(MonsterPacket::Assign(assign)) => {
-                let status = self.native.monster_status.remove(&assign.id.0).is_some();
+                let status = self.native.monster_status.remove(&assign.id.0).is_some()
+                    | self.native.monster_details.remove(&assign.id.0).is_some();
                 let speeds = self.native.hireling_speeds.remove(&assign.id.0).is_some();
                 status || speeds
             }
@@ -353,6 +367,14 @@ impl Wire {
                         };
                         self.native.monster_status.insert(unit_id, status) != Some(status)
                     }
+                    Ok(Event::MonsterDetails(details)) if *op == MONSTER_DETAILS => {
+                        // As the status: never kept for a unit that is not there.
+                        let unit = monsters.get(ServerUnitId(details.unit_id)).filter(|_| !self.monster_status_unloaded);
+                        let Some(unit) = unit else { return effects };
+                        let entry = (unit.spawn, details);
+                        self.native.monster_details.insert(entry.1.unit_id, entry.clone()).as_ref() != Some(&entry)
+                    }
+                    Ok(Event::SheetHands(hands)) if *op == SHEET_HANDS => self.native.sheet_hands.replace(hands) != Some(hands),
                     Ok(Event::HirelingSpeeds {
                         unit_id,
                         attack_speed,
@@ -659,6 +681,26 @@ mod tests {
             monsters,
             |_| panic!("unexpected zone update"),
         );
+    }
+
+    #[test]
+    fn monster_details_follow_the_assigned_unit() {
+        let mut monsters = MonsterRegistry::new(None);
+        monsters.apply(&assigned_monster(7));
+        let details = MonsterDetails { unit_id: 7, life: [5, 9], ..Default::default() };
+        let raw = Event::MonsterDetails(details.clone()).encode().unwrap();
+        let send = |wire: &mut Wire, caps, raw: &[u8]| {
+            wire.observe_native(&WorldEvent::Other(MONSTER_DETAILS), raw, checked_caps(caps), &monsters, |_| panic!());
+        };
+        let mut wire = Wire::new();
+        send(&mut wire, ALL_CAPABILITIES, &raw);
+        assert!(wire.native.monster_details.is_empty(), "only a session with the loader's encoding has them");
+        let caps = d2_gs::d2r::D2RLOADER_CAPABILITIES;
+        let unseen = Event::MonsterDetails(MonsterDetails { unit_id: 8, ..details.clone() }).encode().unwrap();
+        send(&mut wire, caps, &unseen);
+        send(&mut wire, caps, &raw);
+        assert_eq!(wire.native.monster_details.values().map(|(_, d)| d).collect::<Vec<_>>(), [&details]);
+        assert!(wire.native.remove_unit(1, 7) && wire.native.monster_details.is_empty());
     }
 
     #[test]

@@ -1407,6 +1407,13 @@ impl PortalBinding {
         }
     }
 
+    /// The label of the first exit of `level`.
+    pub fn exit_label(&self, level: u16) -> Option<String> {
+        let tables = self.tables.as_ref()?;
+        let to = *tables.levels.get(&level)?.vis.iter().find(|&&to| to != 0)?;
+        tables.warp_label_for_dest(u16::try_from(to).ok()?, None)
+    }
+
     /// The installed level name of `level` (levels.txt `LevelName`), for the
     /// "<level> Waypoint" hover title (`object_labels::ObjectLabelCatalog::titled`).
     pub fn level_name(&self, level: Option<u16>) -> Option<String> {

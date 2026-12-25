@@ -2765,9 +2765,9 @@ impl Gfx {
                 eprintln!("d2r-client world: {line}");
             }
         }
-        // The local player's server skill events (0xA3, Thunder Storm strikes & Assassin MA releases): the host draws them.
+        // The server's skill events (0xA3) and the skills items cast: the host draws them.
         for fact in feed.take_skill_events() {
-            let event = d2r_render::world_frame::SkillEvent { skill: d2r_assets::skill_identity::look(fact.skill), param: fact.param, target: fact.target, at_xz: fact.at.map(crate::world_feed::ground_hd) };
+            let event = d2r_render::world_frame::SkillEvent { skill: d2r_assets::skill_identity::look(fact.skill), param: fact.param, level: fact.level, own: fact.own, target: fact.target, at_xz: fact.at.map(crate::world_feed::ground_hd), from_xz: fact.from.map(crate::world_feed::ground_hd) };
             if let Some(line) = world.host.skill_event(event) {
                 eprintln!("d2r-client world: {line}");
             }

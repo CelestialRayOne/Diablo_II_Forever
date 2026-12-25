@@ -18,6 +18,7 @@ const LAYOUTS: &[&str] = &[
     include_str!("../../../d2r-engine/crates/d2r-ui/layouts/videooptionspanelhd.json"),
     include_str!("../../../d2r-engine/crates/d2r-ui/layouts/gameplayoptionspanelhd.json"),
     include_str!("../../../d2r-engine/crates/d2r-ui/layouts/vieweroptionspanelhd.json"),
+    include_str!("../../../d2r-engine/crates/d2r-ui/layouts/extrasoptionspanelhd.json"),
 ];
 
 /// Every `optionId` / `valueOf` string of the options window's layouts.
@@ -243,7 +244,7 @@ fn online_game_settings_window_binds_the_installed_page() {
     let out = o.frame(&input, 1920, 1080);
     println!("online game settings: {} quads, rows {:?}", out.list.quads.len(), o.options.listed);
     assert!(o.assets.layout(opts::ONLINE_SETTINGS).get("basedOn").is_none(), "the frame merged its base");
-    assert_eq!(d2r_ui::options::tab_count(&o.assets), 6, "the options layout is untouched");
+    assert_eq!(d2r_ui::options::tab_count(&o.assets), 7, "the options layout is untouched");
     const HIDDEN_TERROR_ROWS: [&str; 3] = [
         "Row DesecratedZonesEnabled",
         "Row OfflineDesecratedZonesEnabled",

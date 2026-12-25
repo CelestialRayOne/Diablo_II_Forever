@@ -29,7 +29,7 @@ static MODS: LazyLock<()> = LazyLock::new(|| {
     std::mem::forget(mods);
 });
 
-static DATA: LazyLock<Arc<LootData>> = LazyLock::new(|| Arc::new(LootData::load(&mut source()).unwrap()));
+pub(super) static DATA: LazyLock<Arc<LootData>> = LazyLock::new(|| Arc::new(LootData::load(&mut source()).unwrap()));
 
 fn npc_tables() -> crate::npc::NpcTables {
     let mut source = source();
@@ -37,7 +37,7 @@ fn npc_tables() -> crate::npc::NpcTables {
     crate::npc::NpcTables::load(&mut source, &DATA.tables, &strings).unwrap()
 }
 
-struct Host;
+pub(super) struct Host;
 
 impl CubeHost for Host {
     fn local_date(&mut self) -> LocalDate {

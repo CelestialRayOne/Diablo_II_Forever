@@ -33,16 +33,14 @@ impl Ctx<'_> {
         if distance_to_xy(self.u(owner).pos, aim) > length {
             return false;
         }
-        let mut limit = self.eval_missile_calc(owner, None, row.clt_calc1, &row, level);
-        // ESR's skill has its own formula (miasma-chains-cap).
-        let own = self.skill_row(self.fixed(CHAINS)).calc[3];
-        if self.esr_combat() && own >= 0 {
-            limit = Some(self.skill_calc_value(owner, own, self.fixed(CHAINS), level)).filter(|&own| own > 0).unwrap_or(limit);
-        }
+        let limit = self.eval_missile_calc(owner, None, row.clt_calc1, &row, level);
         let args = missile_args(maker, self.fixed(CHAINS), level, None, aim);
         let Some(guid) = self.creating_missile(owner, &args) else { return false };
         self.st.combat.do_done.insert(owner);
-        self.limit_skill_missiles(owner, self.fixed(CHAINS), guid, limit);
+        // ESR limits the chains in flight instead of the casts.
+        if !self.esr_combat() {
+            self.limit_skill_missiles(owner, self.fixed(CHAINS), guid, limit);
+        }
         true
     }
 
@@ -123,6 +121,9 @@ impl Ctx<'_> {
             // End at the cast point instead of continuing along the same
             // heading for the entire skill duration.
             45 => {
+                if self.too_many_chains(guid, flight) {
+                    return self.retire(guid, at, Retire::Expired);
+                }
                 if flight.target_xy.1 > 0 && flight.path.is_none()
                     && let Some(f) = self.st.combat.flights.get_mut(&guid)
                 {
@@ -132,6 +133,25 @@ impl Ctx<'_> {
             41 => self.miasma_pulse(guid, flight, row, source, at),
             _ => unreachable!(),
         }
+    }
+
+    /// ESR's calc4 is how many newer chains of the caster end this one. Newer chains count even when they are gone
+    /// already (miasma-chains-cap).
+    fn too_many_chains(&mut self, guid: u32, flight: &Flight) -> bool {
+        let limit = self.skill_row(flight.skill).calc[3];
+        if !self.esr_combat() || limit < 0 {
+            return false;
+        }
+        let limit = self.skill_calc_value(flight.owner, limit, flight.skill, flight.level);
+        if limit <= 0 {
+            return false;
+        }
+        let chains = self.st.combat.miasma_chains.entry(flight.owner).or_default();
+        if chains.last().is_none_or(|&newest| newest < guid) {
+            chains.push(guid);
+            chains.drain(..chains.len().saturating_sub(limit as usize));
+        }
+        !chains.contains(&guid)
     }
 
     fn miasma_pulse(&mut self, guid: u32, flight: &mut Flight, row: &MissileRow, source: (i32, i32), at: (i32, i32)) {

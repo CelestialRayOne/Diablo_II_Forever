@@ -1,9 +1,13 @@
 //! cltdofunc family B: the client do slots outside family A, from the client SKILLS function table (slot index = cltdofunc).
 use super::{missile_layers, straight_units, Bound, CltDo, Ctx, GenericPlan, Launch, Layer, Registry, Row};
+use crate::classfx::corpse_explosion;
+use crate::classfx::warlock_fire::Wave;
 use crate::map_particles::cast::{int, Creation, MissilePlan};
 use crate::map_particles::castapi::chargedbolt::{cell_centre_world, charged_bolt_velocity, inner_positions, particle_seed, waypoints, world_cell, ChargedLane, ChargedMotion, Seed, LIFETIME_CAP, PATH_HIGH_SEED};
 use crate::map_particles::castapi::druid;
-use crate::map_particles::castapi::{CastInput, EffectUnit};
+use crate::map_particles::castapi::boss_deaths::Skyfall;
+use crate::map_particles::castapi::meteor::MeteorFall;
+use crate::map_particles::castapi::{CastInput, EffectMotion, EffectUnit};
 use crate::map_particles::diablo::{ring_dir, CLASSIC_HZ, RING_X};
 use std::sync::Arc;
 
@@ -52,6 +56,14 @@ enum Kind {
     Scatter,
     /// cltmissileb chain along the caster -> target line, then cltmissilea at the target after the chain.
     Chain,
+    /// One flame of a channel toward the target, cltmissilea or (seed bit) cltmissileb, living calc1 frames.
+    Channel,
+    /// A flame wall: cltmissilea unveils its CltSubMissile1 over calc1 columns on both sides, which start to travel after calc2 frames.
+    Wave,
+    /// cltmissilea and cltmissileb fall on the target: straight down like lightning, or as the skill's cltcalcs say.
+    Fall { strike: bool },
+    /// The burst of the corpse at the target, by its body size.
+    Corpse,
     /// Druid elemental spread (Firestorm / Twister / Tornado), planned and spawned by the druid port.
     Spread { lead: bool },
 }
@@ -60,13 +72,14 @@ impl Kind {
     /// (cltmissile slot, required) per slot this kind resolves.
     const fn slots(self) -> &'static [(usize, bool)] {
         match self {
-            Self::Inert | Self::Spread { .. } | Self::Ring => &[],
+            Self::Inert | Self::Spread { .. } | Self::Ring | Self::Wave | Self::Corpse => &[],
             Self::RadialShake => &[(0, false)],
-            Self::AtTarget { slots: [0], .. } => &[(0, true)],
+            Self::AtTarget { slots: [0], .. } | Self::Fall { strike: true } => &[(0, true)],
+            Self::Fall { .. } => &[(0, false), (1, false)],
             Self::AtTarget { .. } => &[(0, true), (1, false)],
             Self::AtCaster { slots: [1] } => &[(1, true)],
             Self::AtCaster { .. } => &[(0, true)],
-            Self::Dual | Self::Scatter => &[(0, true), (1, false)],
+            Self::Dual | Self::Scatter | Self::Channel => &[(0, true), (1, false)],
             Self::Chain => &[(1, true), (0, false)],
             _ => &[(0, true)],
         }
@@ -94,6 +107,30 @@ struct Cfg {
     step_frames: i32,
     /// Ring plans (first ring, second ring).
     rings: Vec<usize>,
+    wave: Option<Wave>,
+    fall: Option<Skyfall>,
+}
+
+/// A missile's fall on its target point.
+struct Fall {
+    drop: MeteorFall,
+    life_s: f32,
+    facing: [f32; 3],
+}
+
+impl EffectMotion for Fall {
+    fn path(&self, t: f32) -> ([f32; 3], [f32; 3]) {
+        // The missile stands on the target all the time; only its picture falls. Its end is on the ground.
+        if t >= self.life_s || t * CLASSIC_HZ >= self.drop.frames as f32 {
+            return ([0.; 3], self.facing);
+        }
+        let fallen = self.drop.offset(t);
+        ([0, 1, 2].map(|i| self.drop.start[i] + fallen[i]), self.drop.path(t).1)
+    }
+
+    fn speed_at(&self, t: f32) -> f32 {
+        self.drop.speed_at(t)
+    }
 }
 
 /// One created unit: plan index, world anchor, heading and delay after the release.
@@ -110,8 +147,7 @@ struct Place {
 /// A skills.txt calc column through the shared formula evaluator; an unsupported formula is an error naming it.
 fn eval(cx: &Ctx, column: &str) -> Result<i32, String> {
     let formula = cx.skill.get(column).map(|v| v.trim().trim_matches('"')).unwrap_or("");
-    let params: [i32; 8] = std::array::from_fn(|k| int(cx.skill, &format!("Param{}", k + 1)).unwrap_or(0));
-    d2r_game::missile_unit_hit::eval_skill_calc(formula, &params, cx.lvl as i32, &|_| Some(cx.lvl as i32)).map_err(|e| format!("skills.txt {} {column}: {e}", cx.name))
+    super::formula(cx, formula).map_err(|e| format!("skills.txt {} {column}: {e}", cx.name))
 }
 
 /// The count a calc column gives: at least 1 and at most [`MAX_COUNT`], else an error.
@@ -152,7 +188,7 @@ fn override_vel(param: i32) -> i32 {
 
 impl Kind {
     fn configure(self, cx: &Ctx, layer: &mut Layer) -> Result<Cfg, String> {
-        let mut cfg = Cfg { kind: self, slot: [None; 4], extra: None, count: 0, radius: 0, spacing: 1, step_frames: 1, rings: Vec::new() };
+        let mut cfg = Cfg { kind: self, slot: [None; 4], extra: None, count: 0, radius: 0, spacing: 1, step_frames: 1, rings: Vec::new(), wave: None, fall: None };
         match self {
             Self::Spread { lead } => {
                 layer.plans.push(druid::spread_plan(cx.read, cx.id, lead, layer.func as i32)?);
@@ -169,18 +205,55 @@ impl Kind {
                 cfg.radius = eval(cx, "aurarangecalc")?.max(0);
             }
             Self::Lanes { .. } | Self::Line => cfg.count = count_of(cx, "calc1")?,
+            // 280 up, 40 a frame.
+            Self::Fall { strike: true } => cfg.fall = Some(Skyfall { frames: 7, fall_rate: 40, slide_x: 0, slide_z: 0 }),
+            Self::Fall { strike: false } => {
+                let [range, frames, rate, slide] = ["aurarangecalc", "cltcalc1", "cltcalc2", "cltcalc3"].map(|column| eval(cx, column));
+                let (range, frames, rate, slide) = (range?, frames?, rate?, slide?);
+                if range.min(frames).min(rate).min(slide) <= 0 {
+                    return Err(format!("skills.txt {}: a fall needs aurarangecalc, cltcalc1, cltcalc2 and cltcalc3", cx.name));
+                }
+                cfg.fall = Some(Skyfall { frames: frames as u32, fall_rate: i64::from(rate), slide_x: -i64::from(slide), slide_z: 0 });
+            }
             Self::Ring => cfg.count = eval(cx, "calc2")?.max(1),
+            Self::Corpse => {
+                layer.plans.push(corpse_explosion::plan(cx.read, cx.skill, false)?);
+                return Ok(cfg);
+            }
+            Self::Wave => {
+                let unveil = cx.tables.missile(cx.skill.get("cltmissilea").map(String::as_str).unwrap_or(""))?;
+                let wall = cx.named(unveil, "CltSubMissile1")?.ok_or("the unveiling missile has no CltSubMissile1")?;
+                let frames = |row: &Row, column: &str| int(row, column).unwrap_or(0).max(1) as u32;
+                cfg.wave = Some(Wave {
+                    half_width: eval(cx, "calc1")?.clamp(0, MAX_COUNT / 2),
+                    hold_frames: eval(cx, "calc2")?.max(0) as u32,
+                    period: frames(unveil, "Param1"),
+                    step: frames(unveil, "Param2"),
+                });
+                layer.plans.push(cx.flight_plan(wall, 0)?);
+                if let Some(mut trail) = cx.named(wall, "CltSubMissile2")?.and_then(|t| t.get("Missile")).and_then(|name| cx.unit_plan(name).ok()) {
+                    trail.range_frames += int(wall, "Param2").unwrap_or(0).max(0) as f32;
+                    layer.plans.push(trail);
+                }
+                return Ok(cfg);
+            }
             _ => {}
         }
         for &(slot, required) in self.slots() {
             cfg.slot[slot] = add_slot(cx, layer, slot, required)?;
         }
         match self {
-            Self::AtTarget { overlay: true, .. } => {
-                if let Some(name) = cx.skill.get("prgoverlay").map(|v| v.trim()).filter(|v| !v.is_empty()) {
-                    layer.plans.push(cx.overlay_plan(name)?);
+            Self::AtTarget { overlay: true, .. } | Self::Fall { strike: true } => {
+                if let Some(name) = cx.skill.get("prgoverlay").map(|v| v.trim()).filter(|v| !v.is_empty())
+                    && let Ok(plan) = cx.overlay_plan(name)
+                {
+                    layer.plans.push(plan);
                     cfg.extra = Some(layer.plans.len() - 1);
                 }
+            }
+            Self::Channel => {
+                let frames = eval(cx, "calc1")?.max(1) as f32;
+                layer.plans.iter_mut().for_each(|flame| flame.range_frames = frames);
             }
             Self::FireWall => {
                 let maker = cx.tables.missile(cx.skill.get("cltmissilea").map(String::as_str).unwrap_or(""))?;
@@ -285,7 +358,8 @@ impl Cfg {
         let rel_sub = [((t[0] - o[0]) / SUBTILE).round() as i32, ((t[2] - o[2]) / SUBTILE).round() as i32];
         let mut seed = seed_of(cast);
         Ok(match self.kind {
-            Kind::Inert | Kind::Spread { .. } | Kind::Lanes { .. } => Vec::new(),
+            Kind::Inert | Kind::Spread { .. } | Kind::Lanes { .. } | Kind::Wave | Kind::Corpse => Vec::new(),
+            Kind::Fall { .. } => self.slot.into_iter().flatten().chain(self.extra).map(|p| at(p, t, face, 0.0)).collect(),
             Kind::AtTarget { slots, .. } => {
                 let mut out: Vec<Place> = slots.iter().filter_map(|&s| self.slot[s]).map(|p| at(p, t, face, 0.0)).collect();
                 out.extend(self.extra.map(|p| at(p, t, face, 0.0)));
@@ -356,6 +430,10 @@ impl Cfg {
                         at(plan, anchor, norm(r[0] as f32, r[1] as f32, face), 0.0)
                     })
                     .collect()
+            }
+            Kind::Channel => {
+                let second = self.slot[1].filter(|_| seed.roll() & 1 == 1);
+                vec![at(second.or(self.slot[0]).ok_or("channel: no cltmissilea")?, o, face, 0.0)]
             }
             Kind::Dual => {
                 let pick = |seed: &mut Seed| self.slot[1].filter(|_| seed.roll() & 1 == 1).or(self.slot[0]);
@@ -448,6 +526,8 @@ impl CltDo for Family {
         let cfg = layer.data.as_ref().and_then(|d| d.downcast_ref::<Cfg>()).ok_or_else(|| format!("cltdofunc {}: layer carries no plan", layer.func))?;
         match cfg.kind {
             Kind::Spread { .. } => return druid::spawn_spread(&layer.plans[0], cast),
+            Kind::Wave => return Ok(cfg.wave.as_ref().map_or_else(Vec::new, |wave| wave.units(&layer.plans[0], layer.plans.get(1), cast))),
+            Kind::Corpse => return corpse_explosion::connected_units(cast.target, cast.release.time),
             Kind::Lanes { random } => return Ok(lane_units(&layer.plans[cfg.slot_plan(0)?], cast, cfg.count as usize, random)),
             _ => {}
         }
@@ -457,7 +537,15 @@ impl CltDo for Family {
             let launch = Launch { index, anchor: place.anchor, dir: place.dir, delay_s: place.delay_s };
             match motion_of(layer, &mp.missile) {
                 Some((h, l)) => out.extend(h.spawn(l, plan, cast, &launch)?),
-                None => out.extend(straight_units(mp, cast, &launch)),
+                None => {
+                    let mut units = straight_units(mp, cast, &launch);
+                    if let Some(fall) = cfg.fall.filter(|_| Some(place.plan) != cfg.extra) {
+                        for unit in &mut units {
+                            unit.motion = Arc::new(Fall { drop: fall.into_motion(), life_s: unit.life_s, facing: cast.facing });
+                        }
+                    }
+                    out.extend(units);
+                }
             }
         }
         Ok(out)
@@ -470,18 +558,26 @@ const fn family(ids: &'static [u32], kind: Kind) -> Family {
     Family { ids, kind, refused: &[] }
 }
 
-/// 3 Ass_Melee_TargetValidate, 16 Ama_PlayDoSound, 21 Ama_Impale, 37 Pal_HolyBolt_Melee, 39 Bar_DoubleSwing_Sound, 45 Bar_Whirlwind_EndCollision, 46 Mon_ResetAnimSpeed, 47 Mon_AdvanceFrameMetrics, 49 Mon_SetSequenceFromCalc, 50 Mon_RemoveCollisionAtParam, 52 Mon_AdvanceFrameMetrics2, 59 Mon_ChargeAnim, 62 Mon_MeleeRepeat, 64 Mon_BaalTaunt_AnimCycle.
-static INERT: Family = family(&[3, 16, 21, 37, 39, 45, 46, 47, 49, 50, 52, 59, 62, 64], Kind::Inert);
+/// 103 War_Cleave: only a debug shape; the clip draws the sweep. 3 Ass_Melee_TargetValidate, 16 Ama_PlayDoSound, 21 Ama_Impale, 37 Pal_HolyBolt_Melee, 39 Bar_DoubleSwing_Sound, 45 Bar_Whirlwind_EndCollision, 46 Mon_ResetAnimSpeed, 47 Mon_AdvanceFrameMetrics, 49 Mon_SetSequenceFromCalc, 50 Mon_RemoveCollisionAtParam, 52 Mon_AdvanceFrameMetrics2, 59 Mon_ChargeAnim, 62 Mon_MeleeRepeat, 64 Mon_BaalTaunt_AnimCycle.
+static INERT: Family = family(&[3, 16, 21, 37, 39, 45, 46, 47, 49, 50, 52, 59, 62, 64, 103], Kind::Inert);
 /// 31 Nec_TargetedMissileAtParam, 33 Nec_PoisonExplosion, 79 EMon_MissileAtParamSP1: cltmissilea at the target coordinates.
 static AT_TARGET: Family = family(&[31, 33, 79], Kind::AtTarget { slots: &[0], overlay: false });
-/// 78 EMon_MissileAtParam: cltmissilea then cltmissileb at the target coordinates.
-static AT_TARGET_AB: Family = family(&[78], Kind::AtTarget { slots: &[0, 1], overlay: false });
+/// 78 EMon_MissileAtParam, 91 the prisons of the uber bosses: cltmissilea and cltmissileb at the target coordinates.
+static AT_TARGET_AB: Family = family(&[78, 91], Kind::AtTarget { slots: &[0, 1], overlay: false });
 /// 36 Pal_FistOfHeavens: cltmissilea at the target and the prgoverlay on it.
 static FIST: Family = family(&[36], Kind::AtTarget { slots: &[0], overlay: true });
+/// 14, an event only: the missile of the released charge at its target.
+static RELEASE: Family = family(&[14], Kind::AtTarget { slots: &[0], overlay: true });
+/// 84, an event only: the lightning of Thunder Storm.
+static STRIKE: Family = family(&[84], Kind::Fall { strike: true });
+/// 92, an event only: the meteors of Armageddon and the effects of items.
+static FALL: Family = family(&[92], Kind::Fall { strike: false });
 /// 6 Ass_AuraLevel_SpawnMissileCharge: cltmissilea at the caster (a fresh cast, charge counter 0).
 static AT_CASTER: Family = family(&[6], Kind::AtCaster { slots: &[0] });
 /// 73 EMon_CastAttackMissileB: cltmissileb at the caster.
 static AT_CASTER_B: Family = family(&[73], Kind::AtCaster { slots: &[1] });
+/// 24 Sor_Inferno: the holder of the cast repeats it.
+static CHANNEL: Family = family(&[24], Kind::Channel);
 /// 18 Ama_GuidedArrow, 27 Sor_MissileWithChargeCount, 29 Sor_SimpleMakeMissile, 57 Mon_DirectionalBeam, 66 Mon_ArrowModifier_MakeMissile, 113 bolt: cltmissilea from the caster toward the target.
 static TOWARD: Family = family(&[18, 27, 29, 57, 66, 113], Kind::Toward { no_lift: false });
 /// 72 EMon_MissileAtOwnerWithZ: cltmissilea at the owner (lob rows), no Z drop.
@@ -516,10 +612,13 @@ static SCATTER: Family = family(&[63], Kind::Scatter);
 static CHAIN: Family = family(&[76], Kind::Chain);
 /// 67 Dru_ShapeShift_FwdArc (Firestorm lead), 68 / 69 Twister and Tornado spreads (SKILLSDRU_CltCreateElementalMissiles).
 static SPREAD_LEAD: Family = family(&[67], Kind::Spread { lead: true });
+/// 32 Nec_CorpseExplosion, 98 its trap form.
+static CORPSE: Family = family(&[32, 98], Kind::Corpse);
+/// 100 War_FlameWave.
+static WAVE: Family = family(&[100], Kind::Wave);
 static SPREAD: Family = family(&[68, 69], Kind::Spread { lead: false });
 
 const WEAPON: &str = "reads the equipped weapon and ammo (missile type, arrow modifier skill, drawn state); the cast input carries no item state";
-const TARGET_CLASS: &str = "the missile count and size follow the targeted corpse's monster size class (monstats2 isSmall / large) from the client unit table";
 const D2R_NATIVE: &str = "client do slot above the reconstructed 1.13c table (it ends at 96): D2R-native or plugin function, no recoverable source semantics";
 
 /// Slots whose source needs runtime unit, scene or item state the presentation seam does not carry, or has no source.
@@ -530,8 +629,6 @@ static REFUSALS: Family = Family {
         (1, WEAPON),
         (2, WEAPON),
         (42, WEAPON),
-        (24, "channelled Inferno beam: needs the held-cast per-frame ticker and the inferno state, a one-shot cast cannot run it"),
-        (32, TARGET_CLASS),
         (43, "the leap arc particle follows the unit's server path landing and the skill flag state machine (dynamic path state)"),
         (44, "the leap arc particle follows the unit's server path landing and the skill flag state machine (dynamic path state)"),
         (48, "the spawn offset reads the casting monster's animation frame and composite frame tables"),
@@ -541,13 +638,10 @@ static REFUSALS: Family = Family {
         (94, "the missile row is cltmissilea plus the casting monster's runtime Components[10] index"),
         (95, "the missile row is cltmissilea plus the casting monster's runtime Components[11] index"),
         (97, D2R_NATIVE),
-        (98, D2R_NATIVE),
         (99, D2R_NATIVE),
-        (100, D2R_NATIVE),
         (101, D2R_NATIVE),
         (102, D2R_NATIVE),
-        (103, D2R_NATIVE),
-        (104, D2R_NATIVE),
+        (104, WEAPON),
         (105, D2R_NATIVE),
         (106, D2R_NATIVE),
         (108, D2R_NATIVE),
@@ -556,10 +650,16 @@ static REFUSALS: Family = Family {
 };
 
 static ENTRIES: Registry<dyn CltDo> = &[
+    &CHANNEL,
+    &CORPSE,
+    &WAVE,
     &INERT,
     &AT_TARGET,
     &AT_TARGET_AB,
     &FIST,
+    &RELEASE,
+    &STRIKE,
+    &FALL,
     &AT_CASTER,
     &AT_CASTER_B,
     &TOWARD,
@@ -641,7 +741,7 @@ mod tests {
     }
 
     fn cfg(kind: Kind) -> Cfg {
-        Cfg { kind, slot: [Some(0), Some(1), None, None], extra: Some(2), count: 3, radius: 4, spacing: 2, step_frames: 5, rings: Vec::new() }
+        Cfg { kind, slot: [Some(0), Some(1), None, None], extra: Some(2), count: 3, radius: 4, spacing: 2, step_frames: 5, rings: Vec::new(), wave: None, fall: None }
     }
 
     #[test]
@@ -668,10 +768,9 @@ mod tests {
     fn lookup_names_the_reason_of_a_refused_id() {
         let all = || register().iter().copied();
         let err = |f| lookup(FuncKind::CltDo, f, all(), |h| h.ids(), |h| h.refused()).map(|_| ()).unwrap_err();
-        assert!(err(24).starts_with("cltdofunc 24 refused: channelled Inferno"));
         assert!(err(97).contains("D2R-native"));
-        assert!(err(32).contains("monster size class"));
-        for ported in [26, 33, 75, 83, 113] {
+        assert!(err(56).starts_with("cltdofunc 56 refused: fires on every Nth"));
+        for ported in [24, 26, 32, 33, 91, 75, 83, 113] {
             assert!(lookup(FuncKind::CltDo, ported, all(), |h| h.ids(), |h| h.refused()).is_ok(), "{ported}");
         }
     }

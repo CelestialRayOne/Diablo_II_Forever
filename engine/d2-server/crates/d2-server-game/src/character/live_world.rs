@@ -61,7 +61,7 @@ use crate::{
         QuestItem, Quests, Request,
         session::{JoiningPlayer, LeavingPlayer, created_player_join_game, player_join_game_with_waypoints, player_leave_game_with_lookup, player_record, take_requests},
     },
-    seed::streams::{GameRng, HostClock, UnitType},
+    seed::streams::{GameRng, HostClock, SeedChoice, UnitType},
     world::{
         free_coords,
         generated::World,
@@ -521,6 +521,8 @@ struct Slot {
     /// Shared stash gold that payments may use, and what they took since the last settlement.
     shared_gold: i32,
     shared_gold_spent: i32,
+    /// A press of the Rerolling Orb key that waits for the shared stash.
+    orb_press: Option<d2_tables::orb_store::Choices>,
     /// The save's corpse list is the player's live one: the block decoded and its body, if any,
     /// was loaded with every item.
     corpse_live: bool,
@@ -822,7 +824,10 @@ fn prepare(state: &mut FrameState<'_>, area: &mut Area, game: &mut Game) -> io::
     for slot in state.acts.iter_mut().flatten() {
         slot.world.frame = game.frame;
         slot.world.act_one_period = act_one_period;
-        slot.world.set_terror_levels(area.terror_levels());
+        slot.world.set_terror_zone(area.terror_spawns());
+        if let crate::shared::Shared::Owned(tables) = slot.world.population.shared_tables() {
+            area.set_population_tables(tables);
+        }
         // The AI's room seeds go back to the world before its draws, and the rooms the pass
         // allocated reach the AI's room table at once.
         slot.world.pull_room_seeds(area);
@@ -2139,9 +2144,16 @@ impl LiveData {
         let tohit_factors = tohit_factors(&mut archives)?;
         let strings = crate::data_source::strings::StringIds::for_game(&mut archives).map_err(io::Error::other)?;
         let mut loot = LootData::load_with_strings(&mut archives, &strings)?;
-        let extra_pages = configured_extra_pages()?;
+        let mut extra_pages = configured_extra_pages()?;
+        let charm_page = loot.tables.data_profile().settings().charm_page;
+        if let Some(charms) = charm_page {
+            extra_pages.push(crate::item::inventory_grid::ExtraPage::charm_inventory(charms.size).map_err(io::Error::other)?);
+        }
         if !extra_pages.is_empty() {
-            loot.tables.inventory_grids = std::mem::take(&mut loot.tables.inventory_grids).with_extra_pages(extra_pages).map_err(io::Error::other)?;
+            loot.tables.inventory_grids = std::mem::take(&mut loot.tables.inventory_grids)
+                .with_extra_pages(extra_pages)
+                .map_err(io::Error::other)?
+                .with_idle_backpack_charms(charm_page.is_some_and(|charms| !charms.backpack_works));
         }
         let loot = Arc::new(loot);
         let hirelings = HirelingTables::load(&mut archives, &strings)?;
@@ -2323,8 +2335,9 @@ impl LiveWorld {
         expansion: bool,
         difficulty: u8,
         ladder: bool,
-        forced_seed: u32,
+        seeds: impl Into<SeedChoice>,
     ) -> io::Result<Self> {
+        let seeds = seeds.into();
         // The act and its shared player, loot and NPC tables must come from the same source.
         // LiveData does not depend on difficulty, and D2R sources always open the full bank
         // regardless of expansion mode, so one preloaded bank serves all matching games.
@@ -2341,7 +2354,7 @@ impl LiveWorld {
         let LiveData { data_root: loaded_root, calendar, tohit_factors, loot, hirelings, anim, arena, npc_tables, superuniques, .. } = data;
         // The preloaded bank is profile-agnostic: a game with another profile runs its own copy of the tables.
         let loot = if loot.tables.runtime_profile() == profile { loot } else { Arc::new((*loot).clone().with_runtime_profile(profile)) };
-        let mut rng = GameRng::create(forced_seed, &mut HostClock);
+        let mut rng = GameRng::create_with(seeds, &mut HostClock);
         // Build Act I with the same map seed the client receives in 0x03.
         let (source, stage) = live_world_act::act_source(data_root, expansion, difficulty, 0, rng.map_seed())?;
         // Assume population inherits the game's random streams and current GUID counters.
@@ -2399,7 +2412,7 @@ impl LiveWorld {
         // Use party membership order for the area's party lists.
         area.st.combat.party_order = Some(Vec::new());
         // The loot's item units draw the game stream (`adopt_game` with the shared GUIDs below).
-        let mut game_loot = Loot::new(loot, forced_seed);
+        let mut game_loot = Loot::new(loot, seeds.forced);
         game_loot.set_runtime_profile(profile);
         game_loot.npc_tables = Some(npc_tables.clone());
         area.st.loot = Some(game_loot);
@@ -3003,6 +3016,7 @@ impl LiveWorld {
             stash_source: None,
             shared_gold: 0,
             shared_gold_spent: 0,
+            orb_press: None,
             corpse_live,
             hotkeys: live_hotkeys,
             cutscene_pending: false,
@@ -5123,6 +5137,8 @@ mod live_party;
 mod live_trade;
 #[path = "shared_stash.rs"]
 pub(crate) mod shared_stash;
+#[path = "orb_store.rs"]
+mod orb_store;
 #[path = "live_world_mod.rs"]
 mod live_world_mod;
 pub use shared_stash::{AccountStash, touched_pages};
@@ -5158,6 +5174,8 @@ mod live_world_ascendancies;
 mod live_world_specializations;
 #[path = "live_world_debug.rs"]
 mod live_world_debug;
+#[path = "live_world_console.rs"]
+mod live_world_console;
 pub use live_world_debug::{DebugCommand, DebugReply, DebugValue};
 
 #[cfg(test)]

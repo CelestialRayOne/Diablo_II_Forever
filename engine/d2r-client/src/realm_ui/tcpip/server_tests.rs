@@ -250,7 +250,7 @@ fn warm(launcher: &Launcher) -> Warm<Launcher> {
 }
 
 fn spec(name: &str, seats: u8) -> HostSpec {
-    HostSpec { bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), seats, game: GameSpec { name: name.into(), difficulty: 1, hardcore: false, classic: false, edition: None, native_creator: None } }
+    HostSpec { bind: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), seats, map_seed: None, game: GameSpec { name: name.into(), difficulty: 1, hardcore: false, classic: false, edition: None, native_creator: None } }
 }
 
 fn quiet(_: Waiting) {}
@@ -419,7 +419,7 @@ fn one_warm_process_hosts_stops_and_hosts_again_then_shuts_down() {
     assert_eq!(launcher.count(), 1, "one process for the whole session");
     assert_eq!(launcher.fake(0).cmds(), ["host", "stop-host", "host", "shutdown", "<eof>"]);
     let host: Value = serde_json::from_str(&launcher.fake(0).log()[2]).unwrap();
-    assert_eq!(host, serde_json::json!({"cmd":"host","id":"g2","listen":"127.0.0.1:0","seats":1,"game_seed":null,
+    assert_eq!(host, serde_json::json!({"cmd":"host","id":"g2","listen":"127.0.0.1:0","seats":1,"game_seed":null,"map_seed":null,
         "game":{"name":"Hero","difficulty":"nightmare","hardcore":false,"classic":false}}));
     w.tick();
     assert_eq!(launcher.count(), 1, "a shut down server is not started again");

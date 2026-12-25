@@ -837,3 +837,25 @@ fn stream_time_ms_reports_streamed_voice_clock() {
     let ms = m.stream_time_ms(id).unwrap();
     assert!((ms - 500.0).abs() < 1e-3, "expected 500 ms, got {ms}");
 }
+
+#[test]
+fn a_solo_voice_makes_the_others_quieter() {
+    let one = Arc::new(Clip { path: "dc".into(), rate: 48_000, source_channels: 2, frames: vec![[1.0; 2]; 48_000].into() });
+    let mut m = Mixer::new(48_000, [4, 4]);
+    let level = |m: &mut Mixer| {
+        let mut out = vec![0.0; 2 * 1920]; // one counter tick
+        m.render(&mut out, 2);
+        out[2 * 1919]
+    };
+    let looped = VoiceSpec { looped: true, ..spec(0.5, 100) };
+    m.start(Source::Clip(one.clone()), looped.clone()).unwrap();
+    assert!((level(&mut m) - 0.5).abs() < 1e-3);
+    let speech = m.start(Source::Clip(one), VoiceSpec { gain: 0.0, ..looped }).unwrap();
+    m.set_solo(speech, true);
+    assert!((level(&mut m) - 0.49).abs() < 1e-3, "2% per tick");
+    (0..40).for_each(|_| drop(level(&mut m)));
+    assert!((level(&mut m) - 0.35).abs() < 1e-3, "not below 70%");
+    m.stop(speech);
+    (0..40).for_each(|_| drop(level(&mut m)));
+    assert!((level(&mut m) - 0.5).abs() < 1e-3);
+}

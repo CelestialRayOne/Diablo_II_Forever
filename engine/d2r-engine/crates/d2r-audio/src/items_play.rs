@@ -237,6 +237,7 @@ impl ItemPlayer {
         let started = match mixer.lock() {
             Ok(mut m) => m.start_at_prio(src, spec, None, priority).inspect(|&v| {
                 m.set_duration(v, row.duration); // duration: the row's `Duration` ends the voice
+                m.set_solo(v, row.solo);
             }),
             Err(_) => return silent("mixer poisoned".into()),
         };
@@ -408,6 +409,7 @@ impl ItemPlayer {
         let started = match mixer.lock() {
             Ok(mut m) => m.start_at_prio(src, spec, matrix, row.priority).inspect(|&v| {
                 m.set_duration(v, row.duration); // duration: the row's `Duration` ends the voice
+                m.set_solo(v, row.solo);
                 if dist2 > 0.0 {
                     m.set_distance(v, dist2);
                 }

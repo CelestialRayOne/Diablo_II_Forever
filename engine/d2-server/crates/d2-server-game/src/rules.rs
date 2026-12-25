@@ -205,6 +205,7 @@ pub(crate) fn use_esr_settings() {
     let (settings, problems) = d2_tables::GameSettings::parse(
         [
             file("crossbow-charges", "[crossbow_charges]\n"),
+            file("engine-improvements", "state_stat_resync = true\nmirrored_blades_single_attack = true\n"),
             file(
                 "d2rloader",
                 "[d2rcore.game_rules]\nhit_chance_min_percent = 0\nhit_chance_max_percent = 100\nrunning_block_percent = 100\n\

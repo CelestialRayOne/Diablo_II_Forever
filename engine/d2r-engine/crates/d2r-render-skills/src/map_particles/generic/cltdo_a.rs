@@ -6,7 +6,7 @@ use crate::map_particles::cast::{int, Creation, MissilePlan};
 use crate::map_particles::castapi::chargedbolt::{cell_centre_world, charged_bolt_velocity, world_cell, ChargedPlan, LIFETIME_CAP};
 use crate::map_particles::castapi::{CastInput, EffectUnit};
 use crate::map_particles::diablo::{ring_dir, RING_X};
-use d2r_game::missile_unit_hit::eval_skill_calc;
+use super::formula;
 use std::sync::Arc;
 
 const FAN: u32 = 17;
@@ -91,13 +91,9 @@ fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).map(|s| s.trim().trim_matches('"')).unwrap_or("")
 }
 
-fn params(row: &Row) -> [i32; 8] {
-    std::array::from_fn(|k| int(row, &format!("Param{}", k + 1)).unwrap_or(0))
-}
-
 /// A skills.txt formula column at the skill's level and parameters; empty is 0, an unported term is `Err`.
 fn calc(cx: &Ctx, column: &str) -> Result<i32, String> {
-    eval_skill_calc(text(cx.skill, column), &params(cx.skill), cx.lvl as i32, &|_| Some(cx.lvl as i32)).map_err(|e| format!("{} {column}: {e}", cx.name))
+    formula(cx, text(cx.skill, column)).map_err(|e| format!("{} {column}: {e}", cx.name))
 }
 
 fn count_of(cx: &Ctx) -> Result<usize, String> {
@@ -113,7 +109,7 @@ fn missile_row(cx: &Ctx, name: &str) -> Result<Row, String> {
     let mut row = cx.tables.missile(name)?.clone();
     let range = text(&row, "Range").to_string();
     if !range.is_empty() && range.parse::<i32>().is_err() {
-        let frames = eval_skill_calc(&range, &params(cx.skill), cx.lvl as i32, &|_| Some(cx.lvl as i32)).map_err(|e| format!("missile {name} Range {range:?}: {e}"))?;
+        let frames = formula(cx, &range).map_err(|e| format!("missile {name} Range {range:?}: {e}"))?;
         if frames <= 0 {
             return Err(format!("missile {name} Range {range:?} evaluates to {frames}"));
         }

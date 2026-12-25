@@ -38,11 +38,17 @@ mod forced_condition_tests {
     }
 }
 
+/// Bytes of a row of `uniqueitems_ext` and `setitems_ext`.
+const NAMED_STRIDE: usize = 0x118;
+
 #[derive(Clone, Debug)]
 pub(super) struct DropRules {
     pub(super) bases: Vec<Condition>,
     pub(super) uniques: Vec<Condition>,
     pub(super) sets: Vec<Condition>,
+    /// Rows the Chronicle does not list.
+    pub(super) unlisted_uniques: Vec<bool>,
+    pub(super) unlisted_sets: Vec<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,18 +81,28 @@ impl Condition {
 
 impl DropRules {
     pub(super) fn load(tables: &ItemTables, read: &mut impl FnMut(&str) -> io::Result<Vec<u8>>) -> io::Result<Self> {
-        let mut load = |name, count, named| conditions(&read(name)?, name, count, named);
-        let mut bases = load(r"data\global\excel\weapons_ext.bin", tables.weapons, false)?;
-        bases.extend(load(r"data\global\excel\armor_ext.bin", tables.armor, false)?);
-        bases.extend(load(r"data\global\excel\misc_ext.bin", tables.items.len() - bases.len(), false)?);
-        let uniques = load(r"data\global\excel\uniqueitems_ext.bin", tables.uniques.len(), true)?;
-        let sets = load(r"data\global\excel\setitems_ext.bin", tables.sets.len(), true)?;
-        Ok(Self { bases, uniques, sets })
+        let mut load = |name, count| conditions(&read(name)?, name, count, false);
+        let mut bases = load(r"data\global\excel\weapons_ext.bin", tables.weapons)?;
+        bases.extend(load(r"data\global\excel\armor_ext.bin", tables.armor)?);
+        bases.extend(load(r"data\global\excel\misc_ext.bin", tables.items.len() - bases.len())?);
+        let mut named = |name, count| {
+            let bytes = read(name)?;
+            Ok::<_, io::Error>((conditions(&bytes, name, count, true)?, unlisted(&bytes, name)?))
+        };
+        let (uniques, unlisted_uniques) = named(r"data\global\excel\uniqueitems_ext.bin", tables.uniques.len())?;
+        let (sets, unlisted_sets) = named(r"data\global\excel\setitems_ext.bin", tables.sets.len())?;
+        Ok(Self { bases, uniques, sets, unlisted_uniques, unlisted_sets })
     }
 }
 
+/// The rows with `disabled` or `disableChronicle`.
+fn unlisted(bytes: &[u8], name: &str) -> io::Result<Vec<bool>> {
+    let (_, records) = table_records(bytes, name, NAMED_STRIDE)?;
+    Ok(records.chunks_exact(NAMED_STRIDE).map(|row| i32_at(row, 0x108) != 0 || i32_at(row, 0x10C) != 0).collect())
+}
+
 fn conditions(bytes: &[u8], name: &str, count: usize, named: bool) -> io::Result<Vec<Condition>> {
-    let stride = if named { 0x118 } else { crate::data_tables::ITEMS_EXT_STRIDE };
+    let stride = if named { NAMED_STRIDE } else { crate::data_tables::ITEMS_EXT_STRIDE };
     let (rows, records) = table_records(bytes, name, stride)?;
     if rows as usize != count {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name} has {rows} rows for {count} items")));

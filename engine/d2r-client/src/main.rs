@@ -37,6 +37,7 @@ mod warlock_writer;
 mod realm_ui; // The in-window realm screens (`d2r-client realm`)
 mod open_url;
 mod star_prompt;
+mod own_games; // the maps, copies, router port and codes of a player's own games
 mod open_game; // tcpip-ui: an open (TCP/IP) game's save upload, 0xB3 returns and their write-back
 #[cfg(all(windows, feature = "world"))]
 mod joinbench; // Headless join timing (`d2r-client join-bench`)
@@ -750,6 +751,9 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
     }
     if args.first().map(String::as_str) == Some("cinema") {
         return cinema::run(&args[1..]).map(|()| false); // cinema
+    }
+    if args.first().map(String::as_str) == Some("backups") {
+        return own_games::backups::command(&args[1..]).map(|()| false).map_err(Into::into);
     }
     #[cfg(all(windows, feature = "world"))]
     if args.first().map(String::as_str) == Some("join-bench") {

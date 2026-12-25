@@ -79,6 +79,7 @@
 //!   (at most `SECS`): the hand waits for a store that the move script opens or closes.
 //! - `clickat:SECS:FX:FY` one 80 ms left click at a point given in fractions of the window, after resting on it for
 //!   0.3 s (a button without a published target). `alt:SECS:1` holds the Alt key, `alt:SECS:0` releases it.
+//! - `console:SECS[:LINE]` opens the console and enters `LINE`, in which `+` stands for a space.
 //! - `uctrl:SECS:ROUTE:ID` makes one Ctrl + left click on an exact server item ID after 0.3 s.
 //!   Routes `stash`, `cube`, `sell` and `ground` click the bag. `fromstash` and `fromcube` click the
 //!   open container. The route checks which panels are open. Only the window decides the action.
@@ -526,6 +527,8 @@ pub enum AuditAction {
     Transmute,
     DropBag { kind: u8 },
     AltLabels { on: bool },
+    /// Opens the console and types a line (`+` is a space).
+    Console { typed: &'static str },
     PickupGround { gold: bool },
     BeltUse { col: u8, on_merc: bool },
     /// The belt click on slot `slot` (`Action::BeltCell`: the item to the cursor).
@@ -990,6 +993,8 @@ fn parse(script: &str) -> Result<Vec<Segment>, String> {
             "transmute" => (Kind::RunAudit { act: AuditAction::Transmute }, RADIUS),
             "dropbag" => (Kind::RunAudit { act: AuditAction::DropBag { kind: if f.len() > 2 { num(2)? as u8 } else { 0 } } }, RADIUS),
             "alt" => (Kind::RunAudit { act: AuditAction::AltLabels { on: f.len() <= 2 || num(2)? != 0. } }, RADIUS),
+            // The step is copied every frame, so its text lives as long as the run.
+            "console" => (Kind::RunAudit { act: AuditAction::Console { typed: Box::leak(f.get(2).copied().unwrap_or("").to_owned().into_boxed_str()) } }, RADIUS),
             "pickup" => (Kind::RunAudit { act: AuditAction::PickupGround { gold: f.len() > 2 && num(2)? != 0. } }, RADIUS),
             "beltuse" => (Kind::RunAudit { act: AuditAction::BeltUse { col: num(2)? as u8, on_merc: f.len() > 3 && num(3)? != 0. } }, RADIUS),
             "usebag" => (Kind::RunAudit { act: AuditAction::UseBag { kind: num(2)? as u8 } }, RADIUS),

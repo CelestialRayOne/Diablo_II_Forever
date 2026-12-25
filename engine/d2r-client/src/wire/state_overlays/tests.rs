@@ -9,7 +9,7 @@ use crate::wire::Wire;
 use crate::world::ClientWorld;
 
 fn cols(aura: bool, cast: Option<&str>, holds: &[&str], removal: Option<&str>) -> OverlayColumns {
-    OverlayColumns { aura, no_overlays: false, cast: cast.map(Into::into), holds: holds.iter().map(|h| h.to_string()).collect(), removal: removal.map(Into::into) }
+    OverlayColumns { aura, no_overlays: false, cast: cast.map(Into::into), holds: holds.iter().map(|h| h.to_string()).collect(), removal: removal.map(Into::into), progress: None }
 }
 
 /// AUTHORED rows: 0 none, 1 an aura state (cast + front/back), 2 a second aura (no cast), 3 a curse (cast + hold,
@@ -504,4 +504,25 @@ fn mosaic_missing_or_ambiguous_tiers_cut_only_the_native_hold() {
         assert!(matches!(&legacy[..], [StateOverlay::Off { .. }, StateOverlay::Set { holds, .. }]
             if holds.as_slice() == [format!("progressive_damage_{classic}")]));
     }
+}
+
+/// `setfunc` 1 rows show the overlay of their count, counted by the stat the row names, whichever state of the unit carries it.
+#[test]
+fn a_setfunc_1_row_shows_the_overlay_of_its_count() {
+    let overlays = OverlayRows::parse(b"overlay\tCharacter\t1ofN\norb_1\tx\t\norb_2\tx\t\norb_3\tx\t\n").unwrap();
+    let states = b"state\tonsound\toffsound\tnotondead\tstat\tsetfunc\tpgsvoverlay\nnone\t\t\t\t\t\t\ncount\t\t\t\tcharge\t1\torb_1\nborrow\t\t\t\tcharge\t1\torb_1\n";
+    let rows = StateRows::parse(states).unwrap().with_progress(states, Some(&overlays), Some(b"Stat\t*ID\ncharge\t407\n"));
+    let mut c = StateCues::default();
+    let mut shown = |state: u16, stats: Vec<(u16, i32)>| {
+        let stats = stats.into_iter().map(|(stat, value)| d2_gs::unit_states::StateStat { stat, param: 0, value }).collect();
+        c.apply(&StateMessage::Set { unit_type: 0, unit_id: 1, state, stats }, Known::Alive, Some(&rows), false);
+        std::mem::take(&mut c.overlays).into_iter().filter_map(|o| if let StateOverlay::Set { holds, .. } = o { holds.into_iter().next() } else { None }).collect::<Vec<_>>()
+    };
+    if crate::ruleset::d2r() {
+        assert!(shown(1, vec![(407, 0)]).is_empty(), "no charge, no overlay");
+    }
+    assert_eq!(shown(1, vec![(407, 2)]), ["orb_2"]);
+    assert_eq!(shown(2, vec![(5, 9)]), ["orb_2"], "the count of the other state");
+    let off = on_off((0, 1), 1, &rows.row(1).unwrap().overlay);
+    assert!(matches!(off, Some(StateOverlay::Off { ends, .. }) if ends.len() == 3));
 }

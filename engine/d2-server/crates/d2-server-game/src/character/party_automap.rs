@@ -11,7 +11,7 @@ use crate::{
         equip::{Wearer, body, check_equip_requirements},
         generate::{self, Item, flag, mode},
         ground::{Loot, LootData},
-        pickup::PAGE_INVENTORY,
+        pickup::item_footprint,
         runeword, socket,
         statlist::{Env, UnitRef, unit_type},
         stats::{charstats_env, player_graph, usable},
@@ -240,8 +240,10 @@ fn verified_equipment(tables: &ItemTables, items: &[Item], wearer: &Wearer) -> b
         if !verified_sockets(tables, item) {
             return false;
         }
-        let charm = item.mode == mode::CONTAINER && item.page == PAGE_INVENTORY
-            && tables.is_charm(item.class_id);
+        let charm = item.mode == mode::CONTAINER && tables.is_charm(item.class_id) && {
+            let (w, h) = item_footprint(tables, item.class_id).unwrap_or((1, 1));
+            tables.inventory_grids.charm_works_at(item.page, item.pos.0, item.pos.1, w, h)
+        };
         if item.mode != mode::EQUIPMENT && !charm {
             return true;
         }
@@ -600,6 +602,7 @@ mod tests {
     use crate::multi_peer::{ConnectionId, PeerIdentity};
 
     use super::*;
+    use crate::item::pickup::PAGE_INVENTORY;
 
     const PEERS: [Peer; 2] = [
         Peer {

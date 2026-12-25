@@ -166,8 +166,10 @@ impl Loot {
         item.flags |= flag::IDENTIFIED | flag::RELOAD;
         item.flags &= !flag::DISABLED;
         let guid = item.guid;
+        let identified = item.clone();
         inventory.upsert(guid, Update::UnitEx(action::UPDATE_STATS));
         inventory.set_owner_sound(SOUND_FREE_HOVER);
+        self.discovered(client, &identified);
         true
     }
 }

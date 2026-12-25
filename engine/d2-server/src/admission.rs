@@ -137,12 +137,20 @@ impl Admission {
         stash.apply(world, &n.tables, peer, request)
     }
 
-    /// Book the payments this hero made with shared gold.
-    pub(crate) fn settle_shared_gold(&mut self, world: &mut crate::character::live_world::LiveWorld, peer: crate::multi_peer::Peer) -> io::Result<()> {
+    /// Book what this hero did with the shared stash.
+    pub(crate) fn settle_stash(&mut self, world: &mut crate::character::live_world::LiveWorld, peer: crate::multi_peer::Peer) -> io::Result<()> {
         match self {
-            Self::Native(n) => n.stash.as_mut().map_or(Ok(()), |stash| stash.settle_gold(world, &n.tables, peer)),
+            Self::Native(n) => n.stash.as_mut().map_or(Ok(()), |stash| stash.settle(world, &n.tables, peer)),
             Self::Classic(_) => Ok(()),
         }
+    }
+
+    /// Take the character as it is now for a save. What it paid with shared gold leaves the stash first, so no save
+    /// holds a bought item beside the gold that paid for it.
+    pub(crate) fn capture_live(&mut self, world: &mut crate::character::live_world::LiveWorld, peer: crate::multi_peer::Peer) -> io::Result<()> {
+        self.settle_shared_gold(world, peer)?;
+        self.set_live_save(world.save_state(peer));
+        Ok(())
     }
 
     pub(super) fn saved_act(&self) -> u8 {
@@ -218,5 +226,49 @@ impl Admission {
                 n.encode(live).map(Some)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        character::{live_world::LiveWorld, native_starter},
+        data_source::DataRoot,
+        multi_peer::{ConnectionId, Peer, PeerIdentity},
+    };
+
+    /// The realm saves a hero and the stash together. A stash saved before its payment would give the gold back.
+    #[test]
+    #[ignore = "requires a native D2R installation via D2_SERVER_TEST_DATA_D2R_INSTALL"]
+    fn a_capture_takes_shared_gold_that_paid_out_of_the_saved_stash() {
+        const EDITION: u8 = d2_save::d2r::game_version::WARLOCK;
+        let roots = std::env::var_os("D2_SERVER_TEST_DATA_D2R_INSTALL").expect("set D2_SERVER_TEST_DATA_D2R_INSTALL");
+        let root = DataRoot::native_d2r(std::env::split_paths(&roots).next().unwrap());
+        let mut source = root.open(true).unwrap();
+        let tables = Arc::new(NativeTables::read(&mut source).unwrap());
+        let bytes = native_starter::create_for_edition(&mut source, "Payer", 0, EDITION, false, false, 1, 1).unwrap();
+        let spec = UploadGameSpec { char_name: "Payer", expansion: true, hardcore: false, difficulty: 0, ladder: false, is_bnet: true };
+        let hero = NativeAdmission::from_network_save(&bytes, &spec, EDITION, &tables).unwrap().unwrap();
+        let mut seat = Admission::Native(Box::new(NativeSeat::new(hero, 0, &tables)));
+        let mut stash = d2_save::stash::Stash::empty();
+        (stash.pages[0].gold, stash.pages[1].gold) = (300, 500);
+        seat.attach_stash(stash.encode_native(tables.save_tables()).unwrap(), Some(1)).unwrap();
+
+        let unit = NonZeroU32::MIN;
+        let ApplicationLoad::ReadyGrouped(load) = seat.load_for_peer(unit).unwrap() else { panic!("the hero did not load") };
+        let player = seat.live_player(unit).unwrap();
+        let mut world = LiveWorld::create_game(None, &root, true, 0, false, 1).unwrap();
+        world.use_shared_gold_in_test();
+        let peer = Peer { identity: PeerIdentity(1), connection: ConnectionId(1) };
+        world.admit(peer, player.client.clone(), &player, &load, seat.load_priming_at(), &|_, _, _| Ok(())).unwrap();
+        // The first capture tells the world how much there is to spend.
+        seat.capture_live(&mut world, peer).unwrap();
+        // A new hero has no gold of its own.
+        assert!(!world.pay_in_test(peer, 801), "nobody has that much");
+        assert!(world.pay_in_test(peer, 450));
+        seat.capture_live(&mut world, peer).unwrap();
+        let saved = d2_save::stash::Stash::parse_native(&seat.stash().unwrap().image().bytes, tables.save_tables()).unwrap();
+        assert_eq!((saved.pages[0].gold, saved.pages[1].gold), (0, 350));
     }
 }

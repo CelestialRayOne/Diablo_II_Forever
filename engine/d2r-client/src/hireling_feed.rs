@@ -445,9 +445,10 @@ fn view_with_opts(
             h.resistances_sent(),
             difficulty,
             expansion,
+            [37, 36].map(|id| h.stat(id).map_or(0, |v| v as i32)),
         )
     } else {
-        (None, None, None, [None; 4])
+        (None, None, None, [None; 6])
     };
     let max_life = boosted_max_life.or(base_life[1]);
     // Keep current life synchronized with server 0x7F life percentage updates (combat damage and Shift+1..4 healing)
@@ -643,7 +644,7 @@ mod tests {
         assert_eq!((v.level, v.experience, v.level_bounds), (Some(3), Some(3600), Some([3600, 8000])));
         assert_eq!(v.life, [None, Some(160)], "current life not sent: unknown");
         assert_eq!((v.strength, v.dexterity, v.damage.clone(), v.defense), (Some(35), Some(45), vec![[4, 9]], Some(300)));
-        assert_eq!(v.resistances, [None; 4], "display rule UNRESOLVED");
+        assert_eq!(v.resistances, [None; 6], "display rule UNRESOLVED");
         assert!(v.skills.is_empty() && v.equipment.is_empty());
         assert!(view_with(&world, None, None, None).unwrap().name.is_none(), "no installed names: no name");
     }
@@ -1076,7 +1077,7 @@ mod tests {
             assert_eq!((v.unit, v.monster_class), (MERC, Some(338)));
             assert_eq!(equipment(&w), [cap(20, Location::Equipment(1))]);
             assert_eq!(inventory_ids(&mut w), [12]);
-            assert_eq!((v.name, v.level, v.life, v.resistances), (None, None, [None; 2], [None; 4]));
+            assert_eq!((v.name, v.level, v.life, v.resistances), (None, None, [None; 2], [None; 6]));
 
             let bits = bits(F, ItemMode::Equip, equip(BodyLoc::Head), code(b"cap "));
             w.apply(&WorldEvent::Item(owned(ItemAction::Unequip, 20, (1, MERC), bits)));
@@ -1151,7 +1152,7 @@ mod tests {
             let (event, _) = decode_world(&all).unwrap().unwrap();
             w.apply(&event);
             let published = |w: &ClientWorld| view_with(w, None, None, Some(true)).unwrap().resistances;
-            assert_eq!(published(&w), [None; 4]);
+            assert_eq!(published(&w), [None; 6]);
 
             let mut death = vec![0x9B];
             death.extend(3411u16.to_le_bytes());
@@ -1163,13 +1164,13 @@ mod tests {
 
             w.apply(&pet(&assign(ME, MERC, 271, 3411)));
             assert_eq!(w.pets.local_hireling(ME).unwrap().resistances_sent(), [None; 4]);
-            assert_eq!(published(&w), [None; 4]);
+            assert_eq!(published(&w), [None; 6]);
 
             remove_pet(&mut w, MERC);
             w.apply(&pet(&assign(ME, OTHER_MERC, 338, 1019)));
             w.apply(&pet(&super::set(OTHER_MERC, stat::COLD_RESIST, 55)));
             assert_eq!(w.pets.local_hireling(ME).unwrap().resistances_sent(), [None, Some(55), None, None]);
-            assert_eq!(published(&w), [None; 4]);
+            assert_eq!(published(&w), [None; 6]);
         }
 
         /// item 6: the hand items each monster unit wears, for the renderer.

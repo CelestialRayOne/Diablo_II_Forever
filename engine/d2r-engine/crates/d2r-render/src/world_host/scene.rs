@@ -1467,7 +1467,8 @@ pub struct Scene {
     /// Skull head cores (original undeadmissile models, recorded 168 core streams, reused world list).
     pub skull_cores: Option<(crate::map_actor::ModelInstances, mp::skull::CoreFrames, Vec<(usize, [f32; 16])>)>,
     /// Model missiles: shared models (reloaded when the registered row generation advances), loaded generation, reused world list.
-    pub model_missiles: (Option<crate::map_actor::ModelInstances>, Option<u64>, Vec<(usize, [f32; 16])>),
+    /// One set of models without a tint and one for each tinted model.
+    pub model_missiles: (Vec<(crate::map_actor::ModelInstances, Option<Arc<Vec<u8>>>)>, Option<u64>, Vec<(usize, [f32; 16])>),
     pub hammer_body112: Option<Result<crate::map_actor::ModelInstances, String>>,
     /// The Standard model bodies of the Druid elemental programs, one model set
     /// per installed model (loaded on its first cast).
@@ -2743,7 +2744,7 @@ impl Scene {
             lava,
             glass,
             world_extra,
-            model_missiles: (None, None, Vec::new()),
+            model_missiles: (Vec::new(), None, Vec::new()),
             hammer_body112: None,
             standard_bodies: Vec::new(),
             vine_death_ahead: Default::default(),
@@ -5215,29 +5216,47 @@ impl Scene {
                 let paths = mm::model_paths();
                 *loaded_gen = Some(rows_gen);
                 if !paths.is_empty() {
-                    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
                     let load = || -> Result<_, Any> {
                         let mut src = d2r_assets::source::ExtractedFolder::new(self.args.root.join(".local/extracted"))?;
-                        Ok(crate::map_actor::ModelInstances::load(&mut src, &refs)?)
+                        let (tinted, plain): (Vec<&str>, Vec<&str>) = paths.iter().map(String::as_str).partition(|p| mm::tint_of(p).is_some());
+                        let mut sets = Vec::new();
+                        if !plain.is_empty() {
+                            sets.push((crate::map_actor::ModelInstances::load(&mut src, &plain)?, None));
+                        }
+                        for path in tinted {
+                            sets.push((crate::map_actor::ModelInstances::load(&mut src, &[path])?, mm::tint_of(path)));
+                        }
+                        Ok(sets)
                     };
                     match load() {
                         Ok(m) => {
                             println!("906 monfx model missiles: {} shared models {:?}", paths.len(), paths);
-                            *models = Some(m);
+                            *models = m;
                         }
                         Err(e) => println!("906 monfx model missiles WITHHELD ({e})"),
                     }
                 }
             }
-            if let Some(m) = models.as_mut() {
+            let mut failed = false;
+            for (m, tint) in models.iter_mut() {
                 worlds.clear();
                 worlds.extend(inst.iter().filter_map(|(p, w)| m.index(p).map(|i| (i, *w))));
                 let env = &self.env;
-                let bank = |b: &[u8]| env.bank_unit(b, f, sm::STANDARD_UNIT_LIGHT);
+                let tint = tint.as_deref();
+                let bank = |b: &[u8]| {
+                    let mut bank = env.bank_unit(b, f, sm::STANDARD_UNIT_LIGHT)?;
+                    if let Some(tint) = tint {
+                        crate::map_cold::apply_root16(&mut bank, tint).map_err(d2r_render_skills::Error::Invalid)?;
+                    }
+                    Ok(bank)
+                };
                 if let Err(e) = m.stage_terrain(&device, &queue, &self.standard_pipeline, &mut self.ring_m, &bank, &self.bound_models, &self.bound, worlds) {
                     println!("906 monfx model missiles WITHHELD ({e})");
-                    *models = None;
+                    failed = true;
                 }
+            }
+            if failed {
+                models.clear();
             }
         }
         let trace_start = { crate::frame_trace::add_since(crate::frame_trace::Slot::UnitsSkullNs, trace_start); Instant::now() };
@@ -6310,7 +6329,7 @@ impl Scene {
                     if let Some((cores, _, _)) = &self.skull_cores {
                         cores.record(&mut pass); // Skull cores
                     }
-                    if let Some(m) = &self.model_missiles.0 {
+                    for (m, _) in &self.model_missiles.0 {
                         m.record(&mut pass); // Model missiles
                     }
                     if let Some(Ok(m)) = &self.hammer_body112 {

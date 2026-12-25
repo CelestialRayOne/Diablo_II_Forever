@@ -274,6 +274,8 @@ pub(crate) struct Loot {
     pub(crate) keep_used: bool,
     /// The item being used casts a skill in place of its spell.
     pub(crate) casts_scroll: bool,
+    /// Set items, uniques and runewords that players came to know, by client, until the account stash takes them.
+    pub(crate) discoveries: Vec<(usize, d2_save::stash::ChronicleEntry)>,
     /// Current game frame mirrored from the area for arming item timers.
     pub(crate) current_frame: u32,
     /// Ground items saved when idle rooms unload, keyed by room index.
@@ -401,6 +403,7 @@ impl Loot {
             cross_player_pickups: 0,
             replenish_timers: std::collections::BTreeMap::new(),
             keep_used: false,
+            discoveries: Vec::new(),
             casts_scroll: false,
             maker: Default::default(),
             npc_tables: None,

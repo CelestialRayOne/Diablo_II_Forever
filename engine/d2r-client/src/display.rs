@@ -325,6 +325,16 @@ pub fn pacing_settings(settings: &store::Shared) -> (bool, u32, u32) {
     (vsync, fg, bg)
 }
 
+/// A modded game has the `G` key only when the player asks for it: the old graphics do not know the mod's art.
+pub fn legacy_key_on() -> bool {
+    use d2r_ui::options::store::extras;
+    legacy_key_for(crate::native_profile::data_profile(), extras::on(extras::ids::LEGACY_KEY))
+}
+
+fn legacy_key_for(profile: d2_tables::DataProfile, wanted: bool) -> bool {
+    !profile.is_d2rloader() || wanted
+}
+
 /// Guard for the `G` legacy-graphics toggle key: blocked while any overlay screen, chat/text
 /// input, Controls key capture, or blocking modal is active.
 pub fn legacy_toggle_allowed(
@@ -870,6 +880,13 @@ mod tests {
         assert_eq!(redraw_period(refresh_60, true, 0, 0, false, false), Duration::ZERO);
         assert_eq!(redraw_period(refresh_144, false, 0, 30, false, true), OCCLUDED_RETRY);
         assert_eq!(redraw_period(refresh_60, true, 0, 30, true, true), OCCLUDED_RETRY);
+    }
+
+    #[test]
+    fn a_modded_game_has_the_graphics_key_only_when_asked_for() {
+        use d2_tables::DataProfile::{D2r34Vanilla, D2rLoader};
+        assert!(legacy_key_for(D2r34Vanilla, false) && legacy_key_for(D2rLoader, true));
+        assert!(!legacy_key_for(D2rLoader, false));
     }
 
     #[test]

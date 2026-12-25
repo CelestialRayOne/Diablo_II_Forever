@@ -1,5 +1,6 @@
 //! Extra inventory pages: toggle button, separate left-side auxiliary panel with summary band and grid, plus legacy inline tab strip.
 use crate::assets::{Assets, Face, SheetRef, UiMode};
+use crate::charm_page::CharmPanel;
 use crate::draw::Rect;
 use crate::inventory::{draw_item_scaled, draw_item_styled, ethereal_icon_alpha, Item, ItemVisual, ItemVisuals, Location};
 use crate::inventory_layout::{GridDims, GridImageLayout, GridLayout, InventoryLayout, PanelTransform, ScreenGrid};
@@ -567,6 +568,10 @@ pub struct InventoryTabs {
     pub backpack_label: String,
     pub ui_config: ExtraPageUiConfig,
     pub classic_ui_config: ClassicExtraPageUiConfig,
+    /// The mod's own panel for one page, by page id.
+    pub charm_panel: Option<(u8, CharmPanel)>,
+    /// The size of the item in hand: a click then names the first cell of its footprint around the pointer.
+    pub carried: Option<[u8; 2]>,
 }
 
 impl Default for InventoryTabs {
@@ -590,6 +595,8 @@ impl InventoryTabs {
             backpack_label: BACKPACK_LABEL.to_string(),
             ui_config: ExtraPageUiConfig::default(),
             classic_ui_config: ClassicExtraPageUiConfig::default(),
+            charm_panel: None,
+            carried: None,
         };
         tabs.set_pages(pages);
         tabs
@@ -672,6 +679,9 @@ impl InventoryTabs {
         if self.pages.is_empty() {
             return None;
         }
+        if let Some((_, panel)) = &self.charm_panel {
+            return panel.toggle_rect(layout.transform(extent));
+        }
         let [x, y] = self.ui_config.toggle_at;
         let [w, h] = self.ui_config.toggle_size;
         Some(layout.transform(extent).rect(LRect { x, y, w, h }))
@@ -714,6 +724,10 @@ impl InventoryTabs {
     pub fn draw_toggle_button(&mut self, ui: &mut Ui<'_>, layout: &InventoryLayout) -> bool {
         let Some(first) = self.pages.first() else { return false };
         let transform = layout.transform_for_ui(ui);
+        if let Some((_, panel)) = self.charm_panel.as_ref().filter(|_| ui.mode.is_hd()) {
+            let open = self.is_side_panel_open();
+            return transform.paint(ui, |ui| panel.draw_toggle(ui, transform, open));
+        }
         let default_tip = if first.name.is_empty() { "Extra Page".to_owned() } else { first.name.clone() };
         let active = self.is_side_panel_open();
         let classic = ui.mode.is_classic();
@@ -780,8 +794,16 @@ impl InventoryTabs {
         Some(ClassicSidePanelLayout::compute(assets, mode, vis.cols, vis.rows, self.classic_page))
     }
 
+    /// The mod's own panel, when it shows the open page.
+    fn open_charm_panel(&self) -> Option<&CharmPanel> {
+        self.charm_panel.as_ref().filter(|(page, _)| self.side_open && self.active == Tab::Page(*page)).map(|(_, panel)| panel)
+    }
+
     /// Screen bounds of the open left-side extra-page panel.
     pub fn side_panel_bounds(&self, assets: &Assets, extent: [f32; 2]) -> Option<Rect> {
+        if let Some(panel) = self.open_charm_panel() {
+            return Some(panel.bounds(extent));
+        }
         Some(self.side_panel_layout(assets)?.panel_bounds(extent))
     }
 
@@ -800,6 +822,9 @@ impl InventoryTabs {
 
     /// Screen bounds of the active grid inside the open left-side panel.
     pub fn side_panel_grid_bounds(&self, assets: &Assets, extent: [f32; 2]) -> Option<Rect> {
+        if let Some(panel) = self.open_charm_panel() {
+            return Some(ScreenGrid::new(panel.grid(), panel.transform(extent), panel.grid().cells).bounds());
+        }
         let lay = self.side_panel_layout(assets)?;
         Some(lay.transform(extent).rect(lay.grid))
     }
@@ -841,6 +866,18 @@ impl InventoryTabs {
             let lay = ClassicSidePanelLayout::compute(ui.assets, ui.mode, vis.cols, vis.rows, self.classic_page);
             let transform = lay.transform(ui.mode, extent);
             return transform.paint(ui, |ui| self.draw_classic_side_panel_local(ui, &page, vis, &lay, transform, contents, summary));
+        }
+        if let Some(panel) = self.open_charm_panel().cloned() {
+            let transform = panel.transform(extent);
+            return transform.paint(ui, |ui| {
+                ui.interact(id(&["inventory_tabs", "side_catcher"]), panel.bounds(extent), true);
+                if panel.draw_frame(ui, transform) {
+                    self.set_side_panel_open(false);
+                    return Some(SidePanelEvent::Close);
+                }
+                let screen = ScreenGrid::new(panel.grid(), transform, [vis.cols, vis.rows]);
+                self.draw_side_grid(ui, &page, vis, &screen, panel.grid().scale, contents)
+            });
         }
         let lay = SidePanelLayout::compute(ui.assets, vis.cols, vis.rows, self.pages.len());
         let transform = lay.transform(extent);
@@ -1316,6 +1353,12 @@ impl InventoryTabs {
             draw_grid_lines(ui, &screen, bounds, [vis.cols, vis.rows]);
         }
 
+        self.draw_side_grid(ui, page, vis, &screen, grid_layout.scale, contents).or(event)
+    }
+
+    /// The items of the page's grid and a click on one of its cells.
+    fn draw_side_grid(&mut self, ui: &mut Ui<'_>, page: &ExtraPageLayout, vis: CellRect, screen: &ScreenGrid<'_>, item_scale: f32, contents: &[PageContents<'_>]) -> Option<SidePanelEvent> {
+        let bounds = screen.bounds();
         let grid_id = id(&["inventory_tabs", "side_grid", &page.page.to_string()]);
         let resp = ui.interact(grid_id, bounds, true);
         let hovered_cell = if resp.hovered { screen.hit(ui.input.cursor) } else { None };
@@ -1337,19 +1380,16 @@ impl InventoryTabs {
                 if let Some(fill) = page_contents.stored_fill {
                     ui.fill(area, fill);
                 }
-                draw_item_scaled(ui, item, area, false, page_contents.visual(item.id), grid_layout.scale);
+                draw_item_scaled(ui, item, area, false, page_contents.visual(item.id), item_scale);
                 if !ui.pointer_blocked() && area.contains(ui.input.cursor) {
                     self.hovered_side_item = Some((page.page, item.id, area));
                 }
             }
         }
         ui.pop_clip();
-        if resp.clicked
-            && let Some((lx, ly)) = screen.hit(ui.input.cursor)
-        {
-            event = Some(SidePanelEvent::Cell(PageClick { page: page.page, x: lx + vis.col, y: ly + vis.row }));
-        }
-        event
+        let hit = screen.hit(ui.input.cursor).filter(|_| resp.clicked)?;
+        let (x, y) = self.carried.map_or(hit, |size| screen.centered(ui.input.cursor, hit, size));
+        Some(SidePanelEvent::Cell(PageClick { page: page.page, x: x + vis.col, y: y + vis.row }))
     }
 
     pub fn pages(&self) -> &[ExtraPageLayout] {
@@ -1579,7 +1619,7 @@ fn layout_classic_toggle(assets: &Assets, layout: &InventoryLayout) -> Option<Re
     })
 }
 
-fn draw_side_tooltip(ui: &mut Ui<'_>, wid: crate::ui::Id, rect: Rect, text: &str, offset_px: [f32; 2]) {
+pub(crate) fn draw_side_tooltip(ui: &mut Ui<'_>, wid: crate::ui::Id, rect: Rect, text: &str, offset_px: [f32; 2]) {
     let tip = crate::options::tip_style(ui, &serde_json::Value::Null);
     let scale = ui.mode.scale_for(ui.h);
     let panel_scale = std::mem::replace(&mut ui.scale, scale);
@@ -2144,7 +2184,7 @@ mod tests {
         let [cx, cy] = cell_center(extent, 1., 2, 1);
         assert!(red(pixel(&filled, size[0], cx, cy)), "the icon covers the fill");
         let mut ethereal = ItemVisuals::new();
-        ethereal.insert(1, ItemVisual { ethereal: true, quantity: None });
+        ethereal.insert(1, ItemVisual { ethereal: true, quantity: None, ..Default::default() });
         let faded = h.render(size, &mut tabs, &lay, &[PageContents::new(7, &one).visuals(&ethereal)]);
         assert!(pixel(&faded, size[0], cx, cy)[0] < pixel(&drawn, size[0], cx, cy)[0], "ethereal items are translucent");
     }

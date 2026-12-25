@@ -38,6 +38,8 @@ mod stash_slot;
 #[cfg(d2r_world_host)]
 mod stash_pair;
 #[cfg(d2r_world_host)]
+pub(crate) use stash_slot::stash_path;
+#[cfg(d2r_world_host)]
 mod shared_save;
 mod worn_receipt;
 use worn_receipt::WornReceipt;

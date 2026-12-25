@@ -25,12 +25,16 @@ use crate::{
     },
     seed::{Seed, streams::GameStream},
 };
+use d2_server_data::terror_zone::{ActiveZone, UmodBoost};
 use super::populate_fns::{self, LevelObjectRng, PopulateHost, PopulateObject};
 use crate::live_coords::LiveCoords;
 use crate::shared::Shared;
 use crate::umod_init::{self as umod, UmodInit};
 use crate::free_coords::{FieldPath, FreeCells, get_free_coordinates_in};
 use std::{collections::BTreeMap, io, sync::Arc};
+
+/// Creation flag of champions, uniques and their followers, which get no terror zone modifier.
+const ELITE: u32 = 0x300;
 
 /// ESR's uber bosses and the modifiers each gets in place of the original's (uber-affixes).
 const ESR_UBER_AFFIXES: [(i32, &[u8]); 6] = [(704, &[22, 30]), (705, &[22, 27]), (706, &[18]), (707, &[25]), (708, &[28]), (709, &[22, 8])];
@@ -219,6 +223,8 @@ struct MonsterRow {
     mode_bits: [u8; 2],
     /// MonStats `Align` (0x4C).
     align: u8,
+    /// MonStats `CannotDesecrate`: a terror zone leaves the class alone.
+    no_terror: bool,
 }
 
 #[derive(Clone)]
@@ -358,9 +364,16 @@ impl PopulationTables {
         let stats2 = read_table(archives, MONSTATS2_MEMBER)?;
         let stats2 = compiled_rows::<MONSTATS2_RECORD_SIZE>(&stats2.bytes, MONSTATS2_MEMBER)?;
         let props = MonProps::read(archives)?;
+        let no_terror: Vec<bool> = if archives.is_native_d2r() {
+            let extension = read_table(archives, r"data\global\excel\monstats_ext.bin")?;
+            compiled_rows::<0x20>(&extension.bytes, "monstats_ext.bin")?.iter().map(|row| row[0x18] != 0).collect()
+        } else {
+            Vec::new()
+        };
         let monsters = stats
             .iter()
-            .map(|b| {
+            .enumerate()
+            .map(|(class, b)| {
                 let index = i16_at(b, 0x18);
                 let b2 = usize::try_from(index)
                     .ok()
@@ -391,6 +404,7 @@ impl PopulationTables {
                     critter: i32_at(b2, 4) as u32 & (1 << 13) != 0,
                     mode_bits: [b2[0xf0], b2[0xf1]],
                     align: b[0x4c],
+                    no_terror: no_terror.get(class).copied().unwrap_or(false),
                 })
             })
             .collect::<io::Result<Vec<MonsterRow>>>()?;
@@ -634,12 +648,51 @@ impl PopulationTables {
     /// ordinary modifiers on the unit seed, including the draw bounded by one. Stop on zero or when
     /// all nine slots are full. Exclude each selection from subsequent draws.
     pub fn roll_and_assign_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool) -> bool {
-        self.roll_more_umods(seed, class, difficulty, expansion, umods, champion, 0)
+        self.roll_more_umods(seed, class, difficulty, expansion, umods, champion, 0, &[])
+    }
+
+    /// Roll between `count.0` and `count.1` modifiers for a unique monster.
+    #[allow(clippy::too_many_arguments)]
+    pub fn roll_unique_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], count: (u32, u32), boosts: &[UmodBoost]) {
+        let active = umods.iter().position(|&u| u == 0).unwrap_or(9);
+        let (min, max) = count;
+        let rolls = seed.draw_below(max.saturating_sub(min) as i32 + 1) + min;
+        let rolls = (rolls as usize).min(9 - active);
+        let mut used = vec![false; self.umods.len().max(256)];
+        for &u in &umods[..active] {
+            used[usize::from(u)] = true;
+        }
+        for slot in umods.iter_mut().skip(active).take(rolls) {
+            let id = self.pick_umod(seed, class, difficulty, expansion, false, &used, boosts);
+            if id == 0 {
+                break;
+            }
+            *slot = id as u8;
+            used[id] = true;
+        }
+    }
+
+    /// The followers a class names, or none.
+    pub fn minions(&self, class: i32) -> Vec<i32> {
+        let named = self.monster(class).map_or([-1; 2], |row| row.minions);
+        named.into_iter().take_while(|&minion| self.monster(minion).is_ok()).collect()
+    }
+
+    /// The modifiers of a leader that its followers share.
+    pub fn shared_umods(&self, umods: &[u8]) -> Vec<u8> {
+        umods.iter().copied().filter(|&id| id != 0 && self.umods.get(usize::from(id)).is_some_and(|row| row.xfer)).collect()
+    }
+
+    /// The common modifier of a terror zone's ordinary monsters, for a class that can have it.
+    pub fn zone_umod(&self, class: i32, expansion: bool, umod: u8) -> Option<u8> {
+        let row = self.umods.get(usize::from(umod)).filter(|_| umod != 0)?;
+        let boss = self.monster(class).ok()?.flags[0] & 0x40 != 0;
+        (!boss && self.can_apply_umod(row, class, expansion)).then_some(umod)
     }
 
     /// [`Self::roll_and_assign_umods`] with `extra` modifiers for a unique boss.
     #[allow(clippy::too_many_arguments)]
-    fn roll_more_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool, extra: usize) -> bool {
+    fn roll_more_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool, extra: usize, boosts: &[UmodBoost]) -> bool {
         if difficulty >= 3 {
             return false;
         }
@@ -649,38 +702,24 @@ impl PopulationTables {
         }
         let threshold = self.umods.first().map_or(0, |u| u.constants);
         if champion && (seed.draw_below(100) as i32) < threshold {
-            let id = self.pick_umod(seed, class, difficulty, expansion, true, &[]);
+            let id = self.pick_umod(seed, class, difficulty, expansion, true, &[], boosts);
             if let Some(slot) = umods.iter().position(|&u| u == 0) {
                 umods[slot] = id as u8;
             }
             return true;
         }
-        let roll = seed.draw_below(1) as usize;
-        let mut rolls = roll + 1 + usize::from(difficulty) + extra;
-        if rolls + active > 8 {
-            rolls = 9 - active;
-        }
-        let mut used = vec![false; self.umods.len().max(256)];
-        for &u in &umods[..active] {
-            used[usize::from(u)] = true;
-        }
-        let mut slot = active;
-        while rolls != 0 {
-            let id = self.pick_umod(seed, class, difficulty, expansion, false, &used);
-            if id == 0 {
-                break;
-            }
-            umods[slot] = id as u8;
-            rolls -= 1;
-            slot += 1;
-            used[id] = true;
-        }
+        let count = 1 + u32::from(difficulty) + extra as u32;
+        self.roll_unique_umods(seed, class, difficulty, expansion, umods, (count, count), boosts);
         false
     }
 
     /// Draw from up to 256 weighted candidates on the unit seed. Champions use `cpick` and ordinary
-    /// rolls use `upick` on unused modifiers. Return zero for an empty pool.
-    fn pick_umod(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, champion: bool, used: &[bool]) -> usize {
+    /// rolls use `upick` on unused modifiers. Return zero for an empty pool. A terror zone changes
+    /// the weights with `boosts`, where a forced modifier comes first without a draw.
+    #[allow(clippy::too_many_arguments)]
+    fn pick_umod(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, champion: bool, used: &[bool], boosts: &[UmodBoost]) -> usize {
+        const FORCED: i32 = i32::MAX;
+        const NEVER: i32 = i32::MIN;
         if difficulty >= 3 {
             return 0;
         }
@@ -688,12 +727,23 @@ impl PopulationTables {
         let mut candidates = Vec::new();
         let mut total = 0;
         for (index, umod) in self.umods.iter().enumerate() {
+            let change = boosts.iter().filter(|b| usize::from(b.unique_mod) == index).fold(0, |change, b| match b.behavior {
+                0 if matches!(change, FORCED | NEVER) => b.boost,
+                0 => change + b.boost,
+                1 => FORCED,
+                _ => NEVER,
+            });
+            let forced = change == FORCED && !champion;
             let weight = if champion { umod.cpick[diff] } else { umod.upick[diff] };
+            let weight = weight.saturating_add(change);
             if weight > 0
                 && umod.champion == champion
                 && self.can_apply_umod(umod, class, expansion)
                 && (champion || !used.get(index).copied().unwrap_or(false))
             {
+                if forced {
+                    return index;
+                }
                 total += weight;
                 candidates.push((index, weight));
                 if candidates.len() >= 0x100 {
@@ -1475,8 +1525,8 @@ pub struct MoorPopulation<'t> {
     town_border: Vec<bool>,
     /// Once the near list exists, [`Self::town_border`] affects the level room count.
     near_initialized: Vec<bool>,
-    /// Levels of the current terror zone.
-    pub terror_levels: Vec<u32>,
+    /// The current terror zone and the modifier its ordinary monsters share (0 for none).
+    pub terror: Option<(Arc<ActiveZone>, u8)>,
     /// Modifiers a unique boss gets on top of its difficulty's number.
     pub extra_umods: usize,
     combined: bool,
@@ -1704,7 +1754,7 @@ impl<'t> MoorPopulation<'t> {
             near: if combined { vec![Vec::new(); count] } else { Vec::new() },
             town_border: vec![false; stage.rooms.len()],
             near_initialized: vec![false; stage.rooms.len()],
-            terror_levels: Vec::new(),
+            terror: None,
             extra_umods: 0,
             combined,
             external: Vec::new(),
@@ -3251,6 +3301,12 @@ impl<'t> MoorPopulation<'t> {
         };
         let leader_guid = leader.map(|l| self.units[l].guid);
         let unit = self.create_monster_unit(class, spawn, room, mode, leader_guid)?;
+        if flags & (ELITE | 2) == 0
+            && let Some((_, umod)) = self.terror_of(unit)
+            && let Some(umod) = self.tables.zone_umod(class, self.expansion, umod)
+        {
+            self.init_umods(unit, umod, false);
+        }
         self.spawn_data(unit).spawn_coord = vision.map(|entry| entry.slot);
         // Mark summoners with bit 2 instead of counting their spawn.
         if flags & 8 == 0 && row.flags[2] & 4 == 0 {
@@ -3266,6 +3322,19 @@ impl<'t> MoorPopulation<'t> {
             self.spawn_minion_group(unit, room, flags)?;
         }
         Ok(Some(unit))
+    }
+
+    /// The terror zone a monster was made in.
+    fn terror_of(&self, unit: usize) -> Option<(Arc<ActiveZone>, u8)> {
+        let row = self.tables.monster(self.units[unit].class).ok()?;
+        let level = self.level_id(self.units[unit].room) as u32;
+        self.terror.clone().filter(|(zone, _)| row.align == 0 && !row.no_terror && zone.levels.contains(&level))
+    }
+
+    /// The changed modifier weights for a unique monster.
+    fn umod_boosts(&self, unit: usize) -> Vec<UmodBoost> {
+        let level = self.level_id(self.units[unit].room) as u32;
+        self.terror_of(unit).map_or_else(Vec::new, |(zone, _)| zone.umod_boosts_at(level).to_vec())
     }
 
     /// MonStats `BaseId` of a class (the class itself outside the table).
@@ -3752,9 +3821,9 @@ impl<'t> MoorPopulation<'t> {
         } else {
             at
         };
-        let mut unit = self.create_monster(room, None, at, row.class, 1, -1, 0x40, None)?;
+        let mut unit = self.create_monster(room, None, at, row.class, 1, -1, 0x40 | ELITE, None)?;
         if unit.is_none() {
-            unit = self.create_monster(room, None, at, row.class, 1, 5, 0x40, None)?;
+            unit = self.create_monster(room, None, at, row.class, 1, 5, 0x40 | ELITE, None)?;
         }
         let Some(unit) = unit else {
             return Ok(None);
@@ -3795,7 +3864,8 @@ impl<'t> MoorPopulation<'t> {
                     break;
                 }
                 let tables = self.tables.clone();
-                let rolled = tables.pick_umod(&mut self.units[unit].seed, class, self.difficulty, self.expansion, false, &used);
+                let boosts = self.umod_boosts(unit);
+                let rolled = tables.pick_umod(&mut self.units[unit].seed, class, self.difficulty, self.expansion, false, &used, &boosts);
                 if rolled == 0 {
                     break;
                 }
@@ -3939,9 +4009,9 @@ impl<'t> MoorPopulation<'t> {
         let Some(position) = self.random_position(room, coord, class, true)? else {
             return Ok(None);
         };
-        let mut unit = self.create_monster(room, coord, position, class, 1, -1, 0x40, None)?;
+        let mut unit = self.create_monster(room, coord, position, class, 1, -1, 0x40 | ELITE, None)?;
         if unit.is_none() && coord.is_none() {
-            unit = self.create_monster(room, None, position, class, 1, 5, 0x40, None)?;
+            unit = self.create_monster(room, None, position, class, 1, 5, 0x40 | ELITE, None)?;
         }
         let Some(unit) = unit else {
             return Ok(None);
@@ -3962,7 +4032,8 @@ impl<'t> MoorPopulation<'t> {
         let class = self.units[unit].class;
         let (difficulty, expansion) = (self.difficulty, self.expansion);
         let mut umods = self.spawn_data(unit).umods;
-        let became_champion = tables.roll_more_umods(&mut self.units[unit].seed, class, difficulty, expansion, &mut umods, champion, self.extra_umods);
+        let boosts = self.umod_boosts(unit);
+        let became_champion = tables.roll_more_umods(&mut self.units[unit].seed, class, difficulty, expansion, &mut umods, champion, self.extra_umods, &boosts);
         if became_champion {
             self.spawn_data(unit).monster_type |= MONTYPE_CHAMPION;
         }
@@ -4045,7 +4116,7 @@ impl<'t> MoorPopulation<'t> {
         let count = self.units[unit].seed.draw_below(max - min + 1) as i32 + min;
         for _ in 0..count {
             let (room, at) = (self.units[unit].room, self.units[unit].position);
-            let Some(spawned) = self.create_monster(room, coord, at, minion, 1, 3, 0x40, Some(unit))? else {
+            let Some(spawned) = self.create_monster(room, coord, at, minion, 1, 3, 0x40 | ELITE, Some(unit))? else {
                 continue;
             };
             self.transfer_enchantments(unit, spawned);
@@ -4089,7 +4160,7 @@ impl<'t> MoorPopulation<'t> {
         let count = self.units[unit].seed.draw() % 3 + 1;
         for _ in 0..count {
             let (room, at) = (self.units[unit].room, self.units[unit].position);
-            if let Some(member) = self.create_monster(room, coord, at, class, 1, 4, 0, Some(unit))?.filter(|&m| m != usize::MAX) {
+            if let Some(member) = self.create_monster(room, coord, at, class, 1, 4, ELITE, Some(unit))?.filter(|&m| m != usize::MAX) {
                 self.add_unique_modifier(member, 0x10)?;
             }
         }
@@ -4309,7 +4380,7 @@ impl<'t> MoorPopulation<'t> {
         let diff = usize::from(self.difficulty.min(2));
         let own = (level.density[diff], level.boss_min[diff], level.boss_max[diff]);
         let crowded = terror_crowd(id, level.monster_levels[1][2], own);
-        let terror = self.terror_levels.contains(&(id as u32));
+        let terror = self.terror.as_ref().is_some_and(|(zone, _)| zone.levels.contains(&(id as u32)));
         let region = &mut self.wild[w].region;
         (region.density, region.boss_min, region.boss_max) = if terror { crowded } else { own };
     }

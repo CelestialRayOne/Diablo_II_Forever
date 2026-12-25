@@ -12,6 +12,7 @@ pub mod advanced_stats_panel;
 pub mod bindings;
 pub mod belt_panel;
 pub mod character_panel;
+pub mod charm_page;
 pub mod chronicle;
 pub mod item_tooltip;
 pub mod item_stat_lines; // classes: item tooltip property lines from decoded stat lists
@@ -29,6 +30,7 @@ pub mod party_panel; // The multiplayer Party screen (partypanelhd.json)
 pub mod inventory;
 pub mod inventory_layout;
 pub mod mods_panel;
+pub mod monster_bar;
 pub mod monster_target;
 pub mod npc_dialog_panel; // Installed NPC menu and scrolling speech.
 #[cfg(feature = "gpu")]

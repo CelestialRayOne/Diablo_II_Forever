@@ -48,6 +48,7 @@ use crate::{
         LiveGameSettings, LiveRealm, PRELOADED_DIFFICULTY, PRELOADED_EDITION, PRELOADED_EXPANSION,
         SEAT_IDENTITIES, build_world_for,
     },
+    seed::streams::SeedChoice,
     save_transfer::{SaveTransfer, UploadGameSpec, receive_uploaded_save},
     session::{ApplicationLoad, JoinTicket, NO_NETWORK_SAVE, RealmCatalogue},
     transport::Compression,
@@ -113,6 +114,8 @@ pub struct Session {
     pub seats: usize,
     /// The forced game seed; `None` rolls from the clock.
     pub game_seed: Option<u32>,
+    /// The map of an earlier game; `None` rolls a new one.
+    pub map_seed: Option<u32>,
     /// The host creates the game itself with these settings, and builds its world before the
     /// host listens. Without it the first client's 0x67 creates the game.
     pub hosted: Option<HostedGame>,
@@ -407,7 +410,7 @@ impl Preloaded {
     /// The world of a game of `settings` built ahead of its session, with the seed draw the
     /// session would make ([`LiveWorld::create_game`] without a forced seed). A session that
     /// fits it ([`PreparedWorld::fits`]) starts from it as from its own build.
-    pub(crate) fn prepare_world(&self, settings: LiveGameSettings) -> io::Result<PreparedWorld> {
+    pub(crate) fn prepare_world(&self, settings: LiveGameSettings, map_seed: Option<u32>) -> io::Result<PreparedWorld> {
         let root = self.data_root.for_native_edition(settings.edition);
         let world = LiveWorld::create_game_with_profile(
             Some(self.live_for(settings.edition).clone()),
@@ -416,9 +419,9 @@ impl Preloaded {
             settings.expansion,
             settings.difficulty,
             settings.ladder,
-            crate::seed::streams::FORCED_SEED_SENTINEL,
+            SeedChoice::new(None, map_seed),
         )?;
-        Ok(PreparedWorld { world, settings })
+        Ok(PreparedWorld { world, settings, map_seed })
     }
 }
 
@@ -426,13 +429,14 @@ impl Preloaded {
 pub struct PreparedWorld {
     world: LiveWorld,
     settings: LiveGameSettings,
+    map_seed: Option<u32>,
 }
 
 impl PreparedWorld {
-    /// The session would build this world itself: it rolls its seed and builds for the same
-    /// settings.
+    /// The session would build this world itself: it rolls its seed and builds the same map for
+    /// the same settings.
     pub fn fits(&self, session: &Session) -> bool {
-        session.game_seed.is_none() && prebuilt_settings(session) == self.settings
+        session.game_seed.is_none() && session.map_seed == self.map_seed && prebuilt_settings(session) == self.settings
     }
 
     /// The game's difficulty, expansion flag, and native edition.
@@ -704,6 +708,7 @@ fn serve_on_with_options(
     let session = Session {
         seats: config.seats,
         game_seed: config.game_seed,
+        map_seed: None,
         hosted: config.hosted,
     };
     session.check()?;
@@ -917,14 +922,13 @@ fn serve_profile(
             Arc::new(gate.with_require_rotw_dlc(false))
         }
     });
-    let forced_seed = session
-        .game_seed
-        .unwrap_or(crate::seed::streams::FORCED_SEED_SENTINEL);
+    let seeds = SeedChoice::new(session.game_seed, session.map_seed);
     // A game the host creates has its world built for its own settings; a game a client
     // creates has it built for the preloaded settings, and rebuilt at the 0x67 for others.
     let prebuilt = prebuilt_settings(&session);
     let session_policy = listener_session_policy(&listener);
     let allow_prepared = session.game_seed.is_none();
+    let map_seed = session.map_seed;
 
     thread::scope(|scope| {
         let (published, _prebuilding) = sync_channel::<()>(1);
@@ -941,14 +945,14 @@ fn serve_profile(
                     }
                 };
                 let prepared = prepare()
-                    .filter(|world| allow_prepared && world.settings == prebuilt)
+                    .filter(|world| allow_prepared && world.map_seed == map_seed && world.settings == prebuilt)
                     .map(|world| world.world);
                 build_world_for(
                     preloaded.live.clone(),
                     preloaded.native_base_live.clone(),
                     &preloaded.data_root,
                     preloaded.runtime_profile,
-                    forced_seed,
+                    seeds,
                     prebuilt,
                     prepared,
                     true,
@@ -1543,7 +1547,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             .ok_or_else(unknown_peer)?;
         let world = self.live.installed().ok_or_else(no_game)?;
         let hero = seat.admission.as_mut().and_then(|a| a.as_mut().ok()).ok_or_else(unknown_peer)?;
-        hero.settle_shared_gold(world, peer)?;
+        hero.settle_stash(world, peer)?;
         hero.apply_stash(world, peer, request)?;
         Ok(())
     }
@@ -1564,7 +1568,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             .ok_or_else(unknown_peer)?;
         let hero = seat.admission.as_mut().and_then(|a| a.as_mut().ok()).ok_or_else(unknown_peer)?;
         if let Some(world) = self.live.installed() {
-            hero.settle_shared_gold(world, peer)?;
+            hero.settle_stash(world, peer)?;
         }
         let character = if hero.stash_mut()?.needs_snapshot(final_save) {
             let world = self.live.installed().ok_or_else(no_game)?;
@@ -2256,7 +2260,7 @@ mod tests {
                     difficulty: 0,
                     ladder: false,
                     edition,
-                })
+                }, None)
                 .unwrap();
             let ms = t0.elapsed().as_millis();
             eprintln!("native edition {edition} prepared in {ms} ms (dual preload {preload_ms} ms)");

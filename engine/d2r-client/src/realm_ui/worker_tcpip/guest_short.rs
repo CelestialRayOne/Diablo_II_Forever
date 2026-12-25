@@ -110,6 +110,7 @@ fn check_return(deliver_leave: bool) {
         let spec = HostSpec {
             bind: "127.0.0.1:0".parse().unwrap(),
             seats: 8,
+            map_seed: None,
             game: GameSpec {
                 name: "Test".into(),
                 difficulty: 0,
@@ -128,6 +129,7 @@ fn check_return(deliver_leave: bool) {
                 id: host.id.clone(),
                 plan: StopPlan::PUBLIC,
                 character: selected.row.name.clone(),
+                _port: None,
             }),
             selected,
         });

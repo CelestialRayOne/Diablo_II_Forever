@@ -241,6 +241,8 @@ pub struct StashLayout {
     pub panel_scale: f32,
     pub click_catcher: LRect,
     pub background: Option<PanelBackground>,
+    /// ESR's plates behind the gold and the search box.
+    pub plates: Option<ImageLayout>,
     pub hinge: Option<ImageLayout>,
     pub title: Option<TextLayout>,
     pub gold_amount: Option<TextLayout>,
@@ -261,8 +263,8 @@ impl StashLayout {
         if let Some(bg) = &self.background {
             out.push(bg.sheet());
         }
-        if let Some(hinge) = &self.hinge {
-            out.push(&hinge.sheet);
+        for image in [&self.plates, &self.hinge].into_iter().flatten() {
+            out.push(&image.sheet);
         }
         for btn in [&self.withdraw, &self.close].into_iter().flatten() {
             out.push(&btn.sheet);
@@ -385,10 +387,12 @@ impl StashLayout {
             panel_scale: jsonc::rect_scale(root.get("rect")),
             click_catcher: at_root("click_catcher").map(|f| jsonc::rect_of(f.get("rect"))).unwrap_or(LRect { x: 0., y: 0., w: rect.w, h: rect.h }),
             background: PanelBackground::find(tree, profile, "background"),
+            plates: image(at_root("GoldSearchPlates")),
             hinge: image(at_root("LeftHinge")),
             title: text(at_root("title")),
-            gold_amount: text(in_basic("gold_amount")),
-            withdraw: button(in_basic("gold_withdraw")),
+            // The first of that name: in the container, or before it where a layout moves them (ESR).
+            gold_amount: text(at_root("gold_amount")),
+            withdraw: button(at_root("gold_withdraw")),
             close: button(at_root("close")),
             grid,
             tabs,
@@ -1179,9 +1183,8 @@ impl StashPanel {
         if let Some(bg) = self.tabs.background(layout.background.as_ref()) {
             bg.draw(ui, transform, [1.; 4]);
         }
-        if let Some(hinge) = &layout.hinge {
-            let p = transform.point(hinge.at);
-            inventory::draw_image(ui, hinge, p);
+        for image in [&layout.plates, &layout.hinge].into_iter().flatten() {
+            inventory::draw_image(ui, image, transform.point(image.at));
         }
         if let Some(title) = &layout.title {
             let (text, area) = (ui.assets.text(&title.text), transform.rect(title.rect));

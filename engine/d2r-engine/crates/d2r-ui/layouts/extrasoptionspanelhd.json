@@ -1,0 +1,346 @@
+// The Extras page uses the scroll and table geometry of videooptionspanelhd.json. Its rows and texts are our own.
+// See d2r_options::extras for what each option does.
+{
+    "type": "ExtrasOptionsPanel", "name": "ExtrasOptionsPanel",
+    "importFields": ["priority", "rect", "anchor"],
+    "fields": {},
+    "children": [
+        {
+            "type": "ImageWidget", "name": "ScrollBarBackground",
+            "importFields": ["rect", "anchor", "filename"],
+            "fields": {},
+            "children": [
+                {
+                    "type": "ScrollControllerWidget", "name": "ScrollController",
+                    "importFields": ["rect", "anchor", "upArrowFilepath", "downArrowFilepath", "barFilepath", "viewName", "wheelScrollSound", "buttonScrollSound"],
+                    "fields": {}
+                }
+            ]
+        },
+        {
+            "type": "ScrollViewWidget", "name": "ScrollView",
+            "importFields": ["fitToParent", "scrollControllerName"],
+            "fields": {},
+            "children": [
+                {
+                    "type": "TableWidget", "name": "OptionsTable",
+                    "importFields": ["columns", "rowHeight"],
+                    "fields": {},
+                    "children": [
+                        {
+                            "type": "TableRowWidget", "name": "Row AutomapText",
+                            "children": [
+                                {
+                                    "type": "TextBoxWidget", "name": "AutomapText",
+                                    "fields": { "text": "Beside the Automap", "style": "$StyleSettingsTitle" },
+                                    "children": [
+                                        { "type": "ImageWidget", "name": "Divider", "fields": { "rect": "$OptionsDividerRect", "filename": "PauseMenu\\Divider" } }
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row AutomapArea",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "AutomapAreaText", "fields": { "text": "Area", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "AutomapArea",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.automap_area",
+                                        "tooltipString": "The name of the area you are in.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row AutomapDifficulty",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "AutomapDifficultyText", "fields": { "text": "Difficulty", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "AutomapDifficulty",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.automap_difficulty",
+                                        "tooltipString": "The difficulty of the game.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row AutomapGameType",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "AutomapGameTypeText", "fields": { "text": "Game Type", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "AutomapGameType",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.automap_game_type",
+                                        "tooltipString": "What kind of game it is.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row AutomapAddress",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "AutomapAddressText", "fields": { "text": "Address", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "AutomapAddress",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.automap_address",
+                                        "tooltipString": "The address of the host of a game you joined by its address.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row AutomapGameId",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "AutomapGameIdText", "fields": { "text": "Game ID", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "AutomapGameId",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.automap_game_id",
+                                        "tooltipString": "The short code other players type to join this game.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row AutomapVersion",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "AutomapVersionText", "fields": { "text": "Engine Version", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "AutomapVersion",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.automap_version",
+                                        "tooltipString": "The version of this program.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row Items",
+                            "children": [
+                                {
+                                    "type": "TextBoxWidget", "name": "Items",
+                                    "fields": { "text": "Items", "style": "$StyleSettingsTitle" },
+                                    "children": [
+                                        { "type": "ImageWidget", "name": "Divider", "fields": { "rect": "$OptionsDividerRect", "filename": "PauseMenu\\Divider" } }
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row ItemRolls",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "ItemRollsText", "fields": { "text": "Possible Rolls", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "CarouselWidget", "name": "ItemRolls",
+                                    "fields": {
+                                        "rect": "$OptionsCarouselRect",
+                                        "focusIndicatorPadding": "$OptionsCarouselFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsCarouselFocusIndicatorFilename",
+                                        "states": [ "While Ctrl is held", "Always", "Never" ],
+                                        "values": [ "hold", "always", "off" ],
+                                        "optionId": "extras.item_rolls",
+                                        "wrapAround": false,
+                                        "fontType": "8ptE",
+                                        "style": "$StyleSettingsCarousel",
+                                        "enabledColor": "$CarouselEnabledColor",
+                                        "disabledColor": "$CarouselDisabledColor",
+                                        "tooltipString": "Shows in the description of an item which values it could have had.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row GroundSockets",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "GroundSocketsText", "fields": { "text": "Sockets on Labels", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "GroundSockets",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.ground_sockets",
+                                        "tooltipString": "The number of sockets in the label of a normal or superior item on the ground.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row Keys",
+                            "children": [
+                                {
+                                    "type": "TextBoxWidget", "name": "Keys",
+                                    "fields": { "text": "Keys", "style": "$StyleSettingsTitle" },
+                                    "children": [
+                                        { "type": "ImageWidget", "name": "Divider", "fields": { "rect": "$OptionsDividerRect", "filename": "PauseMenu\\Divider" } }
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row LegacyKey",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "LegacyKeyText", "fields": { "text": "G Switches Graphics", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "LegacyKey",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.legacy_key",
+                                        "tooltipString": "The G key switches between the new and the old graphics while you play.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row Console",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "ConsoleText", "fields": { "text": "Console", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "Console",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.console",
+                                        "tooltipString": "Ctrl and the key left of 1 open a command line. Type help there.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row OwnGames",
+                            "children": [
+                                {
+                                    "type": "TextBoxWidget", "name": "OwnGames",
+                                    "fields": { "text": "Own Games", "style": "$StyleSettingsTitle" },
+                                    "children": [
+                                        { "type": "ImageWidget", "name": "Divider", "fields": { "rect": "$OptionsDividerRect", "filename": "PauseMenu\\Divider" } }
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row Maps",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "MapsText", "fields": { "text": "Maps", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "CarouselWidget", "name": "Maps",
+                                    "fields": {
+                                        "rect": "$OptionsCarouselRect",
+                                        "focusIndicatorPadding": "$OptionsCarouselFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsCarouselFocusIndicatorFilename",
+                                        "states": [ "Keep the last", "Keep one each", "Always new" ],
+                                        "values": [ "last", "each", "new" ],
+                                        "optionId": "extras.maps",
+                                        "wrapAround": false,
+                                        "fontType": "8ptE",
+                                        "style": "$StyleSettingsCarousel",
+                                        "enabledColor": "$CarouselEnabledColor",
+                                        "disabledColor": "$CarouselDisabledColor",
+                                        "tooltipString": "Keep the last: the map stays until you play another difficulty. Keep one each: every difficulty keeps its own map.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row Backups",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "BackupsText", "fields": { "text": "Backups", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "SettingsSliderWidget", "name": "Backups",
+                                    "fields": {
+                                        "rect": "$OptionsSliderRect",
+                                        "focusIndicatorPadding": "$OptionsSliderFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsSliderFocusIndicatorFilename",
+                                        "isHorizontal": true,
+                                        "indicatorFilepath": "PauseMenu\\HorizontalIndicator",
+                                        "optionId": "extras.backups",
+                                        "range": [ 0, 500 ],
+                                        "increment": 1,
+                                        "background": "$SettingsSliderBackground",
+                                        "leftButton": "$SettingsSliderLeftButtonFields",
+                                        "rightButton": "$SettingsSliderRightButtonFields",
+                                        "valueText": "$SettingsSliderValueFields",
+                                        "tooltipString": "How many play sessions of each hero and of the shared stash are kept as copies. 0 makes none.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row PortMapping",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "PortMappingText", "fields": { "text": "Open the Router", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "ToggleButtonWidget", "name": "PortMapping",
+                                    "fields": {
+                                        "rect": "$OptionsToggleRect",
+                                        "sound": "cursor_menu_select_hd",
+                                        "focusIndicatorPadding": "$OptionsToggleFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsToggleFocusIndicatorFilename",
+                                        "filename": "Lobby\\CreateGame\\CreateGame_AdvancedCheckbox",
+                                        "optionId": "extras.port_mapping",
+                                        "tooltipString": "Asks your router to let players in while you host a public game, and closes it again after.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

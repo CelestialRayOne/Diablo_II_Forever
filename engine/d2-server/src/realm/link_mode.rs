@@ -1795,7 +1795,7 @@ impl RealmApplication<'_> {
             return Ok(unchanged);
         };
         if refresh {
-            character.application.set_live_save(world.save_state(peer));
+            character.application.capture_live(world, peer)?;
         }
         let image = character
             .application
@@ -1956,11 +1956,10 @@ impl RealmApplication<'_> {
 
     /// The leaver's image, sealed before the world forgets the player.
     fn link_seal_leaver(&mut self, leaver: Peer, index: usize) -> io::Result<Sealed> {
-        let saved = self.live.as_mut().and_then(LiveRealm::installed).map(|world| world.save_state(leaver));
-        if let Some(save) = saved
+        if let Some(world) = self.live.as_mut().and_then(LiveRealm::installed)
             && let Some(character) = self.attached[index].as_mut()
         {
-            character.application.set_live_save(save);
+            character.application.capture_live(world, leaver)?;
         }
         let own = self.link_seal(index, false);
         if let Some(world) = self.live.as_mut().and_then(LiveRealm::installed) {

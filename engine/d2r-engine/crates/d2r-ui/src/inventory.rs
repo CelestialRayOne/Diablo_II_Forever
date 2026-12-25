@@ -516,6 +516,8 @@ pub fn ethereal_icon_alpha(assets: &crate::assets::Assets) -> f32 {
 pub struct ItemVisual {
     pub ethereal: bool,
     pub quantity: Option<u32>,
+    /// The colour of an item that does not work where it lies.
+    pub idle: Option<[u8; 3]>,
 }
 
 /// Map from server item unit id to its icon presentation state.
@@ -1639,7 +1641,8 @@ pub(crate) fn draw_shade(ui: &mut Ui<'_>, share: f32, icon: Rect) {
 /// Tint colour for an item icon (`[1, 1, 1, ethereal_icon_alpha]` when ethereal, `[1, 1, 1, 1]` otherwise).
 pub fn item_icon_tint(assets: &crate::assets::Assets, visual: ItemVisual) -> [f32; 4] {
     let alpha = if visual.ethereal { ethereal_icon_alpha(assets) } else { 1.0 };
-    [1., 1., 1., alpha]
+    let [r, g, b] = visual.idle.unwrap_or([255; 3]).map(|part| f32::from(part) / 255.);
+    [r, g, b, alpha]
 }
 
 /// Bottom-right text rectangle for an item's quantity badge inside `area` at layout scale `scale`.
@@ -2956,15 +2959,15 @@ mod tests {
 
         let assets = Assets::synthetic(Profile::default(), vec![], Default::default());
         assert_eq!(ethereal_icon_alpha(&assets), 0.5, "default ethereal alpha matches globaldatahd.json");
-        assert_eq!(item_icon_tint(&assets, ItemVisual { ethereal: false, quantity: None }), [1., 1., 1., 1.]);
-        assert_eq!(item_icon_tint(&assets, ItemVisual { ethereal: true, quantity: Some(12) }), [1., 1., 1., 0.5]);
+        assert_eq!(item_icon_tint(&assets, ItemVisual { ethereal: false, quantity: None, ..Default::default() }), [1., 1., 1., 1.]);
+        assert_eq!(item_icon_tint(&assets, ItemVisual { ethereal: true, quantity: Some(12), ..Default::default() }), [1., 1., 1., 0.5]);
 
         assets.insert_layout(
             "globaldatahd.json",
             serde_json::json!({ "type": "GlobalData", "fields": { "etherealIconTransparency": 0.45 } }),
         );
         assert_eq!(ethereal_icon_alpha(&assets), 0.45);
-        assert_eq!(item_icon_tint(&assets, ItemVisual { ethereal: true, quantity: None }), [1., 1., 1., 0.45]);
+        assert_eq!(item_icon_tint(&assets, ItemVisual { ethereal: true, quantity: None, ..Default::default() }), [1., 1., 1., 0.45]);
 
         let area = Rect::new(100., 200., 49., 98.);
         let badge = quantity_badge_rect(area, 0.5);

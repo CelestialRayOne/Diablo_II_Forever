@@ -1104,7 +1104,7 @@ mod tests {
         let candidate = |key, depth| PickCandidate { key, rect: posed_hit, depth, selectable: true };
         let unit = |key, name: &str| PointerUnit {
             key, depth: 0., hoverable: true, corpse: false, allied_pet: false, owned_pet_assignment: None, pet: false, interact: key == npc,
-            title: Some(TargetView { name: name.into(), life: 0.5, rank: TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3] }),
+            title: Some(TargetView { name: name.into(), life: 0.5, rank: TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3], bar: Default::default() }),
         };
         let mut pointer = PointerSnapshot {
             units: vec![unit(npc, "Akara"), unit(hostile, "Hostile"), unit(recycled, "Replacement")],
