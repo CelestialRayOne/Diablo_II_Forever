@@ -2134,7 +2134,10 @@ impl Area {
         let (y0, y1) = (ys.clone().min().unwrap_or(0), ys.max().unwrap_or(0));
         let (x0, y0) = ((x0 - AREA_MARGIN).max(0), (y0 - AREA_MARGIN).max(0));
         match map {
-            Some(map) => st.map = map,
+            Some(map) => {
+                st.map = map;
+                st.map.void_targets = st.rules.data_profile().is_d2rloader();
+            }
             None => {
                 st.map.add_room(RoomGrid::new(x0, y0, x1 + AREA_MARGIN - x0, y1 + AREA_MARGIN - y0, false));
             }
