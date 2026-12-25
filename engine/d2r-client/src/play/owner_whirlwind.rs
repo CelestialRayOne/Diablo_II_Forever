@@ -100,7 +100,10 @@ impl OwnerWhirlwind {
             .is_some_and(|(_, phase)| phase != Phase::Released)
         {
             // Neither the stop nor the state carries a server cast serial.
-            return self.invalidate(ordinal);
+            if !crate::native_profile::data_profile().is_d2rloader() {
+                return self.invalidate(ordinal);
+            }
+            // ESR: the newest cast owns the next spin state.
         }
         self.action = match cast {
             WrittenCast::PointWhirlwind { origin, aim } => Some((
@@ -131,6 +134,9 @@ impl OwnerWhirlwind {
             return None;
         }
         let (attempt, phase) = self.action?;
+        if crate::native_profile::data_profile().is_d2rloader() {
+            return self.observe_steered(attempt, phase, ordinal, event, world_point);
+        }
         let (next, fact) = match event {
             WorldEvent::UnitState(raw) if is_owner_state(raw, scope.player) => {
                 match decode_state_message(raw, &width) {
@@ -235,6 +241,38 @@ impl OwnerWhirlwind {
         })
     }
 
+    /// ESR's spin follows the cursor, so the server may place the hero in the middle of it. The spin state alone
+    /// starts and ends it.
+    fn observe_steered(&mut self, attempt: Attempt, phase: Phase, ordinal: u64, event: &WorldEvent, world_point: Option<Position>) -> Option<Receipt> {
+        let waiting = matches!(phase, Phase::Await18 | Phase::Await54 | Phase::Await174);
+        let spinning = matches!(phase, Phase::Spinning { .. } | Phase::Stopped);
+        let (next, fact) = match event {
+            WorldEvent::UnitState(raw) if is_owner_state(raw, attempt.scope.player) && spin_header(raw) => {
+                // 0xA9 ends a state; the other two state messages set it.
+                match raw.first() {
+                    Some(0xA9) if spinning => (Phase::Released, Fact::StateRemoved),
+                    Some(0xA7 | 0xA8) if waiting => (Phase::Spinning { last_sample: None }, Fact::Admitted),
+                    _ => return None,
+                }
+            }
+            // A refused cast. The stop of a running spin comes with its state.
+            WorldEvent::Message(ServerMessage::QueueSkillStop(stop))
+                if waiting && (stop.unit_type, stop.unit_id) == (0, attempt.scope.player) && crate::casts::is_whirlwind(stop.skill) =>
+            {
+                self.action = None;
+                return None;
+            }
+            WorldEvent::Vitals { life: 0, .. } => return self.invalidate(ordinal),
+            WorldEvent::Vitals { position, .. } if world_point == Some(*position) => {
+                let Phase::Spinning { last_sample } = phase else { return None };
+                (Phase::Spinning { last_sample: Some(*position) }, Fact::ConfirmedPoint { point: *position, changed: last_sample != Some(*position) })
+            }
+            _ => return None,
+        };
+        self.action = Some((attempt, next));
+        Some(Receipt { attempt, ordinal, fact })
+    }
+
     #[cfg(feature = "world")]
     pub fn bound_scope(&self) -> Option<OwnerScope> {
         self.scope
@@ -308,4 +346,37 @@ fn qualified_spin(
                 },
             ]
         )
+}
+
+#[cfg(test)]
+mod steered_tests {
+    use super::*;
+
+    const SCOPE: OwnerScope = OwnerScope { connection: 1, world: 2, player: 7, assignment: 1, placement: 1 };
+
+    /// An 0xA7 or 0xA9 for the player's spin state, in the plain game's form.
+    fn state(on: bool) -> WorldEvent {
+        WorldEvent::UnitState(vec![if on { 0xA7 } else { 0xA9 }, 0, 7, 0, 0, 0, SPIN as u8].into())
+    }
+
+    #[test]
+    fn the_spin_state_alone_starts_and_ends_a_steered_spin() {
+        for (event, on) in [(state(true), true), (state(false), false)] {
+            let WorldEvent::UnitState(raw) = &event else { unreachable!() };
+            assert!(is_owner_state(raw, 7) && spin_header(raw), "frame {on}");
+        }
+        let at = Position { x: 10, y: 10 };
+        let mut owner = OwnerWhirlwind::default();
+        owner.bind(1, Some(SCOPE));
+        owner.written(SCOPE, 2, WrittenCast::PointWhirlwind { origin: at, aim: Position { x: 30, y: 10 } });
+        let mut step = |ordinal, event: &WorldEvent| {
+            let (attempt, phase) = owner.action?;
+            owner.observe_steered(attempt, phase, ordinal, event, None).map(|r| r.fact)
+        };
+        assert_eq!(step(3, &state(true)), Some(Fact::Admitted));
+        assert_eq!(step(4, &state(true)), None, "a repeated state changes nothing");
+        assert_eq!(step(5, &WorldEvent::Position { unit_type: 0, id: 7, position: at }), None, "the server may place the hero mid-spin");
+        assert_eq!(step(6, &state(false)), Some(Fact::StateRemoved));
+        assert_eq!(step(7, &state(false)), None);
+    }
 }

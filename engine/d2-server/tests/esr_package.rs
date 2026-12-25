@@ -388,6 +388,40 @@ fn every_esr_class_joins_walks_saves_and_rejoins() {
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
+/// A hero that stands still after new orders tells its client where, once, with the number of orders behind it.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_a_finished_walk_is_reported_with_its_order() {
+    use d2_gs::d2rloader_frames::Settled;
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (mut control, address) = Control::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let bytes = native_starter::create(&mut source, "Walker", 4, false, false, 7, 1_700_000_000).unwrap();
+    let mut wire = Wire::connect(address);
+    let owner = wire.join("Walker", 4, &bytes, true);
+    wire.settle(Duration::from_millis(800));
+    let start = wire.position(owner).unwrap();
+    let notices = |wire: &Wire| wire.seen.iter().filter_map(|m| match m { Msg::Raw(f) => Settled::from_frame(f), _ => None }).collect::<Vec<_>>();
+    assert_eq!(notices(&wire), [], "nothing was ordered yet");
+    let walk = |wire: &Wire, dx: i16, dy: i16| wire.send(ClientMessage::Move(MoveCommand::Run(Position { x: start.0.wrapping_add_signed(dx), y: start.1.wrapping_add_signed(dy) })));
+    let mut orders = 0;
+    // a walk to its end; one that replaces another; one far outside of the town, which stops wherever it can
+    for walks in [&[(4, 3)][..], &[(9, 0), (0, 0)], &[(-45, -45)]] {
+        wire.seen.clear();
+        for &(dx, dy) in walks {
+            walk(&wire, dx, dy);
+            orders += 1;
+            wire.settle(Duration::from_millis(120));
+        }
+        wire.settle(Duration::from_millis(6000));
+        let at = control.debug(json!({"op": "player", "name": "Walker"}));
+        let expected = Settled { orders, x: at["x"].as_u64().unwrap() as u16, y: at["y"].as_u64().unwrap() as u16 };
+        eprintln!("ESR DATA settled after {walks:?} from {start:?}: {:?}", notices(&wire));
+        assert_eq!(notices(&wire), [expected], "{walks:?}");
+    }
+}
+
 /// Whirlwind goes on and turns while new aims come, and ends without them.
 #[test]
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]

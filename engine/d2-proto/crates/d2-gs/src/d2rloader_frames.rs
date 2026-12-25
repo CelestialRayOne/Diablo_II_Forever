@@ -6,7 +6,8 @@
 //! - 0xA8 `[op, unit type, length u8, state u16, unit id u32, stats]`: one active state, also without stats.
 //! - 0xA9 `[op, unit type, unit id u32, state u16]`: a state ended.
 //! - 0xAA `[op, unit type, unit id u32, count u16]`: forget the unit's states; `count` 0xA8 messages follow.
-//! - 0xA7 does not exist.
+//! - 0xA7 `[op, orders u16, x u16, y u16]`: the hero stands still at this point and the server has run `orders` of the
+//!   client's action commands ([`is_order`]). The game itself never says that a walk ended early ([`Settled`]).
 //!
 //! The vitals messages 0x18, 0x95 and 0x96 have 15-bit life, mana and stamina, and a character of this profile passes
 //! 32,767. Here they are byte aligned with 24 bits for each ([`WideVitals`]), enough for the whole points of a 32-bit
@@ -23,6 +24,38 @@ pub const SET_STATE_HEADER: usize = 9;
 pub const SET_STATE_MAX_LEN: usize = 253;
 /// Bytes of a 0xA9 and of a 0xAA.
 pub const STATE_FRAME_LEN: usize = 8;
+
+/// Bytes of a 0xA7.
+pub const SETTLED_LEN: usize = 7;
+
+/// The client commands that can start or end a walk: moves, casts and interactions. Both sides count them, so that a
+/// [`Settled`] tells whether the client has sent something newer.
+pub const fn is_order(opcode: u8) -> bool {
+    matches!(opcode, 0x01..=0x13)
+}
+
+/// The server's 0xA7: where the hero stands after the client's first `orders` action commands (wrapping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settled {
+    pub orders: u16,
+    pub x: u16,
+    pub y: u16,
+}
+
+impl Settled {
+    pub fn frame(&self) -> Vec<u8> {
+        let mut out = vec![0xA7];
+        for value in [self.orders, self.x, self.y] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn from_frame(frame: &[u8]) -> Option<Self> {
+        let &[0xA7, a, b, c, d, e, f] = frame else { return None };
+        Some(Self { orders: u16::from_le_bytes([a, b]), x: u16::from_le_bytes([c, d]), y: u16::from_le_bytes([e, f]) })
+    }
+}
 
 /// 0x18, 0x95 and 0x96 under this profile: `[op, life u24, mana u24, stamina u24, potion life u8, potion mana u8, x u16,
 /// y u16, offset x u8, offset y u8]`. 0x95 has no potion percents; 0x96 has no life and mana either.
@@ -120,7 +153,7 @@ pub(crate) fn frame_len(data: &[u8]) -> Option<FrameLen> {
             Some(&[low, high]) => FrameLen::Complete(usize::from(u16::from_le_bytes([low, high]))),
             _ => FrameLen::Incomplete,
         },
-        0xA7 => FrameLen::Unsupported,
+        0xA7 => FrameLen::Complete(SETTLED_LEN),
         0xA8 => data.get(2).map_or(FrameLen::Incomplete, |&n| FrameLen::Complete(usize::from(n))),
         0xA9 | 0xAA => FrameLen::Complete(STATE_FRAME_LEN),
         _ => return None,

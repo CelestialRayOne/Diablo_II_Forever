@@ -4497,6 +4497,7 @@ impl Network {
                 size: m.class.size_x.unwrap_or(2),
             });
         self.movement.units.set(units, now);
+        self.movement.units.set_phasing(self.world.resistance.phasing(&self.world.hud.attributes, &self.world.items, self.world.hud.class));
     }
 
     /// A point Charge (107) or Whirlwind (151) is written at the point the server's path from the drawn
@@ -8914,7 +8915,14 @@ impl Network {
             self.remote_whirlwind.on_stop(&mut self.sounds, stop.unit_id);
         }
         let life_before = self.movement.life;
-        self.movement.observe_with_spin(event, self.world.position, self.world.player_id, now, spin_point);
+        if let WorldEvent::Settled { orders, position } = event {
+            // the lane rebases on a world point it has not recorded itself
+            if self.movement.settled(*position, *orders == self.session.orders_written(), now) {
+                self.world.position = Some(*position);
+            }
+        } else {
+            self.movement.observe_with_spin(event, self.world.position, self.world.player_id, now, spin_point);
+        }
         trace_combat_input(event, self.world.player_id, now);
         self.world.monsters.trace_firebolt_contact(event, |s| self.world.resistance.send_width(s), now);
         impact_sounds::observe(&mut self.sounds, &self.world.monsters, self.world.position, event); // Monster impact sounds
@@ -10702,6 +10710,7 @@ impl PlayNetwork {
                 let fury_form = net.fury_observer.as_ref().and_then(|observer| observer.snapshot());
                 let stash_unequip_refusal = net.inventory.stash_unequip_refusal();
                 let ping_ms = net.movement.round_trip_ms();
+                let (corrections, silent_s) = (net.movement.corrections(), net.movement.silent_s(net.started.elapsed().as_millis() as u64));
                 let key = (
                     (resistance_totals, stat_totals.clone(), defense_total, vital_maxima, vital_max_stamina_q8, attack_ratings, attack_damages),
                     (hud.clone(), fury_form.as_ref().map(|form| form.ordinal), requirement_totals),
@@ -10716,7 +10725,7 @@ impl PlayNetwork {
                     (waypoint.as_ref().map(Arc::as_ptr), (pets.clone(), allies.clone())), // + summon portraits, party players
                     (vendor.as_ref().map(Arc::as_ptr), Arc::as_ptr(&town_npcs), npc_menu.as_ref().map(Arc::as_ptr),
                      Arc::as_ptr(&world_pointer), (world_key, net.pointer.object_input.clone()), (world_level, hero_level, hero_town, skill_delay_active), world_rooms.clone(), world_hero, movement_view),
-                    (Arc::as_ptr(&wire_view), Arc::as_ptr(&others_view), ping_ms, net.difficulty_scaling),
+                    (Arc::as_ptr(&wire_view), Arc::as_ptr(&others_view), (ping_ms, corrections, silent_s), net.difficulty_scaling),
                 );
                 if published.as_ref() != Some(&key) {
                     let inventory = world.items.view();
@@ -10889,6 +10898,8 @@ impl PlayNetwork {
                         pets: Arc::new(pets),
                         allies: Arc::new(allies),
                         ping_ms,
+                        corrections,
+                        silent_s,
                     });
                     published = Some(key);
                 }

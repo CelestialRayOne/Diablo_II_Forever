@@ -194,18 +194,35 @@ pub fn clock(ui: &mut Ui, text: &str) {
     top_right_line(ui, 0, text);
 }
 
-/// Formats the `/fps` top-left readout lines (`FPS: <N>` and `Ping: <N>`).
-pub fn fps_ping_lines(fps: f32, ping_ms: Option<u32>) -> [String; 2] {
+/// Formats the `/fps` top-left readout lines: frames a second, ping, and how often the server has moved the hero.
+pub fn fps_ping_lines(fps: f32, ping_ms: Option<u32>, corrections: u32) -> [String; 3] {
     let fps_int = if fps.is_finite() && fps > 0.0 { fps.round() as u32 } else { 0 };
     let ping = match ping_ms {
         Some(ms) => format!("Ping: {ms}"),
         None => "Ping: --".to_string(),
     };
-    [format!("FPS: {fps_int}"), ping]
+    [format!("FPS: {fps_int}"), ping, format!("Corrections: {corrections}")]
 }
 
-/// Draws the `/fps` clean top-left corner overlay (`FPS: <N>` over `Ping: <N>`).
-pub fn fps_ping_overlay(ui: &mut Ui<'_>, fps: f32, ping_ms: Option<u32>) {
+/// The line for a server that has not answered for `seconds`.
+pub fn silent_server_line(seconds: u32) -> String {
+    format!("No answer from the server for {seconds} s. Waiting...")
+}
+
+/// Draws [`silent_server_line`] at the top middle of the screen.
+pub fn silent_server_overlay(ui: &mut Ui<'_>, seconds: u32) {
+    let (pt, top, height, shadow) = if ui.mode.is_classic() { (9.0, 40.0, 14.0, [1., 1.]) } else { (30.0, 180.0, 48.0, [2., 2.]) };
+    let mut style = Style::new(Face::BlizzardGlobal, pt, [1.0, 0.72, 0.35, 1.0]);
+    style.h = HAlign::Center;
+    style.v = VAlign::Top;
+    style.shadow = Some(([0., 0., 0., 200. / 255.], shadow));
+    let vp = ui.viewport();
+    let rect = Rect::new(vp.x, vp.y + ui.px(top), vp.right() - vp.x, ui.px(height));
+    ui.text(&silent_server_line(seconds), &style, rect);
+}
+
+/// Draws the `/fps` clean top-left corner overlay ([`fps_ping_lines`]).
+pub fn fps_ping_overlay(ui: &mut Ui<'_>, fps: f32, ping_ms: Option<u32>, corrections: u32) {
     let (pt, pad, pitch_u, shadow_off) = if ui.mode.is_classic() {
         (9.0, 8.0, 14.0, [1., 1.])
     } else {
@@ -221,7 +238,7 @@ pub fn fps_ping_overlay(ui: &mut Ui<'_>, fps: f32, ping_ms: Option<u32>) {
     let pitch = ui.px(pitch_u);
     let w = (vp.right() - x).max(0.);
     let h = pitch;
-    for (idx, line) in fps_ping_lines(fps, ping_ms).iter().enumerate() {
+    for (idx, line) in fps_ping_lines(fps, ping_ms, corrections).iter().enumerate() {
         ui.text(line, &style, Rect::new(x, y0 + (idx as f32) * pitch, w, h));
     }
 }
@@ -472,9 +489,9 @@ mod tests {
 
     #[test]
     fn fps_ping_lines_format_integer_fps_and_ping() {
-        assert_eq!(fps_ping_lines(120.6, Some(94)), ["FPS: 121", "Ping: 94"]);
-        assert_eq!(fps_ping_lines(0.0, None), ["FPS: 0", "Ping: --"]);
-        assert_eq!(fps_ping_lines(f32::NAN, Some(0)), ["FPS: 0", "Ping: 0"]);
+        assert_eq!(fps_ping_lines(120.6, Some(94), 3), ["FPS: 121", "Ping: 94", "Corrections: 3"]);
+        assert_eq!(fps_ping_lines(0.0, None, 0), ["FPS: 0", "Ping: --", "Corrections: 0"]);
+        assert_eq!(fps_ping_lines(f32::NAN, Some(0), 0), ["FPS: 0", "Ping: 0", "Corrections: 0"]);
     }
 
     #[test]

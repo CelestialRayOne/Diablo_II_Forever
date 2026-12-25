@@ -56,7 +56,7 @@ pub const OPTION_IDS: &[&str] = &[
     "gameplay.automap_show_party", "gameplay.automap_show_names", "gameplay.camera_shake",
     "gameplay.attack_miss_indicator", "gameplay.show_clock", "gameplay.large_font", "gameplay.quick_cast",
     "gameplay.skill_bindings", "gameplay.offline_difficulty_scaling", "gameplay.difficulty_scaling_auto", "gameplay.color_blind_mode",
-    "gameplay.color_blind_strength", "gameplay.chat_font_size", "gameplay.item_label_display", "gameplay.show_item_level", "gameplay.unfiltered_item_label_display", "gameplay.auto_gold_pickup",
+    "gameplay.color_blind_strength", "gameplay.chat_font_size", "gameplay.item_label_display", "gameplay.show_item_level", "gameplay.ground_labels", "gameplay.unfiltered_item_label_display", "gameplay.auto_gold_pickup",
     "gameplay.show_life_orb_text", "gameplay.show_mana_orb_text", "gameplay.continuous_melee_attack",
     "gameplay.perf_log", "gameplay.network_log",
     // Viewer page
@@ -158,7 +158,7 @@ pub fn option(id: &str) -> Support {
         "gameplay.show_clock" => Applies,
         "gameplay.show_life_orb_text" | "gameplay.show_mana_orb_text" => Applies,
         "gameplay.chat_font_size" => Applies,
-        "gameplay.item_label_display" | "gameplay.show_item_level" | "gameplay.unfiltered_item_label_display" => Applies,
+        "gameplay.item_label_display" | "gameplay.show_item_level" | "gameplay.ground_labels" | "gameplay.unfiltered_item_label_display" => Applies,
         "gameplay.auto_gold_pickup" if auto_gold_pickup_on() => Applies,
         "gameplay.auto_gold_pickup" => NotYet("switched off (D2R_AUTO_GOLD_PICKUP=0)"),
         "gameplay.large_font" if live_large_font_on() => Applies,

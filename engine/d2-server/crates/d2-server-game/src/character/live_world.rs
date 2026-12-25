@@ -32,7 +32,7 @@ use crate::{
     multi_peer::{DISCONNECT_TIMED_OUT, LiveDeparture, Peer},
     save_transfer::{SaveTransfer, UPLOAD_TOTAL_LIMIT},
 };
-use d2_gs::{d2gs::Position, d2gs_messages::{ClientMessage, ServerMessage, s2c}, skill_casts::CastPacket};
+use d2_gs::{d2gs::Position, d2gs_messages::{ClientMessage, ServerMessage, s2c}, d2rloader_frames::{Settled, is_order}, skill_casts::CastPacket};
 
 use crate::RuntimeProfile;
 use crate::live_handoff::LiveGame;
@@ -536,6 +536,9 @@ struct Slot {
     pub(super) died: bool,
     /// Frame of the last accepted movement coordinate.
     coordinate_movement: super::coordinate_movement::CoordinateMovement,
+    /// Action commands received ([`is_order`]), and the count the client last heard back (ESR's 0xA7).
+    orders: u16,
+    orders_settled: u16,
 }
 
 /// Frame state shared by all loaded acts.
@@ -3000,6 +3003,8 @@ impl LiveWorld {
             unlock_act_tabs_all_difficulties: false,
             died: false,
             coordinate_movement: Default::default(),
+            orders: 0,
+            orders_settled: 0,
         }));
         self.admit_trade(index);
         // Send the spawn room's tile rectangle (0x07) before assigning the room. Revealing adjacent
@@ -3923,6 +3928,11 @@ impl LiveWorld {
         if !packet.is_empty() && self.hold_command(index, packet) {
             return;
         }
+        if packet.first().is_some_and(|&opcode| is_order(opcode))
+            && let Some(slot) = self.slots[index].as_mut()
+        {
+            slot.orders = slot.orders.wrapping_add(1);
+        }
         if self.game.clients[index].connection_state != STATE_IN_GAME || packet.is_empty() {
             return;
         }
@@ -4337,6 +4347,23 @@ impl LiveWorld {
         }
     }
 
+    /// ESR: a walk that a monster or a wall ends early is silent in the game's own protocol, and so is a refused one.
+    /// The client would run on alone. Once the hero stands idle after new orders, tell its client where.
+    fn send_settled(&mut self) {
+        if !self.area.st.rules.data_profile().is_d2rloader() {
+            return;
+        }
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            let Some(slot) = slot.as_mut().filter(|slot| slot.orders != slot.orders_settled && slot.walker.moving.is_none()) else { continue };
+            let idle = self.area.player_mode_mut(index).is_some_and(|mode| matches!(*mode, pmode::NEUTRAL | pmode::TOWN_NEUTRAL));
+            let client = &mut self.game.clients[index];
+            let Some(unit) = client.unit.filter(|_| idle && client.connection_state == STATE_IN_GAME) else { continue };
+            slot.orders_settled = slot.orders;
+            let settled = Settled { orders: slot.orders, x: unit.position.0 as u16, y: unit.position.1 as u16 };
+            client.queue_packet(&settled.frame());
+        }
+    }
+
     fn stop_walk(&mut self, index: usize) {
         if let Some(slot) = self.slots[index].as_mut() {
             slot.walker.interrupt_motion();
@@ -4668,6 +4695,7 @@ impl LiveWorld {
                 slot.walker.refresh_velocity(&self.area, index);
             }
         }
+        self.send_settled();
         // Native item and itemless skills resolve after the area completes its turn.
         if !self.area.st.combat.world_skill_uses.is_empty() {
             self.with_frame_state(|state, area, game| state.drain_world_skill_uses(area, game))??;

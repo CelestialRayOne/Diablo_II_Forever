@@ -180,6 +180,8 @@ fn synthetic_world() -> LiveWorld {
             unlock_act_tabs_all_difficulties: false,
             died: false,
             coordinate_movement: CoordinateMovement::default(),
+            orders: 0,
+            orders_settled: 0,
         }));
     }
 

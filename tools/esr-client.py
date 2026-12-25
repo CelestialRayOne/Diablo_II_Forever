@@ -1,5 +1,5 @@
 """Starts the ESR server and the graphical client on this PC, plays a scripted route and keeps screenshots.
-usage: [ESR_SAVE=file] [ESR_WARP=level] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
+usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_LAG=ping,jitter,loss%] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
 The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home."""
 import os,subprocess,sys,time
 from pathlib import Path
@@ -32,6 +32,9 @@ class Server(ServeControl):
         subprocess.Popen=popen
         try: super().__init__(*a,**k)
         finally: subprocess.Popen=real
+sys.path.insert(0,str(R/"tools"))
+from lag_proxy import Lag
+LAG=[float(x) for x in os.environ["ESR_LAG"].split(",")] if os.environ.get("ESR_LAG") else None; join=port+(100 if LAG else 0); lag=None
 t0=time.time(); say=lambda *a: print(f"[{time.time()-t0:5.1f}]",*a,flush=True)
 CLIENT=exe("d2r-client","d2r-client")
 fast=Path(str(CLIENT).replace("debug","release"))
@@ -45,10 +48,11 @@ try:
         made=server.wait_event(lambda e:e.get("id")=="new",timeout_s=30,label="created")
         (saves/f"{name}.d2s").write_bytes(bytes.fromhex(made["save"]))
     server.host(port,game_name="Esr",difficulty="normal"); say("hosting")
+    if LAG: lag=Lag(join,port,*LAG); say("lag",*LAG)
     env=base_env({"LOCALAPPDATA":HOME,"APPDATA":HOME,"D2R_GAME":GAME,"D2R_STABLE_PATH":"0","D2R_NO_STAR_PROMPT":"1",
         "D2R_COOKIE_PATH":Path(os.environ["LOCALAPPDATA"])/"Blizzard Entertainment/ClientSdk/cookie.bin",
         "D2R_DXC_DIR":R/"run/dxc","D2R_TRANSLATOR":R/"engine/target/dxbc-shader-translator/x86_64-pc-windows-msvc/release/dxbc-shader-translator.exe",
-        "D2R_TCPIP_SERVER_EXE":exe("d2-server","d2-server"),"D2R_WINDOW_SIZE":"1280x720","D2R_TCPIP_AUTO":f"join:{name}:127.0.0.1:{port}","D2R_TCPIP_AUTO_GAMES":"1",
+        "D2R_TCPIP_SERVER_EXE":exe("d2-server","d2-server"),"D2R_WINDOW_SIZE":"1280x720","D2R_TCPIP_AUTO":f"join:{name}:127.0.0.1:{join}","D2R_TCPIP_AUTO_GAMES":"1",
         "D2R_CLIENT_MOVE_SCRIPT":"steps","D2R_MOVE_STEPS":steps,"D2R_CLIENT_MOVE_SCRIPT_DUMP":frames,"D2R_MOVE_TRACE":"1","D2R_HAND":"up:0.1",
         "D2R_MOVE_STEP_TIMEOUT_MS":"20000","D2R_MOVE_DEADLINE_MS":"150000","D2R_CLIENT_EXIT_AFTER_WORLD_S":cap,"RUST_BACKTRACE":"1"})
     env.update({k:v for k,v in os.environ.items() if k.startswith("D2R_")})  # one-off switches from the caller
@@ -67,4 +71,5 @@ try:
 finally:
     if client and client.poll() is None: client.kill(); client.wait()
     server.shutdown()
+    if lag: lag.close(); say("lag: chunks",lag.chunks,"losses",lag.losses)
 say("client exit",rc,"; shots:",*[p.name for p in sorted(frames.glob("*.png"))])

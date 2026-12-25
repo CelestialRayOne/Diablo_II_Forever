@@ -388,6 +388,13 @@ const MESSAGE_GET_HIT: u8 = 0x06;
 const MESSAGE_NEUTRAL: u8 = 0x07;
 /// A larger gap on either axis starts a local walk to the server point.
 const NEUTRAL_WALK_SUBTILES: f32 = 1.;
+/// How often an ESR client pings, and how long the server may be silent before the player is told.
+const ESR_PING_MS: u64 = 1_000;
+const SILENT_AFTER_S: u64 = 3;
+/// [`MovementLane::settled`]: how far a standing hero may be from the server's before it walks there, and the distance
+/// that is left to the server's own corrections (a warp).
+const SETTLED_STANDING_SUBTILES: f32 = 2.;
+const SETTLED_REACH_SUBTILES: f32 = 25.;
 const MESSAGE_BLOCK: u8 = 0x12;
 const MESSAGE_SOFT_HIT: u8 = 0x13;
 /// Position tolerance for hit messages in subtiles per axis.
@@ -1261,6 +1268,8 @@ pub struct MovementLane {
     /// Corpse GUID -> owner GUID (0x8E / 0x74 link it, only 0x8E assign 0 unlinks it).
     pub corpses: HashMap<u32, u32>,
     pub heartbeat: Heartbeat,
+    /// Every correction since the session began ([`Self::corrections`]).
+    corrected: u32,
     /// When each unanswered 0x6D was written; a 0x8F answers the oldest.
     ping_sent: std::collections::VecDeque<u64>,
     /// c2s.6d.send-accounting: the heartbeat before the last planned 0x6D (and whether the plan queued a trace time),
@@ -1404,9 +1413,12 @@ impl MovementLane {
             corpses: HashMap::new(),
             heartbeat: {
                 let mut heartbeat = Heartbeat::default();
-                heartbeat.test_interval_ms = test_ping_ms();
+                // ESR asks every second, not every five: the ping is fresher and a silent server is noticed sooner
+                let esr = crate::native_profile::data_profile().is_d2rloader().then_some(ESR_PING_MS);
+                heartbeat.test_interval_ms = test_ping_ms().or(esr);
                 heartbeat
             },
+            corrected: 0,
             ping_sent: std::collections::VecDeque::new(),
             ping_planned: None,
             last_event: None,
@@ -1777,6 +1789,19 @@ impl MovementLane {
     /// The last heartbeat round trip (ms; 0 before the first).
     pub fn round_trip(&self) -> u64 {
         self.heartbeat.last_round_trip_ms.unwrap_or(0)
+    }
+
+    /// How often the server has corrected the hero in this session.
+    pub fn corrections(&self) -> u32 {
+        self.corrected
+    }
+
+    /// Whole seconds without anything from the server, from [`SILENT_AFTER_S`] on. None where the client asks too
+    /// seldom to know.
+    pub fn silent_s(&self, now: u64) -> Option<u32> {
+        self.heartbeat.test_interval_ms.filter(|&every| every <= ESR_PING_MS)?;
+        let silent = now.saturating_sub(self.rate.last_s2c_ms?) / 1000;
+        (silent >= SILENT_AFTER_S).then_some(silent as u32)
     }
 
     /// The last measured heartbeat round trip in ms, or `None` before the first pong.
@@ -2807,19 +2832,52 @@ impl MovementLane {
             self.clear_stale_walk_state();
         }
         if message == LocalMessage::Neutral {
-            self.ground.retire_assignment();
-            self.drift = None;
-            self.anchor = Some((drawn, now));
-            self.clear_stale_walk_state();
-            let off = |own: f32, theirs: u16| (own.round() - f32::from(theirs)).abs() > NEUTRAL_WALK_SUBTILES;
-            let base_speed = self.speed(false).unwrap_or(0.);
-            // HOST POLICY: the local walk is a straight line at the walk speed; nothing is sent and nothing is
-            // awaited (`confirmed`: the server already stands there)
-            self.request = (off(drawn[0], server.x) || off(drawn[1], server.y)).then_some(Request {
-                from: server, written_point: None, start: drawn, target: server, sent_target: server, run: false, sent_ms: now,
-                path: RequestPath::Point, confirmed: true, route: Via::default(), leap: false, speed: 0., spin: false, base_speed, server_resumed: false,
-            });
+            self.walk_back(drawn, server, false, now);
         }
+    }
+
+    /// ESR's 0xA7: the hero stands at `server` on the server. `latest`: nothing sent since can have moved it. A hero
+    /// drawn on a walk that is over there turns to that point at once, before the two are far apart. True when the
+    /// point was recorded as the server's.
+    pub fn settled(&mut self, server: Position, latest: bool, now: u64) -> bool {
+        if !latest || !(self.strict && self.classic_sync && self.predict) || self.life != LifeState::Alive || self.confirmed.is_none()
+            || self.request.is_some_and(|r| r.path != RequestPath::Point || r.spin || r.leap)
+        {
+            return false;
+        }
+        let Some(drawn) = self.stride_position(now) else { return false };
+        let apart = |[x, y]: [f32; 2]| (x - f32::from(server.x)).abs().max((y - f32::from(server.y)).abs());
+        let off = apart(drawn);
+        self.anchor = self.anchor.or(self.confirmed.map(|(p, t)| (point(p), t)));
+        self.confirmed = Some((server, now));
+        // the server reached the end of the same walk first, or the hero stands close enough
+        let fine = match self.request {
+            Some(r) => apart(point(r.target)) <= NEUTRAL_WALK_SUBTILES,
+            None => off <= SETTLED_STANDING_SUBTILES,
+        };
+        if fine || off > SETTLED_REACH_SUBTILES {
+            return true;
+        }
+        self.write_log(format!("move: settled {now} server {} drawn {}, {off:.1} apart, the hero goes there", at_text(server), xy(Some(drawn))));
+        self.sync_reported = None;
+        self.pending_sync = None;
+        self.walk_back(drawn, server, true, now);
+        true
+    }
+
+    /// The local walk to a point where the server's hero already stands. HOST POLICY: a straight line; nothing is sent
+    /// and nothing is awaited (`confirmed`).
+    fn walk_back(&mut self, drawn: [f32; 2], server: Position, run: bool, now: u64) {
+        self.ground.retire_assignment();
+        self.drift = None;
+        self.anchor = Some((drawn, now));
+        self.clear_stale_walk_state();
+        let off = |own: f32, theirs: u16| (own.round() - f32::from(theirs)).abs() > NEUTRAL_WALK_SUBTILES;
+        let base_speed = self.speed(run).unwrap_or(0.);
+        self.request = (off(drawn[0], server.x) || off(drawn[1], server.y)).then_some(Request {
+            from: server, written_point: None, start: drawn, target: server, sent_target: server, run, sent_ms: now,
+            path: RequestPath::Point, confirmed: true, route: Via::default(), leap: false, speed: 0., spin: false, base_speed, server_resumed: false,
+        });
     }
 
     fn counted_request(&mut self, now: u64) {
@@ -2831,6 +2889,7 @@ impl MovementLane {
     /// One correction line (module note).
     fn correction(&mut self, text: String, now: u64) {
         self.rate.corrections += 1;
+        self.corrected += 1;
         let age = self.last_request_ms.map_or("none".to_owned(), |t| format!("{} ms ago", now.saturating_sub(t)));
         self.write_log(format!("move: correction {now} {text}; last request {age}"));
     }
@@ -5425,6 +5484,37 @@ pub mod tests {
 
     fn own_message(code: u8, p: Position) -> WorldEvent {
         WorldEvent::Cast(CastPacket::PlayerHit { unit_type: 0, unit_id: ME, hit_class: code, x: p.x, y: p.y, hit_type: 0, life: 100 })
+    }
+
+    /// A walk that the server ended early ([`MovementLane::settled`]).
+    #[test]
+    fn a_settled_hero_goes_to_the_servers_point_and_no_further() {
+        let (start, end, stop) = (at(5000, 5000), at(5040, 5000), at(5004, 5000));
+        let walking = || {
+            let mut l = MovementLane { strict: true, classic_sync: true, ..lane() };
+            verify(&mut l, start, 0);
+            l.request_move(end, true, Some(ME), Some(start), 0).unwrap();
+            l
+        };
+        // a newer order is on its way: the notice says nothing about it
+        let mut l = walking();
+        let before = l.predicted(2000);
+        l.settled(stop, false, 2000);
+        assert_eq!((l.predicted(2000), l.moving()), (before, true));
+        // the server got to the same end first
+        l.settled(end, true, 2000);
+        assert_eq!(l.predicted(2000), before);
+        // it stopped early: no jump, and the hero ends on the server's point
+        l.settled(stop, true, 2000);
+        assert_eq!(l.predicted(2000), before);
+        assert_eq!(l.predicted(6000), Some(point(stop)));
+        // a standing hero is left alone within two sub-tiles only
+        let mut l = MovementLane { strict: true, classic_sync: true, ..lane() };
+        verify(&mut l, start, 0);
+        l.settled(at(5002, 5000), true, 100);
+        assert!(!l.moving());
+        l.settled(at(5004, 5000), true, 200);
+        assert!(l.moving());
     }
 
     /// ([`LocalMessage`]). 0x0D message 0x13 changes no mode and never places the local hero.

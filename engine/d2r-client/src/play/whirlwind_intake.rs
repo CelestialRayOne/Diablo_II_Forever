@@ -102,7 +102,7 @@ impl Network {
         // difficulty and rank (the earlier qualification held Classic Normal Barbarian only).
         if self.movement.ended || self.whirlwind.player_removed
             || self.movement.life != LifeState::Alive
-            || !matches!(ServerColumns::from_env(), ServerColumns::Classic { .. })
+            || !matches!(ServerColumns::from_env(), ServerColumns::Classic { .. }) && !crate::native_profile::data_profile().is_d2rloader()
         {
             return None;
         }

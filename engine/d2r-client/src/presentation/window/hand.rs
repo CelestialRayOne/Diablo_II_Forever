@@ -131,7 +131,8 @@ pub fn reset_script(script: &str, prefix: &str) {
         (segs, every, 0)
     });
     if let Ok(mut guard) = HAND.lock() {
-        *guard = Some(Hand { done: segments.is_empty(), segments, start: None, current: usize::MAX, began: 0, steer: None, inside: None, last_level: None, npc_search: None, still: None, aim: None, seen: false, rest: None, mob_centre: None, mob_hit: false, click: None, mob: None, wp_near: None, wp_search: None, clicked: Vec::new(), npcs: Vec::new(), wp_target: None, travel: None, log: None, dump });
+        let log = guard.take().and_then(|hand| hand.log);
+        *guard = Some(Hand { done: segments.is_empty(), segments, start: None, current: usize::MAX, began: 0, steer: None, inside: None, last_level: None, npc_search: None, still: None, aim: None, seen: false, rest: None, mob_centre: None, mob_hit: false, click: None, mob: None, wp_near: None, wp_search: None, clicked: Vec::new(), npcs: Vec::new(), wp_target: None, travel: None, log, dump });
     }
     STATE.store(0, Ordering::Relaxed);
     RIGHT.store(false, Ordering::Relaxed);

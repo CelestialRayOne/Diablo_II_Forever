@@ -203,7 +203,11 @@ fn the_stream_decoder_frames_wide_states_and_items() {
         let frame = frames(&message).remove(0);
         check_stream(&frame, D2rLoader, |event| assert_eq!(*event, WorldEvent::UnitState(frame.clone())));
     }
-    for bad in [&[0xA7, 0, 1, 0, 0, 0, 1, 0][..], &[0xA8, 0, 9, 1, 0, 1, 0, 0, 0][..], &[0xA8, 0, 254, 1][..]] {
+    let settled = d2_gs::d2rloader_frames::Settled { orders: 0x1234, x: 5150, y: 4443 };
+    check_stream(&settled.frame(), D2rLoader, |event| {
+        assert_eq!(*event, WorldEvent::Settled { orders: 0x1234, position: d2_gs::d2gs::Position { x: 5150, y: 4443 } });
+    });
+    for bad in [&[0xA8, 0, 9, 1, 0, 1, 0, 0, 0][..], &[0xA8, 0, 254, 1][..]] {
         assert!(decode_world_for_profile(bad, D2rLoader).is_err());
     }
 

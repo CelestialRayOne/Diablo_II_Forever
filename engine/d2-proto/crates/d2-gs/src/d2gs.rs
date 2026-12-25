@@ -288,6 +288,8 @@ pub struct Session {
     pub flags: GameFlags,
     /// The client commands written through [`Self::write_command`].
     commands_written: u64,
+    /// The action commands written ([`crate::d2rloader_frames::is_order`]), as the server counts them.
+    orders_written: u16,
 }
 
 #[cfg(feature = "client")]
@@ -631,6 +633,7 @@ impl Session {
             ),
             flags,
             commands_written: 0,
+            orders_written: 0,
         })
     }
 
@@ -767,8 +770,16 @@ impl Session {
             &mut WorldCommandWriter<'_, crate::d2gs_compression::Inbound<crate::d2gs_capture::Wire>, io::Stderr>,
         ) -> io::Result<()>,
     ) -> io::Result<()> {
-        write_world_command(&mut self.stream, &mut self.headers, encode)?;
+        let mut opcode = None;
+        write_world_command(&mut self.stream, &mut self.headers, |wire| {
+            let result = encode(wire);
+            opcode = wire.opcode;
+            result
+        })?;
         self.commands_written += 1;
+        if opcode.is_some_and(crate::d2rloader_frames::is_order) {
+            self.orders_written = self.orders_written.wrapping_add(1);
+        }
         Ok(())
     }
 
@@ -776,6 +787,11 @@ impl Session {
     /// ones): a caller that runs another owner's arm reads whether it wrote.
     pub fn commands_written(&self) -> u64 {
         self.commands_written
+    }
+
+    /// The number the server's 0xA7 carries once it has run everything sent so far.
+    pub fn orders_written(&self) -> u16 {
+        self.orders_written
     }
 
     /// Client 0x01..=0x04 walk / run, 0x41 resurrect, 0x4B resync, 0x5F position and 0x6D ping
@@ -913,6 +929,7 @@ struct WorldCommandWriter<'a, W, H> {
     headers: &'a mut PacketHeaders<H>,
     header: Option<PacketHeader>,
     written: usize,
+    opcode: Option<u8>,
 }
 
 #[cfg(feature = "client")]
@@ -920,6 +937,7 @@ impl<W: Write, H: Write> Write for WorldCommandWriter<'_, W, H> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.written == 0 {
             if let Some(&opcode) = bytes.first() {
+                self.opcode = Some(opcode);
                 if CLIENT_NEVER_SEND.contains(&opcode) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -956,7 +974,7 @@ fn write_world_command_with_progress<W: Write, H: Write>(
     headers: &mut PacketHeaders<H>,
     encode: impl FnOnce(&mut WorldCommandWriter<'_, W, H>) -> io::Result<()>,
 ) -> (io::Result<()>, usize) {
-    let mut writer = WorldCommandWriter { stream, headers, header: None, written: 0 };
+    let mut writer = WorldCommandWriter { stream, headers, header: None, written: 0, opcode: None };
     let result = encode(&mut writer);
     let (outcome, length) = if result.is_ok() {
         ("written", Some(writer.written))
@@ -1217,6 +1235,11 @@ pub enum WorldEvent {
         stamina: u32,
         position: Position,
     },
+    /// 0xA7 of the D2RLoader profile: the hero stands still here ([`crate::d2rloader_frames::Settled`]).
+    Settled {
+        orders: u16,
+        position: Position,
+    },
     /// 0x18 of the D2RLoader profile. The other profiles give the typed `ServerMessage::VitalsPrediction`.
     WideVitalsPrediction(crate::d2rloader_frames::WideVitals),
     SkillSelected {
@@ -1295,6 +1318,11 @@ pub fn decode_world_for_profile(data: &[u8], profile: d2_tables::DataProfile) ->
     if profile.is_d2rloader() && let Some(length) = crate::d2rloader_frames::WideVitals::frame_len(opcode) {
         let v = data.get(..length).and_then(crate::d2rloader_frames::WideVitals::from_frame);
         return Ok(v.map(|v| (wide_vitals_event(opcode, v), length)));
+    }
+    if profile.is_d2rloader() && opcode == 0xA7 {
+        use crate::d2rloader_frames::{SETTLED_LEN, Settled};
+        let settled = data.get(..SETTLED_LEN).and_then(Settled::from_frame);
+        return Ok(settled.map(|s| (WorldEvent::Settled { orders: s.orders, position: Position { x: s.x, y: s.y } }, SETTLED_LEN)));
     }
     let Some(length) = profile_fixed_len(opcode, profile) else {
         return decode_world_frame(data, opcode, None, profile).inspect_err(|e| unframed_log(opcode, data, e));

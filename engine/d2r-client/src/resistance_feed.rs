@@ -256,6 +256,7 @@ struct Derived {
     stat_totals: Vec<(u16, i32)>,
     vendor_discount: Option<i32>,
     defense: Option<i32>,
+    phasing: bool,
     vital_maxima: [Option<u32>; 3],
     vital_max_stamina_q8: Option<u32>,
     skill_desc_joined: bool,
@@ -1045,6 +1046,11 @@ impl ResistanceFeed {
         Some(if base_present { total } else { 100 + total })
     }
 
+    /// Whether the hero walks through monsters (ESR's `phasing` stat).
+    pub fn phasing(&self, attributes: &BTreeMap<u16, u32>, items: &LiveItems, class: Option<u8>) -> bool {
+        crate::native_profile::data_profile().is_d2rloader() && self.derived(attributes, items, class).phasing
+    }
+
     fn derived(&self, attributes: &BTreeMap<u16, u32>, items: &LiveItems, class: Option<u8>) -> Derived {
         let same = |k: &StatInputs| k.0 == self.revision && k.1 == items.revision() && k.2 == *attributes && k.3 == class;
         let mut memo = self.memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1336,6 +1342,10 @@ impl ResistanceFeed {
         let poison_skill_damage_percent = self.items.stat_id("passive_pois_mastery")
             .filter(|stat| !j.hidden.contains(stat))
             .and_then(|stat| character_attack::total(&j.base, &j.states, &j.held, &self.items, j.ops, j.level, stat).ok());
+        let phasing = crate::native_profile::data_profile().is_d2rloader()
+            && self.items.stat_id("phasing").is_some_and(|stat| {
+                character_attack::total(&j.base, &j.states, &j.held, &self.items, j.ops, j.level, stat).is_ok_and(|total| total > 0)
+            });
         let (vital_maxima, vital_max_stamina_q8) = self.vitals_rules.as_ref().map_or(([None; 3], None), |vr| {
             character_stats::vital_maxima(vr, class, &j.base, &j.states, &j.held, &self.items, j.ops, j.level, &j.hidden)
         });
@@ -1345,6 +1355,7 @@ impl ResistanceFeed {
             stat_totals,
             vendor_discount,
             defense: defense.ok(),
+            phasing,
             elemental_skill_damage_percent,
             poison_skill_damage_percent,
             vital_maxima,

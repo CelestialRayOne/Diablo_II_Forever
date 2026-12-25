@@ -79,6 +79,8 @@ pub struct ServerUnits {
     seen: HashMap<u32, Seen>,
     pass: u64,
     off: bool,
+    /// The hero walks through monsters.
+    phasing: bool,
 }
 
 impl ServerUnits {
@@ -103,9 +105,14 @@ impl ServerUnits {
         self.seen.retain(|_, s| s.pass == pass);
     }
 
+    /// While the hero phases, no unit blocks a path. The units keep their places for everything else.
+    pub fn set_phasing(&mut self, phasing: bool) {
+        self.phasing = phasing;
+    }
+
     /// The act sub-tiles the units stand on at `now`, and whether each is big.
     pub fn presence(&self, now: u64) -> Vec<([u16; 2], bool)> {
-        if self.off {
+        if self.off || self.phasing {
             return Vec::new();
         }
         self.seen.values().filter_map(|s| Some((place(s, now)?, s.fact.big))).collect()
@@ -119,7 +126,7 @@ impl ServerUnits {
     /// [`Self::presence`] without the unit `id` (the target of a walk to a unit: its collision is off while the path
     /// to it is calculated).
     pub fn presence_without(&self, now: u64, id: Option<u32>) -> Vec<([u16; 2], bool)> {
-        if self.off {
+        if self.off || self.phasing {
             return Vec::new();
         }
         self.seen.iter().filter(|(k, _)| Some(**k) != id).filter_map(|(_, s)| Some((place(s, now)?, s.fact.big))).collect()
@@ -287,6 +294,18 @@ mod tests {
         u.set([walk2].into_iter(), 2500);
         assert_eq!(u.presence(2500), vec![([5016, 5000], true)]);
         assert_eq!(u.len(), 1);
+    }
+
+    #[test]
+    fn a_phasing_hero_is_blocked_by_no_unit_but_still_finds_them() {
+        let mut u = ServerUnits::default();
+        let stand = UnitFact { id: 1, at: at(5000, 5000), walk: None, speed: Some(4.), big: true, size: 3, drawn: None };
+        u.set([stand].into_iter(), 1000);
+        u.set_phasing(true);
+        assert!(u.presence(1000).is_empty() && u.presence_without(1000, None).is_empty());
+        assert_eq!((u.find(1, 1000), u.standing().count()), (Some(([5000, 5000], 3)), 1));
+        u.set_phasing(false);
+        assert_eq!(u.presence(1000).len(), 1);
     }
 
     #[test]
