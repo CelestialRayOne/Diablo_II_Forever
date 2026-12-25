@@ -257,7 +257,7 @@ fn native_d2r_calendar_installed_offline_slots() {
             let hell = calendar.active(start, "rotw", 2, ladder).unwrap();
             assert_eq!(hell.herald_tiers.len(), 5);
             assert_eq!(hell.herald_tiers[0].treasure_level, 0);
-            let last = hell.herald_tiers[4];
+            let last = &hell.herald_tiers[4];
             assert_eq!((last.health_percent, last.damage_percent, last.treasure_level), (2000, 150, 12));
             let full = [0.039320966, 0.029264912, 0.029264912, 0.025360440, 0.023460867];
             for (index, expected) in full.into_iter().enumerate() {
