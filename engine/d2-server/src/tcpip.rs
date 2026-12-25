@@ -1543,7 +1543,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             .ok_or_else(unknown_peer)?;
         let world = self.live.installed().ok_or_else(no_game)?;
         let hero = seat.admission.as_mut().and_then(|a| a.as_mut().ok()).ok_or_else(unknown_peer)?;
-        hero.settle_shared_gold(world, peer)?;
+        hero.settle_stash(world, peer)?;
         hero.apply_stash(world, peer, request)?;
         Ok(())
     }
@@ -1564,7 +1564,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             .ok_or_else(unknown_peer)?;
         let hero = seat.admission.as_mut().and_then(|a| a.as_mut().ok()).ok_or_else(unknown_peer)?;
         if let Some(world) = self.live.installed() {
-            hero.settle_shared_gold(world, peer)?;
+            hero.settle_stash(world, peer)?;
         }
         let character = if hero.stash_mut()?.needs_snapshot(final_save) {
             let world = self.live.installed().ok_or_else(no_game)?;

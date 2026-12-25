@@ -83,9 +83,9 @@ pub const ITEM_WORLD_HEADER: usize = 8;
 pub const ITEM_OWNED_HEADER: usize = 13;
 /// Largest total packet length the server accepts.
 pub const MAX_ITEM_PACKET_LEN: usize = 252;
-/// [`MAX_ITEM_PACKET_LEN`] of the D2RLoader profile, whose item packets carry a 16-bit length. A larger packet would not
-/// fit the client's 1976-byte inflate buffer.
-pub const D2RLOADER_MAX_ITEM_PACKET_LEN: usize = 1976;
+/// [`MAX_ITEM_PACKET_LEN`] of the D2RLoader profile, whose item packets carry a 16-bit length: 16 KiB of item data after
+/// the longer header. The server sends a long packet over several compressed frames.
+pub const D2RLOADER_MAX_ITEM_PACKET_LEN: usize = 16 * 1024 + ITEM_OWNED_HEADER + 1;
 /// Owner unit type the server writes when a 0x9D packet has no owner unit.
 pub const NO_OWNER_TYPE: u8 = 6;
 

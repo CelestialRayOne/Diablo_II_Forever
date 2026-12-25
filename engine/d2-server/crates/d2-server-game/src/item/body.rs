@@ -10,7 +10,7 @@ use d2_gs::d2gs_messages::{ServerMessage, s2c};
 use super::equip::{Wearer, body, check_equip_requirements, equip_action, find_best_body_loc};
 use super::generate::{Item, PAGE_NONE, flag, mode};
 use super::ground::Loot;
-use super::pickup::{InteractTarget, Inventory, PAGE_INVENTORY, Status, UNIT_PLAYER, UPDATE_EQUIPPED, UPDATE_PUT_IN_CONTAINER, Update, find_grid_position, page_cells};
+use super::pickup::{InteractTarget, Inventory, item_footprint, PAGE_INVENTORY, Status, UNIT_PLAYER, UPDATE_EQUIPPED, UPDATE_PUT_IN_CONTAINER, Update, find_grid_position, page_cells};
 use super::serialize::{self, action};
 use super::skill_use::Gear;
 use super::stack::current;
@@ -509,8 +509,8 @@ impl Loot {
     }
 
     /// Place the cursor item at `(x, y)` and send 0x9C action 4. Buffers 0 and 3 select inventory
-    /// and cube. Stash (4) requires town and trade (2) requires a player interaction. Other buffers
-    /// are invalid.
+    /// and cube. Stash (4) requires town and trade (2) requires a player interaction. The mod's extra
+    /// pages keep to their own item rules. Other buffers are invalid.
     pub(crate) fn item_to_inventory(&mut self, client: usize, player_guid: u32, class_id: i32, packet: &[u8], in_town: bool) -> Status {
         if packet.len() != 0x11 {
             return Status::BadParams;
@@ -524,6 +524,7 @@ impl Loot {
             4 => return Status::BadParams,
             2 if self.inventory(client).interact_target == InteractTarget::Player => {}
             2 => return Status::BadParams,
+            5 | 6 if self.data.tables.inventory_grids.is_extra_page(buffer as u8) => {}
             _ => return Status::BadData,
         }
         let page = buffer as u8;
@@ -538,7 +539,9 @@ impl Loot {
         let at = (x.max(0), y.max(0));
         let mut item = inventory.items.remove(index);
         item.page = page;
-        if !inventory.grid_fits(tables, (usize::from(width), usize::from(height)), &item, at) {
+        let (w, h) = item_footprint(tables, item.class_id).unwrap_or((1, 1));
+        let allowed = tables.inventory_grids.extra_placement_allowed(page, at.0, at.1, w, h, tables.is_charm(item.class_id));
+        if !allowed || !inventory.grid_fits(tables, (usize::from(width), usize::from(height)), &item, at) {
             item.page = PAGE_NONE;
             inventory.items.insert(index, item);
             return Status::BadParams;

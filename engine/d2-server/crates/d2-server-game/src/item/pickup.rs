@@ -432,7 +432,7 @@ impl Inventory {
         let charm = tables.is_charm(class_id);
         let passes: &[bool] = if charm { &[true, false] } else { &[false] };
         passes.iter().find_map(|&in_charm_rect| {
-            tables.inventory_grids.extra_pages().iter().find_map(|extra| {
+            tables.inventory_grids.extra_pages().iter().filter(|extra| extra.takes_overflow()).find_map(|extra| {
                 let (cols, rows) = extra.dimensions();
                 let cells = page_cells(tables, self, extra.page_id(), usize::from(cols), usize::from(rows));
                 let (x, y) = find_extra_page_position(extra, &cells, w, h, charm, in_charm_rect)?;
@@ -511,7 +511,9 @@ impl Loot {
         if self.items[index].dropped_by.is_some_and(|dropper| dropper != client) {
             self.cross_player_pickups += 1;
         }
-        self.take_from_ground(map, index)
+        let item = self.take_from_ground(map, index);
+        self.acquired(client, &item);
+        item
     }
 
     /// Drain the count of ground pickups by a client other than the dropper.

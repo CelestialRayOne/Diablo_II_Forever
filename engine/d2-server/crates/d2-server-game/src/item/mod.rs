@@ -3,6 +3,7 @@
 
 pub(crate) mod affix;
 pub(crate) mod belt_refill;
+mod chronicle;
 pub(crate) mod belt_steal;
 pub(crate) mod belt_use;
 #[cfg(test)]

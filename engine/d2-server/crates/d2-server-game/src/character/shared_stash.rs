@@ -34,7 +34,7 @@ pub(super) struct Source {
     pub(super) original: super::LiveSave,
 }
 
-fn invalid(reason: impl ToString) -> io::Error {
+pub(super) fn invalid(reason: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.to_string())
 }
 
@@ -50,7 +50,7 @@ fn shape(tables: &ItemTables, r: &Record) -> io::Result<(u8, u8)> {
     }
 }
 
-fn position(r: &Record) -> io::Result<(u8, u8)> {
+pub(super) fn position(r: &Record) -> io::Result<(u8, u8)> {
     let p = r.item.stored.as_ref().ok_or_else(|| invalid("missing stored position"))?;
     Ok((p.x, p.y))
 }
@@ -916,7 +916,7 @@ impl LiveWorld {
         validate(&loot.data.tables, save, stash)
     }
 
-    fn stash_session_ready(&self, index: usize, inv: &Inventory) -> Option<(i32, i32)> {
+    pub(super) fn stash_session_ready(&self, index: usize, inv: &Inventory) -> Option<(i32, i32)> {
         let slot = self.slots[index].as_ref()?;
         if self.game.clients[index].connection_state != super::STATE_IN_GAME
             || self.travel_pending(index)
@@ -987,6 +987,17 @@ impl LiveWorld {
         let left = stash.pages.iter().fold(0u32, |sum, page| sum.saturating_add(page.gold));
         slot.shared_gold = if allowed { left.min(i32::MAX as u32) as i32 } else { 0 };
         changed
+    }
+
+    /// Enters what the player found since the last call into the Chronicle. True when something was new.
+    pub fn record_discoveries(&mut self, peer: Peer, stash: &mut Stash) -> io::Result<bool> {
+        let Some(index) = self.index(peer) else { return Ok(false) };
+        let Some(loot) = self.area.st.loot.as_mut() else { return Ok(false) };
+        let mut changed = false;
+        for (_, entry) in loot.discoveries.extract_if(.., |(client, _)| *client == index) {
+            changed |= stash.record_discovery(entry)?;
+        }
+        Ok(changed)
     }
 
     /// A refused command consumes neither a live item ID nor a loot seed.

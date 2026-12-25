@@ -477,7 +477,7 @@ impl Stash {
         changed
     }
 
-    /// [`Self::encode_native`] after an edit of `pages` and the materials only: every other section is copied from
+    /// [`Self::encode_native`] after an edit of `pages`, the materials and the Chronicle: every other section is copied from
     /// `before`, the encoding of the stash before that edit. A stash of many full tabs is slow to encode.
     pub fn encode_edited(&self, before: &[u8], pages: &[usize], tables: &dyn SaveTables) -> io::Result<Vec<u8>> {
         let version = stash_version(tables);
@@ -493,7 +493,9 @@ impl Stash {
                 ADVANCED => Some(&self.materials),
                 _ => None,
             };
-            if let Some(tab) = tab {
+            if kind == CHRONICLE {
+                out.extend_from_slice(&self.chronicle);
+            } else if let Some(tab) = tab {
                 check_header_version(&tab.header, version)?;
                 let start = out.len();
                 tab.write(&mut out, Some(tables))?;

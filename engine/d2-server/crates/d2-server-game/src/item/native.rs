@@ -463,6 +463,46 @@ mod tests {
         assert_eq!(restored.mods.iter().find(|m| m.flags == 0x40).map(|m| &m.stats), Some(&stats));
     }
 
+    /// 16 KiB of item data reach the client whole, over as many compressed frames as they need.
+    #[test]
+    fn the_d2rloader_profile_sends_items_of_sixteen_kilobytes() {
+        use crate::item::{affix::ModList, serialize, tables::StatSave};
+        use crate::stat_key::StatKey;
+        use crate::transport::{Compression, Connection};
+        use d2_gs::d2gs_compression::inflate_server_stream;
+        use d2_items::items::decode_item_packet_for_profile;
+
+        let profile = d2_tables::DataProfile::D2rLoader;
+        let mut tables = synthetic_tables();
+        tables.stat_save = vec![StatSave { save_bits: 10, save_param_bits: 16, ..Default::default() }; profile.max_stat_count()];
+        tables.set_runtime_profile(crate::RuntimeProfile::from_data_profile(profile));
+        let mut units = DummyUnits { next_guid: 26, seed: Seed::from_initial(0x1234_5678) };
+        let mut charm = create_item_instance(&tables, &mut units, &normal_ctx(0)).expect("a charm");
+        charm.mode = mode::CONTAINER;
+        charm.page = 0;
+        let mut with_stats = |count: u32| {
+            charm.mods = vec![ModList { state: 0, flags: 0x40, stats: (1000..1000 + count).map(|id| (StatKey::new(id, 1), 1)).collect() }];
+            (serialize::item_unit_packet(&tables, &charm, 4, 0, (0, 1)), serialize::item_message_oversized(&tables, &charm))
+        };
+        let (packet, oversized) = with_stats(3000);
+        let packet = packet.expect("the item fits its message");
+        assert!(packet.len() > 15_000 && !oversized, "{} bytes", packet.len());
+
+        let mut wire = Vec::new();
+        let mut connection = Connection::greet(std::io::Cursor::new(&mut wire), Compression::Huffman).unwrap();
+        connection.send_encoded_group(packet.clone()).unwrap();
+        drop(connection);
+        let sent = inflate_server_stream(&wire).unwrap().expect("a compressed stream");
+        assert_eq!((sent.dropped, sent.rest), (0, 0));
+        let received = &sent.bytes[2..];
+        assert!(received == packet, "the client reads the whole message");
+        let (read, used) = decode_item_packet_for_profile(received, profile).unwrap().unwrap();
+        assert_eq!((used, read.item_id), (packet.len(), 26));
+
+        let (packet, oversized) = with_stats(4000);
+        assert!(packet.is_none() && oversized, "more is refused, not cut");
+    }
+
     /// No stat has a save width here. The biggest numbers still reach the message and the save, both ways.
     #[test]
     fn stats_without_a_save_width_keep_their_whole_value() {
