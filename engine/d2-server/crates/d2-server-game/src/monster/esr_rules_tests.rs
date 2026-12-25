@@ -1338,7 +1338,7 @@ fn a_new_miasma_chain_ends_the_oldest() {
         area.with_ctx(|ctx| {
             let mut row = ctx.missile_row(1).unwrap();
             row.srv_do_func = 45;
-            let mut tick = |ctx: &mut Ctx<'_>, guid: u32| {
+            let tick = |ctx: &mut Ctx<'_>, guid: u32| {
                 let mut flight = ctx.st.combat.flights[&guid].clone();
                 ctx.miasma_step(guid, &mut flight, &row);
             };

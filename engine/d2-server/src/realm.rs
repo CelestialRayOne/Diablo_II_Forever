@@ -3044,7 +3044,7 @@ impl MultiPeerApplication for RealmApplication<'_> {
             .ok_or_else(|| io::Error::other("missing writable realm character"))?;
         let world = self.live.as_mut().and_then(LiveRealm::installed)
             .ok_or_else(|| io::Error::other("no live realm world"))?;
-        hero.application.settle_shared_gold(world, peer)?;
+        hero.application.settle_stash(world, peer)?;
         if hero.application.apply_stash(world, peer, request)? {
             // The controller must commit the exact accepted inventory, even if an
             // earlier periodic checkpoint is waiting. Defer this peer until then.
@@ -3065,7 +3065,7 @@ impl MultiPeerApplication for RealmApplication<'_> {
         let hero = self.attached[seat_index(peer.identity)?].as_mut().filter(|c| c.peer == peer)
             .ok_or_else(|| io::Error::other("missing realm character"))?;
         if let Some(world) = self.live.as_mut().and_then(LiveRealm::installed) {
-            hero.application.settle_shared_gold(world, peer)?;
+            hero.application.settle_stash(world, peer)?;
         }
         hero.application.stash_mut()?.output(final_save, Vec::new())
     }
@@ -3144,7 +3144,7 @@ impl MultiPeerApplication for RealmApplication<'_> {
                         // One input sells one item. Capture before another command or
                         // departure can change the inventory. Only control contacts the store.
                         if let Some(seller) = self.attached[seat_index(input.peer.identity)?].as_mut() {
-                            seller.application.settle_shared_gold(world, input.peer)?;
+                            seller.application.settle_stash(world, input.peer)?;
                         }
                         let snapshot = match sales.as_slice() {
                             [sequence] => soj.contribution(*sequence).and_then(|contribution| {
