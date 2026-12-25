@@ -8,7 +8,7 @@ use d2_gs::d2gs::{Position, WorldEvent};
 use d2_gs::d2r::{
     CAP_D2RLOADER, CAP_DIFFICULTY_SCALING, CAP_HIRELING_SPEEDS, CAP_MOD_PROTOCOL, CAP_MONSTER_STATUS,
     CAP_TERROR_ZONES, CAP_WARLOCK, DIFFICULTY_SCALING, Event, HIRELING_SPEEDS, MOD_MESSAGE, MONSTER_DETAILS, MONSTER_STATUS,
-    MonsterDetails, TerrorZone, WarlockState,
+    MonsterDetails, SHEET_HANDS, SheetHands, TerrorZone, WarlockState,
 };
 use d2_gs::hirelings::PetPacket;
 use d2_gs::monsters::{MonsterPacket, ServerUnitId};
@@ -28,7 +28,7 @@ pub(super) fn event_capability(op: u8) -> Option<u32> {
         TERROR_ZONE => Some(CAP_TERROR_ZONES),
         WARLOCK_STATE | WARLOCK_SUCCESS => Some(CAP_WARLOCK),
         MONSTER_STATUS => Some(CAP_MONSTER_STATUS),
-        MONSTER_DETAILS => Some(CAP_D2RLOADER),
+        MONSTER_DETAILS | SHEET_HANDS => Some(CAP_D2RLOADER),
         HIRELING_SPEEDS => Some(CAP_HIRELING_SPEEDS),
         DIFFICULTY_SCALING => Some(CAP_DIFFICULTY_SCALING),
         MOD_MESSAGE => Some(CAP_MOD_PROTOCOL),
@@ -139,6 +139,8 @@ pub struct NativeView {
     pub monster_status: BTreeMap<u32, MonsterStatus>,
     /// The bar's numbers for the same monsters, each with the spawn it belongs to.
     pub monster_details: BTreeMap<u32, (u32, MonsterDetails)>,
+    /// The player's own, for the character panel.
+    pub sheet_hands: Option<SheetHands>,
     /// Current assigned hireling base+gear speeds by server GUID, scoped to this observer.
     pub hireling_speeds: BTreeMap<u32, HirelingSpeeds>,
     /// Last authoritative monster difficulty scaling state from native S2C `0xE8`.
@@ -250,6 +252,9 @@ impl Wire {
         }
         if caps & CAP_MONSTER_STATUS == 0 && !self.native.monster_status.is_empty() {
             self.native.monster_status.clear();
+            changed = true;
+        }
+        if caps & CAP_D2RLOADER == 0 && self.native.sheet_hands.take().is_some() {
             changed = true;
         }
         if caps & CAP_D2RLOADER == 0 && !self.native.monster_details.is_empty() {
@@ -369,6 +374,7 @@ impl Wire {
                         let entry = (unit.spawn, details);
                         self.native.monster_details.insert(entry.1.unit_id, entry.clone()).as_ref() != Some(&entry)
                     }
+                    Ok(Event::SheetHands(hands)) if *op == SHEET_HANDS => self.native.sheet_hands.replace(hands) != Some(hands),
                     Ok(Event::HirelingSpeeds {
                         unit_id,
                         attack_speed,

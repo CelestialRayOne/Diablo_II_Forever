@@ -301,19 +301,24 @@ fn roll_elemental_damage(
     roll_physical_damage_range(host, min_pct_bonus, unit, min, max, range_pct_bonus, accum)
 }
 
-/// Compute physical damage from stats and weapon bonuses.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn calculate_physical_damage(
+/// Physical damage before its roll. The bounds are in 256ths and without the percentages.
+pub(crate) struct PhysicalBounds {
+    pub(crate) min: i32,
+    pub(crate) max: i32,
+    /// Applies to both, then each has its own.
+    pub(crate) percent: i32,
+    pub(crate) min_percent: i32,
+    pub(crate) max_percent: i32,
+}
+
+pub(crate) fn physical_bounds(
     host: &mut impl DamageHost,
     unit: UnitId,
     use_weapon_stats: bool,
     mut weapon: Option<ItemId>,
-    mut min: i32,
-    mut max: i32,
+    (mut min, mut max): (i32, i32),
     bonus_percent: i32,
-    mut flat: u32,
-    scale: u8,
-) -> u32 {
+) -> PhysicalBounds {
     let a = Arith::of(host);
     if use_weapon_stats {
         if weapon.is_none() {
@@ -370,6 +375,26 @@ pub(crate) fn calculate_physical_damage(
     if let Some(attribute) = attribute {
         percent = a.add(percent, attribute);
     }
+    PhysicalBounds { min, max, percent, min_percent, max_percent }
+}
+
+/// Compute physical damage from stats and weapon bonuses.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn calculate_physical_damage(
+    host: &mut impl DamageHost,
+    unit: UnitId,
+    use_weapon_stats: bool,
+    weapon: Option<ItemId>,
+    mut min: i32,
+    mut max: i32,
+    bonus_percent: i32,
+    mut flat: u32,
+    scale: u8,
+) -> u32 {
+    let a = Arith::of(host);
+    let bounds = physical_bounds(host, unit, use_weapon_stats, weapon, (min, max), bonus_percent);
+    (min, max) = (bounds.min, bounds.max);
+    let PhysicalBounds { mut percent, min_percent, max_percent, .. } = bounds;
 
     if percent <= -90 {
         percent = -90;

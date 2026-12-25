@@ -8,7 +8,7 @@ use d2_tables::DataProfile;
 
 use crate::layout::d2r_profile::D2rProfile;
 pub use crate::d2r_events::{
-    DIFFICULTY_SCALING, Event, HIRELING_SPEEDS, MONSTER_DETAILS, MONSTER_STATUS, MonsterDetails, TERROR_ZONE, TerrorLevel, TerrorZone,
+    DIFFICULTY_SCALING, Event, HIRELING_SPEEDS, MONSTER_DETAILS, MONSTER_STATUS, MonsterDetails, SHEET_HANDS, SheetHand, SheetHands, TERROR_ZONE, TerrorLevel, TerrorZone,
     WARLOCK_SKILL_SUCCESS, WARLOCK_STATE, WarlockMinion, WarlockState, decode_difficulty_scaling_request,
     decode_mod_message, encode_difficulty_scaling_request, encode_mod_message, frame_len,
 };

@@ -201,6 +201,8 @@ pub struct Snapshot {
     /// controls visibility. Leave the rating blank if inputs are missing or a rule is unsupported, including
     /// dual wielding, weapon masteries, skill formulas and uncertain skill levels.
     pub attack_ratings: [Option<u32>; 2],
+    /// A mod's server tells these itself; they fill what is blank above and in `attack_damages`.
+    pub sheet_hands: Option<d2_gs::d2r::SheetHands>,
     /// Character sheet damage ranges include elemental bonuses for Attack and `descdam` 7 skills with a
     /// plain level formula in `ddam calc` (Jab, Impale and Fend). The skill's `descdam` controls visibility.
     /// Leave the range blank for unknown inputs, other skills, dual wielding, masteries, poison or
@@ -2080,6 +2082,7 @@ pub fn offline_snapshot() -> Snapshot {
         vital_maxima: [None; 3],
         vital_max_stamina_q8: None,
         attack_ratings: [None; 2],
+        sheet_hands: None,
         attack_damages: [None; 2],
         // AUTHORED offline hireling (D2R_CLIENT_OFFLINE_HIRELING=1): a Rogue Scout (installed hireling.txt Class 271),
         // level 9, life 120 / 150, no name, skills or items.

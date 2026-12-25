@@ -1134,7 +1134,7 @@ mod tests {
 
         let mut with_wrapped_unique = MonsterTarget::resolved(Some("Fallen"), 0.8, false).unwrap();
         with_wrapped_unique.unique_line = Some("ÿc8Extra Strong ÿcZExtra Fast Magic Resistant Lightning Enchanted Stone Skin Spectral Hit");
-        let mut left_unique_layout = l;
+        let mut left_unique_layout = l.clone();
         left_unique_layout.unique = left_unique_layout.unique.align(HAlign::Left, VAlign::Top);
         let mut list_wrapped = DrawList::new();
         left_unique_layout.draw(&mut list_wrapped, &mut fonts_colored, &strings, Some(&with_wrapped_unique), 640, 360).unwrap();

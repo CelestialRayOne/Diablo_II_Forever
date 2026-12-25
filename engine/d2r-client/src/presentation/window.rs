@@ -1366,6 +1366,8 @@ struct UiState {
     hand_force: Option<u16>,
     #[cfg(feature = "world")]
     fury_candidate: Option<crate::monster_view::ActorKey>,
+    /// The monster the character panel measures the player against: the one last pointed at.
+    last_enemy: Option<model::LastEnemy>,
     #[cfg(feature = "world")]
     fury_display: Option<super::fury_observer::Displayed>,
     presented_players: PresentedPlayers,
@@ -4694,6 +4696,7 @@ impl App {
             hand_force: None,
             #[cfg(feature = "world")]
             fury_candidate: None,
+            last_enemy: None,
             #[cfg(feature = "world")]
             fury_display: None,
             presented_players: Default::default(),
@@ -6385,6 +6388,7 @@ impl App {
         let binds = crate::ui::skill_keys::bind_row(crate::ui::skill_keys::binds_shown(&ui.overlay.options.store), &ui.snapshot,
             |id| ui.tables.skill(id).and_then(|s| s.icon.as_ref()).map(|i| d2r_ui::playtest_hud::Icon { sheet: &i.sheet, frame: i.frame }), |id, source| skill_red.unusable(id, source), |id| ui.tables.bolts_of(&ui.snapshot, id), &ui.skill_keys);
         let mut sheet = skills.as_ref().map_or_else(d2r_ui::character_panel::CharacterSheet::default, |s| model::character_sheet(&ui.snapshot, &ui.tables, s));
+        sheet.fight = ui.last_enemy.as_ref().map(|enemy| enemy.fight(&sheet));
         sheet.mod_buttons = ui.mod_windows.buttons(&ui.snapshot.hud.attributes);
         if char_open && model::running_defense_on() {
             let at = Instant::now();
@@ -7505,6 +7509,9 @@ impl App {
                 if let (Some(bar), Some(settings)) = (&target_layout.bar, super::monster_bar::BarSettings::active()) {
                     let details = hovered_key.zip(wire_view.as_deref()).zip(native_caps)
                         .and_then(|((key, wire), caps)| crate::monster_view::native_hover_details(key, wire, caps));
+                    if let (Some(title), Some((details, _))) = (&hovered, details) && let Some(enemy) = model::LastEnemy::new(&title.name, details) {
+                        ui.last_enemy = Some(enemy);
+                    }
                     if let (Some(title), Some(target)) = (hovered.as_ref(), model::monster_target(hovered.as_ref())) {
                         let text = super::monster_bar::bar_text(
                             settings, title, details, &|k| u.assets.strings.get(k).cloned(), &|id| tables.skill_name(id),

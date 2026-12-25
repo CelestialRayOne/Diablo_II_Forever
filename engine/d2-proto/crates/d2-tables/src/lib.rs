@@ -15,6 +15,7 @@ mod columns;
 pub mod fixed_rows;
 pub mod profile;
 pub mod ascendancies;
+pub mod attack_rating;
 pub mod belts;
 pub mod conversions;
 pub mod cooldown_sweeps;

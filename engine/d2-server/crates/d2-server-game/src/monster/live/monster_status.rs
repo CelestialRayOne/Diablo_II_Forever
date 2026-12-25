@@ -3,7 +3,7 @@
 
 use crate::stat_key::StatKey;
 use super::*;
-use d2_gs::d2r::{Event as NativeEvent, MonsterDetails};
+use d2_gs::d2r::{Event as NativeEvent, MonsterDetails, SheetHands};
 use std::io;
 
 const STAT_ITEM_FASTERATTACKRATE: u32 = 93;
@@ -16,6 +16,7 @@ const AURA_ENCHANTED: u8 = 30;
 pub(super) struct View {
     pub(super) player: Option<UnitId>,
     assigned: BTreeMap<u32, Assignment>,
+    hands: Option<SheetHands>,
 }
 
 struct Assignment {
@@ -57,13 +58,29 @@ pub(super) fn hireling_base_speeds(unit: &Unit) -> (u8, u8) {
 }
 
 /// The numbers ESR shows over a monster.
-fn monster_details(ctx: &Ctx<'_>, player: UnitId, unit: &Unit) -> MonsterDetails {
+fn monster_details(ctx: &mut Ctx<'_>, player: UnitId, monster: UnitId) -> MonsterDetails {
+    let ally = ctx.stat_rules(monster).class.align == 1;
+    let (mut defense, mut hits_you, mut block) = (0, 0, 0);
+    if !ally {
+        defense = hit::attack_numbers(ctx, player, monster, 0, false).1;
+        let rules = ctx.stat_rules(monster);
+        let own = level_scaled(rules, rules.multiplayer, ctx.u(monster).stat(stat::LEVEL), 8).th;
+        let (rating, armor) = hit::attack_numbers(ctx, monster, player, own, false);
+        hits_you = ctx.esr_hit_chance(monster, player, rating, armor).unwrap_or(0);
+        let expansion = i32::from(ctx.st.rules.expansion);
+        block = HitHost::block_rate(ctx, player, expansion);
+        if block <= 0 && ctx.weapon_block_stance(player) {
+            block = ctx.ass_passive_weapon_block(player);
+        }
+    }
+    let ctx = &*ctx;
+    let unit = ctx.u(monster);
     // A player cannot hit an ally, so what he takes off resistances does not count there.
-    let hitter = if ctx.stat_rules(unit.id).class.align == 1 { unit.id } else { player };
+    let hitter = if ally { monster } else { player };
     let mut auras: Vec<(u16, u8)> = Vec::new();
     if ctx.st.combat.summon.umods.get(&unit.id).is_some_and(|mods| mods.contains(&AURA_ENCHANTED)) {
         let chosen = ctx.st.combat.right_skill.get(&unit.id).map(|&skill| (skill, super::combat::skill_level(ctx.st, unit, skill)));
-        let worn = unit.item_stats.range(StatKey::layers(super::aura::STAT_ITEM_AURA)).map(|(key, &level)| (key.layer() as i32, level));
+        let worn = unit.item_stats.range(StatKey::layers(combat::aura::STAT_ITEM_AURA)).map(|(key, &level)| (key.layer() as i32, level));
         for (skill, level) in chosen.into_iter().chain(worn).filter(|&(skill, level)| skill > 0 && level > 0) {
             let Ok(skill) = u16::try_from(skill) else { continue };
             if auras.len() < 4 && !auras.iter().any(|&(known, _)| known == skill) {
@@ -75,6 +92,9 @@ fn monster_details(ctx: &Ctx<'_>, player: UnitId, unit: &Unit) -> MonsterDetails
         unit_id: unit.guid,
         life: [stat::HITPOINTS, stat::MAXHP].map(|id| unit.stat(id) as u32 >> 8),
         resistances: defense::monster_resistances(ctx, hitter, unit.id).map(|value| value.clamp(-32_000, 32_000) as i16),
+        defense: defense.max(0) as u32,
+        hits_you: hits_you.clamp(0, 100) as u8,
+        block: block.clamp(0, 100) as u8,
         auras,
     }
 }
@@ -107,7 +127,7 @@ impl View {
         self.assigned.insert(guid, Assignment { slot, sent: None, sent_speeds: None, details: None, details_frame: 0 });
     }
 
-    fn sync(&mut self, ctx: &Ctx<'_>, index: usize, client: &mut Client) -> io::Result<()> {
+    fn sync(&mut self, ctx: &mut Ctx<'_>, index: usize, client: &mut Client) -> io::Result<()> {
         self.assigned.retain(|&guid, assignment| {
             let Some(unit) = ctx.st.units.get(assignment.slot) else { return false };
             unit.kind == UNIT_MONSTER
@@ -118,6 +138,12 @@ impl View {
         let Some(player) = self.player else { return Ok(()) };
         if client.connection_state != STATE_IN_GAME || client.unit.is_none() || client.room.is_none() {
             return Ok(());
+        }
+        if ctx.esr_combat() && (self.hands.is_none() || ctx.st.frame as u32 % DETAILS_FRAMES == 0) {
+            let hands = ctx.sheet_hands(player);
+            if self.hands.replace(hands) != Some(hands) {
+                client.queue_packet(&NativeEvent::SheetHands(hands).encode()?);
+            }
         }
         // Observer equipment and passives can change while the monster has no update link.
         for (&unit_id, assignment) in &mut self.assigned {
@@ -133,12 +159,14 @@ impl View {
             }
             let frame = ctx.st.frame as u32;
             if ctx.esr_combat() && (assignment.details.is_none() || frame.wrapping_sub(assignment.details_frame) >= DETAILS_FRAMES) {
-                let details = monster_details(ctx, player, unit);
+                let details = monster_details(ctx, player, unit.id);
                 if assignment.details.as_ref() != Some(&details) {
                     client.queue_packet(&NativeEvent::MonsterDetails(details.clone()).encode()?);
-                    (assignment.details, assignment.details_frame) = (Some(details), frame);
+                    assignment.details = Some(details);
                 }
+                assignment.details_frame = frame;
             }
+            let unit = &ctx.st.units[assignment.slot];
             if is_owned_hireling(ctx, unit) {
                 let speeds @ (attack_speed, cast_speed) = hireling_base_speeds(unit);
                 if assignment.sent_speeds != Some(speeds) {

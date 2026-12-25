@@ -36,6 +36,15 @@ types:
         type: s2
       - id: physical
         type: s2
+      - id: defense
+        type: u4
+        doc: What the observer's melee attack rating is measured against.
+      - id: hits_you
+        type: u1
+        doc: The monster's chance to hit the observer, in percent.
+      - id: block
+        type: u1
+        doc: The observer's chance to block, with a shield or with weapons.
       - id: count
         type: u1
         valid:

@@ -538,10 +538,13 @@ pub fn running_defense_on() -> bool {
 pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &'a (Option<String>, Option<String>)) -> CharacterSheet<'a> {
     let hud = &snapshot.hud;
     // A mod's spells follow its own tables.
-    let spell = |id: Option<u16>| {
+    let spell = |side: usize, id: Option<u16>| {
         let inputs = snapshot.skills.as_deref()?.desc_inputs.as_ref()?;
-        crate::native_profile::data_profile().is_d2rloader().then(|| tables.skill_desc.spell_range(inputs, id?)).flatten()
+        let known = |hands: &d2_gs::d2r::SheetHands| tables.skill_desc.weapon_range(inputs, id?, &hands.sides[side], hands.elements);
+        let mods = crate::native_profile::data_profile().is_d2rloader();
+        mods.then(|| tables.skill_desc.spell_range(inputs, id?).or_else(|| known(snapshot.sheet_hands.as_ref()?))).flatten()
     };
+    let hit = |side: usize| rating(snapshot.attack_ratings[side].or(snapshot.sheet_hands.map(|hands| hands.sides[side].rating)));
     CharacterSheet {
         name: Some(hud.character_name.as_str()).filter(|n| !n.is_empty()),
         class_name: hud.class.and_then(|k| tables.class_name(k)),
@@ -568,15 +571,46 @@ pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &
         damage_resists: damage_resists(&snapshot.stat_totals),
         max_physical: plugin_stat(snapshot, "max-physical-resist", "stat").max(0),
         respecs: plugin_stat(snapshot, "respec-counter", "respec_counter").max(0) as u32,
+        fight: None,
         mod_buttons: Default::default(),
         // The complete attack ratings and damage ranges (`Snapshot::attack_ratings` / `attack_damages`, one value: no
         // dual wield); a blank value otherwise.
         // The row gates: ui `SkillStats::gated` with the skill's skilldesc.txt `descdam` / `descatt` (a spell
         // hides the rating value); no row leaves them unknown.
-        left: SkillStats { skill: skills.0.as_deref(), damage: damage(snapshot.attack_damages[0].or_else(|| spell(hud.left_skill))), rating: rating(snapshot.attack_ratings[0]), ..Default::default() }
+        left: SkillStats { skill: skills.0.as_deref(), damage: damage(snapshot.attack_damages[0].or_else(|| spell(0, hud.left_skill))), rating: hit(0), ..Default::default() }
             .gated(hud.left_skill.and_then(|id| tables.attack(id))),
-        right: SkillStats { skill: skills.1.as_deref(), damage: damage(snapshot.attack_damages[1].or_else(|| spell(hud.right_skill))), rating: rating(snapshot.attack_ratings[1]), ..Default::default() }
+        right: SkillStats { skill: skills.1.as_deref(), damage: damage(snapshot.attack_damages[1].or_else(|| spell(1, hud.right_skill))), rating: hit(1), ..Default::default() }
             .gated(hud.right_skill.and_then(|id| tables.attack(id))),
+    }
+}
+
+/// The numbers of the monster last pointed at, from its [`d2_gs::d2r::MonsterDetails`].
+pub struct LastEnemy {
+    name: String,
+    defense: i32,
+    hits_you: u8,
+    block: u8,
+}
+
+impl LastEnemy {
+    /// `None` for an ally, whose numbers are all zero.
+    pub fn new(name: &str, details: &d2_gs::d2r::MonsterDetails) -> Option<Self> {
+        let &d2_gs::d2r::MonsterDetails { defense, hits_you, block, .. } = details;
+        (defense > 0 || hits_you > 0).then(|| Self { name: name.to_owned(), defense: defense.min(i32::MAX as u32) as i32, hits_you, block })
+    }
+
+    pub fn fight(&self, sheet: &CharacterSheet) -> d2r_ui::character_panel::Fight<'_> {
+        let chance = |rating: u32| d2_tables::attack_rating::hit_chance(rating.min(i32::MAX as u32) as i32, self.defense, false);
+        d2r_ui::character_panel::Fight {
+            monster: &self.name,
+            to_hit: [sheet.left.rating, sheet.right.rating].map(|rating| match rating {
+                Measured::One(one) => Measured::One(chance(one)),
+                Measured::Two(top, bottom) => Measured::Two(chance(top), chance(bottom)),
+                Measured::Missing => Measured::Missing,
+            }),
+            hits_you: self.hits_you.into(),
+            block: self.block.into(),
+        }
     }
 }
 
@@ -1258,6 +1292,17 @@ mod tests {
         let mut zero_pts = with_totals.clone();
         zero_pts.hud.attributes.remove(&u16::from(stat::STAT_POINTS));
         assert_eq!(character_sheet(&zero_pts, &t, &skills).stat_points, Some(0));
+    }
+
+    #[test]
+    fn the_last_enemy_is_measured_with_the_rating_of_each_hand() {
+        let details = d2_gs::d2r::MonsterDetails { defense: 100, hits_you: 30, block: 5, ..Default::default() };
+        let enemy = LastEnemy::new("Fallen", &details).unwrap();
+        let mut sheet = CharacterSheet::default();
+        sheet.left.rating = Measured::One(100_000);
+        let fight = enemy.fight(&sheet);
+        assert_eq!((fight.monster, fight.to_hit, fight.hits_you, fight.block), ("Fallen", [Measured::One(100), Measured::Missing], 30, 5));
+        assert!(LastEnemy::new("Skeleton", &Default::default()).is_none(), "an ally");
     }
 
     #[test]

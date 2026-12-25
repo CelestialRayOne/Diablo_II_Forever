@@ -77,6 +77,12 @@ pub struct Header {
     pub poison: i16,
     pub magic: i16,
     pub physical: i16,
+    /// What the observer's melee attack rating is measured against.
+    pub defense: u32,
+    /// The monster's chance to hit the observer, in percent.
+    pub hits_you: u8,
+    /// The observer's chance to block, with a shield or with weapons.
+    pub block: u8,
     pub count: u8,
 }
 
@@ -129,13 +135,28 @@ impl Header {
             let e = r.int(2)? as u16 as i16;
             v_physical = e;
         }
+        let mut v_defense: u32 = Default::default();
+        {
+            let e = r.int(4)? as u32;
+            v_defense = e;
+        }
+        let mut v_hits_you: u8 = Default::default();
+        {
+            let e = r.int(1)? as u8;
+            v_hits_you = e;
+        }
+        let mut v_block: u8 = Default::default();
+        {
+            let e = r.int(1)? as u8;
+            v_block = e;
+        }
         let mut v_count: u8 = Default::default();
         {
             let e = r.int(1)? as u8;
             if !((e as i64) <= 4i64) { return Err(Error::new(ErrorKind::Invalid, "count: not valid (max)")); }
             v_count = e;
         }
-        Ok(Self { unit_id: v_unit_id, life: v_life, max_life: v_max_life, fire: v_fire, lightning: v_lightning, cold: v_cold, poison: v_poison, magic: v_magic, physical: v_physical, count: v_count })
+        Ok(Self { unit_id: v_unit_id, life: v_life, max_life: v_max_life, fire: v_fire, lightning: v_lightning, cold: v_cold, poison: v_poison, magic: v_magic, physical: v_physical, defense: v_defense, hits_you: v_hits_you, block: v_block, count: v_count })
     }
     #[allow(clippy::all)]
     pub fn write(&self, w: &mut Writer) {
@@ -149,6 +170,9 @@ impl Header {
         w.int(*&self.poison as i64 as u64, 2);
         w.int(*&self.magic as i64 as u64, 2);
         w.int(*&self.physical as i64 as u64, 2);
+        w.int(u64::from(*&self.defense), 4);
+        w.int(u64::from(*&self.hits_you), 1);
+        w.int(u64::from(*&self.block), 1);
         w.int(u64::from(*&self.count), 1);
     }
 }

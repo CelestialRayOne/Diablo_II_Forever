@@ -1238,7 +1238,7 @@ fn synthetic_summon_aura_section_ordering_learned_and_unlearned() {
     assert_eq!(ut[0], "Spirit Pack");
     assert_eq!(ut[2], "Required Level: 6");
     assert!(!ut.iter().any(|l| l.starts_with("Current Skill Level")), "{ut:?}");
-    let next_idx = ut.iter().position(|&l| l == "Next Level").expect("Next Level header");
+    let next_idx = ut.iter().position(|&l| l == "First Level").expect("First Level header");
     assert_eq!(ut[next_idx + 1], "Maximum Minions: 1");
     assert!(ut[next_idx + 1..].contains(&"Mana Cost: 15"), "{ut:?}");
     assert!(ut.contains(&"Spirit Pack Receives Bonuses From:"), "{ut:?}");
@@ -1301,7 +1301,14 @@ fn data_dir_skill_tooltip_sweep() {
         );
     }
 
-    let table = SkillDescTable::parse(&skills_tsv, &desc_tsv, &missiles_tsv, strings);
+    let mut table = SkillDescTable::parse(&skills_tsv, &desc_tsv, &missiles_tsv, strings);
+    let monster_table = |name: &str| {
+        let roots = std::iter::once(&data_dir).chain(base_dir.as_ref());
+        roots.map(|dir| dir.join("global/excel").join(name)).find(|path| path.exists()).map(|path| Tsv::parse(&read_bytes(&path)))
+    };
+    if let (Some(monstats), Some(monlvl)) = (monster_table("monstats.txt"), monster_table("monlvl.txt")) {
+        table.read_summons(&skills_tsv, &monstats, &monlvl);
+    }
 
     let mut stat_ids = HashMap::new();
     for row in &isc_tsv.rows {

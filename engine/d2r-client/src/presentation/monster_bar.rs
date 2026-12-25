@@ -188,7 +188,7 @@ mod tests {
                 modifiers: vec![(9, "Fire".into()), (30, "Aura".into())], ..Default::default()
             },
         };
-        let details = MonsterDetails { unit_id: 1, life: [1, 300], resistances: [110, 0, 0, 0, 0, -5], auras: vec![(98, 4)] };
+        let details = MonsterDetails { unit_id: 1, life: [1, 300], resistances: [110, 0, 0, 0, 0, -5], auras: vec![(98, 4)], ..Default::default() };
         let full = text(&target, Some((&details, 85)));
         assert_eq!((full.life.as_str(), full.percent.as_str()), ("1 / 300", " (1%)"));
         assert_eq!(full.rows, [

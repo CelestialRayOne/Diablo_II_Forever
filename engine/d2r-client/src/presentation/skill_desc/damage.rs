@@ -794,6 +794,9 @@ mod tests {
             known.ranks.insert(id, DescRank { hard: Some(1), effective: Some(1) });
         }
         assert_eq!([table.spell_range(&known, 6), table.spell_range(&known, 1)], [Some([70, 93]), None], "a weapon skill has more damage than its own");
+        let hands = d2_gs::d2r::SheetHand { physical: [10 << 8, 20 << 8], percent: [50, 50], ..Default::default() };
+        assert_eq!(table.weapon_range(&known, 1, &hands, [1, 2]), Some([21 + 20, 42 + 35]), "both percentages on the weapon, then the skill's own");
+        assert_eq!(table.weapon_range(&known, 6, &hands, [1, 2]), None, "a spell");
 
         let claw = desc_damage_eval(&eval, table.skill_index_by_id(13).unwrap(), 1).unwrap().unwrap();
         assert_eq!(claw.descdam, 18);

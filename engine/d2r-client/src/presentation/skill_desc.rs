@@ -592,6 +592,29 @@ impl SkillDescTable {
         (bounds[1] > 0).then_some(bounds.map(|v| u32::try_from(v).unwrap_or(0)))
     }
 
+    /// The sheet damage of a skill that hits with the weapon (`SrcDam` in 128ths), from the server's numbers for
+    /// it. Smite hits with the shield and has its percentage in them.
+    pub fn weapon_range(&self, inputs: &SkillDescInputs, id: u16, hand: &d2_gs::d2r::SheetHand, elements: [u32; 2]) -> Option<[u32; 2]> {
+        let &skill = self.by_id.get(&id)?;
+        // Attack and Throw have no level of their own.
+        let level = inputs.effective(id).unwrap_or(0).max(1);
+        let spec = self.desc_damage(inputs, id, level)?;
+        let smite = spec.descdam == 10;
+        if (spec.srcdam == 0 && !smite) || self.skills[skill].kick {
+            return None;
+        }
+        let weapon = matches!(spec.descdam, 1 | 7 | 17..=20);
+        let percent = spec.ddam_calc[0].filter(|_| weapon).unwrap_or(0);
+        let poison = spec.elem_type == "pois";
+        let own = [spec.phys_min + if poison { 0 } else { spec.elem_min }, spec.phys_max + if poison { 0 } else { spec.elem_max }];
+        Some(std::array::from_fn(|i| {
+            let bound = i64::from(hand.physical[i]);
+            let physical = bound + bound * (i64::from(hand.percent[i]) + percent).max(-90) / 100;
+            let hit = (physical >> 8) + i64::from(elements[i]);
+            u32::try_from((hit * if smite { 128 } else { spec.srcdam } / 128 + own[i]).max(0)).unwrap_or(u32::MAX)
+        }))
+    }
+
     /// The installed maximum base rank (`maxlvl`) of a skill.
     pub(crate) fn max_level(&self, id: u16) -> Option<i64> {
         self.by_id.get(&id).map(|&i| self.skills[i].maxlvl)
@@ -722,7 +745,7 @@ impl SkillDescTable {
                     {
                         continue;
                     }
-                    if id == 59 && kind == TipKind::Bar && line.func == 75
+                    if crate::fixed_skills::base(id) == 59 && kind == TipKind::Bar && line.func == 75
                         && line.texta == "StrSkill6" && inputs.effective(id).is_err()
                     {
                         // Blizzard's owned damage range needs a confirmed effective rank.
