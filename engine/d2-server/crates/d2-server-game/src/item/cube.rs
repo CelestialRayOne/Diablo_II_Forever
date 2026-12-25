@@ -1183,6 +1183,7 @@ impl Loot {
         if let Some(displaced) = displaced {
             self.cancel_item_replenish(&displaced);
         }
+        self.acquired(client, &placed);
         // Arm durability and quantity replenishment on the new cube output and any socketed fillers.
         self.refresh_item_and_fillers_replenish(&placed, self.current_frame);
         true

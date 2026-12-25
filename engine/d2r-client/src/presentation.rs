@@ -905,6 +905,13 @@ pub enum NameStatus {
     Provisional,
 }
 
+/// A set item, unique or runeword as the Chronicle knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Find {
+    Known(d2r_ui::chronicle::model::Key),
+    Unidentified,
+}
+
 /// What the packets decoded about one item for its hover description; `None` / [`HoverField::Unknown`] = not decoded
 /// (left out, never guessed). Defense and requirements are not decoded yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -943,6 +950,10 @@ pub struct ItemHover {
     pub runeword: Option<bool>,
     /// Itemtypes `rune` is in the base row's type chain; `None` when itemtypes.txt was not read.
     pub rune: Option<bool>,
+    /// Itemtypes `char` is in the base row's type chain.
+    pub charm: bool,
+    /// What the Chronicle would list the item as.
+    pub find: Option<Find>,
     /// The resolved base row's installed `EventItem` flag.
     pub event_item: Option<bool>,
     /// Socket total (the count the item keeps) and filled count; `Absent` without the socketed flag.
@@ -1297,6 +1308,8 @@ pub enum Action {
     /// page 3 at the footprint's top-left cell (`crate::cube_actions::plan_cube_cursor_place`; the local cursor item,
     /// own cube items, one request at a time).
     PlaceCursorInCube { item_id: u32, column: u8, row: u8 },
+    /// A move to, from or within the charm inventory (`crate::charm_actions::plan`).
+    MoveCharm(crate::charm_actions::CharmMove),
     /// A click on our trade grid (`crate::trade_actions::TradeItemMove`): the game state owner
     /// plans it with the trade planner while the trade screen is open.
     TradeItem(crate::trade_actions::TradeItemMove),

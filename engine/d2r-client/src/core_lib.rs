@@ -48,6 +48,7 @@ pub mod skill_requirements;
 pub mod quest_view;
 pub mod stash_view;
 pub mod cube_view; // ui: Horadric Cube published view
+pub mod charm_actions;
 pub mod cube_actions; // ui: Horadric Cube item moves on page 3, the shared planner's shape
 pub mod trade_actions; // Item moves into, out of and inside our trade grid (page 2)
 pub mod object_labels;

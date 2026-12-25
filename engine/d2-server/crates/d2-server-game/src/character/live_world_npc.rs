@@ -627,10 +627,14 @@ impl LiveWorld {
                     if item.mode == mode::EQUIPMENT {
                         identified_equipped = true;
                     }
-                    identified.push(item.guid);
+                    identified.push(item.clone());
                 }
             }
-            for guid in identified {
+            for item in &identified {
+                loot.discovered(index, item);
+            }
+            let inventory = loot.inventory(index);
+            for guid in identified.into_iter().map(|item| item.guid) {
                 inventory.upsert(guid, Update::UnitEx(action::UPDATE_STATS));
                 inventory.refresh = true;
                 inventory.set_owner_sound(SOUND_FREE_HOVER);

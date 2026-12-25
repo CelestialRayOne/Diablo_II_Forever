@@ -643,11 +643,20 @@ fn contribution(
     Ok(out)
 }
 
+/// Whether a charm works there: in the backpack, or with a charm inventory on that page and maybe in both.
+fn charm_place(place: Place, page: Option<d2_tables::charm_page::CharmPage>) -> bool {
+    match place {
+        Place::Bag { .. } => page.is_none_or(|page| page.backpack_works),
+        Place::Extra { page: d2_tables::charm_page::PAGE, .. } => page.is_some(),
+        _ => false,
+    }
+}
+
 /// Whether the item merges into the player (module note).
 fn active(h: &Held, rules: &ItemRules, level: Option<i32>) -> Result<bool, String> {
     let bag = match h.place {
         Place::Equipped(1..=10) => false,
-        Place::Bag { .. } => true,
+        place if charm_place(place, crate::native_profile::data_profile().settings().charm_page) => true,
         _ => return Ok(false),
     };
     let flags = h.flags.ok_or_else(|| format!("item {}: flags unknown", h.id))?;
@@ -735,6 +744,19 @@ pub fn base_armor_class(h: &Held) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_charm_inventory_replaces_the_backpack() {
+        let (bag, page) = (Place::Bag { x: 0, y: 0 }, Place::Extra { page: 6, x: 0, y: 0 });
+        let at = |text: Option<&str>| {
+            let settings = text.map(|text| d2_tables::settings::GameSettings::parse([("charm-inv".to_owned(), text.to_owned())].into()).unwrap().0);
+            let settings = settings.and_then(|settings| settings.charm_page);
+            (charm_place(bag, settings), charm_place(page, settings))
+        };
+        assert_eq!(at(None), (true, false));
+        assert_eq!(at(Some("[charm-inv]\n")), (false, true));
+        assert_eq!(at(Some("[charm-inv]\nallow_inventory_charms = true\n")), (true, true));
+    }
     use d2_items::item_stats::{ItemStat, StatList};
     use d2_items::items::ItemTail;
 

@@ -1720,7 +1720,7 @@ pub(crate) fn set_test_native_drop_conditions(tables: &mut ItemTables, hell_uniq
     for &index in hell_sets {
         sets[index] = Condition::Hell;
     }
-    tables.native_drops = Some(DropRules { bases: vec![Condition::Always; tables.items.len()], uniques, sets });
+    tables.native_drops = Some(DropRules { bases: vec![Condition::Always; tables.items.len()], uniques, sets, unlisted_uniques: Vec::new(), unlisted_sets: Vec::new() });
 }
 
 #[cfg(test)]
@@ -1806,6 +1806,8 @@ mod forced_row_tests {
             bases: vec![Condition::Always; 3],
             uniques: vec![Condition::Always, Condition::Hell, Condition::Always, Condition::Always, Condition::Always],
             sets: vec![Condition::Hell],
+            unlisted_uniques: Vec::new(),
+            unlisted_sets: Vec::new(),
         });
         tables
     }
