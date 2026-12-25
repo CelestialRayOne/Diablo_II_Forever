@@ -303,6 +303,10 @@ pub struct CharacterSheet<'a> {
     pub resistance_caps: [Option<i32>; 4],
     /// Totals of stats 36, 37 and 38 (physical, magic, maximum magic resistance); `None` = unknown ([`resistance::DamageRow`]).
     pub damage_resists: [Option<i32>; 3],
+    /// What a mod's stat adds to the ceiling of the physical resistance.
+    pub max_physical: i32,
+    /// The number a mod's spend button tooltip asks for (`%d`).
+    pub respecs: u32,
     /// In [`MOD_WINDOWS`] order.
     pub mod_buttons: [ModButton; 2],
     pub left: SkillStats<'a>,
@@ -695,7 +699,7 @@ fn content(path: &str, sheet: &CharacterSheet<'_>, layout: &CharacterPanelLayout
     };
     if let Some((physical, box_tone)) = damage_box(rest) {
         let [physical_total, magic, max_magic] = sheet.damage_resists;
-        let row = if physical { DamageRow::physical(physical_total) } else { DamageRow::magic(magic, max_magic) };
+        let row = if physical { DamageRow::physical(physical_total, sheet.max_physical) } else { DamageRow::magic(magic, max_magic) };
         let wanted = match row.map(DamageRow::tone) {
             None | Some(resistance::Tone::Normal) => "",
             Some(resistance::Tone::Capped) => "Capped",
@@ -1249,7 +1253,11 @@ impl CharacterPanel {
                     if enabled {
                         let tip = w.str("tooltipString").or_else(|| (w.base_path() == "SbTabsToggle").then_some("Tabs: Top / Side"));
                         if let Some(t) = tip {
-                            tips.push((w.path.clone(), r, assets.text(t), w.fields.clone()));
+                            let mut text = assets.text(t);
+                            if stat.is_some() {
+                                text = text.replacen("%d", &sheet.respecs.to_string(), 1);
+                            }
+                            tips.push((w.path.clone(), r, text, w.fields.clone()));
                         }
                     }
                     if resp.clicked {
@@ -1889,6 +1897,8 @@ mod tests {
             resistances: [Some(26), Some(75), Some(75), Some(74)],
             resistance_caps: [Some(75), Some(75), Some(75), Some(75)],
             damage_resists: [None; 3],
+            max_physical: 0,
+            respecs: 0,
             mod_buttons: Default::default(),
             left: SkillStats { skill: Some("B. Hammer"), damage: Measured::One([826, 837]), rating_row: Some(false), ..Default::default() },
             right: SkillStats { skill: Some("Attack"), damage: Measured::Two([4, 8], [2, 3]), rating: Measured::Two(30, 60), ..Default::default() },

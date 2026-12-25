@@ -502,15 +502,37 @@ pub fn advanced_stats(snapshot: &Snapshot, tables: &Tables) -> Vec<(u16, i32)> {
         .iter()
         .copied()
         .filter(|(id, _)| !CHARACTER_STATS.contains(id) && !tables.stat_is_shifted(*id) && !NOT_LISTED.contains(id))
+        .map(|(id, value)| (id, value.min(chance_cap(id))))
         .filter(|&(id, value)| descs.line(id, value).is_some())
         .collect()
 }
 
+/// The most that counts of Dodge, Avoid and Evade: `dodge-avoid-evade-cap` shows no more either.
+fn chance_cap(stat: u16) -> i32 {
+    let settings = crate::native_profile::data_profile().settings();
+    let shown = settings.plugin("dodge-avoid-evade-cap", "dodge_avoid_evade_cap").and_then(|t| t.get("cap_display")?.as_bool());
+    match stat {
+        _ if shown != Some(true) => i32::MAX,
+        338 => settings.rules.dodge_max,
+        339 => settings.rules.avoid_max,
+        340 => settings.rules.evade_max,
+        _ => i32::MAX,
+    }
+}
+
+/// The player's total of the stat a plugin's settings name; 0 without the plugin.
+fn plugin_stat(snapshot: &Snapshot, plugin: &str, section: &str) -> i32 {
+    let id = crate::native_profile::data_profile().settings().plugin_int(plugin, section, "stat_id").and_then(|id| u16::try_from(id).ok());
+    id.map_or(0, |id| snapshot.stat_totals.iter().find(|(stat, _)| *stat == id).map_or_else(|| snapshot.hud.attributes.get(&id).map_or(0, |&v| v as i32), |&(_, value)| value))
+}
+
 /// Show `- -` in red in the Character Sheet `Defense` field while actively
-/// running (`Run` mode and moving). `D2R_RUNNING_DEFENSE=0` disables and always shows the numeric total.
+/// running (`Run` mode and moving). `D2R_RUNNING_DEFENSE=0` disables and always shows the numeric total, and so does a
+/// mod that keeps defense while running.
 pub fn running_defense_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("D2R_RUNNING_DEFENSE").map_or(true, |v| v.trim() != "0"))
+        && crate::native_profile::data_profile().settings().rules.running_defense == 0
 }
 
 pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &'a (Option<String>, Option<String>)) -> CharacterSheet<'a> {
@@ -539,6 +561,8 @@ pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &
         resistances: tables.resistance_rules().map_or([None; 4], |r| r.sheet(snapshot.difficulty, snapshot.expansion, snapshot.resistance_totals)),
         resistance_caps: tables.resistance_rules().map_or([None; 4], |r| r.caps(snapshot.resistance_totals)),
         damage_resists: damage_resists(&snapshot.stat_totals),
+        max_physical: plugin_stat(snapshot, "max-physical-resist", "stat").max(0),
+        respecs: plugin_stat(snapshot, "respec-counter", "respec_counter").max(0) as u32,
         mod_buttons: Default::default(),
         // The complete attack ratings and damage ranges (`Snapshot::attack_ratings` / `attack_damages`, one value: no
         // dual wield); a blank value otherwise.

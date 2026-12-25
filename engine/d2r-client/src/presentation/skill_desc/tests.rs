@@ -1344,7 +1344,7 @@ fn data_dir_skill_tooltip_sweep() {
             let r = if active_id == Some(s.id) { slvl } else { 0 };
             ranks.insert(s.id, DescRank { hard: Some(r as u8), effective: Some(r) });
         }
-        SkillDescInputs { ranks, mastery: [Some(0); 4], level: Some(6), stats: stats.clone() }
+        SkillDescInputs { ranks, mastery: [Some(0); 4], level: Some(6), stats: stats.clone(), difficulty: 0 }
     };
 
     if let Some(target_name) = dump_skill.as_deref() {
