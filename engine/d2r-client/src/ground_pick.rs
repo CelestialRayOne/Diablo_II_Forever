@@ -314,7 +314,7 @@ pub fn labels_with_gold(items: &[GroundItemView], drawn: &ItemDrawnBounds, tint:
     labels_for_frame(items, drawn, &[], tint)
 }
 
-/// `text` with the socket count of a normal or superior item, in green (the `show_ground_sockets` setting).
+/// `text` with the socket count of a normal or superior item, in green (the `show_ground_sockets` setting and the player's own choice).
 fn with_sockets(text: String, hover: &ItemHover) -> String {
     use crate::presentation::{HoverField, HoverQuality};
     match hover.sockets {
@@ -337,7 +337,8 @@ pub fn labels_for_frame(
 ) -> Vec<GroundLabel<GroundKey>> {
     let show_gold_amount = gold_ground_label_on();
     let show_runeword_base = runeword_ground_label_on();
-    let show_sockets = crate::native_profile::data_profile().settings().items.ground_sockets;
+    use d2r_ui::options::store::extras;
+    let show_sockets = crate::native_profile::data_profile().settings().items.ground_sockets && extras::on(extras::ids::GROUND_SOCKETS);
     items
         .iter()
         .filter_map(|g| {

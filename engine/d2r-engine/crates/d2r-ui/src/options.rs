@@ -53,6 +53,8 @@ pub const VIDEO: &str = "videooptionspanel_hd.json";
 pub const GAMEPLAY: &str = "gameplayoptionspanel_hd.json";
 /// The Viewer tab: the viewer's own file ([`crate::assets::OWN_LAYOUTS`]).
 pub const VIEWER: &str = "vieweroptionspanel_hd.json";
+/// A player's own choices in a modded game (`d2r_options::extras`).
+pub const EXTRAS: &str = "extrasoptionspanel_hd.json";
 /// The online game settings window of character select's cog (SOURCE, the game's own file:
 /// `basedOn` `SettingsPanelHD.json`, one tab `@GameCreationHD` naming [`ONLINE`]); opened by
 /// [`Options::show_panel`].
@@ -100,6 +102,8 @@ pub enum Page {
     KeyBindings,
     /// Viewer-only options (authored tab, `d2r_options::viewer`)
     Viewer,
+    /// A player's own choices in a modded game ([`EXTRAS`])
+    Extras,
     /// Third-party credits (authored text, [`crate::credits`])
     About,
     /// The online game settings ([`ONLINE`])
@@ -124,6 +128,7 @@ pub fn page_in(assets: &crate::assets::Assets, panel: &str, tab: usize) -> Page 
         "Gameplay" | "GameplayOptionsPanel" => Page::Gameplay,
         "KeyBindings" | "KeyBindingMenu" => Page::KeyBindings,
         "Viewer" => Page::Viewer,
+        "Extras" => Page::Extras,
         "About" => Page::About,
         "OnlineGameOptionsPanel" => Page::OnlineGame,
         _ => Page::Empty,
@@ -551,7 +556,7 @@ impl Options {
                     s.set_default(store::gameplay::ids::DIFFICULTY_SCALING_AUTO);
                 }
             }
-            Page::Video | Page::Gameplay | Page::Viewer => {
+            Page::Video | Page::Gameplay | Page::Viewer | Page::Extras => {
                 let defs = match page {
                     Page::Video => store::record::defs()
                         .into_iter()
@@ -559,6 +564,7 @@ impl Options {
                         .chain(store::display::defs().into_iter().filter(|d| VIDEO_DISPLAY_IDS.contains(&d.id)))
                         .collect(),
                     Page::Gameplay => store::gameplay::defs(),
+                    Page::Extras => store::extras::defs(),
                     _ => store::viewer::defs(),
                 };
                 if let Ok(mut s) = self.store.write() {
@@ -2172,6 +2178,7 @@ pub fn draw(ui: &mut Ui, o: &mut Options, _keys: &[usize]) -> Action {
         Page::Video => recording_page(ui, o, VIDEO),
         Page::Gameplay => recording_page(ui, o, GAMEPLAY),
         Page::Viewer => recording_page(ui, o, VIEWER),
+        Page::Extras => recording_page(ui, o, EXTRAS),
         Page::KeyBindings => controls(ui, o),
         Page::About => about_page(ui, o),
         _ => {}
@@ -2940,6 +2947,11 @@ mod tests {
         own_layout_rows(VIEWER, &store::viewer::defs());
     }
 
+    #[test]
+    fn own_extras_layout_rows_match_the_store_options() {
+        own_layout_rows(EXTRAS, &store::extras::defs());
+    }
+
     /// Every widget with an optionId edits a store option of a matching kind; every option is on the page.
     fn own_layout_rows(file: &str, defs: &[store::Def]) -> Vec<String> {
         let (_, text) = crate::assets::OWN_LAYOUTS.iter().find(|(n, _)| *n == file).expect("own layout");
@@ -3179,11 +3191,11 @@ mod tests {
         let tabs = jsonc::find(&v, "OptionsTabs").expect("tab bar");
         assert_eq!(tabs.get("type").and_then(Value::as_str), Some("TabBarWidget"));
         let f = &tabs["fields"];
-        assert_eq!(f["tabCount"].as_u64(), Some(6));
+        assert_eq!(f["tabCount"].as_u64(), Some(7));
         let msgs: Vec<&str> = f["tabMessages"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        assert_eq!(msgs, ["ui:Page:Sound", "ui:Page:Video", "ui:Page:Gameplay", "ui:Page:KeyBindings", "ui:Page:Viewer", "ui:Page:About"]);
+        assert_eq!(msgs, ["ui:Page:Sound", "ui:Page:Video", "ui:Page:Gameplay", "ui:Page:KeyBindings", "ui:Page:Extras", "ui:Page:Viewer", "ui:Page:About"]);
         for k in ["textStrings", "inactiveFrames", "activeFrames"] {
-            assert_eq!(f[k].as_array().unwrap().len(), 6, "{k}: one entry per tab");
+            assert_eq!(f[k].as_array().unwrap().len(), 7, "{k}: one entry per tab");
         }
         for w in ["Background", "Anchor", "Title", "CloseButton", "SettingsBackground", "ActionButtonsTable", "AcceptButton", "DefaultButton", "CancelButton", "ReloadButton"] {
             assert!(jsonc::find(&v, w).is_some(), "{w}");

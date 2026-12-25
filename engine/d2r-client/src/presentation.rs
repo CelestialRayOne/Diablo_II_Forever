@@ -22,6 +22,7 @@ pub mod cube;
 pub mod hireling;
 pub mod party; // The Party screen (partypanelhd.json) with the session roster
 pub mod message_log; // The game message lines (hudmessagepanelhd.json)
+pub mod console; // The command line of a modded game (Ctrl and the key left of 1)
 pub mod chat_box; // The chat input box (chatpanelhd.json)
 pub mod chat_window;
 pub mod trade; // The player trade panel (tradelayouthd.json)

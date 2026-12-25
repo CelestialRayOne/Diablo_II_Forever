@@ -39,8 +39,9 @@ pub enum ChatLine {
 const CLIENT_LINES: [&str; 4] = ["/fps", "/framerate", "/nopickup", "soundchaosdebug"];
 const CLIENT_PREFIXES: [&str; 7] = ["/ignorepersist", "/ignore ", "/squelch ", "/unignore ", "/unsquelch ", "/filtermsg ", "/unfiltermsg "];
 const WHISPER_COMMANDS: [&str; 4] = ["/msg", "/m", "/whisper", "/w"];
-const SERVER_DEV_COMMANDS: [&str; 12] = [
+const SERVER_DEV_COMMANDS: [&str; 19] = [
     "/devhelp", "/debug", "/god", "/godmode", "/gold", "/heal", "/level", "/respec", "/killall", "/stance", "/perk", "/ascend",
+    "/cheats", "/item", "/monster", "/warp", "/stat", "/waypoints", "/quests",
 ];
 
 /// Enable interactive client slash commands (`/fps`, `/nopickup`, `/r`, `/help`,

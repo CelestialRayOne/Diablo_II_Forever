@@ -214,6 +214,7 @@ fn two_normal_leaves_reuse_the_seat_without_billing_the_guest_to_the_worker() {
     let spec = HostSpec {
         bind: std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
         seats: 8,
+        map_seed: None,
         game: GameSpec {
             name: "Reuse".into(),
             difficulty: 0,
@@ -256,6 +257,7 @@ fn two_normal_leaves_reuse_the_seat_without_billing_the_guest_to_the_worker() {
                     id: id.clone(),
                     plan: StopPlan::PUBLIC,
                     character: "Hero".into(),
+                    _port: None,
                 }),
             });
         }

@@ -113,6 +113,7 @@ pub struct ChatBox {
     /// Saved unsent draft while stepping through history with Up/Down.
     draft: String,
     history: Vec<String>,
+    history_limit: usize,
     /// The history line shown (0 = newest); None: the typed line.
     browsing: Option<usize>,
 }
@@ -128,8 +129,14 @@ impl ChatBox {
             selection: None,
             draft: String::new(),
             history: Vec::new(),
+            history_limit: HISTORY,
             browsing: None,
         }
+    }
+
+    /// A line without the chat box around it, with `history_limit` kept lines (the console).
+    pub(super) fn line(history_limit: usize) -> Self {
+        ChatBox { layout: None, open: true, text: String::new(), caret: 0, selection: None, draft: String::new(), history: Vec::new(), history_limit, browsing: None }
     }
 
     /// Reload chat box font/rect when Large Font Mode toggles live.
@@ -346,18 +353,7 @@ impl ChatBox {
                 }
             }
             ChatKey::Enter => {
-                self.open = false;
-                self.browsing = None;
-                self.draft.clear();
-                self.caret = 0;
-                self.selection = None;
-                let line = std::mem::take(&mut self.text);
-                if !line.trim_start_matches(' ').is_empty() && self.history.last() != Some(&line) {
-                    self.history.push(line.clone());
-                    if self.history.len() > HISTORY {
-                        self.history.remove(0);
-                    }
-                }
+                let line = self.take_line();
                 let in_roster = |name: &str| roster.iter().any(|r| r.eq_ignore_ascii_case(name));
                 if chat_commands_on()
                     && let Some(cmd) = parse_client_command(&line)
@@ -405,6 +401,23 @@ impl ChatBox {
         ChatOutcome::Taken
     }
 
+    /// Closes the box and gives the typed line, which goes to the kept ones.
+    pub(super) fn take_line(&mut self) -> String {
+        self.open = false;
+        self.browsing = None;
+        self.draft.clear();
+        self.caret = 0;
+        self.selection = None;
+        let line = std::mem::take(&mut self.text);
+        if !line.trim_start_matches(' ').is_empty() && self.history.last() != Some(&line) {
+            self.history.push(line.clone());
+            if self.history.len() > self.history_limit {
+                self.history.remove(0);
+            }
+        }
+        line
+    }
+
     /// The typed line while the box is open (the chat window draws it).
     pub fn open_text(&self) -> Option<&str> {
         self.open.then_some(self.text.as_str())
@@ -437,20 +450,28 @@ impl ChatBox {
         };
         let (background, input) = (at(l.background), at(l.input));
         u.fill(background, l.background_color);
+        self.draw_line(u, &l.style.align(HAlign::Left, VAlign::Center), input);
+    }
+
+    /// The text style of the typed line.
+    pub fn style(&self) -> Option<&Style> {
+        self.layout.as_ref().map(|l| &l.style)
+    }
+
+    pub(super) fn draw_line(&self, u: &mut Ui<'_>, style: &Style, input: Rect) {
         u.push_clip(input);
-        let style = l.style.align(HAlign::Left, VAlign::Center);
-        let w = u.text_width(&self.text, &style);
+        let w = u.text_width(&self.text, style);
         let caret_byte = self.byte_at(self.caret());
-        let caret_x = u.text_width(&self.text[..caret_byte], &style);
+        let caret_x = u.text_width(&self.text[..caret_byte], style);
         let caret_w = u.px(3.).max(1.);
         let x = input.x + (input.w - caret_x - caret_w - 1.).min(0.);
         if let Some((a, b)) = self.selection_range() {
-            let sx0 = x + u.text_width(&self.text[..self.byte_at(a)], &style);
-            let sx1 = x + u.text_width(&self.text[..self.byte_at(b)], &style);
+            let sx0 = x + u.text_width(&self.text[..self.byte_at(a)], style);
+            let sx1 = x + u.text_width(&self.text[..self.byte_at(b)], style);
             u.fill(Rect::new(sx0, input.y, (sx1 - sx0).max(1.), input.h), [0.30, 0.50, 0.85, 0.45]);
         }
         if !self.text.is_empty() {
-            u.text(&self.text, &style, Rect::new(x, input.y, w + 1., input.h));
+            u.text(&self.text, style, Rect::new(x, input.y, w + 1., input.h));
         }
         u.fill(Rect::new(x + caret_x, input.y, caret_w, input.h), [85. / 255., 86. / 255., 85. / 255., 1.]);
         u.pop_clip();
@@ -476,6 +497,7 @@ mod tests {
             selection: None,
             draft: String::new(),
             history: Vec::new(),
+            history_limit: HISTORY,
             browsing: None,
         }
     }

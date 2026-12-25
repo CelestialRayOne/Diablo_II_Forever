@@ -157,12 +157,15 @@ impl AddressError {
     }
 }
 
-/// Parses `host[:port]`; the port defaults to [`DEFAULT_PORT`]. An IPv6 address is refused (the game ticket and
+/// Parses the code of a game (`own_games::game_id`) or `host[:port]`; the port defaults to [`DEFAULT_PORT`]. An IPv6 address is refused (the game ticket and
 /// the classic TCP/IP game are IPv4).
 pub(super) fn parse_address(text: &str) -> Result<JoinAddress, AddressError> {
     let text = text.trim();
     if text.is_empty() {
         return Err(AddressError::Empty);
+    }
+    if let Some(address) = crate::own_games::game_id::decode(text) {
+        return Ok(JoinAddress { host: address.ip().to_string(), port: address.port() });
     }
     let (host, port) = match text.rsplit_once(':') {
         Some((host, port)) => (host, Some(port)),
@@ -248,6 +251,8 @@ mod tests {
         assert_eq!(parse_address("203.0.113.20"), at("203.0.113.20", 4000));
         assert_eq!(parse_address(" 203.0.113.20:4100 "), at("203.0.113.20", 4100));
         assert_eq!(parse_address("my-host.lan:6112"), at("my-host.lan", 6112));
+        let code = crate::own_games::game_id::encode("203.0.113.20:4100".parse().unwrap());
+        assert_eq!(parse_address(&code), at("203.0.113.20", 4100));
         assert_eq!(parse_address(""), Err(AddressError::Empty));
         assert_eq!(parse_address("host:0"), Err(AddressError::BadPort("0".into())));
         assert_eq!(parse_address("host:70000"), Err(AddressError::BadPort("70000".into())));

@@ -43,11 +43,11 @@
             "type": "TabBarWidget", "name": "OptionsTabs",
             "importFields": ["rect", "anchor", "tabSize", "tabPadding", "tabSizingMethod", "filename", "activeTextColor", "inactiveTextColor", "tabTextOffset", "textStyle"],
             "fields": {
-                "tabCount": 6,
-                "inactiveFrames": [1, 1, 1, 1, 1, 1],
-                "activeFrames": [0, 0, 0, 0, 0, 0],
-                "textStrings": ["@Audio", "@OptionsMenuVideo", "@Gameplay", "@Controls", "Viewer", "About"],
-                "tabMessages": ["ui:Page:Sound", "ui:Page:Video", "ui:Page:Gameplay", "ui:Page:KeyBindings", "ui:Page:Viewer", "ui:Page:About"]
+                "tabCount": 7,
+                "inactiveFrames": [1, 1, 1, 1, 1, 1, 1],
+                "activeFrames": [0, 0, 0, 0, 0, 0, 0],
+                "textStrings": ["@Audio", "@OptionsMenuVideo", "@Gameplay", "@Controls", "Extras", "Viewer", "About"],
+                "tabMessages": ["ui:Page:Sound", "ui:Page:Video", "ui:Page:Gameplay", "ui:Page:KeyBindings", "ui:Page:Extras", "ui:Page:Viewer", "ui:Page:About"]
             }
         },
         {

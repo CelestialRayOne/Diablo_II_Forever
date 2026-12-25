@@ -390,6 +390,7 @@ pub const OWN_LAYOUTS: &[(&str, &str)] = &[
     ("videooptionspanel_hd.json", include_str!("../layouts/videooptionspanelhd.json")),
     ("gameplayoptionspanel_hd.json", include_str!("../layouts/gameplayoptionspanelhd.json")),
     ("vieweroptionspanel_hd.json", include_str!("../layouts/vieweroptionspanelhd.json")),
+    ("extrasoptionspanel_hd.json", include_str!("../layouts/extrasoptionspanelhd.json")),
 ];
 
 /// These messages are dispatched by options::frame. Never let a mismatched
@@ -683,12 +684,12 @@ impl Assets {
     /// Installed dependencies use the same reader and cache as the options row ordering.
     /// Only embedded layouts may request imports. Installed documents cannot select files.
     fn own_layout(&self, name: &str, text: &str) -> Result<Value, String> {
-        use crate::options::{GAMEPLAY, GAME_GAMEPLAY, GAME_VIDEO, SETTINGS, VIDEO, VIEWER};
+        use crate::options::{EXTRAS, GAMEPLAY, GAME_GAMEPLAY, GAME_VIDEO, SETTINGS, VIDEO, VIEWER};
 
         let mut overlay = jsonc::parse(text)?;
         let (base, calibration) = match name {
             SETTINGS => ("settingspanelhd.json", None),
-            VIEWER => (GAME_VIDEO, None),
+            VIEWER | EXTRAS => (GAME_VIDEO, None),
             VIDEO => (GAME_VIDEO, Some("gammacalibrationpanelhd.json")),
             GAMEPLAY => (GAME_GAMEPLAY, Some("colorblindcalibrationpanelhd.json")),
             _ => return Err(format!("unknown overlay {name}")),
@@ -1232,7 +1233,7 @@ mod tests {
             assert!(layout.is_object(), "{name}: {:?}", assets.missing.borrow());
             assert!(Arc::ptr_eq(&layout, &assets.layout(name)));
         }
-        let pages = [Page::Sound, Page::Video, Page::Gameplay, Page::KeyBindings, Page::Viewer, Page::About];
+        let pages = [Page::Sound, Page::Video, Page::Gameplay, Page::KeyBindings, Page::Extras, Page::Viewer, Page::About];
         assert_eq!(options::tab_count(&assets), pages.len());
         for (index, page) in pages.into_iter().enumerate() {
             assert_eq!(options::page(&assets, index), page);
