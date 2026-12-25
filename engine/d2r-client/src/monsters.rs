@@ -117,6 +117,10 @@ pub struct MonsterClassView {
     pub type_word: Option<String>,
     /// True for Act Bosses, Prime Evils, Ubers, Diablo/Baal Clones, and Colossal Ancients.
     pub is_boss: bool,
+    /// monstats `primeevil` alone.
+    pub prime_evil: bool,
+    /// What the class is known for (`MonsterEntry::description`).
+    pub description: Option<String>,
     /// Installed `monstats.txt` base resistances per difficulty (`[Normal, Nightmare, Hell]`)
     /// in `[Fire, Cold, Lightning, Poison, Physical, Magic]` order.
     pub resists: [[i16; 6]; 3],
@@ -156,6 +160,8 @@ impl MonsterClassView {
                 hidedead: false,
                 type_word: None,
                 is_boss: false,
+                prime_evil: false,
+                description: None,
                 resists: [[0; 6]; 3],
             };
         };
@@ -185,6 +191,8 @@ impl MonsterClassView {
                     hidedead: false,
                     type_word: None,
                     is_boss: false,
+                    prime_evil: false,
+                    description: None,
                     resists: [[0; 6]; 3],
                 };
             }
@@ -224,6 +232,8 @@ impl MonsterClassView {
             hidedead: entry.hidedead,
             type_word: catalog.titles().type_descriptor(key).ok().flatten().map(str::to_owned),
             is_boss: entry.prime_evil || catalog.titles().is_boss(key),
+            prime_evil: entry.prime_evil,
+            description: entry.description.clone(),
             resists: entry.resists,
         }
     }
@@ -695,6 +705,14 @@ impl MonsterInstance {
     }
 
     /// Unique modifiers (`umods`) carried by this monster instance.
+    /// The modifier words of the unit (`InstanceText::modifiers`).
+    pub fn modifiers(&self) -> &[(u8, String)] {
+        match self {
+            MonsterInstance::Special { text, .. } => &text.modifiers,
+            _ => &[],
+        }
+    }
+
     pub fn umods(&self) -> &[u8] {
         match self {
             MonsterInstance::Special { info, .. } => &info.umods,
@@ -717,7 +735,7 @@ fn instance_text(catalog: Option<&MonsterCatalog>, class: MonsterClassId, info: 
             } else {
                 InstanceName::Unresolved("UNRESOLVED: no installed monster catalog".into())
             };
-            InstanceText { name, descriptor: None, unresolved: Vec::new() }
+            InstanceText { name, descriptor: None, modifiers: Vec::new(), unresolved: Vec::new() }
         }
     }
 }

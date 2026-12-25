@@ -326,3 +326,35 @@ fn classic_hireling_never_emits_hireling_speeds() {
     }
     assert!(area.st.monster_views.is_empty());
 }
+
+#[test]
+fn a_loader_session_gets_life_resistances_and_auras() {
+    let (mut area, mut game) = fixture(true);
+    let sent = |area: &mut Area, game: &mut Game| {
+        game.clients.iter_mut().for_each(|c| c.queue = Default::default());
+        area.sync_monster_statuses(game).unwrap();
+        let bytes = game.clients[0].queue.chain().concat();
+        let Some(at) = bytes.iter().position(|&b| b == d2_gs::d2r::MONSTER_DETAILS) else { return None };
+        match NativeEvent::decode(&bytes[at..]).unwrap() {
+            NativeEvent::MonsterDetails(details) => Some(details),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(sent(&mut area, &mut game), None, "the base game has no such numbers");
+    crate::rules::use_esr_settings();
+    area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+    let monster = &mut area.st.units[0];
+    for (id, value) in [(stat::HITPOINTS, 60 << 8), (stat::MAXHP, 80 << 8), (39, 60), (41, 20), (36, 55)] {
+        monster.set(id, value);
+    }
+    let unit = monster.id;
+    area.st.units[1].item_stats.insert(StatKey::from(333), 25);
+    area.st.combat.summon.umods.insert(unit, vec![AURA_ENCHANTED]);
+    area.st.units[0].item_stats.insert(StatKey::new(super::super::aura::STAT_ITEM_AURA, 98), 4);
+    let first = sent(&mut area, &mut game).expect("sent once assigned");
+    assert_eq!(first, MonsterDetails { unit_id: SPAWN.guid, life: [60, 80], resistances: [35, 20, 0, 0, 0, 55], auras: vec![(98, 4)] });
+    area.st.units[0].set(stat::HITPOINTS, 10 << 8);
+    assert_eq!(sent(&mut area, &mut game), None, "a few times a second at most");
+    area.st.frame += DETAILS_FRAMES as i32;
+    assert_eq!(sent(&mut area, &mut game).map(|d| d.life), Some([10, 80]));
+}

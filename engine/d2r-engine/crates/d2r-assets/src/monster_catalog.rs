@@ -239,6 +239,8 @@ pub struct MonsterEntry {
     pub hidedead: bool,
     /// Installed monstats `primeevil` flag (Act Bosses, Diablo Clone, Baal Clone, Ubers, Colossal Ancients).
     pub prime_evil: bool,
+    /// The text of monstats `DescStr`, what the class is known for.
+    pub description: Option<String>,
     /// Installed `monstats.txt` base resistances per difficulty (`[Normal, Nightmare, Hell]`)
     /// in `[Fire, Cold, Lightning, Poison, Physical, Magic]` order matching `ui.json` `strScaryMonDesc1..=6`.
     pub resists: [[i16; 6]; 3],
@@ -490,6 +492,7 @@ impl MonsterCatalog {
                 pet_presence: (get("npc").trim() == "1" || get("inTown").trim() == "1") && get("interact").trim() != "1",
                 hidedead,
                 prime_evil: get("primeevil").trim() == "1",
+                description: lookup(&strings, &get("DescStr")).1.filter(|text| !text.trim().is_empty()),
                 resists,
                 id,
             };

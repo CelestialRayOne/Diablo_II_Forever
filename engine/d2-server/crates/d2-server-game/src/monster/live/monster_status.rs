@@ -3,11 +3,14 @@
 
 use crate::stat_key::StatKey;
 use super::*;
-use d2_gs::d2r::Event as NativeEvent;
+use d2_gs::d2r::{Event as NativeEvent, MonsterDetails};
 use std::io;
 
 const STAT_ITEM_FASTERATTACKRATE: u32 = 93;
 const STAT_ITEM_FASTERCASTRATE: u32 = 105;
+/// Life changes with every hit. The bar reads it a few times a second.
+const DETAILS_FRAMES: u32 = 5;
+const AURA_ENCHANTED: u8 = 30;
 
 #[derive(Default)]
 pub(super) struct View {
@@ -19,6 +22,8 @@ struct Assignment {
     slot: usize,
     sent: Option<(u8, u8)>,
     sent_speeds: Option<(u8, u8)>,
+    details: Option<MonsterDetails>,
+    details_frame: u32,
 }
 
 fn base_plus_item_stat(unit: &Unit, id: u32) -> i32 {
@@ -51,6 +56,29 @@ pub(super) fn hireling_base_speeds(unit: &Unit) -> (u8, u8) {
     (attack_speed, cast_speed)
 }
 
+/// The numbers ESR shows over a monster.
+fn monster_details(ctx: &Ctx<'_>, player: UnitId, unit: &Unit) -> MonsterDetails {
+    // A player cannot hit an ally, so what he takes off resistances does not count there.
+    let hitter = if ctx.stat_rules(unit.id).class.align == 1 { unit.id } else { player };
+    let mut auras: Vec<(u16, u8)> = Vec::new();
+    if ctx.st.combat.summon.umods.get(&unit.id).is_some_and(|mods| mods.contains(&AURA_ENCHANTED)) {
+        let chosen = ctx.st.combat.right_skill.get(&unit.id).map(|&skill| (skill, super::combat::skill_level(ctx.st, unit, skill)));
+        let worn = unit.item_stats.range(StatKey::layers(super::aura::STAT_ITEM_AURA)).map(|(key, &level)| (key.layer() as i32, level));
+        for (skill, level) in chosen.into_iter().chain(worn).filter(|&(skill, level)| skill > 0 && level > 0) {
+            let Ok(skill) = u16::try_from(skill) else { continue };
+            if auras.len() < 4 && !auras.iter().any(|&(known, _)| known == skill) {
+                auras.push((skill, level.min(255) as u8));
+            }
+        }
+    }
+    MonsterDetails {
+        unit_id: unit.guid,
+        life: [stat::HITPOINTS, stat::MAXHP].map(|id| unit.stat(id) as u32 >> 8),
+        resistances: defense::monster_resistances(ctx, hitter, unit.id).map(|value| value.clamp(-32_000, 32_000) as i16),
+        auras,
+    }
+}
+
 fn is_owned_hireling(ctx: &Ctx<'_>, unit: &Unit) -> bool {
     if !ctx.is_hireling(unit.id) {
         return false;
@@ -76,7 +104,7 @@ fn is_owned_hireling(ctx: &Ctx<'_>, unit: &Unit) -> bool {
 impl View {
     pub(super) fn assign(&mut self, slot: usize, guid: u32) {
         // A fresh assignment replaces even an identical snapshot under a reused GUID.
-        self.assigned.insert(guid, Assignment { slot, sent: None, sent_speeds: None });
+        self.assigned.insert(guid, Assignment { slot, sent: None, sent_speeds: None, details: None, details_frame: 0 });
     }
 
     fn sync(&mut self, ctx: &Ctx<'_>, index: usize, client: &mut Client) -> io::Result<()> {
@@ -102,6 +130,14 @@ impl View {
                 let packet = NativeEvent::MonsterStatus { unit_id, level, immunities }.encode()?;
                 client.queue_packet(&packet);
                 assignment.sent = Some((level, immunities));
+            }
+            let frame = ctx.st.frame as u32;
+            if ctx.esr_combat() && (assignment.details.is_none() || frame.wrapping_sub(assignment.details_frame) >= DETAILS_FRAMES) {
+                let details = monster_details(ctx, player, unit);
+                if assignment.details.as_ref() != Some(&details) {
+                    client.queue_packet(&NativeEvent::MonsterDetails(details.clone()).encode()?);
+                    (assignment.details, assignment.details_frame) = (Some(details), frame);
+                }
             }
             if is_owned_hireling(ctx, unit) {
                 let speeds @ (attack_speed, cast_speed) = hireling_base_speeds(unit);

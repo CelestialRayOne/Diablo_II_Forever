@@ -5,7 +5,7 @@ use std::io::{self, Error, ErrorKind};
 use crate::d2r_mods::{MAX_MOD_MESSAGE_PAYLOAD, MOD_MESSAGE};
 use crate::layout::{
     d2r_difficulty_scaling as difficulty_scaling, d2r_hireling_speeds as hireling_speeds,
-    d2r_mod_message as mod_message, d2r_monster_status as status, d2r_terror_zone as zone,
+    d2r_mod_message as mod_message, d2r_monster_details as details, d2r_monster_status as status, d2r_terror_zone as zone,
     d2r_warlock_skill_success as success, d2r_warlock_state as warlock,
 };
 pub use zone::TerrorLevel;
@@ -14,6 +14,8 @@ pub const TERROR_ZONE: u8 = 0xe0;
 pub const WARLOCK_STATE: u8 = 0xe1;
 pub const WARLOCK_SKILL_SUCCESS: u8 = 0xe2;
 pub const MONSTER_STATUS: u8 = 0xe3;
+/// Only on a session with [`crate::d2r::CAP_D2RLOADER`].
+pub const MONSTER_DETAILS: u8 = 0xe4;
 pub const HIRELING_SPEEDS: u8 = 0xe7;
 pub const DIFFICULTY_SCALING: u8 = 0xe8;
 
@@ -38,6 +40,8 @@ pub enum Event {
         /// Bits 0 through 5 are physical, magic, fire, lightning, cold and poison, in order.
         immunities: u8,
     },
+    /// The numbers of one monster as this observer's hits meet them.
+    MonsterDetails(MonsterDetails),
     /// Base hireling animation speeds (base + equipped items, excluding buffs) sent after
     /// assignment and whenever either value changes.
     HirelingSpeeds {
@@ -62,6 +66,18 @@ pub enum Event {
         channel_id: u16,
         payload: Vec<u8>,
     },
+}
+
+/// Life and resistances of one monster, for the bar over it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MonsterDetails {
+    pub unit_id: u32,
+    /// Whole points: current and highest.
+    pub life: [u32; 2],
+    /// Fire, lightning, cold, poison, magic and physical, in percent.
+    pub resistances: [i16; 6],
+    /// Skill and level of the auras its modifiers gave it, at most four.
+    pub auras: Vec<(u16, u8)>,
 }
 
 /// Replaces the active zone and all of its levels.
@@ -119,6 +135,13 @@ fn scan(data: &[u8]) -> Result<usize, d2_bits::Error> {
         }
         MONSTER_STATUS => {
             status::D2rMonsterStatus::read(&mut reader, &status::Params::default())?;
+        }
+        MONSTER_DETAILS => {
+            let params = details::Params::default();
+            let header = details::Header::read(&mut reader, &params)?;
+            for _ in 0..header.count {
+                details::Aura::read(&mut reader, &params)?;
+            }
         }
         HIRELING_SPEEDS => {
             hireling_speeds::D2rHirelingSpeeds::read(&mut reader, &hireling_speeds::Params::default())?;
@@ -196,6 +219,15 @@ impl Event {
                     level: wire.level,
                     immunities: wire.immunities,
                 })
+            }
+            MONSTER_DETAILS => {
+                let details::D2rMonsterDetails { header: h, auras, .. } = details::D2rMonsterDetails::decode(data).map_err(invalid)?;
+                Ok(Self::MonsterDetails(MonsterDetails {
+                    unit_id: h.unit_id,
+                    life: [h.life, h.max_life],
+                    resistances: [h.fire, h.lightning, h.cold, h.poison, h.magic, h.physical],
+                    auras: auras.into_iter().map(|a| (a.skill, a.level)).collect(),
+                }))
             }
             HIRELING_SPEEDS => {
                 let wire = hireling_speeds::D2rHirelingSpeeds::decode(data).map_err(invalid)?;
@@ -284,6 +316,23 @@ impl Event {
                     unit_id: *unit_id,
                     level: *level,
                     immunities: *immunities,
+                    trailing: Vec::new(),
+                }.encode())
+            }
+            Self::MonsterDetails(m) => {
+                if m.auras.len() > 4 {
+                    return Err(Error::new(ErrorKind::InvalidInput, "more than four auras"));
+                }
+                let [fire, lightning, cold, poison, magic, physical] = m.resistances;
+                Ok(details::D2rMonsterDetails {
+                    header: details::Header {
+                        unit_id: m.unit_id,
+                        life: m.life[0],
+                        max_life: m.life[1],
+                        fire, lightning, cold, poison, magic, physical,
+                        count: m.auras.len() as u8,
+                    },
+                    auras: m.auras.iter().map(|&(skill, level)| details::Aura { skill, level }).collect(),
                     trailing: Vec::new(),
                 }.encode())
             }
@@ -481,6 +530,21 @@ mod tests {
             assert_eq!(frame_len(&bytes[..end]).unwrap_err().kind(), ErrorKind::InvalidData);
             assert_eq!(Event::decode(&bytes).unwrap_err().kind(), ErrorKind::InvalidData);
         }
+    }
+
+    #[test]
+    fn monster_details_frames() {
+        for auras in [vec![], vec![(532, 7), (98, 255)]] {
+            let event = Event::MonsterDetails(MonsterDetails {
+                unit_id: 0x1234_5678, life: [70_000, 90_000], resistances: [-100, 0, 95, 110, 32_000, 50], auras,
+            });
+            let raw = event.encode().unwrap();
+            assert_eq!(raw[..5], [MONSTER_DETAILS, 0x78, 0x56, 0x34, 0x12]);
+            assert_eq!(frame_len(&raw[..raw.len() - 1]).unwrap(), None);
+            assert_eq!(Event::decode(&raw).unwrap(), event);
+        }
+        let many = Event::MonsterDetails(MonsterDetails { auras: vec![(1, 1); 5], ..Default::default() });
+        assert!(many.encode().is_err());
     }
 
     #[test]

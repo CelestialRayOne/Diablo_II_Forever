@@ -537,6 +537,11 @@ pub fn running_defense_on() -> bool {
 
 pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &'a (Option<String>, Option<String>)) -> CharacterSheet<'a> {
     let hud = &snapshot.hud;
+    // A mod's spells follow its own tables.
+    let spell = |id: Option<u16>| {
+        let inputs = snapshot.skills.as_deref()?.desc_inputs.as_ref()?;
+        crate::native_profile::data_profile().is_d2rloader().then(|| tables.skill_desc.spell_range(inputs, id?)).flatten()
+    };
     CharacterSheet {
         name: Some(hud.character_name.as_str()).filter(|n| !n.is_empty()),
         class_name: hud.class.and_then(|k| tables.class_name(k)),
@@ -568,9 +573,9 @@ pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &
         // dual wield); a blank value otherwise.
         // The row gates: ui `SkillStats::gated` with the skill's skilldesc.txt `descdam` / `descatt` (a spell
         // hides the rating value); no row leaves them unknown.
-        left: SkillStats { skill: skills.0.as_deref(), damage: damage(snapshot.attack_damages[0]), rating: rating(snapshot.attack_ratings[0]), ..Default::default() }
+        left: SkillStats { skill: skills.0.as_deref(), damage: damage(snapshot.attack_damages[0].or_else(|| spell(hud.left_skill))), rating: rating(snapshot.attack_ratings[0]), ..Default::default() }
             .gated(hud.left_skill.and_then(|id| tables.attack(id))),
-        right: SkillStats { skill: skills.1.as_deref(), damage: damage(snapshot.attack_damages[1]), rating: rating(snapshot.attack_ratings[1]), ..Default::default() }
+        right: SkillStats { skill: skills.1.as_deref(), damage: damage(snapshot.attack_damages[1].or_else(|| spell(hud.right_skill))), rating: rating(snapshot.attack_ratings[1]), ..Default::default() }
             .gated(hud.right_skill.and_then(|id| tables.attack(id))),
     }
 }
@@ -1203,7 +1208,7 @@ mod tests {
     #[test]
     fn the_monster_title_needs_a_name_and_keeps_the_rank() {
         use crate::presentation::TargetRank;
-        let mut t = TargetView { name: "Fallen".into(), life: 1.5, rank: TargetRank::Champion, corpse: false, descriptor: None, immunity_masks: [0, 0, 1] };
+        let mut t = TargetView { name: "Fallen".into(), life: 1.5, rank: TargetRank::Champion, corpse: false, descriptor: None, immunity_masks: [0, 0, 1], bar: Default::default() };
         let m = monster_target(Some(&t)).unwrap();
         assert_eq!((m.name, m.life, m.rank, m.unique_line), ("Fallen", 1.0, TargetRank::Champion, None));
         let m_imm = monster_target_with_additional(Some(&t), Some("ÿc1Immune to Fire")).unwrap();
@@ -1216,7 +1221,7 @@ mod tests {
         t.name = "  ".into();
         assert!(monster_target(Some(&t)).is_none() && monster_target(None).is_none());
         // ZIP 46 (#66): corpses never carry "Minion" / rank / modifier descriptor / immunity lines.
-        let corpse = TargetView { name: "Fallen".into(), life: 0.0, rank: TargetRank::Minion, corpse: true, descriptor: Some("Minion".into()), immunity_masks: [0, 0, 1] };
+        let corpse = TargetView { name: "Fallen".into(), life: 0.0, rank: TargetRank::Minion, corpse: true, descriptor: Some("Minion".into()), immunity_masks: [0, 0, 1], bar: Default::default() };
         let cm = monster_target_with_additional(Some(&corpse), Some("ÿc1Immune to Fire")).unwrap();
         assert_eq!((cm.name, cm.rank, cm.unique_line, cm.additional, cm.corpse), ("Fallen", TargetRank::Normal, None, None, true));
     }

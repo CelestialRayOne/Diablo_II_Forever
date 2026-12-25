@@ -963,6 +963,12 @@ pub fn target_view(actors: &ActorSync, hovered: Option<ActorKey>) -> Option<Targ
         corpse: a.corpse(),
         descriptor,
         immunity_masks,
+        bar: crate::presentation::BarFacts {
+            boss: a.class.prime_evil,
+            kind: a.class.type_word.clone(),
+            description: a.class.description.clone(),
+            modifiers: a.instance.modifiers().to_vec(),
+        },
     })
 }
 
@@ -1022,6 +1028,13 @@ pub fn native_hover_status(key: ActorKey, wire: &crate::wire::WireView, caps: u3
     }
     let mask = decode_wire_immunities(status.immunities)?;
     Some((status.level, mask))
+}
+
+/// The bar's numbers and the level of the current spawn, on a session that sends them.
+pub fn native_hover_details(key: ActorKey, wire: &crate::wire::WireView, caps: u32) -> Option<(&d2_gs::d2r::MonsterDetails, u8)> {
+    let (level, _) = native_hover_status(key, wire, caps)?;
+    let (spawn, details) = wire.native.monster_details.get(&key.id.0)?;
+    (*spawn == key.spawn).then_some((details, level))
 }
 
 /// Return the observer's native base+gear hireling speeds for the exact spawn when `CAP_HIRELING_SPEEDS` is active.
@@ -1333,7 +1346,7 @@ mod tests {
             key, depth: 0., hoverable: true, corpse, allied_pet: false, owned_pet_assignment: None, pet: false, interact: false,
             title: Some(TargetView {
                 name: "Fallen".into(), rank: TargetRank::Normal, life: if corpse { 0. } else { 1. },
-                corpse, descriptor: None, immunity_masks: [0; 3],
+                corpse, descriptor: None, immunity_masks: [0; 3], bar: Default::default(),
             }),
         };
         let mut pointer = PointerSnapshot { units: vec![unit(live, false), unit(corpse, true)], ..Default::default() };

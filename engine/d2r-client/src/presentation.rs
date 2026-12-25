@@ -40,6 +40,7 @@ pub mod terror_shake;
 pub mod level_banner; // the level entry title (hudlevelnameshd.json)
 pub mod level_up;
 pub mod model;
+pub mod monster_bar; // The rows of a mod's bar over a monster (monster-display.toml)
 #[cfg(feature = "world")]
 pub mod npc_body_frame;
 pub mod fury_observer;
@@ -379,7 +380,7 @@ impl HirelingView {
         [Option<u32>; 2],
         Vec<[u32; 2]>,
         Option<i32>,
-        [Option<i32>; 4],
+        [Option<i32>; 6],
         Vec<u16>,
         (Option<String>, Option<u16>, Option<bool>, bool),
     ) {
@@ -806,6 +807,20 @@ pub struct TargetView {
     /// Precomputed 6-bit immunity masks per difficulty (`[Normal, Nightmare, Hell]`) from
     /// installed `monstats.txt` resistances + unique modifiers (`umods`).
     pub immunity_masks: [u8; 3],
+    /// What a mod's bar says beside the name.
+    pub bar: BarFacts,
+}
+
+/// The parts of a monster's description, apart from the single line [`TargetView::descriptor`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BarFacts {
+    pub boss: bool,
+    /// "Demon" or "Undead".
+    pub kind: Option<String>,
+    /// monstats `DescStr`.
+    pub description: Option<String>,
+    /// Modifier number and word.
+    pub modifiers: Vec<(u8, String)>,
 }
 
 impl TargetView {
@@ -1946,7 +1961,7 @@ pub fn offline_snapshot() -> Snapshot {
         rank: TargetRank::Normal,
         corpse: false,
         descriptor: None,
-        immunity_masks: [0; 3],
+        immunity_masks: [0; 3], bar: Default::default(),
     });
     let gold = 1234;
     let level = hud.attributes.get(&12).copied().unwrap_or(1);

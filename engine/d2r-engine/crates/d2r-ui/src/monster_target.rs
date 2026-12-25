@@ -174,8 +174,10 @@ impl TargetStrings {
 }
 
 /// Resolved `hudmonsterhealthhd.json` values, in 2160-high layout units.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct TargetLayout {
+    /// The framed bar with rows of a mod layout.
+    pub bar: Option<crate::monster_bar::BarLayout>,
     pub anchor_x: f32,
     /// Panel rect y plus the `Health` rect y.
     pub bar_y: f32,
@@ -345,7 +347,7 @@ fn parse_color_runs(text: &str, base_color: [f32; 4], with_pips: bool) -> (Vec<C
     (runs, color)
 }
 
-fn measure_color_stripped(fonts: &Fonts, face: crate::assets::Face, em: f32, kerning: f32, text: &str) -> f32 {
+pub(crate) fn measure_color_stripped(fonts: &Fonts, face: crate::assets::Face, em: f32, kerning: f32, text: &str) -> f32 {
     if !text.contains("ÿc") {
         return fonts.measure(face, em, kerning, text);
     }
@@ -367,7 +369,7 @@ fn measure_color_stripped(fonts: &Fonts, face: crate::assets::Face, em: f32, ker
     total
 }
 
-fn draw_colored_centered_in_rect(
+pub(crate) fn draw_colored_centered_in_rect(
     list: &mut DrawList,
     fonts: &mut Fonts,
     text: &str,
@@ -437,6 +439,7 @@ impl TargetLayout {
         let (unique, additional) = (fields("Unique"), fields("Additional"));
         let mut layout = Self::from_fields(&panel, &health, &name, &unique, &additional, color(assets, "FontColorBlue"), color(assets, "FontColorGold"));
         layout.corpse_color = Some(color(assets, "FontColorRed"));
+        layout.bar = crate::monster_bar::BarLayout::load(assets);
         let desecrated = color(assets, "FontColorDesecrated");
         if desecrated[3] > 0.0 {
             layout.desecrated_color = desecrated;
@@ -476,6 +479,7 @@ impl TargetLayout {
             unique_color,
             desecrated_color: DESECRATED_PURPLE,
             corpse_color: None,
+            bar: None,
         }
     }
 

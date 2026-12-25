@@ -9,6 +9,7 @@ pub mod d2r_mod_handshake;
 pub mod d2r_mod_manifest;
 pub mod d2r_mod_message;
 pub mod d2r_mod_reject;
+pub mod d2r_monster_details;
 pub mod d2r_monster_status;
 pub mod d2r_profile;
 pub mod d2r_stash_chunk;

@@ -7502,16 +7502,27 @@ impl App {
                 {
                     ui.fury_candidate = Some(*hit);
                 }
-                let imm_line = hovered.as_mut().and_then(|title| {
-                    monster_hover_line(
-                        title, hovered_key, wire_view.as_deref(), native_caps, title_difficulty, &|k| u.assets.strings.get(k).cloned(),
-                    )
-                });
-                target_layout.draw_ui(
-                    u,
-                    target_strings,
-                    model::monster_target_with_additional(hovered.as_ref(), imm_line.as_deref()).as_ref(),
-                );
+                if let (Some(bar), Some(settings)) = (&target_layout.bar, super::monster_bar::BarSettings::active()) {
+                    let details = hovered_key.zip(wire_view.as_deref()).zip(native_caps)
+                        .and_then(|((key, wire), caps)| crate::monster_view::native_hover_details(key, wire, caps));
+                    if let (Some(title), Some(target)) = (hovered.as_ref(), model::monster_target(hovered.as_ref())) {
+                        let text = super::monster_bar::bar_text(
+                            settings, title, details, &|k| u.assets.strings.get(k).cloned(), &|id| tables.skill_name(id),
+                        );
+                        bar.draw(u, target_layout, target_strings, &settings.sizes, &target, &text);
+                    }
+                } else {
+                    let imm_line = hovered.as_mut().and_then(|title| {
+                        monster_hover_line(
+                            title, hovered_key, wire_view.as_deref(), native_caps, title_difficulty, &|k| u.assets.strings.get(k).cloned(),
+                        )
+                    });
+                    target_layout.draw_ui(
+                        u,
+                        target_strings,
+                        model::monster_target_with_additional(hovered.as_ref(), imm_line.as_deref()).as_ref(),
+                    );
+                }
                 // Ground hover name banner for other players and player corpses (suppressed while dead).
                 let local_dead = ui.snapshot.movement.is_some_and(|m| matches!(m.life, crate::play::movement::LifeState::Dead | crate::play::movement::LifeState::Resurrecting));
                 if !has_object_title
@@ -20782,7 +20793,7 @@ mod slot_tests {
         let mut wire = WireView::default();
         let base = TargetView {
             name: "The Countess".into(), rank: TargetRank::SuperUnique, life: 0.75, corpse: false,
-            descriptor: Some("Demon Fire Enchanted".into()), immunity_masks: [0, 0, 3],
+            descriptor: Some("Demon Fire Enchanted".into()), immunity_masks: [0, 0, 3], bar: Default::default(),
         };
         let lookup = |k: &str| Some(if k == "strChatLevel" { "%d livello" } else { k }.to_owned());
         let draw = |wire: Option<&WireView>, actor, caps| {
@@ -20847,7 +20858,7 @@ mod slot_tests {
             rank: crate::presentation::TargetRank::SuperUnique,
             corpse: false,
             descriptor: Some("Demon Fire Enchanted Magic Resistant".into()),
-            immunity_masks: [0b00_0001, 0b00_0001, 0b00_0011],
+            immunity_masks: [0b00_0001, 0b00_0001, 0b00_0011], bar: Default::default(),
         };
         assert_eq!(t.immunity_mask(Some(0)), 0b00_0001);
         assert_eq!(t.immunity_mask(Some(2)), 0b00_0011);

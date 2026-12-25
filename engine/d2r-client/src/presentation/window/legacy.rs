@@ -2039,7 +2039,7 @@ mod tests {
                     rank: TargetRank::Normal,
                     corpse: false,
                     descriptor: None,
-                    immunity_masks: [0; 3],
+                    immunity_masks: [0; 3], bar: Default::default(),
                 }),
             }],
             ..Default::default()

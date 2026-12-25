@@ -579,6 +579,19 @@ impl SkillDescTable {
         damage::desc_damage_eval(&eval, skill, level).ok().flatten()
     }
 
+    /// The sheet damage of a skill that hits with its own damage alone, at the level the character has: descdam 5, and
+    /// the per-second kinds 8, 9 and 27. `None` for damage that takes the weapon's, and for poison, whose damage runs
+    /// over its length.
+    pub fn spell_range(&self, inputs: &SkillDescInputs, id: u16) -> Option<[u32; 2]> {
+        let level = inputs.effective(id).ok().filter(|&level| level > 0)?;
+        let spec = self.desc_damage(inputs, id, level)?;
+        if !matches!(spec.descdam, 5 | 8 | 9 | 27) || spec.srcdam != 0 || spec.elem_type == "pois" {
+            return None;
+        }
+        let bounds = [spec.phys_min + spec.elem_min, spec.phys_max + spec.elem_max];
+        (bounds[1] > 0).then_some(bounds.map(|v| u32::try_from(v).unwrap_or(0)))
+    }
+
     /// The installed maximum base rank (`maxlvl`) of a skill.
     pub(crate) fn max_level(&self, id: u16) -> Option<i64> {
         self.by_id.get(&id).map(|&i| self.skills[i].maxlvl)

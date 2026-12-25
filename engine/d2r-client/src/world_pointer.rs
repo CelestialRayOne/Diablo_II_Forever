@@ -1766,7 +1766,7 @@ Pet	1		1
         assert_eq!((at([-1., -1.], false), at([1920., 500.], false), at([0., 0.], false)), (None, None, Some([0., 0.])));
         assert_eq!(frame_target(Some(&*first), Some(&picks), at([-1., -1.], false), &[], None), None);
         // A live pointer without a drawn frame: no title, and the published target is not used.
-        let offline = TargetView { name: "Offline".into(), life: 1., rank: crate::presentation::TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3] };
+        let offline = TargetView { name: "Offline".into(), life: 1., rank: crate::presentation::TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3], bar: Default::default() };
         assert_eq!(frame_target(Some(&*first), None, at(cursor, false), &[], Some(&offline)), None);
         // Offline preview: no published pointer, the published target as is (picks and cursor ignored).
         assert_eq!(frame_target(None, Some(&picks), None, &[], Some(&offline)), Some(offline.clone()));
@@ -2349,8 +2349,8 @@ Pet	1		1
         let living = key(21, 1);
         let box_rect = Rect::new(400., 300., 80., 80.);
         let cursor = [440., 340.];
-        let corpse_title = TargetView { name: "Fallen".into(), life: 0.0, rank: crate::presentation::TargetRank::Minion, corpse: true, descriptor: Some("Minion".into()), immunity_masks: [0; 3] };
-        let living_title = TargetView { name: "Quill Rat".into(), life: 1.0, rank: crate::presentation::TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3] };
+        let corpse_title = TargetView { name: "Fallen".into(), life: 0.0, rank: crate::presentation::TargetRank::Minion, corpse: true, descriptor: Some("Minion".into()), immunity_masks: [0; 3], bar: Default::default() };
+        let living_title = TargetView { name: "Quill Rat".into(), life: 1.0, rank: crate::presentation::TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3], bar: Default::default() };
         let snap = PointerSnapshot {
             units: vec![
                 PointerUnit { key: corpse, depth: 100., hoverable: true, corpse: true, allied_pet: false, pet: false, owned_pet_assignment: None, interact: false, title: Some(corpse_title.clone()) },

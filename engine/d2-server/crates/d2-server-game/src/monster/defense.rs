@@ -393,6 +393,15 @@ pub(crate) fn calculate_resistance(
     capped
 }
 
+/// The resistances `observer`'s hits meet: fire, lightning, cold, poison, magic and physical.
+pub(super) fn monster_resistances(host: &impl DefenseHost, observer: UnitId, monster: UnitId) -> [i32; 6] {
+    let plain = host.is_plain_monster(monster);
+    [Field::Fire, Field::Ltng, Field::Cold, Field::Pois, Field::Mag, Field::Phys].map(|field| {
+        let row = ROWS.iter().find(|row| row.field == field).expect("each damage has a row");
+        calculate_resistance(host, observer, monster, plain, row.resist, row.max, row.pierce)
+    })
+}
+
 /// Read the six damage rows without dispatching a hit or applying hit-specific bypass flags.
 pub(super) fn monster_immunities(host: &impl DefenseHost, observer: UnitId, monster: UnitId) -> u8 {
     let plain = host.is_plain_monster(monster);
