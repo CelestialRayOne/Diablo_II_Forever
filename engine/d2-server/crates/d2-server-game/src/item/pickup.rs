@@ -89,6 +89,7 @@ pub(crate) struct Picker {
     pub(crate) strength: i32,
     pub(crate) dexterity: i32,
     pub(crate) weapon_req_percent: i32,
+    pub(crate) perks: u64,
     /// The current-difficulty quest record words.
     pub(crate) quest_record: Vec<u16>,
     /// Object interactions and pending quest cinematics live outside the inventory.
@@ -103,7 +104,7 @@ impl Picker {
     pub(crate) fn wearer(&self) -> Wearer {
         Wearer {
             class_id: self.class_id, level: self.level, strength: self.strength, dexterity: self.dexterity,
-            weapon_req_percent: self.weapon_req_percent, expansion: self.expansion,
+            weapon_req_percent: self.weapon_req_percent, perks: self.perks, expansion: self.expansion,
         }
     }
 }
@@ -168,6 +169,8 @@ pub(crate) struct Inventory {
     pub(super) rotw: bool,
     /// Backup inventory and pending trade operations.
     pub(crate) trade: super::trade::TradeItems,
+    /// What ESR's belt columns take.
+    pub(crate) belt_memory: Option<super::belt_refill::BeltMemory>,
     /// Pending cutscene status used by busy and item movement checks.
     pub(crate) cutscene_pending: bool,
 }
@@ -314,6 +317,17 @@ fn same_potion_type(tables: &ItemTables, a: i32, b: i32) -> bool {
         return true;
     }
     let (Some(ra), Some(rb)) = (tables.item(a), tables.item(b)) else { return false };
+    let profile = tables.data_profile();
+    if profile.is_d2rloader() {
+        let rules = profile.settings().belts.as_ref();
+        if let Some(shared) = rules.and_then(|rules| rules.share_column(ra.code().to_le_bytes(), rb.code().to_le_bytes())) {
+            return shared;
+        }
+    }
+    if tables.runtime_profile().uses_d2r34_rules() {
+        // Scrolls and books keep to one kind.
+        return ra.item_type() == rb.item_type() && !matches!(i32::from(ra.item_type()), 18 | 22);
+    }
     let groups: [&[&[u8; 4]]; 3] = [
         &[b"hp1 ", b"hp2 ", b"hp3 ", b"hp4 ", b"hp5 "],
         &[b"mp1 ", b"mp2 ", b"mp3 ", b"mp4 ", b"mp5 "],
@@ -1051,6 +1065,7 @@ mod tests {
             seed: crate::seed::Seed::from_words(1, 2), item_seed: crate::seed::Seed::from_words(3, 4), init_seed: 1,
             mod_seed: 2, stats: Default::default(), variant: 0, prefixes: [0; 3], suffixes: [0; 3], rare_prefix: 0,
             rare_suffix: 0, auto_magic: 0, mods: Vec::new(), action_stamp: 0, unported: Vec::new(), socketed: Vec::new(),
+            shown: Default::default(),
             native: None, named: Default::default(),
         };
         GroundItem { dropped_by, ..GroundItem::new(item, None) }

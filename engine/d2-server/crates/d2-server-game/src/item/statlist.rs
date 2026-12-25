@@ -59,6 +59,9 @@ pub(crate) struct StatCost {
     pub(crate) relations: [OpRelation; 16],
     /// An item holds this percent back only when it has a base value of the raised stat (`item_percent_stat_fix`).
     pub(crate) percent_fix: bool,
+    /// How the value packs a skill (0x30), and the group the tooltip joins to one line (0x3E).
+    pub(crate) encode: u8,
+    pub(crate) group: u16,
     /// `maxstat` (0x32): the stat a direct stat is capped by.
     pub(crate) maxstat: u16,
 }
@@ -98,6 +101,8 @@ pub(crate) fn build_stat_costs(rows: &[Vec<u8>]) -> Vec<StatCost> {
             has_op45: r[0x53] != 0,
             dependents: [0xFFFF; 64],
             percent_fix: false,
+            encode: r[0x30],
+            group: u16_at(r, 0x3E),
             maxstat: u16_at(r, 0x32),
             relations: std::array::from_fn(|k| {
                 let at = 0xDE + 6 * k;
@@ -196,6 +201,8 @@ pub(crate) struct Graph {
     /// Root stat list for each unit.
     pub(crate) roots: Vec<(UnitRef, usize)>,
     pub(crate) env: Env,
+    /// What perks add to items, by item id, for the client.
+    pub(crate) shown: Vec<(u32, super::esr_crafting::Shown)>,
 }
 
 /// Adjust the value for the current time of day.
@@ -221,7 +228,7 @@ pub(crate) fn by_time_adjustment(packed: i32, time_of_day: i32) -> i32 {
 
 impl Graph {
     pub(crate) fn new(env: Env) -> Self {
-        Self { lists: Vec::new(), roots: Vec::new(), env }
+        Self { lists: Vec::new(), roots: Vec::new(), env, shown: Vec::new() }
     }
 
     /// Look up the unit's root list.

@@ -9,7 +9,7 @@ pub(super) const CLEAVE: i32 = 391;
 pub(super) const MIRROR: i32 = 392;
 const AIM: (i32, i32) = (110, 100);
 
-pub(super) fn field(combat: CombatRules, positions: &[(i32, i32)]) -> Area {
+pub(crate) fn field(combat: CombatRules, positions: &[(i32, i32)]) -> Area {
     let mut client = placed_archer();
     client.room = Some(0);
     let game = Game { clients: vec![client], ..Default::default() };
@@ -45,7 +45,7 @@ pub(super) fn field(combat: CombatRules, positions: &[(i32, i32)]) -> Area {
     area
 }
 
-pub(super) fn synthetic() -> CombatRules {
+pub(crate) fn synthetic() -> CombatRules {
     let mut code = Vec::new();
     let mut constant = |v: i16| {
         let offset = code.len() as i32;

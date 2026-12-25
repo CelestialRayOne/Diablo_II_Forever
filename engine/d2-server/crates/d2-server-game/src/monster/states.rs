@@ -219,6 +219,9 @@ pub(crate) enum Expire {
     ShrineStamina,
 }
 
+/// The list of a state whose stats already count elsewhere. Clients see it, the unit's totals leave it out.
+pub(crate) const SHOWN_ONLY: u32 = 1 << 31;
+
 /// Stat list attached to a unit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StatList {
@@ -390,6 +393,7 @@ impl UnitStates {
         let key = key.into();
         self.lists
             .iter()
+            .filter(|l| l.flags & SHOWN_ONLY == 0)
             .filter_map(|l| l.stats.binary_search_by_key(&key, |(k, _)| *k).ok().map(|i| l.stats[i].1))
             .fold(0i32, i32::wrapping_add)
     }

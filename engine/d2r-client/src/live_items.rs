@@ -425,9 +425,9 @@ impl OwnStats<'_> {
         }
     }
 
-    /// The base and runeword lists.
+    /// The base and runeword lists, with what the wearer's perks add.
     fn active(stats: &ItemStats) -> impl Iterator<Item = &d2_items::item_stats::StatList> {
-        stats.lists.iter().filter(|l| matches!(l.kind, StatListKind::Base | StatListKind::Runeword))
+        stats.lists.iter().filter(|l| !matches!(l.kind, StatListKind::Set(_)))
     }
 }
 
@@ -2942,6 +2942,7 @@ fn hover_stats(item: &LiveItem) -> HoverField<HoverStatLists> {
             StatListKind::Base => out.base = hover(list),
             StatListKind::Runeword => out.runeword = hover(list),
             StatListKind::Set(bit) => out.sets.push((bit, hover(list))),
+            StatListKind::Raised => out.raised = hover(list),
         }
     }
     out.complete = lists_trusted(stats);
@@ -6264,7 +6265,7 @@ Odd	odd	1	1	x
         let stats = |id: u32| v.items.iter().find(|i| i.id == id).unwrap().hover.stats.clone();
         let st = |id, value| HoverStat { id, param: 0, value };
         let lists = |base: Vec<HoverStat>, sets: Vec<(u8, Vec<HoverStat>)>, complete| {
-            HoverField::Value(HoverStatLists { base, runeword: Vec::new(), sets, complete })
+            HoverField::Value(HoverStatLists { base, runeword: Vec::new(), raised: Vec::new(), sets, complete })
         };
         assert_eq!(stats(190), lists(vec![], vec![], true), "no modifiers");
         assert_eq!(stats(191), lists(vec![st(39, 10)], vec![], true));

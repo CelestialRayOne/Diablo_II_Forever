@@ -226,6 +226,7 @@ pub fn legacy(frame: &[u8], t: &impl SaveTables, defs: &StatDefs) -> (Fields, bo
                 StatListKind::Set(3) => "stats set4",
                 StatListKind::Set(_) => "stats set5",
                 StatListKind::Runeword => "stats runeword",
+                StatListKind::Raised => "stats raised",
             };
             let s: Vec<String> = list.stats.iter().map(|s| format!("{}/{}={}", s.id, s.param, s.value)).collect();
             o.insert(key, s.join(" "));

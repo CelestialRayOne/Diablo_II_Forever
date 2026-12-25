@@ -325,15 +325,18 @@ impl Loot {
         let item = &inventory.items[index];
         let guid = item.guid;
         let class_id = item.class_id;
-        if !tables.item(class_id).is_some_and(|r| r.useable()) {
-            return (0, true);
-        }
+        let Some(row) = tables.item(class_id).filter(|row| row.useable()) else { return (0, true) };
         // A tome needs at least one charge.
         let is_book = item.item_type == item_type::BOOK;
         if is_book && super::stack::current(item, super::generate::stat::QUANTITY) <= 0 {
             return (0, false);
         }
         if drinker.trade_blocks_use {
+            return (0, false);
+        }
+        if let Some(condition) = row.usage_condition()
+            && calc::evaluate_item_formula(&data.items_code, condition, drinker) == 0
+        {
             return (0, false);
         }
         if self.dispatch_item_spell(client, drinker, index, out) == 0 {
@@ -346,6 +349,10 @@ impl Loot {
         }
         let inventory = self.inventory(client);
         let Some(index) = inventory.items.iter().position(|i| i.guid == guid) else { return (1, false) };
+        if self.keep_used {
+            self.keep_item(client, guid, out);
+            return (1, false);
+        }
         self.lower_cast_skill(client, drinker.guid, index, out);
         let inventory = self.inventory(client);
         clear_cursor_flags(&mut inventory.items, &mut out.packets);
@@ -421,7 +428,7 @@ impl Loot {
     }
 
     /// Equipment can change during the reset. Find the token again by its original GUID.
-    pub(crate) fn consume_respec_token(&mut self, client: usize, player_guid: u32, guid: u32) -> Vec<Vec<u8>> {
+    pub(crate) fn consume_stored_item(&mut self, client: usize, player_guid: u32, guid: u32) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
         if let Some(index) = self.inventory(client).position(guid) {
             self.consume_item(client, player_guid, index, &mut packets);
@@ -479,8 +486,11 @@ impl Loot {
         let item = &inventory.items[index];
         let guid = item.guid;
         let class_id = item.class_id;
-        if item.mode != mode::BELT || !tables.item(class_id).is_some_and(|r| r.useable()) {
-            return (0, true);
+        let Some(row) = tables.item(class_id).filter(|row| item.mode == mode::BELT && row.useable()) else { return (0, true) };
+        if let Some(condition) = row.usage_condition()
+            && calc::evaluate_item_formula(&data.items_code, condition, drinker) == 0
+        {
+            return (0, false);
         }
         if drinker.trade_blocks_use {
             return (0, false);
@@ -495,11 +505,23 @@ impl Loot {
         }
         let inventory = self.inventory(client);
         let index = inventory.items.iter().position(|i| i.guid == guid).expect("drunk item");
+        if self.keep_used {
+            self.keep_item(client, guid, out);
+            return (1, false);
+        }
         self.lower_cast_skill(client, drinker.guid, index, out);
         let inventory = self.inventory(client);
         clear_cursor_flags(&mut inventory.items, &mut out.packets);
         self.consume_item_and_remove(client, index, &mut out.packets);
         (1, false)
+    }
+
+    /// The item stays, and its user's client hears that the use is over.
+    fn keep_item(&mut self, client: usize, guid: u32, out: &mut BeltUse) {
+        clear_cursor_flags(&mut self.inventory(client).items, &mut out.packets);
+        let mut p = vec![0x7C, UNIT_ITEM];
+        p.extend_from_slice(&guid.to_le_bytes());
+        out.packets.push(p);
     }
 
     /// Keep the tome after a cast. Decrement its charges and send the quantity (0x3E), item (0x7C)
@@ -560,6 +582,9 @@ impl Loot {
     /// Books and scrolls select their spell by suffix. Other items use the base row. Initialize a
     /// spell before setting the cursor flag and apply it with the flag set.
     pub(super) fn dispatch_item_spell(&mut self, client: usize, drinker: &mut Drinker<'_>, index: usize, out: &mut BeltUse) -> i32 {
+        if self.casts_scroll {
+            return 1;
+        }
         let data = std::sync::Arc::clone(&self.data);
         let tables = &data.tables;
         let item = &self.inventory(client).items[index];
@@ -1042,6 +1067,7 @@ fn percent_restoration_on_monster(data: &super::ground::LootData, row: &super::t
 
 /// Unit events scheduled by the area for item use commands 0x26, 0x20 and 0x27.
 pub(crate) struct AreaUse {
+    pub(crate) used: bool,
     pub(crate) status: Option<Status>,
     pub(crate) player: crate::monster::ai::UnitId,
     pub(crate) merc: Option<crate::monster::ai::UnitId>,
@@ -1311,6 +1337,7 @@ fn use_in_area_with(
     }
     sync_buff_vitals(st, game);
     Some(AreaUse {
+        used: outcome.used,
         status: outcome.status,
         player: unit,
         merc: merc_id,

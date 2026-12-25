@@ -475,7 +475,7 @@ impl Ctx<'_> {
     }
 
     /// A new flags-4 list on the unit (freed on the next mode change).
-    fn temp_list(&mut self, unit: UnitId, state: u32) -> usize {
+    pub(super) fn temp_list(&mut self, unit: UnitId, state: u32) -> usize {
         let (kind, guid) = (self.u(unit).kind, self.u(unit).guid);
         let mut list = StatList::new(4, 0, kind, guid);
         list.state = state;
@@ -510,6 +510,13 @@ impl Ctx<'_> {
     /// [`Self::aura_stats_into`] with `sksrc()` reading `source`.
     #[allow(clippy::too_many_arguments)]
     fn aura_stats_from(&mut self, calc: UnitId, source: UnitId, owner: UnitId, index: usize, skill_id: i32, level: i32, row: &SkillRow) {
+        // A stat without send bits never reaches a client.
+        let sent = row.aurastat.map(|id| {
+            let width = |&id: &u16| crate::monster::states::send_width(&self.st.rules.states, id);
+            u16::try_from(id).ok().filter(|id| width(id).is_some_and(|width| width.bits > 0))
+        });
+        let stats = |list: &StatList| sent.map(|id| id.map_or(0, |id| list.base(id.into())));
+        let before = stats(&self.u(owner).states.lists[index]);
         for k in 0..6 {
             let id = row.aurastat[k];
             if id < 0 {
@@ -524,6 +531,12 @@ impl Ctx<'_> {
             if id as u32 == stat::ATTACKRATE {
                 list.set_stat(stat::OTHER_ANIMRATE, value, 0);
             }
+        }
+        // The client hears of a state when it turns on or off. New values of one that stays on have to be sent again.
+        let list = &self.u(owner).states.lists[index];
+        let state = list.state;
+        if state != 0 && stats(list) != before && self.u(owner).state(state) && self.improves("state_stat_resync") {
+            self.toggle_gfx(owner, state);
         }
         self.update_anim_speed(calc);
     }
@@ -1162,7 +1175,10 @@ impl Ctx<'_> {
         let roll = (self.um(player).seed.draw() % 100) as i32;
         let column = potion_column(roll, row.param[2], row.param[3]);
         let Some(code) = potion_code(act, self.st.rules.difficulty, column) else { return true };
-        self.drop_found_potion(corpse, code);
+        match self.found_potion_class(code) {
+            Some(treasure) => self.drop_as_killer(player, corpse, Some(treasure)),
+            None => self.drop_found_potion(corpse, code),
+        }
         let frame = self.now();
         self.barb_log(BarbEvent::Potion { frame, corpse, code });
         true
@@ -1209,6 +1225,13 @@ impl Ctx<'_> {
         true
     }
 
+    fn drop_as_killer(&mut self, player: UnitId, corpse: UnitId, one_of: Option<usize>) {
+        let killer = self.u(corpse).target;
+        self.um(corpse).target = Some(player);
+        self.try_drop_treasure_with(corpse, true, one_of);
+        self.um(corpse).target = killer;
+    }
+
     fn search_corpse(&mut self, player: UnitId, corpse: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
         if !self.selectable_corpse(corpse) || self.u(corpse).state(STATE_CORPSE_NOSELECT) {
             return false;
@@ -1220,10 +1243,7 @@ impl Ctx<'_> {
         }
         let roll = (self.um(player).seed.draw() % 100) as i32;
         let tier = find_item_tier(roll, &row.param);
-        let killer = self.u(corpse).target;
-        self.um(corpse).target = Some(player);
-        self.try_drop_treasure_with(corpse, true);
-        self.um(corpse).target = killer;
+        self.drop_as_killer(player, corpse, None);
         let frame = self.now();
         self.barb_log(BarbEvent::FindItem { frame, corpse, tier });
         true

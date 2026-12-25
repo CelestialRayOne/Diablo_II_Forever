@@ -1637,16 +1637,17 @@ impl Ctx<'_> {
             }
             let rate = self.skill_attack_rate(player, skill::ATTACK, arms);
             let record = arms.attack.clone();
-            let speed = anim::player_attack_speed(&record, rate);
+            let mut anim = AnimState::init(record.clone(), anim::player_attack_speed(&record, rate));
+            self.crossbow_timing(player, pmode::ATTACK1, skill::ATTACK, &mut anim);
             let bonus = anim::player_frame_bonus(class, arms.weapon_anim_class);
             let frame = self.now();
             let u = self.um(player);
             u.mode = pmode::ATTACK1;
             u.target = None;
-            u.anim = AnimState::init(record, speed);
+            u.anim = anim;
             u.do_update = true;
             self.st.combat.current_skill.insert(player, skill::ATTACK);
-        self.st.combat.begin_cast(player);
+            self.begin_skill_cast(player, skill::ATTACK);
             self.st.combat.current_owner.remove(&player);
             self.st.combat.ranged.insert(player);
             self.st.combat.do_done.remove(&player);
@@ -1657,7 +1658,8 @@ impl Ctx<'_> {
             self.cancel_town_skill(player, skill::ATTACK);
             return;
         }
-        let (state, bonus) = self.form_attack1(player).unwrap_or_else(|| self.human_melee_animation(player, arms));
+        let (mut state, bonus) = self.form_attack1(player).unwrap_or_else(|| self.human_melee_animation(player, arms));
+        self.crossbow_timing(player, pmode::ATTACK1, skill::ATTACK, &mut state);
         let frame = self.now();
         let u = self.um(player);
         u.mode = pmode::ATTACK1;
@@ -1666,7 +1668,7 @@ impl Ctx<'_> {
         u.do_update = true;
         self.init_form_attack_frame(player, skill::ATTACK);
         self.st.combat.current_skill.insert(player, skill::ATTACK);
-        self.st.combat.begin_cast(player);
+        self.begin_skill_cast(player, skill::ATTACK);
         self.st.combat.current_owner.remove(&player);
         self.st.combat.ranged.remove(&player);
         self.st.combat.do_done.remove(&player);

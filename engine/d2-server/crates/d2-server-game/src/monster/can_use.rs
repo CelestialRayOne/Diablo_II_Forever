@@ -153,6 +153,9 @@ impl Ctx<'_> {
         if per_skill_cooldown && self.u(unit).stat(layer(skill_id, STAT_SKILL_COOLDOWN)) > 0 {
             return false;
         }
+        if let Some(ready) = self.bolt_ready(unit, skill_id) {
+            return ready;
+        }
         let offset = if per_skill_cooldown { row.global_delay } else { row.delay };
         !self.u(unit).state(STATE_SKILLDELAY) || offset == -1 || self.skill_calc_value(unit, offset, skill_id, level) <= 0
     }

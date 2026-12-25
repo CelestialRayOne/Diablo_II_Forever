@@ -66,7 +66,7 @@ pub(crate) fn bind(tables: &ItemTables, items: &mut [Item], records: &[SavedItem
                         row.val_shift & 31
                     };
                     let value = stat.value as i32;
-                    if stat.param > u32::from(u16::MAX)
+                    if (stat.param > u32::from(u16::MAX) && !self_sized)
                         || (row.save_bits == 0 && !self_sized)
                         || (value << shift) >> shift != value
                         || ((self_sized || row.save_bits != 32) && i64::from(value) != stat.value)

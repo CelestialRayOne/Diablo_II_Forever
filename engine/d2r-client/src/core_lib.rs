@@ -18,6 +18,8 @@ pub mod party_feed; // The Party screen roster from the session's player roster
 pub mod inventory_actions;
 pub mod belt_receipt; // NET.client-wiring.c2s.63: the decoded server slot settles an owned 0x63
 pub mod roll_ranges;
+pub mod crossbow; // The bolts of a crossbow
+pub mod item_cooldowns; // The sweeps over cooling items
 pub mod item_requirements; // Confirmed tooltip requirement lines
 pub mod item_sounds;
 pub mod hero_speech; // ui: the full-bag speech (voice, [Game] chat line, 2 s cooldown)

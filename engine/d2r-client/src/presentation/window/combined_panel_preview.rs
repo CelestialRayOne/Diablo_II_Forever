@@ -152,7 +152,7 @@ pub(super) fn make_scene(files: &d2r_assets::gamefiles::GameFiles, tables: &Tabl
     let rules = ItemRules::load(files);
     let item_requirements = RequirementViews::load().publish(
         Some(&rules), &items, Some(PLAYER),
-        PlayerStats { class: Some(PALADIN), level: Some(LEVEL), strength: Some(STRENGTH), dexterity: Some(DEXTERITY) },
+        PlayerStats { class: Some(PALADIN), level: Some(LEVEL), strength: Some(STRENGTH), dexterity: Some(DEXTERITY), perks: 0 },
         &totals, Some(true), None, &|item| wire.header(item),
     );
     items.confirm_inventory_loaded();

@@ -247,6 +247,7 @@ mod tests {
             expansion: true,
             strength: 30,
             dexterity: 20,
+            perks: 0,
             weapon_req_percent: 0,
             quest_record: vec![0; 41],
             world_busy: false,

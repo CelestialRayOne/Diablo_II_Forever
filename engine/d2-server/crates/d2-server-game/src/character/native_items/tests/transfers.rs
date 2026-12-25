@@ -75,6 +75,7 @@ fn native_ground_transfer_waits_for_trade_rollback_and_survives_rejoin() {
             expansion: true,
             strength: 100,
             dexterity: 100,
+            perks: 0,
             weapon_req_percent: 0,
             quest_record: vec![],
             world_busy: false,

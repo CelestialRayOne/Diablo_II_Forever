@@ -90,7 +90,7 @@ pub(crate) fn sync_loaded_equipment(st: &mut State, player: UnitId, client: usiz
 pub(crate) fn wearer(st: &State, player: UnitId) -> Wearer {
     let u = &st.units[player as usize];
     let percent = crate::item::stats::levitation_layer(st, player).map_or(0, |key| u.stat(key));
-    crate::item::stats::equipment_wearer(u, st.rules.expansion, percent)
+    crate::item::stats::equipment_wearer(u, st.rules.data_profile(), st.rules.expansion, percent)
 }
 
 /// The combat copy of a carried item: its Items.txt profile, the base stats and the
@@ -810,7 +810,12 @@ impl Area {
             0x23 => loot.item_to_belt(client, guid, packet),
             0x24 => loot.item_from_belt(client, guid, packet),
             0x25 => loot.swap_belt_item(client, guid, packet),
-            0x28 => loot.socket_item_in_game(client, packet, self.st.ladder, open_host),
+            0x28 => {
+                let ladder = self.st.ladder;
+                loot.made_for(crate::item::esr_crafting::Maker::new(current.perks, Default::default()), |loot| {
+                    loot.socket_item_in_game(client, packet, ladder, open_host)
+                })
+            }
             0x29 => loot.scroll_into_book(&mut self.st.map, client, guid, pos, packet),
             0x2A => loot.item_to_cube(client, guid, current.class_id, pos, packet),
             // A failed swap that reports completion counts as invalid parameters.
@@ -1202,6 +1207,7 @@ impl Area {
             item_format: if self.st.rules.expansion { 0x65 } else { 2 },
             // Exclude ladder-only recipes only in closed non-ladder realm games.
             ladder_excluded: self.st.closed_non_ladder(),
+            perks: crate::item::equip::perks(self.st.rules.data_profile(), |id| u.base_stats().get(&id.into()).copied().unwrap_or(0)),
         };
         let mut loot = self.st.loot.take()?;
         // A portal quest can replace an earlier sound while the inventory is

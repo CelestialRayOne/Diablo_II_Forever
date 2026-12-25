@@ -235,7 +235,7 @@ pub fn binds_shown(store: &d2r_ui::options::store::Shared) -> bool {
 /// The bind row's buttons (module note): the server's hotkey slots with a skill and a key, in slot order, each with
 /// its installed icon (`icon_of`, the window's skill tables), key name, quantity and the use check (`unusable` of the
 /// skill and its owner, [`super::skill_use::Rule`]). Empty while hidden.
-pub fn bind_row<'a>(shown: bool, snapshot: &Snapshot, icon_of: impl Fn(u16) -> Option<Icon<'a>>, unusable: impl Fn(u16, Option<u32>) -> bool, skill_keys: &'a [Option<String>; 16]) -> Vec<SkillSlot<'a>> {
+pub fn bind_row<'a>(shown: bool, snapshot: &Snapshot, icon_of: impl Fn(u16) -> Option<Icon<'a>>, unusable: impl Fn(u16, Option<u32>) -> bool, bolts: impl Fn(u16) -> Option<crate::crossbow::BoltView>, skill_keys: &'a [Option<String>; 16]) -> Vec<SkillSlot<'a>> {
     let Some(view) = snapshot.skills.as_deref().filter(|_| shown) else { return Vec::new() };
     view.hotkeys
         .iter()
@@ -245,7 +245,8 @@ pub fn bind_row<'a>(shown: bool, snapshot: &Snapshot, icon_of: impl Fn(u16) -> O
             let key = key.as_deref().filter(|k| !k.trim().is_empty())?;
             let icon = icon_of(h.skill)?;
             let quantity = view.selectable.iter().find(|s| s.id == h.skill && s.source == h.source).and_then(|s| s.quantity).map(u32::from);
-            Some(SkillSlot { icon: Some(icon), hotkey: Some(key), quantity, unusable: unusable(h.skill, h.source) })
+            let bolts = bolts(h.skill);
+            Some(SkillSlot { icon: Some(icon), hotkey: Some(key), quantity: bolts.map(|bolts| bolts.ready).or(quantity), unusable: unusable(h.skill, h.source), reload: bolts.and_then(|bolts| bolts.left) })
         })
         .collect()
 }

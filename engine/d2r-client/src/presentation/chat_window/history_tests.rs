@@ -29,7 +29,7 @@ fn messages(wrapped: &str) -> Vec<MessageLine> {
     ]));
     let long = format!("|cFF36a9C4{wrapped}|rEnd");
     for (kind, base, name, body) in [
-        (1, 3, "Ivy", "ÿc6Ink ÿc7Gold ÿc:Pine ÿc;PlÿcUum ÿc<Leaf |c00FF9933Sun|r Sky"),
+        (1, 3, "Ivy", "ÿc6Ink ÿc7Gold ÿc:Pine ÿc;Plÿcuum ÿc<Leaf |c00FF9933Sun|r Sky"),
         (4, 1, "", long.as_str()),
         (2, 3, "Ash", "ÿc;Café |C00FF9933Sun|R Moss"),
         (6, 3, "ÿc4Ivy", "ÿc1Hot |C00FF9933Sun|R Mist"),
@@ -159,7 +159,7 @@ fn check_other_lines(window: &mut ChatWindow, realm: &mut RealmLink, a: &Assets)
 
 // BNCS carries the control prefix as one byte. Synthetic 0x26 frames below use UTF-8.
 fn mixed_body() -> String {
-    d2_bnet::wire::bytes_text(b"\xffc6I\xffcAn\xffcMk\xffc7G\xffcUo\xffculd\xffc0D|C0036A9C4C|RR")
+    d2_bnet::wire::bytes_text(b"\xffc6I\xffcan\xffcmk\xffc7G\xffcxo\xffculd\xffc0D|C0036A9C4C|RR")
 }
 
 fn body_runs(base: Color) -> Vec<(String, Color)> {
@@ -186,7 +186,7 @@ fn incoming_chat_slots_and_letters_survive_history_and_overhead_routing() {
     let body = mixed_body();
     let mut unresolved = Vec::new();
     assert_eq!(chat_runs(&body, [1.; 4], &look, &mut unresolved), body_runs([1.; 4]));
-    assert_eq!(unresolved, ['A', 'M', 'U', 'u']);
+    assert_eq!(unresolved, ['a', 'm', 'x', 'u']);
 
     let world = crate::world::ClientWorld::new("Wren");
     let mut wire = Wire::new();

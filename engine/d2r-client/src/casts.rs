@@ -782,9 +782,16 @@ pub struct SkillCosts {
     rows: HashMap<u16, CostRow>,
     /// `TargetAlly` / `TargetPet` ([`SkillCosts::with_friendly_targets`]).
     friendly: FriendlyTargets,
+    /// The `globaldelay` cells that are not empty.
+    global_delays: HashMap<u16, String>,
 }
 
 impl SkillCosts {
+    /// The formula of the cooldown all skills share.
+    pub fn global_delay(&self, skill: u16) -> Option<&str> {
+        self.global_delays.get(&skill).map(String::as_str)
+    }
+
     pub fn parse(text: &str) -> Result<Self, String> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut lines = text.lines();
@@ -843,6 +850,9 @@ impl SkillCosts {
             let parse_delay_ticks = |c: Option<usize>| -> u32 {
                 c.and_then(|i| cell(i).parse::<u32>().ok()).unwrap_or(0)
             };
+            if let Some(text) = col("globaldelay").ok().map(|c| cell(c).trim_matches('"')).filter(|text| !matches!(*text, "" | "0")) {
+                table.global_delays.insert(skill, text.to_owned());
+            }
             let delay_ticks = parse_delay_ticks(delay).max(parse_delay_ticks(localdelay));
             let range_cell = range.map(|c| cell(c)).unwrap_or("");
             let srvdofunc_val = srvdofunc.and_then(|c| cell(c).parse::<u16>().ok()).unwrap_or(0);
@@ -1434,6 +1444,8 @@ pub struct CastGuard {
     /// Latest computed effective skill levels (from `skill_ui_bonus::levels`)
     /// so the current-mana guard enforces mana costs even when 0x21 bonus is stale or for item-granted o-skills.
     effective_levels: std::collections::BTreeMap<u16, u16>,
+    /// The ready bolts of a held crossbow.
+    bolts: Option<u32>,
 }
 
 /// What one held frame does ([`CastGuard::plan_held`]).
@@ -1590,6 +1602,11 @@ impl CastGuard {
         Self { costs, ..Self::default() }
     }
 
+    /// Skills with a shared cooldown fire these bolts instead.
+    pub fn set_bolts(&mut self, bolts: Option<u32>) {
+        self.bolts = bolts;
+    }
+
     /// Update computed effective levels before planning a cast.
     pub fn set_effective_levels(&mut self, levels: std::collections::BTreeMap<u16, u16>) {
         self.effective_levels = levels;
@@ -1726,7 +1743,11 @@ impl CastGuard {
         {
             return Err(CastRefusal::NoQuantity(skill));
         }
-        if f.skill_delay && row.is_some_and(|r| r.has_delay) && skill_delay_on() {
+        let bolts = self.bolts.filter(|_| self.costs.as_ref().is_some_and(|costs| costs.global_delay(skill).is_some()));
+        if bolts == Some(0) {
+            return Err(CastRefusal::SkillDelay(skill));
+        }
+        if bolts.is_none() && f.skill_delay && row.is_some_and(|r| r.has_delay) && skill_delay_on() {
             return Err(CastRefusal::SkillDelay(skill));
         }
         let (target, subtile) = match aim {

@@ -833,6 +833,7 @@ fn starter_network(session: Session, world: ClientWorld) -> Box<Network> {
         skill_rules: Some(load_skill_requirements().expect("installed skill requirements")),
         sockets_filled: HashMap::new(),
         requirement_views: crate::item_requirements::RequirementViews::load(),
+        item_cooldowns: Default::default(),
         started: Instant::now(),
         player: None,
         stash: StashSession::default(),

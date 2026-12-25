@@ -269,8 +269,9 @@ pub(super) fn unresolved_saved_runeword(tables: &ItemTables, item: &Item) -> boo
 /// Match completed recipes by exact rune order and socket count, rejecting excluded types and
 /// requiring an included type.
 pub(crate) fn calculate_runeword<'t>(tables: &'t ItemTables, item: &Item) -> Option<&'t RuneRow> {
-    // The unsigned range covers magic through tempered.
-    if (item.quality.wrapping_sub(super::drop::quality::MAGIC) as u32) <= 5 {
+    // The unsigned range covers magic through tempered. ESR makes runewords in magic items.
+    let magic = item.quality == super::drop::quality::MAGIC && item.flags & flag::RUNEWORD != 0 && super::esr_finds::rules(tables).is_some();
+    if !magic && (item.quality.wrapping_sub(super::drop::quality::MAGIC) as u32) <= 5 {
         return None;
     }
     let row = tables.item(item.class_id)?;

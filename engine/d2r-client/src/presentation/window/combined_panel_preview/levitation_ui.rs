@@ -261,6 +261,7 @@ fn levitation_card_and_equip(build: u32) {
         assert_eq!((world.player_id, hud.class), (Some(PLAYER), Some(7)));
         let attr = |id| hud.attributes.get(&id).copied();
         let stats = PlayerStats {
+            perks: 0,
             class: hud.class,
             level: attr(12),
             strength: attr(0),

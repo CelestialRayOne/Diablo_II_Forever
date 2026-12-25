@@ -79,6 +79,11 @@ pub(crate) trait ItemUnits {
     /// seed)`.
     fn create_item_unit(&mut self) -> (u32, Seed, Seed);
 
+    /// Whom the item is made for.
+    fn maker(&self) -> super::esr_crafting::Maker {
+        Default::default()
+    }
+
     /// One bit per uniqueitems row. `None` disables both filtering and marking.
     fn unique_spawn(&mut self) -> Option<&mut [u32]> {
         None
@@ -136,6 +141,8 @@ pub(crate) struct Item {
     pub(crate) native: Option<std::sync::Arc<super::native::Origin>>,
     /// Name, ear level and realm data.
     pub(crate) named: Named,
+    /// What its wearer's perks add, for the client. Never saved.
+    pub(crate) shown: super::esr_crafting::Shown,
 }
 
 /// Saved fields for ears, personalized items and realm data.
@@ -252,6 +259,7 @@ pub(crate) fn create_item_instance_with_forced(tables: &ItemTables, units: &mut 
         action_stamp: 0,
         unported: Vec::new(),
         socketed: Vec::new(),
+        shown: Default::default(),
         native: None,
         named: Default::default(),
     };
@@ -262,6 +270,7 @@ pub(crate) fn create_item_instance_with_forced(tables: &ItemTables, units: &mut 
         // Discard body parts from non-player sources.
         return None;
     }
+    super::esr_crafting::finish(tables, &mut item, units);
     Some(item)
 }
 
@@ -531,7 +540,7 @@ fn apply_quality_and_affixes_forced(tables: &ItemTables, item: &mut Item, ctx: &
         return false;
     }
     if item.version >= 100 {
-        apply_ethereal(tables, item, &ctx);
+        apply_ethereal(tables, item, &ctx, units.maker());
     }
     if matches!(item.quality, quality::LOW | quality::NORMAL | quality::SUPERIOR) {
         roll_socket_count(tables, item, &ctx);
@@ -638,7 +647,7 @@ pub(crate) fn has_durability(tables: &ItemTables, item: &Item) -> bool {
 }
 
 /// Roll ethereal status.
-fn apply_ethereal(tables: &ItemTables, item: &mut Item, ctx: &GenContext) {
+fn apply_ethereal(tables: &ItemTables, item: &mut Item, ctx: &GenContext, maker: super::esr_crafting::Maker) {
     if ctx.flags & NO_ETHEREAL != 0 {
         return;
     }
@@ -655,16 +664,20 @@ fn apply_ethereal(tables: &ItemTables, item: &mut Item, ctx: &GenContext) {
     if tables.item(class).expect("item row").quest() {
         return;
     }
-    let ethereal = item.item_seed.draw_below(100) < 5;
+    let ethereal = item.item_seed.draw_below(100) < super::esr_crafting::ethereal_chance(tables, class, maker);
     if ctx.flags & 4 != 0 || ethereal {
         apply_ethereal_bonus(tables, item);
-        // Halve maximum durability here so property function 23 can apply the bonus independently.
-        if has_durability(tables, item) {
-            let max = item.stat(stat::MAXDURABILITY) / 2 + 1;
-            item.set(stat::MAXDURABILITY, max);
-            // Include the superior item's maximum durability percentage from operation 13.
-            item.set(stat::DURABILITY, affix::max_durability(tables, item));
-        }
+        halve_durability(tables, item);
+    }
+}
+
+/// Halve maximum durability apart from the bonus so property function 23 can apply that independently.
+pub(crate) fn halve_durability(tables: &ItemTables, item: &mut Item) {
+    if has_durability(tables, item) {
+        let max = item.stat(stat::MAXDURABILITY) / 2 + 1;
+        item.set(stat::MAXDURABILITY, max);
+        // Include the superior item's maximum durability percentage from operation 13.
+        item.set(stat::DURABILITY, affix::max_durability(tables, item));
     }
 }
 

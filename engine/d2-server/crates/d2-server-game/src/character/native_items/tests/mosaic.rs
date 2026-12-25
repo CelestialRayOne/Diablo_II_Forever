@@ -50,7 +50,7 @@ pub(in crate::character) fn equipped_claws(data: &Arc<LootData>, tables: &dyn Sa
     loot.set_native_inventory_owner(0, ASSASSIN, 3).unwrap();
     loot.inventory(0).native = true;
     let wearer = crate::item::equip::Wearer {
-        class_id: i32::from(ASSASSIN), level: 60, strength: 100, dexterity: 100, weapon_req_percent: 0, expansion: true,
+        class_id: i32::from(ASSASSIN), level: 60, strength: 100, dexterity: 100, perks: 0, weapon_req_percent: 0, expansion: true,
     };
     for (guid, slot) in [(100, 4), (200, 5)] {
         add_base(&mut loot, guid, b"9tw ");

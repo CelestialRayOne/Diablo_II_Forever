@@ -1527,6 +1527,28 @@ enum Departure {
     Rejected,
 }
 
+/// A character the game cannot take. Nothing of it is in the game yet, so only its own connection ends.
+#[derive(Debug)]
+pub(crate) struct JoinRefused(String);
+
+impl JoinRefused {
+    pub(crate) fn error(cause: &io::Error) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, Self(cause.to_string()))
+    }
+
+    fn is(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|inner| inner.is::<Self>())
+    }
+}
+
+impl std::fmt::Display for JoinRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "this character cannot enter the game: {}", self.0)
+    }
+}
+
+impl std::error::Error for JoinRefused {}
+
 #[derive(Default)]
 struct Drain {
     survivors: Vec<Connection<PeerStream>>,
@@ -3497,7 +3519,9 @@ fn sync_egress_game(
             Ok(()) => session.egress = Some(SessionEgress::Bootstrap),
             Err(error) => {
                 session.close(false);
-                if !application.native_save_failed(session.peer) {
+                if JoinRefused::is(&error) {
+                    eprintln!("peer {:?}: {error}", session.peer.connection);
+                } else if !application.native_save_failed(session.peer) {
                     drain.fail(error, stop);
                 }
             }

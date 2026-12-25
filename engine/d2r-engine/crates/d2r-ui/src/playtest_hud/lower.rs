@@ -229,7 +229,7 @@ pub(crate) struct LowerHudCache {
     skill_buttons: [Option<SkillButton>; 2],
     belt_arrow: Option<(SheetRef, [f32; 2], f32)>,
     pub(crate) belt: Option<(BeltLayout, TextSpec)>,
-    level_ups: [Option<LevelUp>; 3],
+    level_ups: [Option<LevelUp>; 4],
     skill_bind: Option<SkillBind>,
 }
 
@@ -265,7 +265,7 @@ pub fn sheet_files(assets: &Assets) -> Vec<String> {
         push(fields_assets(assets, widget(&hud, &[name, "BallImage"])).get("filename").and_then(Value::as_str));
         push(fields_assets(assets, widget(&hud, &[name, "EdgeImage"])).get("filename").and_then(Value::as_str));
     }
-    for name in ["ExpBar", "StaminaBar", "RunButton", "BeltPopupArrow", "StatUp", "SkillUp", "QuestAlert"] {
+    for name in ["ExpBar", "StaminaBar", "RunButton", "BeltPopupArrow", "StatUp", "SkillUp", "QuestAlert", "SpecializationAlert"] {
         push(fields_assets(assets, widget(&hud, &[name])).get("filename").and_then(Value::as_str));
     }
     if let Some(children) = widget(&hud, &["MiniMenu"]).and_then(|m| m.get("children")).and_then(Value::as_array) {
@@ -421,7 +421,7 @@ impl LowerHudCache {
             (b, TextSpec::from_hotkey(&label, 1.))
         });
 
-        let level_ups = ["StatUp", "SkillUp", "QuestAlert"].map(|name| {
+        let level_ups = ["StatUp", "SkillUp", "QuestAlert", "SpecializationAlert"].map(|name| {
             let f = fields_assets(assets, widget(&hud, &[name]));
             let file = f.get("filename").and_then(Value::as_str)?;
             let sheet = assets.sheet(file)?;
@@ -432,6 +432,8 @@ impl LowerHudCache {
                 .and_then(Value::as_str)
                 .map(|s| assets.text(s));
             let lf = fields_assets(assets, widget(&hud, &[name, "Label"]));
+            // A mod's button has its text in the label.
+            let label_text = label_text.or_else(|| lf.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).map(|t| assets.text(t)));
             Some(LevelUp {
                 sheet,
                 offset: offset(&f),
@@ -522,6 +524,8 @@ pub struct SkillSlot<'a> {
     /// The skill cannot be used here (the client's town rule): the icon draws with
     /// [`UNUSABLE_TINT`].
     pub unusable: bool,
+    /// The share of a reload that is still to go.
+    pub reload: Option<f32>,
 }
 
 /// The installed HUD layouts specify no tint for unusable skill icons. The red tint is the mean of three
@@ -533,6 +537,12 @@ pub const UNUSABLE_TINT: [f32; 4] = [0.924, 0.232, 0.232, 1.0];
 /// The icon multiply of `slot`.
 fn slot_tint(slot: &SkillSlot<'_>) -> [f32; 4] {
     if slot.unusable { UNUSABLE_TINT } else { [1.; 4] }
+}
+
+fn draw_reload(ui: &mut Ui<'_>, slot: &SkillSlot<'_>, icon: Rect) {
+    if let Some(share) = slot.reload {
+        crate::inventory::draw_shade(ui, share, icon);
+    }
 }
 
 /// The mini menu buttons with a new-content state (`statusUpdate*` frames).
@@ -567,6 +577,8 @@ pub struct LowerHud<'a> {
     pub right_skill: SkillSlot<'a>,
     /// bottom belt row, left to right (item inventory sprite and frame)
     pub belt: [Option<Icon<'a>>; 4],
+    /// The items of that row, for their cooldowns.
+    pub belt_items: [u32; 4],
     pub belt_hotkeys: [Option<&'a str>; 4],
     /// Stacked potion counts per belt column when > 1 (drawn bottom-right on the closed belt row).
     pub belt_counts: [Option<u8>; 4],
@@ -574,6 +586,8 @@ pub struct LowerHud<'a> {
     pub stat_points: bool,
     pub skill_points: bool,
     pub new_quest: bool,
+    /// Points to spend in the specialization window of a mod.
+    pub specialization: bool,
     pub left_panel_open: bool,
     pub right_panel_open: bool,
     pub mini_menu_open: bool,
@@ -718,6 +732,7 @@ pub struct HudEvents {
     pub stat_up: bool,
     pub skill_up: bool,
     pub quest_alert: bool,
+    pub specialization: bool,
     /// Clicked Life or Mana globe to toggle pinned permanent value readout.
     pub globe_toggle: bool,
     /// Clicked the Life globe specifically.
@@ -1333,6 +1348,7 @@ fn draw_lower_cached(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
         let r = sprite_rect(ui, &s, at(ui, o, sb.offset), sb.scale);
         let resp = ui.interact(id(&["lower_hud", name]), r, true);
         ui.image_in(&s, icon.frame, r, slot_tint(&slot));
+        draw_reload(ui, &slot, r);
         if resp.clicked {
             if idx == 0 { ev.left_skill = true } else { ev.right_skill = true }
         }
@@ -1360,7 +1376,9 @@ fn draw_lower_cached(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
             if let Some(icon) = hud_state.belt[i]
                 && let Some(s) = ui.sheet(layout_name(icon.sheet))
             {
-                ui.image_in(&s, icon.frame, belt.item_rect(ui, cell, &s), [1.; 4]);
+                let at = belt.item_rect(ui, cell, &s);
+                ui.image_in(&s, icon.frame, at, [1.; 4]);
+                crate::inventory::draw_cooldown(ui, hud_state.belt_items[i], at);
             }
             if let Some(key) = hud_state.belt_hotkeys[i].filter(|k| !k.trim().is_empty()) {
                 let [x_pad, y_pad] = belt.cell_padding;
@@ -1374,7 +1392,7 @@ fn draw_lower_cached(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
         }
     }
 
-    for (idx, (name, shown)) in [("StatUp", hud_state.stat_points), ("SkillUp", hud_state.skill_points), ("QuestAlert", hud_state.new_quest)].into_iter().enumerate() {
+    for (idx, (name, shown)) in [("StatUp", hud_state.stat_points), ("SkillUp", hud_state.skill_points), ("QuestAlert", hud_state.new_quest), ("SpecializationAlert", hud_state.specialization)].into_iter().enumerate() {
         if !shown {
             continue;
         }
@@ -1394,6 +1412,7 @@ fn draw_lower_cached(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
         match idx {
             0 => ev.stat_up = clicked,
             1 => ev.skill_up = clicked,
+            3 => ev.specialization = clicked,
             _ => ev.quest_alert = clicked,
         }
         if let Some(text) = lu.label_text.as_ref() {
@@ -1521,6 +1540,7 @@ pub fn draw_lower(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
         let r = sprite_rect(ui, &s, p, rect_scale(&f));
         let resp = ui.interact(id(&["lower_hud", name]), r, true);
         ui.image_in(&s, icon.frame, r, slot_tint(&slot)); // Red when unusable
+        draw_reload(ui, &slot, r);
         if resp.clicked {
             if name == "LeftSkillButton" { ev.left_skill = true } else { ev.right_skill = true }
         }
@@ -1555,7 +1575,9 @@ pub fn draw_lower(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
             if let Some(icon) = hud_state.belt[i]
                 && let Some(s) = ui.sheet(layout_name(icon.sheet))
             {
-                ui.image_in(&s, icon.frame, belt.item_rect(ui, cell, &s), [1.; 4]);
+                let at = belt.item_rect(ui, cell, &s);
+                ui.image_in(&s, icon.frame, at, [1.; 4]);
+                crate::inventory::draw_cooldown(ui, hud_state.belt_items[i], at);
             }
             if let Some(key) = hud_state.belt_hotkeys[i].filter(|k| !k.trim().is_empty()) {
                 let [x_pad, y_pad] = belt.cell_padding;
@@ -1571,7 +1593,7 @@ pub fn draw_lower(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
     }
 
     // ---- level-up buttons
-    for (name, shown) in [("StatUp", hud_state.stat_points), ("SkillUp", hud_state.skill_points), ("QuestAlert", hud_state.new_quest)] {
+    for (name, shown) in [("StatUp", hud_state.stat_points), ("SkillUp", hud_state.skill_points), ("QuestAlert", hud_state.new_quest), ("SpecializationAlert", hud_state.specialization)] {
         if !shown {
             continue;
         }
@@ -1594,6 +1616,7 @@ pub fn draw_lower(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
         match name {
             "StatUp" => ev.stat_up = clicked,
             "SkillUp" => ev.skill_up = clicked,
+            "SpecializationAlert" => ev.specialization = clicked,
             _ => ev.quest_alert = clicked,
         }
         if let Some(text) = f.get("labels").and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str) {
@@ -1645,6 +1668,7 @@ pub fn draw_skill_binds(ui: &mut Ui<'_>, binds: &[SkillSlot<'_>]) {
                 h: fh as f32 * scale,
             });
             ui.image_in(&s, icon.frame, r, slot_tint(slot));
+            draw_reload(ui, slot, r);
             labels.push((slot, r));
         }
         for (slot, r) in labels {
@@ -1670,6 +1694,7 @@ pub fn draw_skill_binds(ui: &mut Ui<'_>, binds: &[SkillSlot<'_>]) {
             let (col, row) = ((i % sb.per_row) as f32, (i / sb.per_row) as f32);
             let r = Rect::new(first.x + col * first.w, first.y - row * first.h, first.w, first.h);
             ui.image_in(&s, icon.frame, r, slot_tint(slot));
+            draw_reload(ui, slot, r);
             labels.push((slot, r));
         }
         for (slot, r) in labels {
@@ -1702,6 +1727,7 @@ pub fn draw_skill_binds(ui: &mut Ui<'_>, binds: &[SkillSlot<'_>]) {
         let (col, row) = ((i % per_row) as f32, (i / per_row) as f32);
         let r = Rect::new(first.x + col * first.w, first.y - row * first.h, first.w, first.h);
         ui.image_in(&s, icon.frame, r, slot_tint(slot)); // Red when unusable
+        draw_reload(ui, slot, r);
         labels.push((slot, r));
     }
     for (slot, r) in labels {
@@ -2049,6 +2075,7 @@ fn draw_lower_classic(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
         let r = transform.rect(LRect { x: cx + off[0], y: off[1], w: fw as f32 * scale, h: fh as f32 * scale });
         let resp = ui.interact(id(&["lower_hud", name]), r, true);
         ui.image_in(&s, icon.frame, r, slot_tint(&slot));
+        draw_reload(ui, &slot, r);
         if resp.clicked {
             if idx == 0 { ev.left_skill = true } else { ev.right_skill = true }
         }
@@ -2145,6 +2172,7 @@ fn draw_lower_classic(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
                     ui.px(fh as f32),
                 );
                 ui.image_in(&s, icon.frame, dst, [1.; 4]);
+                crate::inventory::draw_cooldown(ui, hud_state.belt_items[i], dst);
             }
             if let Some(key) = hud_state.belt_hotkeys[i].filter(|k| !k.trim().is_empty()) {
                 ui.push_clip(Rect::new(cell.x, cell.y, cell.w + ui.px(belt.cell_padding[0]), cell.h + ui.px(belt.cell_padding[1])));
@@ -2172,7 +2200,7 @@ fn draw_lower_classic(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
     }
 
     // Level-up buttons (`PANEL/levelsocket` + `PANEL/level`).
-    for (name, shown) in [("StatUp", hud_state.stat_points), ("SkillUp", hud_state.skill_points), ("QuestAlert", hud_state.new_quest)] {
+    for (name, shown) in [("StatUp", hud_state.stat_points), ("SkillUp", hud_state.skill_points), ("QuestAlert", hud_state.new_quest), ("SpecializationAlert", hud_state.specialization)] {
         if !shown {
             continue;
         }
@@ -2226,6 +2254,7 @@ fn draw_lower_classic(ui: &mut Ui<'_>, hud_state: &LowerHud<'_>) -> HudEvents {
         match name {
             "StatUp" => ev.stat_up = clicked,
             "SkillUp" => ev.skill_up = clicked,
+            "SpecializationAlert" => ev.specialization = clicked,
             _ => ev.quest_alert = clicked,
         }
         if let Some(raw_label) = f.get("labels").and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str) {

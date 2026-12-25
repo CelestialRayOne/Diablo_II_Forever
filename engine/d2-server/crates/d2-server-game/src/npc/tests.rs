@@ -171,7 +171,7 @@ fn body_part_price_uses_source_class_and_difficulty_before_vendor_scaling() {
 
 /// Bare item of the requested class without stat modifiers.
 fn bare(class_id: i32, code: u32, item_type: i32, quality: i32) -> Item {
-    Item {
+    Item { shown: Default::default(),
         guid: 7,
         class_id,
         code,

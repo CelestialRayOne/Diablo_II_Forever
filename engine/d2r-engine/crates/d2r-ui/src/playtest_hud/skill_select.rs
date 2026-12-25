@@ -724,7 +724,7 @@ mod tests {
             let input = Input { cursor: at, ..Default::default() };
             let mut sel = SkillSelect { open: Some(Side::Left) };
             let mut ui = Ui::new(&assets, &mut fonts, &input, &mut st, 1920, 1080);
-            let left = super::super::SkillSlot { icon: Some(choices[1].icon), hotkey: None, quantity: None, unusable: false };
+            let left = super::super::SkillSlot { icon: Some(choices[1].icon), ..Default::default() };
             super::super::draw_lower(&mut ui, &super::super::LowerHud { left_skill: left, ..Default::default() });
             sel.draw(&mut ui, &choices, Some((0, None)), WeaponSet::One, Some(("1", "8")));
             let list = ui.finish().0;

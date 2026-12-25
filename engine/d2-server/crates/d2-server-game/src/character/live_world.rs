@@ -201,12 +201,13 @@ fn restored_quest_items(tables: &crate::item::tables::ItemTables, inventory: &cr
         .collect()
 }
 
-fn join_wearer(client: &Client, player: &LivePlayer) -> crate::item::equip::Wearer {
+fn join_wearer(profile: crate::DataProfile, client: &Client, player: &LivePlayer) -> crate::item::equip::Wearer {
     crate::item::equip::Wearer {
         class_id: i32::from(client.class),
         level: i32::from(client.level),
         strength: player.strength,
         dexterity: player.dexterity,
+        perks: crate::item::equip::perks(profile, |id| player.saved_stats.iter().find(|(stat, _)| *stat == id).map_or(0, |(_, value)| *value)),
         weapon_req_percent: 0,
         expansion: player.expansion,
     }
@@ -221,7 +222,7 @@ fn restore_join_equipment(client: &mut Client, player: &LivePlayer, loot: &mut L
     };
     use crate::monster::live::stat;
 
-    let wearer = join_wearer(client, player);
+    let wearer = join_wearer(loot.data.tables.data_profile(), client, player);
     let Some(vitals) = client.unit.as_mut() else { return };
     let Some(inv) = loot.inventories.iter_mut().find(|inv| inv.client == index && !inv.items.is_empty()) else {
         // A nonempty saved list can lose every root during placement.
@@ -2283,6 +2284,10 @@ pub struct LiveWorld {
     pending_travel: Vec<live_world_act::PendingTravel>,
     /// Outbound mod-channel messages emitted during the current frame before peer fanout.
     mod_outbox: Vec<d2_mod::OutboundModMessage>,
+    /// ESR's specializations, read from its settings once.
+    perks: std::sync::OnceLock<Option<std::sync::Arc<d2_tables::perks::Perks>>>,
+    ascendancies: std::sync::OnceLock<Option<std::sync::Arc<d2_tables::ascendancies::Ascendancies>>>,
+    ascended: Vec<live_world_ascendancies::Ascended>,
     /// Encoded outbound `0xEC` mod-channel frames waiting per peer.
     peer_mod_outbox: BTreeMap<Peer, Vec<Vec<u8>>>,
     /// Outbound D2GS packet injections emitted during the current frame before peer fanout.
@@ -2396,6 +2401,7 @@ impl LiveWorld {
         // The loot's item units draw the game stream (`adopt_game` with the shared GUIDs below).
         let mut game_loot = Loot::new(loot, forced_seed);
         game_loot.set_runtime_profile(profile);
+        game_loot.npc_tables = Some(npc_tables.clone());
         area.st.loot = Some(game_loot);
         area.st.combat.game_seed = rng.share_game();
         // Share one counter per unit type across population, summons, hirelings and loot.
@@ -2463,6 +2469,9 @@ impl LiveWorld {
             pending_travel: Vec::new(),
             clone_trigger: live_world_clone::CloneTrigger::default(),
             mod_outbox: Vec::new(),
+            perks: Default::default(),
+            ascendancies: Default::default(),
+            ascended: Vec::new(),
             peer_mod_outbox: BTreeMap::new(),
             packet_injections: Vec::new(),
             peer_injected_packets: BTreeMap::new(),
@@ -2701,7 +2710,7 @@ impl LiveWorld {
         let index = self.game.clients.len();
         let guid = client.guid;
         if let Some(native) = &player.native_items {
-            native.preflight(&self.area, player, client.class)?;
+            native.preflight(&self.area, player, client.class).map_err(|error| crate::multi_peer::JoinRefused::error(&error))?;
         }
         // Create and link the player. The unit stays new through its first update frame.
         let created = self.rng.create_unit(UnitType::Player);
@@ -2750,7 +2759,7 @@ impl LiveWorld {
             if player.created {
                 loot.keep_created_flags(index);
             }
-            let wearer = (!player.created).then(|| join_wearer(&client, player));
+            let wearer = (!player.created).then(|| join_wearer(loot.data.tables.data_profile(), &client, player));
             let verified = loot.unported.len() == reported
                 && loot.prepare_restored_player(index, &mut restored, records, saved_list, self.area.st.ladder, wearer.as_ref());
             let messages = loot.updated_item_messages(index, guid);
@@ -4453,7 +4462,7 @@ impl LiveWorld {
         })?;
         if respec {
             self.respec_player(index);
-            self.area.consume_respec_token(&mut self.game, index, item);
+            self.area.consume_stored_item(&mut self.game, index, item);
         }
         Ok(())
     }
@@ -4706,6 +4715,14 @@ impl LiveWorld {
         self.npc_finish_updates();
         self.npc_level_changes();
         self.npc_check_level_ups();
+        self.settle_specialization_points();
+        self.settle_ascendancies();
+        self.settle_finds();
+        for (index, unit, stat, bolts) in self.area.st.reload_crossbows() {
+            self.write_own_stats(index, unit, &[(stat, bolts)]);
+        }
+        self.refill_belts();
+        self.settle_alchemy()?;
         // Release pending room deletions in all loaded acts after unit updates.
         for act_slot in self.acts.iter_mut().flatten() {
             act_slot.world.drlg_deletes.clear();
@@ -5135,6 +5152,10 @@ mod live_world_cmds;
 mod live_world_approach;
 #[path = "live_world_social_cmds.rs"]
 mod live_world_social_cmds;
+#[path = "live_world_ascendancies.rs"]
+mod live_world_ascendancies;
+#[path = "live_world_specializations.rs"]
+mod live_world_specializations;
 #[path = "live_world_debug.rs"]
 mod live_world_debug;
 pub use live_world_debug::{DebugCommand, DebugReply, DebugValue};

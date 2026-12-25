@@ -215,6 +215,9 @@ fn synthetic_world() -> LiveWorld {
     let guids = UnitGuids::starting_at(|t| rng.guid_counter(t));
 
     let mut world = LiveWorld {
+        perks: Default::default(),
+        ascendancies: Default::default(),
+        ascended: Vec::new(),
         acts: [None, None, None, None, None],
         client_acts: vec![0, 0],
         waypoints: vec![[0; 8], [0; 8]],

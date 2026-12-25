@@ -125,6 +125,7 @@ fn check(
 ) {
     let item = w.items.get(SWORD).unwrap();
     let stats = PlayerStats {
+        perks: 0,
         class: w.hud.class,
         level: Some(40),
         strength: Some(50),

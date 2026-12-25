@@ -96,6 +96,8 @@ pub const SKILLDESC: &str = "data/global/excel/skilldesc.txt";
 pub const PLAYERCLASS: &str = "data/global/excel/playerclass.txt";
 pub const CHARSTATS: &str = "data/global/excel/charstats.txt";
 pub const SKILL_STRINGS: &str = "data/local/lng/strings/skills.json";
+const MONSTATS: &str = "data/global/excel/monstats.txt";
+const MONSTER_STRINGS: &str = "data/local/lng/strings/monsters.json";
 
 /// Damage stat pairs whose combined wording is not traced (module note).
 pub const DAMAGE_PAIRS: [(u16, u16); 7] = [(17, 18), (21, 22), (23, 24), (48, 49), (50, 51), (52, 53), (54, 55)];
@@ -303,6 +305,16 @@ pub struct ClassStrings {
 pub struct SkillNames {
     skills: BTreeMap<u16, SkillName>,
     classes: Vec<ClassStrings>,
+    /// monstats.txt row -> monster name.
+    monsters: HashMap<u32, String>,
+}
+
+/// The names of monstats.txt by row number, in `strings`.
+fn monster_names(monstats: &str, strings: &HashMap<String, String>) -> HashMap<u32, String> {
+    let (head, rows) = header(monstats);
+    let col = |name: &str| head.iter().position(|h| h.eq_ignore_ascii_case(name));
+    let (Some(id), Some(name)) = (col("*hcIdx"), col("NameStr")) else { return HashMap::new() };
+    rows.filter_map(|row| Some((cell(&row, id).parse().ok()?, strings.get(cell(&row, name))?.clone()))).collect()
 }
 
 impl SkillNames {
@@ -322,7 +334,14 @@ impl SkillNames {
                 d2r_assets::item_catalog::insert_namespaced_strings(&mut strings, &rel, &bytes, d2r_assets::item_catalog::DEFAULT_LANGUAGE);
             }
         }
-        Self::parse(&text(SKILLS)?, &text(SKILLDESC)?, &text(PLAYERCLASS)?, &text(CHARSTATS)?, &strings)
+        let mut names = Self::parse(&text(SKILLS)?, &text(SKILLDESC)?, &text(PLAYERCLASS)?, &text(CHARSTATS)?, &strings)?;
+        if let (Ok(monstats), Ok(monsters)) = (text(MONSTATS), text(MONSTER_STRINGS)) {
+            for (key, text) in strings_en(&monsters).unwrap_or_default() {
+                strings.entry(key).or_insert(text);
+            }
+            names.monsters = monster_names(&monstats, &strings);
+        }
+        Ok(names)
     }
 
     /// `strings`: `item-modifiers.json` and `skills.json` text by key. charstats rows follow the playerclass order
@@ -356,7 +375,7 @@ impl SkillNames {
                 only: text(cell(&r, cols[4])),
             })
             .collect();
-        Ok(Self { skills, classes })
+        Ok(Self { skills, classes, monsters: HashMap::new() })
     }
 
     pub fn skill(&self, id: u16) -> Option<&SkillName> {
@@ -408,6 +427,75 @@ pub fn sprintf(template: &str, args: &[Arg<'_>]) -> Option<String> {
         }
     }
     next.next().is_none().then_some(out)
+}
+
+/// Fills `%0`, `%1` and so on.
+fn positional(template: &str, args: &[Arg<'_>]) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = template.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => match chars.next()? {
+                '%' => out.push('%'),
+                at => match args.get(at.to_digit(10)? as usize)? {
+                    Arg::Int(v) => out.push_str(&v.to_string()),
+                    Arg::Str(s) => out.push_str(s),
+                },
+            },
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// A number's place in a text: `%d`, `%+d`, `%.2f` and the like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NumberPlace {
+    pub plus: bool,
+    /// The digits behind the point of a `%f`.
+    pub decimals: Option<usize>,
+}
+
+/// Puts what `number` makes of it into the first number place of `template`. `None`: a place of another kind.
+pub fn fill_number(template: &str, number: impl Fn(NumberPlace) -> String) -> Option<String> {
+    let mut out = String::new();
+    let mut number = Some(number);
+    let mut chars = template.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let mut place = NumberPlace { plus: false, decimals: None };
+        let mut next = chars.next()?;
+        if next == '%' {
+            out.push('%');
+            continue;
+        }
+        if next == '+' {
+            place.plus = true;
+            next = chars.next()?;
+        }
+        if next == '.' {
+            place.decimals = Some(chars.next()?.to_digit(10)? as usize);
+            next = chars.next()?;
+        }
+        match next {
+            'f' => place.decimals = place.decimals.or(Some(6)),
+            'd' | 'i' | 'u' if place.decimals.is_none() => {}
+            _ => return None,
+        }
+        out.push_str(&number.take()?(place));
+    }
+    Some(out)
+}
+
+/// Frames as the seconds of a stat line: whole ones for `%d`, else exact ones without closing zeros.
+fn seconds(frames: i64, place: NumberPlace) -> String {
+    let sign = if place.plus && frames >= 0 { "+" } else { "" };
+    let Some(decimals) = place.decimals else { return format!("{sign}{}", frames / 25) };
+    let text = format!("{sign}{:.decimals$}", frames as f64 / 25.);
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text }
 }
 
 /// One decoded stat (module note: `value` in save units).
@@ -1086,6 +1174,17 @@ fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, valu
             let tmpl = if row.pos_key.is_empty() && row.neg_key.is_empty() { "%+d to %s" } else { template(false)? };
             sprintf(tmpl, &[Arg::Int(value), Arg::Str(skill_name(param)?)]).ok_or(Why::Template)
         }
+        Some(23) => {
+            let name = names.monsters.get(&param).ok_or(Why::NoName)?;
+            positional(template(false)?, &[Arg::Int(value), Arg::Str(name)]).ok_or(Why::Template)
+        }
+        Some(26) => {
+            if row.param_bits > 0 {
+                return Err(Why::ParamNotWorded);
+            }
+            let line = fill_number(template(true)?, |place| seconds(value, place)).ok_or(Why::Template)?;
+            with_str2(&row.str2_key, row.str2.as_ref(), line)
+        }
         Some(f) => Err(Why::Func(f)),
         None => Err(Why::Template),
     }
@@ -1130,6 +1229,18 @@ pub fn snapshot(text: Option<&StatText>, lines: &[StatLine]) -> Vec<String> {
 mod tests {
     //! AUTHORED offline rows and strings shaped like the installed tables (no game data).
     use super::*;
+
+    #[test]
+    fn monster_named_lines_and_seconds() {
+        let strings = HashMap::from([("ga".to_owned(), "Restores you\nOnce".to_owned())]);
+        let names = monster_names("Id\t*hcIdx\tNameStr\nskeleton\t0\tSkeleton\nExpansion\t\t\nguardianangel\t1056\tga", &strings);
+        assert_eq!(names, HashMap::from([(1056, "Restores you\nOnce".to_owned())]));
+        assert_eq!(positional("ÿc6.ÿc@%1ÿc6%0", &[Arg::Int(1), Arg::Str(&names[&1056])]).as_deref(), Some("ÿc6.ÿc@Restores you\nOnceÿc61"));
+        assert_eq!(positional("%0%% Reanimate as: %1", &[Arg::Int(9), Arg::Str("Bear")]).as_deref(), Some("9% Reanimate as: Bear"));
+        let shown = |text: &str, frames| fill_number(text, |place| seconds(frames, place)).unwrap();
+        assert_eq!([shown("+%.2f Seconds", 62), shown("+%.2f Seconds", 50), shown("%+.1f s", 10), shown("for %d%%", 62)], ["+2.48 Seconds", "+2 Seconds", "+0.4 s", "for 2%"]);
+        assert_eq!(fill_number("%s", |_| String::new()), None);
+    }
 
     #[test]
     fn possible_rolls_follow_their_stats() {

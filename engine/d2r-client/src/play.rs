@@ -1440,6 +1440,7 @@ struct Network {
     /// The hover requirement lines (`crate::item_requirements`), rebuilt per item revision and
     /// player values from `rules` (no second table read).
     requirement_views: crate::item_requirements::RequirementViews,
+    item_cooldowns: crate::item_cooldowns::ItemCooldowns,
     started: Instant,
     /// The local player id the guards were given (only the confirmed local id, never another player's).
     player: Option<u32>,
@@ -2022,7 +2023,8 @@ impl Network {
 
     fn player_stats(&self) -> PlayerStats {
         let attr = |id: u8| self.world.hud.attributes.get(&u16::from(id)).copied();
-        PlayerStats { class: self.world.hud.class, level: attr(12), strength: attr(0), dexterity: attr(2) }
+        let perks = crate::native_profile::data_profile().settings().perks(|id| self.world.hud.attributes.get(&id).map_or(0, |&value| value as i32));
+        PlayerStats { class: self.world.hud.class, level: attr(12), strength: attr(0), dexterity: attr(2), perks }
     }
 
     /// The strength / dexterity totals of the quality equip gate ([`QualityGate`]), the totals
@@ -4313,6 +4315,14 @@ impl Network {
 
     /// Local hero's `HeroAnimContext` (COF weapon class + live
     /// skill-state `attackrate` stat 68 + IAS stat 93 + FCR stat 105) for `data/global/animdata.d2` trigger-frame timing.
+    /// The bolts ready in a held crossbow, where a mod counts them.
+    fn ready_bolts(&self) -> Option<u32> {
+        let rules = crate::crossbow::rules()?;
+        let (arms, _) = crate::cast_sounds::worn_arms(&self.world.items, |item| self.world.items.is_local(item));
+        let held = crate::cast_sounds::hero_anim_context_for_class(&self.world.items, self.world.hud.class, None, 0, 0).weapon_class;
+        (arms.iter().any(Option::is_some) && held == *b"XBW").then(|| self.world.hud.attributes.get(&rules.current_stat).copied().unwrap_or(0))
+    }
+
     fn anim_context(&self) -> crate::cast_sounds::HeroAnimContext {
         let w = &self.world;
         let totals = w.resistance.stat_totals(&w.hud.attributes, &w.items, w.hud.class);
@@ -4329,6 +4339,13 @@ impl Network {
     fn note_attack_rate(&self) {
         #[cfg(feature = "world")]
         d2r_render::attack::note_local_attack_rate(Some(self.anim_context().attack_rate_pct));
+        #[cfg(feature = "world")]
+        if let Some(rules) = crate::crossbow::rules() {
+            let w = &self.world;
+            let more = w.resistance.stat_totals(&w.hud.attributes, &w.items, w.hud.class).iter().find(|(id, _)| *id == rules.frames_stat).map_or(0, |&(_, more)| more);
+            let [own, others] = [more, 0].map(|more| (rules.attack_frames + more).max(0) as u32);
+            d2r_render::attack::note_crossbow_frames(own, others);
+        }
     }
 
     fn presented_cast(&self, planned: &crate::casts::PlannedCast, _from_hold: bool) -> crate::casts::PresentedCast {
@@ -5073,6 +5090,7 @@ impl Network {
         {
             return None;
         }
+        self.casts.set_bolts(self.ready_bolts());
         self.casts.set_effective_levels(crate::skill_ui_bonus::levels(&self.world).ranks);
         let unit_at = |t: u8, id: u32| self.cast_unit_at(aim, t, id);
         let granted = self.granted_hand_skills();
@@ -5204,6 +5222,7 @@ impl Network {
                 return;
             }
         };
+        self.casts.set_bolts(self.ready_bolts());
         self.casts.set_effective_levels(crate::skill_ui_bonus::levels(&self.world).ranks);
         let monsters = &self.world.monsters;
         let unit_at = |t: u8, id: u32| (t == crate::casts::UNIT_MONSTER).then(|| monsters.get(d2_gs::monsters::ServerUnitId(id)).map(|u| u.position)).flatten();
@@ -9046,6 +9065,9 @@ impl Network {
             now,
             event,
         );
+        if let WorldEvent::Cast(cast) = event {
+            self.item_cooldowns.on_cast(cast, self.world.player_id, Instant::now());
+        }
         // 3D positional cast, warcry & weapon swing/bow/throw audio for remote connected players (`OtherPlayer`),
         // plus local Amazon passive Dodge (13), Avoid (18), and Evade (29) server-triggered procs.
         match event {
@@ -9939,6 +9961,7 @@ impl PlayNetwork {
                 sockets_filled: HashMap::new(),
                 // The requirement views read uniqueitems / setitems `lvl req` once.
                 requirement_views: crate::item_requirements::RequirementViews::load(),
+                item_cooldowns: Default::default(),
                 started: Instant::now(),
                 player: None,
                 stash: StashSession::default(),
@@ -10727,8 +10750,9 @@ impl PlayNetwork {
                 let stash_unequip_refusal = net.inventory.stash_unequip_refusal();
                 let ping_ms = net.movement.round_trip_ms();
                 let (corrections, silent_s) = (net.movement.corrections(), net.movement.silent_s(net.started.elapsed().as_millis() as u64));
+                let cooling = net.item_cooldowns.items(&world.items, |stat| world.hud.attributes.get(&stat).copied().unwrap_or(0), Instant::now());
                 let key = (
-                    (resistance_totals, stat_totals.clone(), defense_total, vital_maxima, vital_max_stamina_q8, attack_ratings, attack_damages),
+                    (resistance_totals, (stat_totals.clone(), cooling.clone()), defense_total, vital_maxima, vital_max_stamina_q8, attack_ratings, attack_damages),
                     (hud.clone(), fury_form.as_ref().map(|form| form.ordinal), requirement_totals),
                     (world.items.revision(), confirmed_cursor, net.inventory.targeting(), net.inventory.targeting_cursor(), player_states.clone()), // + states + R51 targeting key
                     (weapon_set, weapon_skills),
@@ -10814,6 +10838,7 @@ impl PlayNetwork {
                         expansion: Some(expansion),
                         resistance_totals,
                         stat_totals,
+                        cooling,
                         defense_total,
                         vital_maxima,
                         vital_max_stamina_q8,
@@ -11700,6 +11725,7 @@ mod melee_hold_tests {
                 skill_rules: None,
                 sockets_filled: HashMap::new(),
                 requirement_views: Default::default(),
+                item_cooldowns: Default::default(),
                 started: Instant::now() - Duration::from_secs(10),
                 player: Some(HERO),
                 stash: StashSession::default(),

@@ -277,7 +277,7 @@ impl Scene {
             Some(rules),
             &self.items,
             Some(PLAYER),
-            PlayerStats { class: Some(class), level: Some(level), strength: Some(strength), dexterity: Some(dexterity) },
+            PlayerStats { class: Some(class), level: Some(level), strength: Some(strength), dexterity: Some(dexterity), perks: 0 },
             &totals,
             Some(true),
             None,

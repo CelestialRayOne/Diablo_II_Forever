@@ -24,6 +24,10 @@ use crate::{
     world::shrines::distance_to_xy,
 };
 
+#[path = "stash_materials.rs"]
+mod materials;
+use materials::{LootWorkshop, Workshop};
+
 pub(super) struct Source {
     pub(super) tables: Arc<TxtSaveTables>,
     pub(super) save: Arc<d2_save::d2r::D2rSave>,
@@ -141,7 +145,7 @@ pub fn touched_pages(action: Action) -> Vec<usize> {
     let tabs = match action {
         Action::Move { from, to, .. } => [Some(from.tab), Some(to.tab)],
         Action::Sort { tab } | Action::Gold { tab, .. } => [Some(tab), None],
-        Action::Deposit { .. } | Action::DepositAll | Action::Reward { .. } => [None, None],
+        Action::Deposit { .. } | Action::DepositAll | Action::Reward { .. } | Action::Convert { .. } | Action::ToBelt { .. } => [None, None],
     };
     tabs.into_iter().flatten().filter_map(|tab| if let Tab::Shared(page) = tab { Some(usize::from(page)) } else { None }).collect()
 }
@@ -631,6 +635,8 @@ struct Draft {
     stash: Stash,
     // Preserve the source of each local move even when identical items trade cells in a sort.
     local_moves: Vec<(Slot, Slot)>,
+    /// Materials that went to the belt.
+    belt: Vec<Record>,
 }
 
 impl Draft {
@@ -664,6 +670,7 @@ impl Draft {
         &mut self,
         tables: &ItemTables,
         filters: &[named_tabs::ItemFilter],
+        shop: &mut dyn Workshop,
         from: Slot,
         to: Option<Slot>,
         count: u32,
@@ -690,9 +697,9 @@ impl Draft {
             set_stack_count(&mut items[index].item, Some(available - take))?;
         }
         let id = material(tables, &r)?;
-        if from.tab == Tab::Materials {
-            // An unstacked material still carries the count field.
-            set_stack_count(&mut r.item, Some(0))?;
+        let stack = (from.tab == Tab::Materials).then(|| r.clone());
+        if let Some(stack) = &stack {
+            r = materials::leaving(tables, shop, stack)?;
         }
         let Some(to) = to.or_else(|| id.map(Slot::material)) else {
             return Ok(false);
@@ -718,13 +725,6 @@ impl Draft {
                 let Some(next) = stack_count(&existing.item)?.filter(|&n| n < material_limit(tables)).map(|n| n + 1) else {
                     return Ok(false);
                 };
-                // A counted stack has only one copy of the metadata. Never discard a differing unit.
-                let mut sample = existing.clone();
-                place(&mut sample, to.tab, 0, 0)?;
-                set_stack_count(&mut sample.item, stack_count(&r.item)?)?;
-                if sample != r {
-                    return Ok(false);
-                }
                 set_stack_count(&mut existing.item, Some(next))?;
             } else {
                 set_stack_count(&mut r.item, Some(1))?;
@@ -741,6 +741,9 @@ impl Draft {
             dest.push(r.clone());
             for _ in 1..take {
                 let Some((x, y)) = grid.first(size, dest_bounds) else { return Ok(false) };
+                if let Some(stack) = &stack {
+                    r = materials::leaving(tables, shop, stack)?;
+                }
                 place(&mut r, to.tab, x, y)?;
                 dest.push(r.clone());
             }
@@ -748,17 +751,18 @@ impl Draft {
         Ok(true)
     }
 
-    fn edit(&mut self, tables: &ItemTables, filters: &[named_tabs::ItemFilter], action: Action) -> io::Result<bool> {
+    fn edit(&mut self, tables: &ItemTables, filters: &[named_tabs::ItemFilter], shop: &mut dyn Workshop, action: Action) -> io::Result<bool> {
         self.local_moves.clear();
+        self.belt.clear();
         match action {
             Action::Move { from, to, count } => {
-                let moved = self.transfer(tables, filters, from, Some(to), count)?;
+                let moved = self.transfer(tables, filters, shop, from, Some(to), count)?;
                 if moved && [from.tab, to.tab].into_iter().all(|tab| matches!(tab, Tab::Backpack | Tab::Personal)) {
                     self.local_moves.push((from, to));
                 }
                 Ok(moved)
             }
-            Action::Deposit { from } => self.transfer(tables, filters, from, None, 0),
+            Action::Deposit { from } => self.transfer(tables, filters, shop, from, None, 0),
             Action::DepositAll => {
                 let mut sources = Vec::new();
                 for r in &self.backpack {
@@ -768,7 +772,7 @@ impl Draft {
                     }
                 }
                 for &from in &sources {
-                    if !self.transfer(tables, filters, from, None, 0)? {
+                    if !self.transfer(tables, filters, shop, from, None, 0)? {
                         return Ok(false);
                     }
                 }
@@ -803,6 +807,12 @@ impl Draft {
                 self.local_moves = moves;
                 Ok(true)
             }
+            Action::Convert { class, down, all } => {
+                let settings = tables.data_profile().settings();
+                let Some(recipes) = &settings.conversions else { return Ok(false) };
+                self.convert(tables, recipes, shop, (class.into(), down, all))
+            }
+            Action::ToBelt { class, count } => self.to_belt(tables, shop, class, count.into()),
             Action::Gold { .. } | Action::Reward { .. } => Ok(false),
         }
     }
@@ -854,6 +864,14 @@ fn balances(gold: i32, bank: i32, amount: i32, cap: i32, store: i32) -> Option<(
         && (0..=store).contains(&bank)
         && (0..=store).contains(&stored))
     .then_some((carried, stored))
+}
+
+/// Take over what a detached copy drew. The loot keeps drawing from the game's own stream.
+fn keep_draws(rng: &mut crate::seed::streams::GameRng, mut drawn: crate::seed::streams::GameRng) {
+    let shared = rng.share_game();
+    shared.set(drawn.game());
+    drawn.adopt_game(shared);
+    *rng = drawn;
 }
 
 fn local_items(inv: &Inventory, tables: &ItemTables, save: &TxtSaveTables) -> io::Result<Vec<(u32, Record)>> {
@@ -1044,15 +1062,25 @@ impl LiveWorld {
             personal_bounds,
             stash: stash.excerpt(&pages),
             local_moves: Vec::new(),
+            belt: Vec::new(),
         };
         Grid::load(tables, &draft.backpack, Tab::Backpack, backpack_bounds)?;
         Grid::load(tables, &draft.personal, Tab::Personal, personal_bounds)?;
-        if !draft.edit(tables, &self.stash_filters, action)? {
+        // Reuse normal creation, removal, placement, socket, skill and packet paths on a detached inventory.
+        let owner = self.game.clients[index].guid;
+        let mut probe = Loot::new(Arc::clone(&loot.data), 1);
+        probe.rng = loot.rng.clone();
+        probe.rng.set_guid_counter(UnitType::Item, self.shared_guids.last(UnitType::Item));
+        probe.current_frame = loot.current_frame;
+        probe.inventories.push(inv.clone());
+        probe.inventory(index).player_guid = owner;
+        let mut shop = LootWorkshop { loot: &mut probe, save, client: index };
+        if !draft.edit(tables, &self.stash_filters, &mut shop, action)? {
             return Ok(false);
         }
         validate_pages(tables, save, &draft.stash, &pages)?;
         let next: Vec<_> = draft.backpack.iter().chain(&draft.personal).collect();
-        let mut staged = inv.clone();
+        let mut staged = probe.inventories.pop().expect("staged inventory");
         let mut removed = Vec::new();
         let mut added = Vec::new();
         if draft.local_moves.is_empty() {
@@ -1062,6 +1090,9 @@ impl LiveWorld {
                     added.push(read_record(r, false, save)?);
                 }
             }
+            for r in &draft.belt {
+                added.push(read_record(r, false, save)?);
+            }
         } else {
             draft.reposition(&mut staged, &loot.data)?;
         }
@@ -1070,18 +1101,13 @@ impl LiveWorld {
                 return Ok(false);
             }
             self.stash_checkpoint(index, peer, &staged, personal)?;
+            self.shared_guids.set(UnitType::Item, probe.rng.guid_counter(UnitType::Item));
+            keep_draws(&mut self.area.st.loot.as_mut().expect("checked stash inventory").rng, probe.rng);
             stash.adopt(draft.stash, &pages);
             return Ok(true);
         }
 
-        // Reuse normal removal, placement, socket, skill and packet paths on a detached inventory.
-        let owner = self.game.clients[index].guid;
-        let mut probe = Loot::new(Arc::clone(&loot.data), 1);
-        probe.rng = loot.rng.clone();
-        probe.rng.set_guid_counter(UnitType::Item, self.shared_guids.last(UnitType::Item));
-        probe.current_frame = loot.current_frame;
         probe.inventories.push(staged);
-        probe.inventory(index).player_guid = owner;
         for &guid in &removed {
             // Stashed books and scrolls do not contribute to the carried skill count.
             let staged = probe.inventory(index);
@@ -1129,7 +1155,7 @@ impl LiveWorld {
         }
         loot.replenish_timers.extend(probe.replenish_timers);
         self.shared_guids.set(UnitType::Item, probe.rng.guid_counter(UnitType::Item));
-        loot.rng = probe.rng;
+        keep_draws(&mut loot.rng, probe.rng);
         *loot.inventory(index) = inventory;
         self.game.clients[index].refresh_inventory = true;
         stash.adopt(draft.stash, &pages);
@@ -1143,6 +1169,66 @@ impl LiveWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hands out bare items, and always the first result.
+    pub(super) struct Shelf<'a>(pub(super) &'a ItemTables);
+
+    impl Workshop for Shelf<'_> {
+        fn make(&mut self, class: i32) -> io::Result<Record> {
+            Ok(stored(&self.0.item(class).unwrap().code().to_le_bytes(), 1, 0))
+        }
+
+        fn roll(&mut self, _: u32) -> u32 {
+            0
+        }
+
+        fn belt_cells(&mut self, _: i32, count: u32) -> io::Result<Vec<u8>> {
+            Ok((0..count.min(2) as u8).collect())
+        }
+    }
+
+    #[test]
+    fn materials_turn_into_their_next_tier() {
+        let mut tables = fixtures();
+        tables.set_runtime_profile(crate::RuntimeProfile { data_profile: d2_tables::DataProfile::D2rLoader, ..tables.runtime_profile() });
+        let recipes = d2_tables::conversions::Conversions::read(&r#"
+            [[chain]]
+            consume = 3
+            output = "inventory"
+            items = ["r01", "cap"]
+            [[downgrade]]
+            consume = 1
+            items = ["r01", "cap"]
+        "#.parse().unwrap()).unwrap();
+        let stack = |count| {
+            let mut r = stored(b"r01 ", 5, 0);
+            set_stack_count(&mut r.item, Some(count)).unwrap();
+            r
+        };
+        let mut draft = Draft {
+            backpack: vec![stored(b"axe ", 1, 0)],
+            personal: Vec::new(),
+            backpack_bounds: (4, 4),
+            personal_bounds: (10, 10),
+            stash: Stash::empty(),
+            local_moves: Vec::new(),
+            belt: Vec::new(),
+        };
+        draft.stash.materials.items = vec![stack(11)];
+        let left = |draft: &Draft| draft.stash.materials.projection().unwrap().first().map_or(0, |stack| stack.count);
+        let shelf = &mut Shelf(&tables);
+        assert!(draft.convert(&tables, &recipes, shelf, (2, false, false)).unwrap());
+        assert_eq!((left(&draft), draft.backpack.len()), (8, 2));
+        assert!(draft.convert(&tables, &recipes, shelf, (2, false, true)).unwrap());
+        assert_eq!((left(&draft), draft.backpack.len()), (5, 3), "the backpack has room for one more");
+        assert!(!draft.convert(&tables, &recipes, shelf, (2, false, true)).unwrap());
+        assert!(!draft.convert(&tables, &recipes, shelf, (2, true, true)).unwrap(), "a cap has no stack");
+        // The belt takes two, the backpack the others.
+        assert!(draft.to_belt(&tables, shelf, 2, 3).unwrap());
+        assert_eq!((left(&draft), draft.belt.len(), draft.backpack.len()), (2, 2, 4));
+        assert!(draft.to_belt(&tables, shelf, 2, 9).unwrap());
+        assert_eq!((left(&draft), draft.belt.len()), (0, 4));
+    }
     use crate::item::tables::{ITEMS_STRIDE, ItemRow};
 
     #[test]
@@ -1231,10 +1317,11 @@ mod tests {
                 personal_bounds: (10, 10),
                 stash,
                 local_moves: Vec::new(),
+            belt: Vec::new(),
             };
             let from = |x| Slot { tab: Tab::Backpack, x, y: 0 };
-            assert!(draft.edit(&tables, &[], Action::Deposit { from: from(0) }).unwrap());
-            assert!(!draft.edit(&tables, &[], Action::Deposit { from: from(1) }).unwrap());
+            assert!(draft.edit(&tables, &[], &mut Shelf(&tables), Action::Deposit { from: from(0) }).unwrap());
+            assert!(!draft.edit(&tables, &[], &mut Shelf(&tables), Action::Deposit { from: from(1) }).unwrap());
             assert_eq!(draft.stash.materials.projection().unwrap()[0].count, limit);
         }
     }
@@ -1249,24 +1336,25 @@ mod tests {
             personal_bounds: (10, 10),
             stash: Stash::empty(),
             local_moves: Vec::new(),
+            belt: Vec::new(),
         };
-        assert!(draft.edit(&tables, &[], Action::DepositAll).unwrap());
+        assert!(draft.edit(&tables, &[], &mut Shelf(&tables), Action::DepositAll).unwrap());
         assert_eq!(draft.backpack, [stored(b"cap ", 1, 2)]);
         assert_eq!(draft.personal.len(), 1);
         let personal = Slot { tab: Tab::Personal, x: 0, y: 0 };
-        assert!(draft.edit(&tables, &[], Action::Deposit { from: personal }).unwrap());
+        assert!(draft.edit(&tables, &[], &mut Shelf(&tables), Action::Deposit { from: personal }).unwrap());
         let from = Slot::material(2);
         let to = Slot { tab: Tab::Shared(4), x: 9, y: 9 };
-        assert!(!draft.edit(&tables, &[], Action::Move { from: Slot::material(258), to, count: 1 }).unwrap());
-        assert!(!draft.edit(&tables, &[], Action::Move { from, to, count: 4 }).unwrap());
-        assert!(draft.edit(&tables, &[], Action::Move { from, to, count: 2 }).unwrap());
+        assert!(!draft.edit(&tables, &[], &mut Shelf(&tables), Action::Move { from: Slot::material(258), to, count: 1 }).unwrap());
+        assert!(!draft.edit(&tables, &[], &mut Shelf(&tables), Action::Move { from, to, count: 4 }).unwrap());
+        assert!(draft.edit(&tables, &[], &mut Shelf(&tables), Action::Move { from, to, count: 2 }).unwrap());
         assert_eq!(draft.stash.pages[4].items.len(), 2);
         assert_eq!(draft.stash.materials.projection().unwrap()[0].count, 1);
-        assert!(draft.edit(&tables, &[], Action::Move { from, to: personal, count: 0 }).unwrap());
+        assert!(draft.edit(&tables, &[], &mut Shelf(&tables), Action::Move { from, to: personal, count: 0 }).unwrap());
         assert!(draft.stash.materials.items.is_empty());
         assert_eq!(draft.personal, [stored(b"r01 ", 5, 0)]);
         draft.personal.push(stored(b"axe ", 5, 3));
-        assert!(draft.edit(&tables, &[], Action::Sort { tab: Tab::Personal }).unwrap());
+        assert!(draft.edit(&tables, &[], &mut Shelf(&tables), Action::Sort { tab: Tab::Personal }).unwrap());
         assert_eq!(draft.personal, [stored(b"axe ", 5, 0), stored(b"r01 ", 5, 2)]);
     }
 
@@ -1290,14 +1378,15 @@ mod tests {
             personal_bounds: (10, 10),
             stash,
             local_moves: Vec::new(),
+            belt: Vec::new(),
         };
         let tab = Tab::Shared(0);
         assert!(!draft.writable(tab));
-        assert!(!draft.edit(&tables, &[], Action::Sort { tab }).unwrap());
+        assert!(!draft.edit(&tables, &[], &mut Shelf(&tables), Action::Sort { tab }).unwrap());
         draft.stash.pages[0].items.push(stored(b"cap ", 5, 0));
         let from = Slot { tab, x: 0, y: 0 };
         let to = Slot { tab: Tab::Personal, x: 8, y: 8 };
-        assert!(draft.edit(&tables, &[], Action::Move { from, to, count: 0 }).unwrap());
+        assert!(draft.edit(&tables, &[], &mut Shelf(&tables), Action::Move { from, to, count: 0 }).unwrap());
         assert!(draft.stash.pages[0].items.is_empty());
         assert_eq!(position(&draft.personal[0]).unwrap(), (8, 8));
     }
@@ -1469,6 +1558,7 @@ mod tests {
                 backpack_bounds: (10, 4),
                 personal_bounds: (10, 10),
                 stash: Stash::empty(),
+                belt: Vec::new(),
                 local_moves: vec![(pack, across)],
             };
             moved.reposition(&mut inv, &data).unwrap();
@@ -1687,6 +1777,7 @@ mod named_tab_tests {
             personal_bounds: (10, 10),
             stash: Stash::empty(),
             local_moves: Vec::new(),
+            belt: Vec::new(),
         };
         let potion_in_pack = Slot { tab: Tab::Backpack, x: 0, y: 0 };
         let rune_in_pack = Slot { tab: Tab::Backpack, x: 2, y: 0 };
@@ -1696,23 +1787,23 @@ mod named_tab_tests {
 
         // Prohibited items from backpack or personal stash are refused without mutating destination.
         let mut draft = make_draft();
-        assert!(!draft.edit(&tables, &filters, Action::Move { from: potion_in_pack, to: restricted, count: 0 }).unwrap());
+        assert!(!draft.edit(&tables, &filters, &mut super::tests::Shelf(&tables), Action::Move { from: potion_in_pack, to: restricted, count: 0 }).unwrap());
         assert!(draft.stash.pages[1].items.is_empty());
         let mut draft = make_draft();
-        assert!(!draft.edit(&tables, &filters, Action::Move { from: axe_in_personal, to: restricted, count: 0 }).unwrap());
+        assert!(!draft.edit(&tables, &filters, &mut super::tests::Shelf(&tables), Action::Move { from: axe_in_personal, to: restricted, count: 0 }).unwrap());
         assert!(draft.stash.pages[1].items.is_empty());
 
         // Moving a prohibited item from an open shared tab into a restricted tab is also refused.
         let mut draft = make_draft();
-        assert!(draft.edit(&tables, &filters, Action::Move { from: potion_in_pack, to: open, count: 0 }).unwrap());
-        assert!(!draft.edit(&tables, &filters, Action::Move { from: open, to: restricted, count: 0 }).unwrap());
+        assert!(draft.edit(&tables, &filters, &mut super::tests::Shelf(&tables), Action::Move { from: potion_in_pack, to: open, count: 0 }).unwrap());
+        assert!(!draft.edit(&tables, &filters, &mut super::tests::Shelf(&tables), Action::Move { from: open, to: restricted, count: 0 }).unwrap());
         assert!(draft.stash.pages[1].items.is_empty());
 
         // Permitted item succeeds into the restricted tab and can still be withdrawn out of it.
         let mut draft = make_draft();
-        assert!(draft.edit(&tables, &filters, Action::Move { from: rune_in_pack, to: restricted, count: 0 }).unwrap());
+        assert!(draft.edit(&tables, &filters, &mut super::tests::Shelf(&tables), Action::Move { from: rune_in_pack, to: restricted, count: 0 }).unwrap());
         assert_eq!(draft.stash.pages[1].items.len(), 1);
-        assert!(draft.edit(&tables, &filters, Action::Move { from: restricted, to: open, count: 0 }).unwrap());
+        assert!(draft.edit(&tables, &filters, &mut super::tests::Shelf(&tables), Action::Move { from: restricted, to: open, count: 0 }).unwrap());
         assert!(draft.stash.pages[1].items.is_empty());
         assert_eq!(draft.stash.pages[0].items.len(), 1);
     }

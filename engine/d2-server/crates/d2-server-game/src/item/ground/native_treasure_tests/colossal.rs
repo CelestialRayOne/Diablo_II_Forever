@@ -56,7 +56,7 @@ fn installed_native_colossal_summit_jewels() {
 fn check_drop(data: &Arc<LootData>, tables: &TxtSaveTables, last: Victim, pick: u32, index: i32, magic_find: i32) {
     let players = last.playercount.unwrap();
     let game = DropGame { expansion: true, difficulty: 2, player_count: players, party_in_level: players, closed_non_ladder: false };
-    let killer = Killer { is_player: true, magic_find, gold_bonus: 0, quest_record: None };
+    let killer = Killer { is_player: true, magic_find, gold_bonus: 0, perks: 0, gold_found: 0, quest_record: None };
     let mut loot = Loot::new(Arc::clone(data), 42 + players as u32);
     let mut map = drop_spot::open_area(1, (0, 0), 100);
     // Both names are direct entries. The victim spends exactly one draw,
@@ -89,6 +89,7 @@ fn check_pickup(loot: &mut Loot, map: &mut CollisionMap, tables: &TxtSaveTables)
     let item = &loot.items[0].item;
     let index = item.file_index;
     let picker = Picker {
+        perks: 0,
         guid: 12, pos: item.pos, room: loot.items[0].room, level: 75, class_id: 7, expansion: true,
         strength: 100, dexterity: 100, weapon_req_percent: 0, quest_record: vec![],
         world_busy: false, alive: true, party_id: NO_PARTY, party: vec![],

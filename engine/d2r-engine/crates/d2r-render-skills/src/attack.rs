@@ -374,6 +374,22 @@ pub fn local_attack_rate() -> Option<u32> {
     }
 }
 
+/// Game frames of a crossbow attack, of the local hero and of everyone else, where a mod fixes them. 0 = by speed.
+static CROSSBOW_FRAMES: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+
+/// Client hook: how many game frames a crossbow attack of the local hero and of others lasts.
+pub fn note_crossbow_frames(own: u32, others: u32) {
+    for (slot, frames) in CROSSBOW_FRAMES.iter().zip([own, others]) {
+        slot.store(frames, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The step of an attack that lasts a fixed number of game frames.
+pub fn crossbow_step(mode: &str, family: &str, frames: u32, own: bool) -> Option<u32> {
+    let fixed = CROSSBOW_FRAMES[usize::from(!own)].load(std::sync::atomic::Ordering::Relaxed);
+    (fixed > 0 && mode == "A1" && family.eq_ignore_ascii_case("xbw")).then(|| (frames * 256).div_ceil(fixed + 1))
+}
+
 /// The installed mode tables, shared with the other player path once the host loaded them
 /// (`client::cast` publishes them; one `Arc`, never reloaded per unit).
 static SHARED_MODES: std::sync::RwLock<Option<std::sync::Arc<ModeTables>>> = std::sync::RwLock::new(None);
@@ -441,19 +457,27 @@ impl ModeTables {
         if !attack_scale_on() || (!(crate::skill_identity::retail(skill) && skill == ATTACK) && !attack_skills_on()) {
             return None;
         }
-        self.skill_attack_timing_at(class, skill, family, local_attack_rate()?)
+        self.attack_timing_of(class, skill, family, local_attack_rate()?, true)
     }
 
     /// [`Self::skill_attack_timing`] at a given attack rate percent (no switch, no noted rate).
     pub fn skill_attack_timing_at(&self, class: u8, skill: u32, family: &str, rate_pct: u32) -> Option<SpellTiming> {
+        self.attack_timing_of(class, skill, family, rate_pct, false)
+    }
+
+    fn attack_timing_of(&self, class: u8, skill: u32, family: &str, rate_pct: u32, own: bool) -> Option<SpellTiming> {
         let mode = if crate::skill_identity::retail(skill) && skill == ATTACK { ATTACK_MODE } else { self.anim.get(&skill)?.trim() };
         if mode == "SQ" {
             return self.sequence_timing(class, skill, family, rate_pct);
         }
-        self.mode_timing(class, mode, family, rate_pct)
+        self.mode_timing_of(class, mode, family, rate_pct, own)
     }
 
     pub fn mode_timing(&self, class: u8, mode: &str, family: &str, rate_pct: u32) -> Option<SpellTiming> {
+        self.mode_timing_of(class, mode, family, rate_pct, false)
+    }
+
+    fn mode_timing_of(&self, class: u8, mode: &str, family: &str, rate_pct: u32, own: bool) -> Option<SpellTiming> {
         if !matches!(mode, "A1" | "A2" | "TH" | "KK") {
             return None;
         }
@@ -461,6 +485,9 @@ impl ModeTables {
         let cof = cof(token, mode, family);
         let record = read_animdata(&self.animdata, &cof).ok()?;
         let event = record.events.iter().find(|&&(frame, tag)| matches!(tag, 1 | 2 | 4) && frame > 0 && frame < record.frames).map(|&(frame, _)| frame);
+        if let Some(step) = crossbow_step(mode, family, record.frames, own) {
+            return step_timing(record.frames, event, step, format!("AnimData {cof} {} frames, crossbow", record.frames));
+        }
         rate_timing(record.frames, event, record.speed, rate_pct, format!("AnimData {cof} {} frames speed {}", record.frames, record.speed))
     }
 
@@ -492,6 +519,10 @@ impl ModeTables {
 fn rate_timing(frames: u32, event: Option<u32>, speed: u32, rate_pct: u32, what: String) -> Option<SpellTiming> {
     let rate = u64::from(rate_pct.clamp(15, 175));
     let step = (u64::from(speed) * rate / 100).min(i16::MAX as u64) as u32;
+    step_timing(frames, event, step, format!("{what} at attack rate {rate}%"))
+}
+
+fn step_timing(frames: u32, event: Option<u32>, step: u32, source: String) -> Option<SpellTiming> {
     if step == 0 || frames == 0 {
         return None;
     }
@@ -505,7 +536,7 @@ fn rate_timing(frames: u32, event: Option<u32>, speed: u32, rate_pct: u32, what:
         cycle_ticks,
         action_s: action_ticks as f32 / CLASSIC_HZ,
         cycle_s: cycle_ticks as f32 / CLASSIC_HZ,
-        source: format!("{what} at attack rate {rate}%"),
+        source,
         hd_rate: None,
     })
 }
@@ -1061,5 +1092,18 @@ Jab	10	SQ	A1	1
             }
         }
         assert_eq!(t.mode_s(1, ATTACK, "hth").unwrap().0, 16.0 / 25.0, "SOA1HTH 16 frames at 256");
+    }
+}
+
+#[cfg(test)]
+mod crossbow_tests {
+    #[test]
+    fn a_crossbow_attack_lasts_its_fixed_frames() {
+        super::note_crossbow_frames(6, 5);
+        let ticks = |family: &str, own| super::crossbow_step("A1", family, 19, own)
+            .map(|step| super::step_timing(19, Some(9), step, String::new()).unwrap().cycle_ticks);
+        let shown = [ticks("XBW", true), ticks("xbw", false), ticks("bow", true)];
+        super::note_crossbow_frames(0, 0);
+        assert_eq!((shown, ticks("xbw", true)), ([Some(6), Some(5), None], None));
     }
 }

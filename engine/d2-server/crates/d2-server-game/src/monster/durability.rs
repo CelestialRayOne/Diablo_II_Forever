@@ -83,6 +83,15 @@ impl Ctx<'_> {
         self.active_weapon_guid(player)
     }
 
+    /// The perks of a player that matter to items.
+    pub(crate) fn unit_perks(&self, unit: UnitId) -> u64 {
+        let unit = self.u(unit);
+        if unit.kind != UNIT_PLAYER {
+            return 0;
+        }
+        crate::item::equip::perks(self.st.rules.data_profile(), |id| unit.base_stats().get(&id.into()).copied().unwrap_or(0))
+    }
+
     /// The equipment wear of a landed melee hit: the attacker's weapon when the attacker is a
     /// player, then, when the victim is a player, one equipped armour piece picked by weight
     /// on the victim's seed (a random start slot, then a weighted roll walked from it).
@@ -142,7 +151,7 @@ impl Ctx<'_> {
         if !wear.armor && !wear.weapon {
             return;
         }
-        if !wear.durable {
+        if !wear.durable || crate::item::esr_crafting::unbreakable(self.unit_perks(owner)) {
             return;
         }
         let chance = if wear.armor || wear.throwable {
@@ -239,7 +248,7 @@ impl Ctx<'_> {
             }
             return;
         }
-        if !wear.durable || ((self.um(player).seed.draw() % 100) as i32) >= chance {
+        if !wear.durable || crate::item::esr_crafting::unbreakable(self.unit_perks(player)) || ((self.um(player).seed.draw() % 100) as i32) >= chance {
             return;
         }
         let left = wear.durability.wrapping_sub(loss);
@@ -264,8 +273,12 @@ impl Ctx<'_> {
 
     /// `stat` of carried item `guid` and of its arm copy becomes `value`.
     fn set_worn_stat(&mut self, owner: UnitId, client: usize, guid: u32, stat_id: u32, value: i32) {
+        let counts = stat_id == istat::DURABILITY && crate::item::esr_crafting::durability_counts(self.unit_perks(owner));
         if let Some(loot) = self.st.loot.as_mut() {
             loot.set_carried_stat(client, guid, stat_id, value);
+            if counts {
+                loot.inventory(client).refresh = true;
+            }
         }
         self.set_arm_stat(owner, guid, stat_id, value);
     }

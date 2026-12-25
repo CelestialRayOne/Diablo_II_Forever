@@ -323,7 +323,7 @@ fn run_matrix(
             } else {
                 assert!(!item.art.as_deref().is_some_and(|p| p.contains("/fragment_")));
             }
-            let player = PlayerStats { class: Some(1), level: Some(99), strength: Some(100), dexterity: Some(100) };
+            let player = PlayerStats { class: Some(1), level: Some(99), strength: Some(100), dexterity: Some(100), perks: 0 };
             let view = requirements
                 .publish(Some(&rules), &items, Some(1), player, &[(0, 100), (2, 100)], Some(true), None, &|i| wire.header(i))
                 .unwrap();

@@ -23,11 +23,19 @@ pub(crate) fn source() -> crate::data_source::DataSource {
 
 static MODS: LazyLock<()> = LazyLock::new(|| {
     let mods = crate::mods::init_server_mods(Some(&path("D2_SERVER_ESR_MODS_DIR")), false, None).unwrap();
+    // Before any test looks at the settings.
+    let _ = d2_tables::settings::install_from(&path("D2_SERVER_ESR_MODS_DIR").join("esr"));
     // The package stays in place until the process ends.
     std::mem::forget(mods);
 });
 
 static DATA: LazyLock<Arc<LootData>> = LazyLock::new(|| Arc::new(LootData::load(&mut source()).unwrap()));
+
+fn npc_tables() -> crate::npc::NpcTables {
+    let mut source = source();
+    let strings = source.load_strings().unwrap();
+    crate::npc::NpcTables::load(&mut source, &DATA.tables, &strings).unwrap()
+}
 
 struct Host;
 
@@ -70,7 +78,7 @@ fn esr_data_the_everburning_halo_makes_a_branded_copy() {
     let mut halo = make_item(&data.tables, 900, b"u40 ", mode::CONTAINER, PAGE_CUBE, 0);
     halo.pos = (1, 0);
     loot.inventory(0).items.extend([item, halo]);
-    let player = CubePlayer { guid: 1, class_id: 0, level: 90, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: false };
+    let player = CubePlayer { perks: 0, guid: 1, class_id: 0, level: 90, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: false };
     let result = loot.transmute(0, &player, &mut Host);
     assert!(result.recipe.is_some(), "the recipe matches");
     let made: Vec<_> = loot.inventory(0).items.iter().map(values).collect();
@@ -209,7 +217,7 @@ fn esr_data_only_one_aegis_and_one_grouped_charm_work() {
         Item { guid, mode: mode::CONTAINER, page: super::pickup::PAGE_INVENTORY, pos: (guid as i32, 0), flags: item.flags | generate::flag::IDENTIFIED, ..item }
     };
     let charms = [charm(b"c12 ", 5), charm(b"c11 ", 3), charm(b"cm1 ", 4)];
-    let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, weapon_req_percent: 0, expansion: true };
+    let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, perks: 0, weapon_req_percent: 0, expansion: true };
     assert_eq!(super::stats::grouped_charms(t, &charms, &wearer), [5], "the older of the two works");
 }
 
@@ -219,4 +227,347 @@ fn esr_data_every_listed_demon_can_be_bound_and_eaten() {
     // One of the 723 rows is there twice.
     let (bound, eaten) = crate::monster::live::combat::skill_demons::demon_species(&mut source());
     assert_eq!((bound, eaten), (722, 740));
+}
+
+/// Without its perk an item is refused like one whose requirements are not met.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_some_items_need_a_perk() {
+    const PERFECT_FORM: u32 = 974;
+    const TRUE_MASTER: u32 = 958;
+    let t = &DATA.tables;
+    let mut loot = Loot::new(DATA.clone(), 2);
+    let mut make = |code: &[u8; 4], quality, sockets| {
+        let class = t.class_from_code(u32::from_le_bytes(*code)).unwrap();
+        let mut item = generate::create_item_instance(t, &mut loot.rng, &context(class, quality)).unwrap();
+        item.flags |= generate::flag::IDENTIFIED;
+        item.set(generate::stat::ITEM_NUMSOCKETS, sockets);
+        item
+    };
+    let learned = |perk| super::equip::perks(t.data_profile(), |id| i32::from(id == perk));
+    let usable = |item: &Item, perks| {
+        let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, perks, weapon_req_percent: 0, expansion: true };
+        super::equip::check_equip_requirements(t, item, &item.socketed, &wearer, false)
+    };
+    let charm = make(b"cm1 ", quality::UNIQUE, 1);
+    assert_eq!([0, learned(TRUE_MASTER), learned(PERFECT_FORM)].map(|perks| usable(&charm, perks)), [false, false, true]);
+    assert!(usable(&make(b"cm1 ", quality::UNIQUE, 0), 0));
+    let mut cap = make(b"cap ", quality::NORMAL, 0);
+    assert!(usable(&cap, 0));
+    cap.set(1092, 1);
+    assert_eq!([0, learned(TRUE_MASTER)].map(|perks| usable(&cap, perks)), [false, true]);
+    cap.set(651, 1);
+    assert!(!usable(&cap, u64::MAX), "unusable for everyone");
+}
+
+/// The crafting perks change items made for their owner, each for its own kinds of item and ways to get one.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_crafting_perks_improve_new_items() {
+    use super::esr_crafting::{Maker, Origin};
+    const TRIES: usize = 1000;
+    let t = &DATA.tables;
+    let mut loot = Loot::new(DATA.clone(), 9);
+    let mut make = |code: &[u8; 4], quality, perk: u32, origin| -> Vec<Item> {
+        let class = t.class_from_code(u32::from_le_bytes(*code)).unwrap();
+        let maker = Maker::new(super::equip::perks(t.data_profile(), |id| i32::from(id == perk)), origin);
+        assert_eq!(maker.perks != 0, perk != 0);
+        (0..TRIES).map(|_| loot.made_for(maker, |loot| generate::create_item_instance(t, loot, &context(class, quality))).unwrap()).collect()
+    };
+    let percent = |items: &[Item], holds: &dyn Fn(&Item) -> bool| items.iter().filter(|item| holds(item)).count() * 100 / TRIES;
+    // Half of all magic items have both affixes. A quarter more get another, some of them a second of one kind.
+    let both = |item: &Item| item.prefixes[0] != 0 && item.suffixes[0] != 0;
+    let usual = percent(&make(b"ssd ", quality::MAGIC, 0, Origin::Drop), &both);
+    let more = percent(&make(b"ssd ", quality::MAGIC, 952, Origin::Vendor), &both);
+    assert!(more >= usual + 10, "{usual} -> {more}");
+    let ring = |make: &mut dyn FnMut(&[u8; 4], i32, u32, Origin) -> Vec<Item>, perk, origin| percent(&make(b"rin ", quality::MAGIC, perk, origin), &both);
+    let [none, sword_perk, vendor, gamble] = [(0, Origin::Drop), (952, Origin::Drop), (967, Origin::Vendor), (967, Origin::Gamble)].map(|(perk, origin)| ring(&mut make, perk, origin));
+    assert!(sword_perk.abs_diff(none) < 8 && vendor.abs_diff(none) < 8 && gamble >= none + 10, "{none} {sword_perk} {vendor} {gamble}");
+    // Ethereal weapons, better bases: only what drops.
+    let ethereal = |item: &Item| item.flags & generate::flag::ETHEREAL != 0;
+    let found = [(0, Origin::Drop), (949, Origin::Drop), (949, Origin::Request)].map(|(perk, origin)| percent(&make(b"ssd ", quality::MAGIC, perk, origin), &ethereal));
+    assert!((3..=7).contains(&found[0]) && (8..=13).contains(&found[1]) && (3..=7).contains(&found[2]), "{found:?}");
+    let sword = t.class_from_code(u32::from_le_bytes(*b"ssd ")).unwrap();
+    let blessed = make(b"ssd ", quality::RARE, 950, Origin::Drop);
+    let better: Vec<&Item> = blessed.iter().filter(|item| item.class_id != sword).collect();
+    assert!((60..=140).contains(&better.len()), "{}", better.len());
+    for item in better {
+        assert_eq!(Some(item.class_id), t.class_from_code(t.item(sword).unwrap().uber_code()));
+        assert!(item.stat(generate::stat::MINDAMAGE) > 0 && item.stat(generate::stat::DURABILITY) > 0);
+    }
+    assert!(make(b"ssd ", quality::RARE, 950, Origin::Gamble).iter().all(|item| item.class_id == sword));
+    // One modifier of a jewel in four is doubled.
+    let perks = Maker::new(super::equip::perks(t.data_profile(), |id| i32::from(id == 968)), Origin::Drop).perks;
+    let mut doubled = 0;
+    for mut jewel in make(b"jew ", quality::RARE, 0, Origin::Drop) {
+        let before = values(&jewel);
+        super::esr_crafting::brilliant_quality(t, &mut jewel, perks);
+        let changed: Vec<_> = before.iter().zip(values(&jewel)).filter(|(a, b)| **a != *b).collect();
+        assert!(changed.iter().all(|(a, b)| a.0 == b.0 && a.1 * 2 == b.1), "{changed:?}");
+        doubled += usize::from(!changed.is_empty());
+    }
+    assert!((200..=300).contains(&doubled), "{doubled}");
+}
+
+/// Worn items grow with their wearer's perks, and the requirements shrink.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_crafting_perks_improve_worn_items() {
+    let t = &DATA.tables;
+    let mut loot = Loot::new(DATA.clone(), 4);
+    let mut worn = |code: &[u8; 4], body, stats: &[(u32, i32)]| {
+        let class = t.class_from_code(u32::from_le_bytes(*code)).unwrap();
+        let mut item = generate::create_item_instance(t, &mut loot, &context(class, quality::NORMAL)).unwrap();
+        item.flags = item.flags & !generate::flag::ETHEREAL | generate::flag::IDENTIFIED;
+        (item.mode, item.body_loc) = (mode::EQUIPMENT, body);
+        item.set(generate::stat::ITEM_NUMSOCKETS, 0);
+        let mut list = super::affix::ModList { flags: 0x40, ..Default::default() };
+        stats.iter().for_each(|&(id, value)| list.add(id, 0, value));
+        item.mods = vec![list];
+        item
+    };
+    let mut sword = worn(b"ssd ", 4, &[(17, 100), (18, 100), (0, 20)]);
+    for id in [21, 22] {
+        sword.set(id, 40);
+    }
+    let mut mail = worn(b"rng ", 3, &[(16, 50)]);
+    mail.set(31, 100);
+    mail.set(72, 25);
+    let items = [sword, mail];
+    let stats = |perks: &[u32]| {
+        let perks = super::equip::perks(t.data_profile(), |id| i32::from(perks.contains(&id)));
+        let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, perks, weapon_req_percent: 0, expansion: true };
+        let all = super::stats::player_item_stats(t, &items, Some(items[0].guid), &wearer);
+        [22, 31, 0, 516, 398].map(|id: u32| all.get(&id.into()).copied().unwrap_or(0))
+    };
+    assert_eq!(stats(&[]), [80, 150, 20, 0, 0]);
+    // 110 and 120 percent of enhanced damage.
+    assert_eq!([stats(&[946])[0], stats(&[946, 954])[0], stats(&[954])[2]], [84, 88, 22]);
+    // 100 -> 110 -> 137 of base defense, all of it enhanced by half.
+    assert_eq!([stats(&[947])[1], stats(&[953, 947])[1]], [165, 205]);
+    assert_eq!(stats(&[957])[3], 25);
+    let durability: i32 = items.iter().map(|item| item.stat(72)).sum();
+    assert_eq!(stats(&[956])[4], durability / 25);
+    let needs = |perks: &[u32], strength| {
+        let perks = super::equip::perks(t.data_profile(), |id| i32::from(perks.contains(&id)));
+        let wearer = super::equip::Wearer { class_id: 0, level: 99, strength, dexterity: 500, perks, weapon_req_percent: 0, expansion: true };
+        super::equip::check_equip_requirements(t, &items[1], &[], &wearer, false)
+    };
+    let strength = i32::from(t.item(items[1].class_id).unwrap().req_str());
+    let less = strength - strength / 4;
+    assert_eq!([needs(&[], strength), needs(&[], strength - 1), needs(&[948], less), needs(&[948], less - 1)], [true, false, true, false]);
+}
+
+/// The Jeweler's perks on real items: a mirrored ring, socketed gems and what a jewel's look hides.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_socket_perks_raise_worn_items() {
+    let t = &DATA.tables;
+    let mut loot = Loot::new(DATA.clone(), 6);
+    let mut worn = |code: &[u8; 4], body, stats: &[(u32, i32)]| {
+        let class = t.class_from_code(u32::from_le_bytes(*code)).unwrap();
+        let mut item = generate::create_item_instance(t, &mut loot, &context(class, quality::NORMAL)).unwrap();
+        item.flags = item.flags & !generate::flag::ETHEREAL | generate::flag::IDENTIFIED;
+        (item.mode, item.body_loc) = (mode::EQUIPMENT, body);
+        let mut list = super::affix::ModList { flags: 0x40, ..Default::default() };
+        stats.iter().for_each(|&(id, value)| list.add(id, 0, value));
+        item.mods = vec![list];
+        item
+    };
+    let perks = |ids: &[u32]| super::equip::perks(t.data_profile(), |id| i32::from(ids.contains(&id)));
+    let stats = |items: &[Item], ids: &[u32]| {
+        let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, perks: perks(ids), weapon_req_percent: 0, expansion: true };
+        super::stats::player_item_stats(t, items, None, &wearer)
+    };
+    let one = |items: &[Item], ids: &[u32], id: u32| stats(items, ids).get(&id.into()).copied().unwrap_or(0);
+    let gear = [worn(b"rin ", 6, &[(0, 20)]), worn(b"amu ", 2, &[(0, 50)])];
+    assert_eq!([one(&gear, &[], 0), one(&gear, &[961], 0), one(&gear, &[962], 0), one(&gear, &[970], 0), one(&gear, &[970, 962], 0)], [70, 75, 71, 90, 92]);
+    let mut mail = worn(b"rng ", 3, &[(0, 100)]);
+    mail.set(generate::stat::ITEM_NUMSOCKETS, 2);
+    let ruby = worn(b"grb ", 0, &[]);
+    let mut jewel = worn(b"jew ", 0, &[(0, 40)]);
+    mail.socketed = vec![Item { mods: Vec::new(), ..ruby }];
+    let absorbed = one(&[mail.clone()], &[], 143);
+    assert!(absorbed > 0, "a ruby absorbs fire");
+    // Two times six percent for the one color and the one gem.
+    assert_eq!(one(&[mail.clone()], &[969, 972], 143), absorbed + absorbed * 12 / 100);
+    // 100 percent of gem effect.
+    let mut ring = worn(b"rin ", 6, &[(1022, 100)]);
+    assert_eq!(one(&[mail.clone(), ring.clone()], &[], 143), absorbed * 2);
+    ring.mods[0] = super::affix::ModList { flags: 0x40, ..Default::default() };
+    ring.mods[0].add(1044, 0, 50);
+    assert_eq!(one(&[mail.clone(), ring], &[], 143), absorbed);
+    // The client gets the bonuses with the item, the save does not.
+    let received = |items: &mut Vec<Item>, ids: &[u32], at: usize| {
+        let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, perks: perks(ids), weapon_req_percent: 0, expansion: true };
+        let player = super::statlist::UnitRef { kind: super::statlist::unit_type::PLAYER, guid: 0, class_id: 0 };
+        let (g, _) = super::stats::player_graph(t, items, None, &wearer, player, &Default::default(), Default::default());
+        for item in items.iter_mut() {
+            item.shown = g.shown.iter().find(|one| one.0 == item.guid).map(|one| one.1.clone()).unwrap_or_default();
+        }
+        let bits = super::serialize::serialize_item(t, &items[at], 0).unwrap();
+        let width = d2_items::items::SaveWidth { bits: 16, add: 0 };
+        let armor = t.is_a(items[at].class_id, super::tables::item_type::ANY_ARMOR);
+        let layout = d2_items::items::TailLayout { armor, weapon: false, gold: false, stackable: false, armor_class: width, max_durability: width, durability: width, sockets: width };
+        let bits = d2_items::items::decode_item_bits_full_for_profile(&bits, Some(Default::default()), Some(layout), t.data_profile());
+        let text = std::fs::read_to_string(path("D2_SERVER_ESR_MODS_DIR").join("esr/data/global/excel/itemstatcost.txt")).unwrap();
+        let stats = d2_items::item_stats::decode_item_stats(&bits, &d2_items::item_stats::parse_itemstatcost_for_profile(&text, t.data_profile()).unwrap());
+        assert!(stats.complete() && stats.padding_only() == Some(true), "{stats:?}");
+        move |kind, id| stats.sum(kind, id, 0)
+    };
+    let mut worn_items = vec![mail.clone(), gear[0].clone()];
+    let saved = super::serialize::serialize_item_save(t, &worn_items[1]);
+    use d2_items::item_stats::StatListKind::{Base, Raised};
+    let mail_sent = received(&mut worn_items, &[970, 947], 0);
+    let defense = i64::from(mail.stat(generate::stat::ARMORCLASS));
+    assert_eq!([mail_sent(Base, 0), mail_sent(Raised, 31)], [Some(100), Some(defense / 10)]);
+    let ring_sent = received(&mut worn_items, &[970, 947], 1);
+    assert_eq!([ring_sent(Base, 0), ring_sent(Raised, 0)], [Some(40), None]);
+    assert_eq!(super::serialize::serialize_item_save(t, &worn_items[1]), saved);
+    assert_ne!((&worn_items[0].shown, &worn_items[1].shown), (&Default::default(), &Default::default()));
+    // Each look and seed has its own hidden modifier.
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..200 {
+        jewel.init_seed = seed * 7919;
+        jewel.variant = (seed % 8) as u8;
+        mail.socketed = vec![jewel.clone()];
+        let hidden: Vec<_> = {
+            let (before, after) = (stats(&[mail.clone()], &[]), stats(&[mail.clone()], &[973]));
+            after.into_iter().filter(|(key, value)| before.get(key) != Some(value)).collect()
+        };
+        assert!(!hidden.is_empty(), "variant {} seed {}", jewel.variant, jewel.init_seed);
+        seen.insert(hidden);
+    }
+    assert!(seen.len() > 20, "{}", seen.len());
+}
+
+/// The Archaeologist perks on what drops: better coupons and crystals, sockets, gold for magic gear.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_archaeology_perks_change_drops() {
+    use super::drop::{DropConditions, DropContext, VictimKind, item_quality};
+    use super::esr_crafting::{Maker, Origin};
+    use super::ground::{DropGame, Victim};
+    const TRIES: usize = 1000;
+    let t = &DATA.tables;
+    let mut loot = Loot::new(DATA.clone(), 8);
+    loot.npc_tables = Some(Arc::new(npc_tables()));
+    let perks = |id: u32| super::equip::perks(t.data_profile(), |own| i32::from(own == id));
+    let class = |code: &[u8; 4]| t.class_from_code(u32::from_le_bytes(*code)).unwrap();
+    let game = DropGame { expansion: true, difficulty: 2, player_count: 1, party_in_level: 1, closed_non_ladder: false };
+    let victim = Victim {
+        class_id: 0, level: 85, pos: (150, 150), room: None, monstats_flags: [0; 4], treasure: [[0; 4]; 3], tc_quest_id: 0, tc_quest_cp: 0,
+        kind: VictimKind::Normal, playercount: None, object: false,
+    };
+    let mut seed = crate::seed::Seed::from_words(11, 666);
+    let mut dropped = |code: &[u8; 4], quality, perk| -> Vec<Item> {
+        let mut map = super::drop_spot::open_area(1, (100, 100), 100);
+        (0..TRIES).map(|_| {
+            loot.made_for(Maker::new(perks(perk), Origin::Drop), |loot| loot.spawn_object_drop(&mut map, &game, &victim, &mut seed, class(code), quality, -1));
+            let item = loot.items.pop().expect("a drop").item;
+            map = super::drop_spot::open_area(1, (100, 100), 100);
+            item
+        }).collect()
+    };
+    let share = |items: &[Item], holds: &dyn Fn(&Item) -> bool| items.iter().filter(|item| holds(item)).count() * 100 / TRIES;
+    // Sockets, also on what never has one of its own.
+    let socketed = |item: &Item| item.flags & generate::flag::SOCKETED != 0;
+    let ring = [0, 982].map(|perk| share(&dropped(b"rin ", quality::MAGIC, perk), &socketed));
+    assert!(ring[0] == 0 && (43..=57).contains(&ring[1]), "{ring:?}");
+    let quiver = dropped(b"aq2 ", quality::MAGIC, 982);
+    let twins: Vec<&Item> = quiver.iter().filter(|item| item.class_id == class(b"aq0 ")).collect();
+    assert!((430..=570).contains(&twins.len()) && twins.iter().all(|item| item.stat(generate::stat::ITEM_NUMSOCKETS) == 1), "{}", twins.len());
+    // Crystals.
+    let better = share(&dropped(b"xr0 ", quality::NORMAL, 987), &|item| item.class_id == class(b"xt0 "));
+    assert!((1..=4).contains(&better), "{better}");
+    // Coupons.
+    let tier = |item: &Item, code: &str| super::esr_crafting::is_a(t, item.class_id, code);
+    let coupon = (0..t.items.len() as i32).find(|&class| super::esr_crafting::is_a(t, class, "cpn1")).unwrap();
+    let code = t.item(coupon).unwrap().code_bytes();
+    let coupons = dropped(&code, quality::NORMAL, 986);
+    let [low, middle, high] = ["cpn1", "cpn2", "cpn3"].map(|code| share(&coupons, &|item| tier(item, code)));
+    assert!((70..=80).contains(&low) && (17..=26).contains(&middle) && (1..=7).contains(&high), "{low} {middle} {high}");
+    // Magic gear is gold at once, at the price of a vendor. Rings are not gear.
+    let gold = dropped(b"ssd ", quality::MAGIC, 983);
+    assert!(gold.iter().all(|item| item.class_id == class(b"gld ") && item.stat(generate::stat::GOLD) > 0));
+    assert!(dropped(b"ssd ", quality::RARE, 983).iter().chain(&dropped(b"rin ", quality::MAGIC, 983)).all(|item| item.class_id != class(b"gld ")));
+    // Identified.
+    let known = |item: &Item| item.flags & generate::flag::IDENTIFIED != 0;
+    assert_eq!([0, 981].map(|perk| share(&dropped(b"rin ", quality::UNIQUE, perk), &known)), [0, 100]);
+    // Superior and unique rolls. A mythical base is unique a quarter more often.
+    let mut rolled = |code: &[u8; 4], perk: u32, wanted: i32, magic_find: i32| {
+        const ROLLS: usize = 200_000;
+        let ctx = DropContext {
+            expansion: true, difficulty: 2, nearby_players: 1, player_count: 1, victim_level: 85, magic_find,
+            conditions: DropConditions { perks: perks(perk), ..Default::default() }, ..Default::default()
+        };
+        (0..ROLLS).filter(|_| item_quality(t, class(code), &ctx, &mut seed, &[0; 6]) == wanted).count()
+    };
+    let superior = [0, 977].map(|perk| rolled(b"ssd ", perk, quality::SUPERIOR, -100));
+    assert!(superior[1] > superior[0] + 20_000, "{superior:?}");
+    let unique = [0, 985].map(|perk| rolled(b"m37 ", perk, quality::UNIQUE, 300));
+    assert!(unique[1] * 100 > unique[0] * 115 && unique[1] * 100 < unique[0] * 135, "{unique:?}");
+    assert_eq!([1000, 0].map(|gold| super::esr_finds::gold(t, perks(980), 10, gold)), [1300, 0]);
+}
+
+/// The Archaeologist perks on what a character makes: ethereal gear from coupons, runewords in magic items.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_archaeology_perks_change_crafts() {
+    use super::esr_crafting::Maker;
+    let t = &DATA.tables;
+    let perks = |id: u32| super::equip::perks(t.data_profile(), |own| i32::from(own == id));
+    let class = |code: &[u8; 4]| t.class_from_code(u32::from_le_bytes(*code)).unwrap();
+    let mut loot = Loot::new(DATA.clone(), 9);
+    let coupon = (0..t.items.len() as i32).find(|&class| super::esr_crafting::is_a(t, class, "coup")).unwrap();
+    assert!(super::esr_finds::coupon_recipe(t, perks(984), [class(b"rin "), coupon].into_iter()));
+    assert!(!super::esr_finds::coupon_recipe(t, perks(984), [class(b"rin ")].into_iter()));
+    assert!(!super::esr_finds::coupon_recipe(t, 0, [coupon].into_iter()));
+    let mut ethereal = |code: &[u8; 4]| (0..1000).filter(|_| {
+        let mut ctx = context(class(code), quality::RARE);
+        ctx.flags |= generate::flag::IGNORE;
+        let mut item = generate::create_item_instance(t, &mut loot, &ctx).unwrap();
+        item.flags &= !generate::flag::ETHEREAL;
+        let before = item.stat(generate::stat::MAXDURABILITY);
+        super::esr_finds::coupon_ethereal(t, &mut item);
+        let made = item.flags & generate::flag::ETHEREAL != 0;
+        assert_eq!(item.stat(generate::stat::MAXDURABILITY), if made { before / 2 + 1 } else { before });
+        made
+    }).count();
+    let found = [b"ssd ", b"sbw ", b"rin "].map(|code| ethereal(code));
+    assert!((25..=80).contains(&found[0]) && found[1..] == [0, 0], "{found:?}");
+    // The first recipe of one or two runes that fits a base with enough sockets.
+    let recipe = t.runes.iter().filter(|rune| rune.complete).find_map(|rune| {
+        let runes: Vec<i32> = rune.runes.iter().copied().take_while(|&rune| rune > 0).collect();
+        let base = [b"ssd ", b"qui ", b"cap ", b"buc "].map(|code| class(code)).into_iter().find(|&base| {
+            rune.itypes.iter().any(|&kind| kind != 0 && t.is_a(base, i32::from(kind))) && !rune.etypes.iter().any(|&kind| kind != 0 && t.is_a(base, i32::from(kind)))
+        })?;
+        (runes.len() == 2 && runes.iter().all(|&rune| super::esr_crafting::is_a(t, rune, "rune"))).then_some((runes, base))
+    }).expect("a recipe of two runes");
+    for (perk, prefix, suffix, works) in [(988, 1, 0, true), (988, 1, 1, false), (0, 1, 0, false)] {
+        let mut loot = Loot::new(DATA.clone(), 10);
+        loot.set_native_inventory_owner(0, 0, 3).unwrap();
+        let mut base = generate::create_item_instance(t, &mut loot, &context(recipe.1, quality::MAGIC)).unwrap();
+        (base.mode, base.page) = (mode::CONTAINER, super::pickup::PAGE_INVENTORY);
+        (base.prefixes[0], base.suffixes[0]) = (prefix, suffix);
+        base.flags |= generate::flag::SOCKETED | generate::flag::IDENTIFIED;
+        base.set(generate::stat::ITEM_NUMSOCKETS, 2);
+        let guid = base.guid;
+        loot.inventory(0).items.push(base);
+        for &rune in &recipe.0 {
+            let mut rune = generate::create_item_instance(t, &mut loot, &context(rune, quality::NORMAL)).unwrap();
+            rune.mode = mode::CURSOR;
+            let mut packet = vec![0x28];
+            packet.extend_from_slice(&rune.guid.to_le_bytes());
+            packet.extend_from_slice(&guid.to_le_bytes());
+            loot.inventory(0).items.push(rune);
+            let status = loot.made_for(Maker::new(perks(perk), Default::default()), |loot| loot.socket_item_in_game(0, &packet, true, true));
+            assert_eq!(status, super::pickup::Status::Ok);
+        }
+        let item = &loot.inventory(0).items[0];
+        assert_eq!(item.socketed.len(), 2);
+        assert_eq!((item.flags & generate::flag::RUNEWORD != 0, item.prefixes[0]), (works, prefix), "{perk} {prefix} {suffix}");
+        assert_eq!(item.mods.iter().any(|list| list.state == super::runeword::STATE_RUNEWORD), works);
+        assert_eq!(super::runeword::calculate_runeword(t, item).is_some(), works);
+    }
 }

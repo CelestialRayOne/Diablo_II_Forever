@@ -238,6 +238,11 @@ impl ItemRow {
     pub(crate) fn spell_calc(&self, i: usize) -> u32 {
         u32_at(&self.0, if i < 3 { 0xA4 + 4 * i } else { ITEMS_STRIDE + 8 + 4 * (i - 3) })
     }
+    /// The formula that must not be zero for the item to be used, if the row has one (ESR).
+    pub(crate) fn usage_condition(&self) -> Option<u32> {
+        let at = ITEMS_STRIDE + Self::EXTRA_SPELL_STATS;
+        (self.0.len() >= at + 4).then(|| u32_at(&self.0, at)).filter(|&code| code != u32::MAX)
+    }
     /// Duration formula offset (0xB0).
     pub(crate) fn spell_len(&self) -> u32 {
         u32_at(&self.0, 0xB0)

@@ -313,6 +313,10 @@ pub(crate) fn template_context(class_id: i32, quality: i32, item_level: i32, exp
 pub(crate) struct LootUnits<'a>(pub(crate) &'a mut Loot);
 
 impl ItemUnits for LootUnits<'_> {
+    fn maker(&self) -> crate::item::esr_crafting::Maker {
+        self.0.maker
+    }
+
     fn create_item_unit(&mut self) -> (u32, crate::seed::Seed, crate::seed::Seed) {
         self.0.create_item_unit()
     }
@@ -704,7 +708,7 @@ mod reroll_tests {
     use crate::seed::Seed;
 
     fn item(guid: u32) -> Item {
-        Item {
+        Item { shown: Default::default(),
             guid,
             class_id: 0,
             code: 0,

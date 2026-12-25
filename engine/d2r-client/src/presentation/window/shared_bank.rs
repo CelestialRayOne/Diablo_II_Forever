@@ -350,6 +350,33 @@ impl Target {
         )
     }
 
+    /// A click on a stack of the materials: its upgrade, a move to the belt, or the usual withdrawal.
+    pub(super) fn material_click(
+        self,
+        snapshot: &Snapshot,
+        tabs: &StashTabs,
+        click: AdvancedClick,
+        keys: super::material_upgrades::Keys,
+        size: [u8; 2],
+    ) -> Option<Action> {
+        use super::material_upgrades::{Click, click as meaning, rules};
+        if self.view != (click.tab, 0) || click.tab <= SHARED || !tabs.is_advanced(click.tab) {
+            return None;
+        }
+        let bank = snapshot.shared_bank.as_deref()?;
+        let stack = bank.materials.iter().find(|(code, _, _)| code.trim().eq_ignore_ascii_case(click.code.trim()));
+        let answer = match (rules(), stack) {
+            (Some(rules), Some((code, class, have))) => meaning(rules, code, *class, *have, keys),
+            _ => Click::Usual,
+        };
+        match answer {
+            Click::Send(request) => self.wrap(snapshot, request),
+            Click::Refused => None,
+            Click::Usual if keys.right => None,
+            Click::Usual => self.withdraw(snapshot, tabs, click, size),
+        }
+    }
+
     pub(super) fn withdraw(self, snapshot: &Snapshot, tabs: &StashTabs, click: AdvancedClick, size: [u8; 2]) -> Option<Action> {
         if self.view != (click.tab, 0) || click.tab <= SHARED || !tabs.is_advanced(click.tab) {
             return None;

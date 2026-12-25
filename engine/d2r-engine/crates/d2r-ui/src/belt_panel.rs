@@ -427,7 +427,9 @@ impl BeltPanel {
                         ui.sheet(n)
                     }
                 }) {
-                    ui.image_in(&s, 0, l.item_rect(ui, cell, &s), [1.; 4]);
+                    let at = l.item_rect(ui, cell, &s);
+                    ui.image_in(&s, 0, at, [1.; 4]);
+                    crate::inventory::draw_cooldown(ui, item.map_or(0, |item| item.id), at);
                 }
             }
         }

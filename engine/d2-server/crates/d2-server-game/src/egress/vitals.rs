@@ -83,6 +83,8 @@ pub struct PlayerVitals {
     /// `CharStats.txt` `ManaRegen` of the class.
     pub charstats_mana_regen: Option<u8>,
     pub no_mana_regen: bool,
+    /// ESR: potions keep running at full life and mana.
+    pub endless_potions: bool,
     pub mode: PlayerMode,
     /// Whether the death check prevents regeneration.
     pub dead: bool,
@@ -302,7 +304,7 @@ pub fn regen_hp(unit: &mut PlayerVitals) -> Option<StagedHealth> {
     if hp > unit.max_life {
         hp = unit.max_life;
         // Removing the potion also removes its regeneration bonus and clears its state.
-        if let Some(pot) = unit.health_pot.take() {
+        if !unit.endless_potions && let Some(pot) = unit.health_pot.take() {
             unit.hpregen = unit.hpregen.wrapping_sub(pot.regen);
             unit.state_gfx |= GFX_HEALTHPOT;
         }
@@ -379,7 +381,7 @@ pub(crate) fn regen_mana_with_recovery(unit: &mut PlayerVitals, recovery: i32) {
     }
     regen += recovery;
     if max <= current && regen > 0 {
-        if let Some(pot) = unit.mana_pot.take() {
+        if !unit.endless_potions && let Some(pot) = unit.mana_pot.take() {
             unit.manarecovery = unit.manarecovery.wrapping_sub(pot.regen);
             unit.state_gfx |= GFX_MANAPOT;
         }

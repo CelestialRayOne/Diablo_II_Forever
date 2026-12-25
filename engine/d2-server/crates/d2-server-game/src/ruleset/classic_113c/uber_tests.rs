@@ -63,7 +63,7 @@ impl Rig {
         inventory.class_id = Some(class_id);
         inventory.expansion = true;
         inventory.player_guid = 1;
-        let player = CubePlayer { guid: 1, class_id, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: false };
+        let player = CubePlayer { perks: 0, guid: 1, class_id, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: false };
         Self { loot, next_guid: 100, player }
     }
 
@@ -223,7 +223,7 @@ fn item_cast(rules: &crate::monster::live::combat::CombatRules, skill: usize, to
     for room in &mut area.st.map.rooms {
         room.town = town;
     }
-    let used = AreaUse { status: None, player: 0, merc: None, state_event: None, merc_state_event: None, merc_regen: None, respec: false, cast_skill: Some((skill as i32, 1)), experience: 0 };
+    let used = AreaUse { used: false, status: None, player: 0, merc: None, state_event: None, merc_state_event: None, merc_regen: None, respec: false, cast_skill: Some((skill as i32, 1)), experience: 0 };
     let started = area.cast_area_use_skill(&used);
     (started, area.st.units[0].stat(MANA_STAT) >> 8)
 }

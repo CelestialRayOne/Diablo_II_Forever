@@ -257,6 +257,8 @@ fn requests_are_canonical_and_have_stable_material_keys() {
         Action::Deposit { from: pack }, Action::DepositAll,
         Action::Sort { tab: Tab::Shared(4) },
         Action::Gold { tab: Tab::Personal, amount: -1337 },
+        Action::Convert { class: 0x235, down: true, all: false }, Action::Convert { class: 700, down: false, all: true },
+        Action::ToBelt { class: 0x235, count: 3 },
     ] {
         let r = req(action);
         let f = r.encode().unwrap();
@@ -270,6 +272,7 @@ fn requests_are_canonical_and_have_stable_material_keys() {
     for action in [
         Action::Move { from: pack, to: material, count: 3 },
         Action::Gold { tab: Tab::Personal, amount: i32::MIN },
+        Action::ToBelt { class: 0x235, count: 0 },
         Action::Deposit { from: Slot { y: 4, ..pack } },
         Action::Sort { tab: Tab::Shared(1000) },
     ] { assert!(req(action).encode().is_err()); }

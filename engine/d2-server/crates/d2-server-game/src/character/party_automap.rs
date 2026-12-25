@@ -411,6 +411,7 @@ impl PartyAutomap {
             level: *base.get(&StatKey::from(stat::LEVEL))?,
             strength: *base.get(&StatKey::from(stat::STRENGTH))?,
             dexterity: *base.get(&StatKey::from(stat::DEXTERITY))?,
+            perks: crate::item::equip::perks(data.tables.data_profile(), |id| base.get(&StatKey::from(id)).copied().unwrap_or(0)),
             weapon_req_percent: 0,
             expansion: slot.save.is_expansion(),
         };
@@ -676,7 +677,7 @@ mod tests {
         use crate::item::serialize::serialize_item_save;
         use d2_save::item_save::read_validated_player_items;
 
-        let wearer = Wearer { class_id: 0, level, strength: 45, dexterity: 40, weapon_req_percent: 0, expansion: true };
+        let wearer = Wearer { class_id: 0, level, strength: 45, dexterity: 40, perks: 0, weapon_req_percent: 0, expansion: true };
         let base = BTreeMap::from([
             (StatKey::from(stat::LEVEL), level), (StatKey::from(stat::STRENGTH), wearer.strength), (StatKey::from(stat::DEXTERITY), wearer.dexterity),
             (StatKey::from(stat::HITPOINTS), 30 << 8), (StatKey::from(stat::MAXHP), 40 << 8),

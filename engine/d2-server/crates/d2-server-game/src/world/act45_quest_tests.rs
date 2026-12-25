@@ -77,7 +77,7 @@ impl Seeds for TestNoSeeds {
 }
 
 fn make_test_item(guid: u32, class_id: i32, item_code: u32, mode: u8, page: u8, body_loc: u8) -> Item {
-    Item {
+    Item { shown: Default::default(),
         guid,
         class_id,
         code: item_code,

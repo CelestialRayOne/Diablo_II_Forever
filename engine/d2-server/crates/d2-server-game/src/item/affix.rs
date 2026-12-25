@@ -699,6 +699,22 @@ pub(crate) fn apply_property(t: &ItemTables, item: &mut Item, kind: u32, prop: P
     apply_property_pair(t, &mut Pair::Same(item), kind, prop, state, flags);
 }
 
+/// The stats a list of modifiers gives to a unit, as the game applies them to a monster.
+pub(crate) fn modifier_stats(t: &ItemTables, modifiers: &[d2_tables::ascendancies::Modifier], seed: crate::seed::Seed) -> Vec<(StatKey, i32)> {
+    let mut item = Item {
+        guid: 0, class_id: -1, code: 0, item_type: 0, quality: 0, file_index: 0, item_level: 0, version: 0, flags: 0, mode: 0, page: 0,
+        previous_page: 0, body_loc: 0, pos: (0, 0), seed: seed.clone(), item_seed: seed, init_seed: 0, mod_seed: 0, stats: Default::default(),
+        variant: 0, prefixes: [0; 3], suffixes: [0; 3], rare_prefix: 0, rare_suffix: 0, auto_magic: 0, mods: Vec::new(), action_stamp: 0,
+        unported: Vec::new(), socketed: Vec::new(), shown: Default::default(), native: None, named: Default::default(),
+    };
+    for one in modifiers {
+        if let Some(code) = t.property_by_code(&one.code) {
+            apply_property(t, &mut item, 0, Property { code, param: one.param, min: one.min, max: one.max }, 0, 0x40);
+        }
+    }
+    item.mods.into_iter().flat_map(|list| list.stats).collect()
+}
+
 /// Roll on the last rune and attach the runeword stat list to the container.
 pub(crate) fn apply_property_to(t: &ItemTables, target: &mut Item, source: &mut Item, kind: u32, prop: Property, state: u16, flags: u32) {
     apply_property_pair(t, &mut Pair::Split { target, source }, kind, prop, state, flags);
@@ -963,7 +979,7 @@ fn capped_staff_mods(t: &ItemTables, item: &mut Item, item_level: i32, class: us
         25..=36 => 4,
         _ => if expansion { 5 } else { 4 },
     };
-    let anyone = super::equip::Wearer { class_id: -1, level: 0, strength: 0, dexterity: 0, weapon_req_percent: 0, expansion: true };
+    let anyone = super::equip::Wearer { class_id: -1, level: 0, strength: 0, dexterity: 0, perks: 0, weapon_req_percent: 0, expansion: true };
     let cap = super::equip::required_level(t, item, &[], &anyone).max(1);
     let required = |id: i32| t.affix.skill(id).map(|skill| i32::from(skill.req_level));
     let tier_skills = |tier: i32| -> Vec<i32> {

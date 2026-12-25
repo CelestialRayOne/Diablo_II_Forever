@@ -33,7 +33,12 @@ impl Ctx<'_> {
         if distance_to_xy(self.u(owner).pos, aim) > length {
             return false;
         }
-        let limit = self.eval_missile_calc(owner, None, row.clt_calc1, &row, level);
+        let mut limit = self.eval_missile_calc(owner, None, row.clt_calc1, &row, level);
+        // ESR's skill has its own formula (miasma-chains-cap).
+        let own = self.skill_row(self.fixed(CHAINS)).calc[3];
+        if self.esr_combat() && own >= 0 {
+            limit = Some(self.skill_calc_value(owner, own, self.fixed(CHAINS), level)).filter(|&own| own > 0).unwrap_or(limit);
+        }
         let args = missile_args(maker, self.fixed(CHAINS), level, None, aim);
         let Some(guid) = self.creating_missile(owner, &args) else { return false };
         self.st.combat.do_done.insert(owner);

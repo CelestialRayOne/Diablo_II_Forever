@@ -332,7 +332,7 @@ fn failed_boot_swap(loot: &mut crate::item::ground::Loot) {
     loot.inventory(0).items.extend([old, new]);
 
     // The incoming boots need the strength bonus lost when the old pair is detached.
-    let wearer = Wearer { class_id: 0, level: 20, strength: 20, dexterity: 20, weapon_req_percent: 0, expansion: true };
+    let wearer = Wearer { class_id: 0, level: 20, strength: 20, dexterity: 20, perks: 0, weapon_req_percent: 0, expansion: true };
     let exchange = loot.begin_body_exchange(0, &wearer, &command).unwrap();
     exchange.detach(loot.inventory(0));
     let remaining = Wearer { strength: 15, ..wearer };

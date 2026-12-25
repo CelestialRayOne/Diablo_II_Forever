@@ -405,8 +405,10 @@ impl LiveWorld {
 
     /// Keep current life, mana and stamina in the vitals pass. Owner attributes report
     /// base values, while movement and vitals use totals including bonuses.
-    fn sync_player_stats_after_change(&mut self, index: usize, unit_id: UnitId, changed: &BTreeSet<u32>) {
-        if crate::item::stats::warlock_equipment(&self.area.st, unit_id) || crate::item::stats::native_assassin_claws(&self.area.st, unit_id) {
+    pub(super) fn sync_player_stats_after_change(&mut self, index: usize, unit_id: UnitId, changed: &BTreeSet<u32>) {
+        let settings = self.area.st.rules.data_profile().settings();
+        let perk = changed.iter().any(|&stat| u16::try_from(stat).is_ok_and(|stat| settings.is_item_perk(stat)));
+        if perk || crate::item::stats::warlock_equipment(&self.area.st, unit_id) || crate::item::stats::native_assassin_claws(&self.area.st, unit_id) {
             self.area.with_ctx(|ctx| ctx.refresh_carried_equipment(unit_id));
         } else {
             let before = self.area.st.units[unit_id as usize].item_stats.clone();

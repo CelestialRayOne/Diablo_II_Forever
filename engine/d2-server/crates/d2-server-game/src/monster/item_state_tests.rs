@@ -41,7 +41,7 @@ fn equipped_set(class: i32, set: i16, slots: &[u8]) -> Area {
     }
     // Admission prepares inventory bonuses for skill selection before the area gets a unit.
     let inv = loot.inventory(0);
-    let wearer = Wearer { class_id: class, level: 99, strength: 250, dexterity: 250, weapon_req_percent: 0, expansion: true };
+    let wearer = Wearer { class_id: class, level: 99, strength: 250, dexterity: 250, perks: 0, weapon_req_percent: 0, expansion: true };
     inv.item_stats = stats::player_item_stats(&data.tables, &inv.items, inv.primary_weapon, &wearer);
     area
 }

@@ -1858,6 +1858,8 @@ pub enum EquipRefusal {
     ClassUnknown,
     /// Another class's item.
     WrongClass,
+    /// The item needs a perk the character has not learned, or works for no one.
+    PerkMissing,
     /// Level, strength or dexterity not published yet.
     StatsUnknown,
     LevelTooLow { need: u32, have: u32 },
@@ -1874,6 +1876,8 @@ pub struct PlayerStats {
     pub level: Option<u32>,
     pub strength: Option<u32>,
     pub dexterity: Option<u32>,
+    /// The perks that matter to items (`d2_tables::settings::Settings::perks`).
+    pub perks: u64,
 }
 
 /// One base row of weapons.txt / armor.txt / misc.txt.
@@ -2125,6 +2129,10 @@ impl ItemRules {
 
     pub(crate) fn is_weapon(&self, code: &str) -> Option<bool> {
         Some(self.type_chain(self.bases.get(code)?)?.contains("weap"))
+    }
+
+    pub(crate) fn is_type(&self, code: &str, kind: &str) -> Option<bool> {
+        Some(self.type_chain(self.bases.get(code)?)?.contains(kind))
     }
 
     /// Legacy hand compatibility for `class`, with D2R parity unverified. Launchers pair with their
@@ -2761,7 +2769,7 @@ mod tests {
             last_mode: None,
         }
     }
-    const SORC: PlayerStats = PlayerStats { class: Some(1), level: Some(10), strength: Some(50), dexterity: Some(40) };
+    const SORC: PlayerStats = PlayerStats { class: Some(1), level: Some(10), strength: Some(50), dexterity: Some(40), perks: 0 };
     const BAG: Place = Place::Bag { x: 0, y: 0 };
 
     #[test]

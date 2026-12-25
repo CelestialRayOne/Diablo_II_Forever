@@ -107,7 +107,10 @@ fn roll_runeword_with(tables: &ItemTables, container: &mut Item, mut observe: im
         return false;
     }
     container.flags |= flag::RUNEWORD;
-    container.prefixes[0] = rune_row.string_id;
+    // A magic item keeps its prefix.
+    if container.quality != super::drop::quality::MAGIC {
+        container.prefixes[0] = rune_row.string_id;
+    }
     let Some(mut last_filler) = container.socketed.pop() else {
         return false;
     };
@@ -194,6 +197,7 @@ impl Loot {
     ) -> (bool, bool) {
         let data = std::sync::Arc::clone(&self.data);
         let tables = &data.tables;
+        let perks = self.maker.perks;
         let inventory = self.inventory(client);
         inventory.send_stackable_usage_packets();
         let Some(gem_index) = inventory.position(gem_guid) else {
@@ -252,8 +256,15 @@ impl Loot {
         container.socketed.push(filler);
 
         // Check the recipe and ladder restriction before activating a runeword.
+        let magic = container.flags & flag::RUNEWORD == 0 && super::esr_finds::magic_runeword(tables, container, perks);
+        if magic {
+            container.flags |= flag::RUNEWORD;
+        }
         let activate = (!tables.uses_d2r34_rules() || inventory.expansion)
             && runeword::calculate_runeword(tables, container).is_some_and(|row| row.craftable(ladder, open_host));
+        if magic && !activate {
+            container.flags &= !flag::RUNEWORD;
+        }
         let mut direct = Vec::new();
         let mut replenish_container = None;
         if activate {
@@ -310,7 +321,7 @@ mod tests {
     fn make_item(tables: &ItemTables, guid: u32, code: &[u8; 4], quality: i32, mode: u8, sockets: Option<i32>) -> Item {
         let class_id = tables.class_from_code(u32::from_le_bytes(*code)).expect("item code");
         let row = tables.item(class_id).expect("item row");
-        let mut item = Item {
+        let mut item = Item { shown: Default::default(),
             guid,
             class_id,
             code: row.code(),
@@ -470,7 +481,7 @@ mod tests {
         let armor = inv.items.iter().find(|i| i.guid == 100).unwrap();
         assert_eq!(armor.socketed.len(), 1);
         assert_eq!(armor.flags & flag::RUNEWORD, 0, "incomplete runeword must not activate");
-        let wearer = Wearer { class_id: 1, level: 20, strength: 30, dexterity: 30, weapon_req_percent: 0, expansion: true };
+        let wearer = Wearer { class_id: 1, level: 20, strength: 30, dexterity: 30, perks: 0, weapon_req_percent: 0, expansion: true };
         let stats_after_tal = player_item_stats(tables, &inv.items, None, &wearer);
         // Tal in armor adds 30 poison resistance (stat 45).
         assert_eq!(stats_after_tal.get(&StatKey::from(45)).copied(), Some(30));
@@ -585,7 +596,7 @@ mod tests {
         let mut source = Loot::new(Arc::clone(&data), 1);
         source.inventory(0).items.push(armor);
         let mut list = source.carried_item_list(0);
-        let wearer = Wearer { class_id: 0, level: 90, strength: 100, dexterity: 50, weapon_req_percent: 0, expansion: true };
+        let wearer = Wearer { class_id: 0, level: 90, strength: 100, dexterity: 50, perks: 0, weapon_req_percent: 0, expansion: true };
         let owner = UnitRef { kind: unit_type::PLAYER, guid: 1, class_id: 0 };
         // The recipe grants all skills before Teleport. On the next join the saved
         // list attaches in key order and Teleport comes first.
@@ -727,7 +738,7 @@ mod tests {
     fn installed_runeword_gates_quality_types_ladder_gems_jewels_and_reqs() {
         let (data, _) = installed();
         let tables = &data.tables;
-        let wearer = Wearer { class_id: 4, level: 99, strength: 200, dexterity: 200, weapon_req_percent: 0, expansion: true };
+        let wearer = Wearer { class_id: 4, level: 99, strength: 200, dexterity: 200, perks: 0, weapon_req_percent: 0, expansion: true };
 
         // 1. Magic 2-socket armor accepts Tal + Eth without forming Stealth.
         let mut loot = Loot::new(Arc::clone(&data), 0x2222_3333);
@@ -845,7 +856,7 @@ mod tests {
             // Gothic Plate ("gth "): reqstr = 70. With Hel (-15% -> -10 str): effective reqstr = 60.
             let plate = make_item(tables, 800, b"gth ", quality::NORMAL, mode::CONTAINER, Some(1));
             let hel = make_item(tables, 801, b"r15 ", quality::NORMAL, mode::CURSOR, None);
-            let low_str = Wearer { class_id: 1, level: 50, strength: 60, dexterity: 50, weapon_req_percent: 0, expansion: true };
+            let low_str = Wearer { class_id: 1, level: 50, strength: 60, dexterity: 50, perks: 0, weapon_req_percent: 0, expansion: true };
             assert!(!check_equip_requirements(tables, &plate, &plate.socketed, &low_str, false));
             loot.inventory(0).items = vec![plate, hel];
             assert_eq!(loot.socket_item(0, &socket_pkt(801, 800), true), Status::Ok);

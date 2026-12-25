@@ -210,7 +210,7 @@ fn item_tables_keep_the_d2r_schema_and_select_mechanics_by_profile() {
         assert_eq!((tables.data_profile(), tables.game_rules()), (profile.data_profile, profile.game_rules));
         let axe = make_item(&tables, 1, b"axe ", crate::item::generate::mode::CONTAINER, 0, 0);
         // The passive weapon requirement scaling is a D2R 3.4 mechanic: 10 strength becomes 20.
-        let wearer = Wearer { class_id: 0, level: 1, strength: 15, dexterity: 99, weapon_req_percent: 100, expansion: true };
+        let wearer = Wearer { class_id: 0, level: 1, strength: 15, dexterity: 99, perks: 0, weapon_req_percent: 100, expansion: true };
         assert_eq!(check_equip_requirements(&tables, &axe, &[], &wearer, false), !d2r34, "{profile}");
     }
 }

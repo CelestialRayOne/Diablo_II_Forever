@@ -295,7 +295,8 @@ fn skill_slot<'a>(id: Option<u16>, owner: Option<u32>, snapshot: &Snapshot, tabl
         snapshot.skills.as_deref()?.selectable.iter()
             .find(|s| s.id == id && s.source == Some(guid))?.quantity.map(u32::from)
     });
-    SkillSlot { icon, quantity, ..Default::default() }
+    let bolts = id.and_then(|id| tables.bolts_of(snapshot, id));
+    SkillSlot { icon, quantity: bolts.map(|bolts| bolts.ready).or(quantity), reload: bolts.and_then(|bolts| bolts.left), ..Default::default() }
 }
 
 /// states.txt row 2: server-confirmed poison state switches the lower HUD life globe to poison green
@@ -383,6 +384,7 @@ pub fn lower_hud<'a>(snapshot: &Snapshot, tables: &'a Tables, belt: &BeltParts<'
         stat_points: attribute(snapshot, stat::STAT_POINTS).is_some_and(|p| p > 0),
         skill_points: unspent_skill_points(snapshot).is_some_and(|p| p > 0),
         belt: belt.bottom_icons(),
+        belt_items: std::array::from_fn(|column| belt.state().item(column as u8).map_or(0, |item| item.id)),
         belt_hotkeys: std::array::from_fn(|column| {
             belt.state().item(column as u8).and(belt_keys[column].as_deref())
         }),
@@ -537,6 +539,7 @@ pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &
         resistances: tables.resistance_rules().map_or([None; 4], |r| r.sheet(snapshot.difficulty, snapshot.expansion, snapshot.resistance_totals)),
         resistance_caps: tables.resistance_rules().map_or([None; 4], |r| r.caps(snapshot.resistance_totals)),
         damage_resists: damage_resists(&snapshot.stat_totals),
+        mod_buttons: Default::default(),
         // The complete attack ratings and damage ranges (`Snapshot::attack_ratings` / `attack_damages`, one value: no
         // dual wield); a blank value otherwise.
         // The row gates: ui `SkillStats::gated` with the skill's skilldesc.txt `descdam` / `descatt` (a spell

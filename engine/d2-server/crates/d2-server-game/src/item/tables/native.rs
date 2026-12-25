@@ -12,6 +12,8 @@ pub(super) struct NativeItems {
     types: BTreeMap<[u8; 4], i32>,
     groups: Vec<PropertyGroup>,
     stash_stackable: Vec<bool>,
+    /// The number of a property or property group by its code, where plugins name them.
+    properties: BTreeMap<String, i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,7 +63,7 @@ impl ItemTables {
             }
             groups.push(PropertyGroup { mode, choices });
         }
-        self.native = Some(NativeItems { types, groups, stash_stackable: Vec::new() });
+        self.native = Some(NativeItems { types, groups, stash_stackable: Vec::new(), properties: BTreeMap::new() });
         if !self.runtime_profile.uses_d2r_data() {
             self.runtime_profile = crate::RuntimeProfile::d2r34_vanilla();
         }
@@ -88,6 +90,7 @@ impl ItemTables {
                 for (item, row) in self.items[misc..].iter_mut().zip(records.chunks_exact(STRIDE)) {
                     item.0.truncate(super::ITEMS_STRIDE);
                     item.0.extend_from_slice(&row[0x20c..][..super::ItemRow::EXTRA_SPELL_STATS]);
+                    item.0.extend_from_slice(&row[0x100..0x104]);
                 }
             }
             flags.extend(records.chunks_exact(STRIDE).map(|row| row[0x205] != 0));
@@ -141,6 +144,31 @@ impl ItemTables {
                 row.store_own_size();
             }
         }
+    }
+
+    pub(crate) fn load_property_names(&mut self, read: &mut impl FnMut(&str) -> io::Result<Vec<u8>>) -> io::Result<()> {
+        if !self.runtime_profile.data_profile.is_d2rloader() {
+            return Ok(());
+        }
+        let mut names = Vec::new();
+        for file in ["properties", "propertygroups"] {
+            let bytes = read(&format!(r"data\global\excel\{file}.txt"))?;
+            let text = String::from_utf8_lossy(&bytes);
+            let codes = text.lines().skip(1).map(|line| line.split('\t').next().unwrap_or_default().trim().to_ascii_lowercase());
+            names.extend(codes.filter(|code| code != "expansion" && !code.is_empty()));
+            if file == "properties" && names.len() != self.affix.properties.len() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "properties.txt and its compiled table differ"));
+            }
+        }
+        let native = self.native.as_mut().ok_or_else(|| io::Error::other("missing native item tables"))?;
+        for (index, name) in names.into_iter().enumerate() {
+            native.properties.entry(name).or_insert(index as i32);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn property_by_code(&self, code: &str) -> Option<i32> {
+        self.native.as_ref()?.properties.get(&code.to_ascii_lowercase()).copied()
     }
 
     pub(crate) fn property_group(&self, code: i32) -> Option<&PropertyGroup> {

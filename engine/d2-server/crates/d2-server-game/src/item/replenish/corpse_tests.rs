@@ -61,6 +61,7 @@ fn armor_repairs_on_fresh_and_loaded_bodies_and_keeps_its_deadline_on_pickup() {
     assert_eq!(records[0].ext.as_ref().unwrap().cur_dur, Some(13));
 
     let picker = Picker {
+        perks: 0,
         guid: 42, pos: (10, 10), room: Some(1), level: 30, class_id: 1, expansion: true,
         strength: 80, dexterity: 80, weapon_req_percent: 0, quest_record: vec![0; 48],
         world_busy: false, alive: true, party_id: u16::MAX, party: Vec::new(),

@@ -764,11 +764,16 @@ fn esr_items_are_picked_up_stored_and_worn() {
 
 /// A level 60 Sorceress in town with 100,000 gold, on a host with debug operations.
 fn rich_sorceress(name: &str) -> (Control, Wire, NativeTables) {
+    sorceress_with(name, |_| {})
+}
+
+fn sorceress_with(name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Control, Wire, NativeTables) {
     let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
     let (control, address) = Control::spawn(&game, &mods);
     let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
     let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     let tables = NativeTables::read(&mut source).unwrap();
+    let _ = d2_tables::settings::install_from(&mods.join("esr"));
     let bytes = native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap();
     let mut save = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
     for stat in &mut save.stats.stats {
@@ -786,6 +791,7 @@ fn rich_sorceress(name: &str) -> (Control, Wire, NativeTables) {
         save.stats.stats.push(stat);
     }
     save.stats.stats.sort_by_key(|s| s.id);
+    edit(&mut save);
     let save = save.encode_extended(tables.save_tables()).unwrap();
     // For trying the same character in the graphical client (`tools/esr-client.py`, `ESR_SAVE`).
     if let Some(out) = std::env::var_os("D2_SERVER_ESR_SAVE_OUT") {
@@ -802,8 +808,9 @@ impl Wire {
         self.send(ClientMessage::Chat(c2s::Chat { chat_type: 1, message: text.as_bytes().to_vec(), ..Default::default() }));
     }
 
+    /// The host may close the connection before it has read everything.
     fn raw(&self, packet: &[u8]) {
-        self.writer.lock().unwrap().write_all(packet).unwrap();
+        let _ = self.writer.lock().unwrap().write_all(packet);
     }
 
     /// Greets the vendor `class`, placed beside the player, and picks an entry of the menu.
@@ -937,6 +944,15 @@ fn esr_a_thousand_shared_tabs_are_used() {
     // An empty backpack, so every cell is free.
     hero.items.player.items.clear();
     hero.items.player.count = 0;
+    let coupon = |level, x| {
+        let mut item = amulet("01c", 0, 1);
+        (item.x, item.y, item.page) = (x, 0, 1);
+        let ext = item.ext.as_mut().unwrap();
+        (ext.ilvl, ext.quality) = (level, Quality::Normal(Default::default()));
+        Record { item: d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() }
+    };
+    hero.items.player.items = vec![coupon(40, 0), coupon(70, 1)];
+    hero.items.player.count = 2;
     let hero = hero.encode_extended(t).unwrap();
     let ring = |x: u32, y: u32| {
         let mut item = amulet("rin", 0, 1);
@@ -951,6 +967,21 @@ fn esr_a_thousand_shared_tabs_are_used() {
         page.items.clone_from(&full);
         page.gold = 10;
     }
+    let material = |code: &str, count| {
+        let mut item = coupon(1, 0).item;
+        if code != "01c" {
+            let mut plain = amulet(code, 0, 1);
+            plain.flags |= d2_items::item_codec::F_COMPACT;
+            plain.ext = None;
+            (plain.x, plain.y) = (0, 0);
+            item = d2r_from_item(&plain, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap();
+        }
+        let at = item.stored.as_mut().unwrap();
+        (at.page, at.x, at.y) = (5, 0, 0);
+        d2_save::stash::set_stack_count(&mut item, Some(count)).unwrap();
+        Record { item, socketed: Vec::new() }
+    };
+    stash.materials.items = vec![material("gcv", 13), material("01c", 7), material("skc", 2), material("rvs", 5)];
     // room for the ring that travels
     stash.pages[998].items.pop();
     let bytes = stash.encode_native(t).unwrap();
@@ -1039,6 +1070,44 @@ fn esr_a_thousand_shared_tabs_are_used() {
         assert!(size < 20_000 && snapshot.stash != last, "only the change travels");
         (generation, last) = (snapshot.generation, snapshot.stash);
     }
+    // Materials: two coupons of different levels share a stack, stacks turn into other tiers.
+    let codes: Vec<String> = ["weapons", "armor", "misc"].iter().flat_map(|name| {
+        let text = std::fs::read(mods.join(format!("esr/data/global/excel/{name}.txt"))).unwrap();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let mut rows = text.lines().map(|line| line.split('\t').map(str::to_owned).collect::<Vec<_>>());
+        let at = rows.next().unwrap().iter().position(|cell| cell == "code").unwrap();
+        rows.filter(|row| row[0] != "Expansion").map(|row| row[at].clone()).collect::<Vec<_>>()
+    }).collect();
+    let class = |code: &str| codes.iter().position(|c| c == code).unwrap() as u16;
+    let counts = |stash: &[u8]| -> Vec<(String, u32)> {
+        let mut counts: Vec<_> = Stash::parse_native(stash, t).unwrap().materials.projection().unwrap().iter()
+            .map(|e| (String::from_utf8_lossy(&e.code).trim_end().to_owned(), e.count)).collect();
+        counts.sort();
+        counts
+    };
+    let bag = Slot { tab: Tab::Backpack, x: 5, y: 2 };
+    let actions = [
+        Action::DepositAll,
+        Action::Convert { class: class("gcv"), down: false, all: true },
+        Action::Convert { class: class("01c"), down: false, all: false },
+        Action::Convert { class: class("skc"), down: true, all: false },
+        Action::ToBelt { class: class("rvs"), count: 3 },
+        Action::Move { from: Slot::material(class("01c")), to: bag, count: 1 },
+    ];
+    for (nonce, action) in (10..).zip(actions) {
+        wire.raw(&Request { nonce, generation, action }.encode().unwrap());
+        let (accepted, snapshot, _) = next(&mut wire, &mut inbox);
+        eprintln!("ESR DATA {action:?}: {:?}", counts(&snapshot.stash));
+        assert_eq!(accepted, Some(true));
+        (generation, last) = (snapshot.generation, snapshot.stash);
+    }
+    let mut end = counts(&last);
+    let rolled = end.iter().position(|(code, _)| !["01c", "gcv", "gfv", "skc", "rvs"].contains(&code.as_str())).expect("an exceptional coupon");
+    assert_eq!(end[rolled].1, 1);
+    end.remove(rolled);
+    let count = |code: &str| end.iter().find(|(c, _)| c == code).map_or(0, |&(_, count)| count);
+    assert_eq!(["01c", "gcv", "gfv", "skc", "rvs"].map(count), [3, 1, 4, 1, 2]);
+    wire.settle(Duration::from_millis(300));
     let end = Stash::parse_native(&last, t).unwrap();
     assert_eq!([500, 998].map(|i| end.pages[i].items.len()), [99, 100]);
     assert_eq!([999, 700].map(|i: usize| end.pages[i].gold), [0, 20]);
@@ -1066,4 +1135,440 @@ fn esr_waypoints_open_in_passing() {
     eprintln!("ESR DATA waypoints opened in passing: {first:?}, then {again:?}");
     assert!(!first.is_empty() && first.iter().all(|level| levels.contains(level)));
     assert!(again.is_empty(), "each only once");
+}
+
+/// A treasure goblin that is left alone opens a portal after 25 seconds and is gone 5 seconds later.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_treasure_goblins_leave_through_a_portal() {
+    const GOBLIN: i32 = 1120;
+    const PORTAL: u16 = 189;
+    let (mut control, mut wire, _) = rich_sorceress("Greedy");
+    control.debug(json!({"op": "warp", "name": "Greedy", "level": 2}));
+    wire.settle(Duration::from_millis(500));
+    let spawned = control.debug(json!({"op": "spawn-monster", "name": "Greedy", "class": GOBLIN, "dx": 6, "dy": 0}));
+    let guid = spawned["guid"].as_u64().unwrap() as u32;
+    wire.seen.clear();
+    let (mut portal, mut ran) = (None, false);
+    for second in 0..45 {
+        wire.settle(Duration::from_secs(1));
+        // The control reports an error for a monster that is gone.
+        if portal.is_none() {
+            let goblin = control.debug(json!({"op": "monster", "name": "Greedy", "guid": guid}));
+            ran |= [&goblin["x"], &goblin["y"]] != [&spawned["x"], &spawned["y"]];
+        }
+        portal = portal.or_else(|| {
+            let id = wire.seen.iter().find_map(|m| match m {
+                Msg::Server(ServerMessage::WorldObject(o)) if o.object == PORTAL => Some(o.unit_id),
+                _ => None,
+            })?;
+            eprintln!("ESR DATA portal {id} after {second} s");
+            Some(id)
+        });
+        let removed = |kind: u8, id: u32| wire.seen.iter().any(|m| matches!(m, Msg::Server(ServerMessage::RemoveUnit(o)) if o.unit_type == kind && o.unit_id == id));
+        if let Some(id) = portal && removed(1, guid) && removed(2, id) {
+            eprintln!("ESR DATA goblin and portal gone after {second} s, moved: {ran}");
+            assert!(ran);
+            return;
+        }
+        if second == 44 {
+            panic!("portal {portal:?}, removed {:?}", removed(1, guid));
+        }
+    }
+}
+
+/// Points come with the token and the level, perks are learned row by row and given back for respec points, and
+/// everything is on the save.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_specializations_are_learned_and_saved() {
+    let own = |save: &[u8], tables: &NativeTables| {
+        let save = D2rSave::parse_extended(save, tables.save_tables()).unwrap();
+        [926u16, 927, 928, 930, 946, 237].map(|id| save.stats.stats.iter().find(|s| s.id == id).and_then(|s| s.value).unwrap_or(0))
+    };
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (_host, address) = Host::spawn(&game, &mods);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let _ = d2_tables::settings::install_from(&mods.join("esr"));
+    let mut save = native_starter::create(&mut source, "Learner", 1, false, false, 7, 1_700_000_000).unwrap();
+    assert_eq!(own(&save, &tables), [0, 0, 0, 0, 0, 5], "a new character has five respecs");
+    // This player keeps the game open between the visits.
+    let mut watcher = Wire::connect(address);
+    watcher.join("Watcher", 1, &native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap(), true);
+    let play = |save: &[u8], says: &[&str]| {
+        let mut wire = Wire::connect(address);
+        wire.join("Learner", 1, save, false);
+        wire.settle(Duration::from_millis(500));
+        for text in says {
+            wire.say(text);
+            wire.settle(Duration::from_millis(400));
+        }
+        wire.leave()
+    };
+    save = play(&save, &["/perk 927"]);
+    assert_eq!(own(&save, &tables), [0, 0, 0, 0, 0, 5], "locked without the token");
+    let mut parsed = D2rSave::parse_extended(&save, tables.save_tables()).unwrap();
+    // The specializations' token and, for a look at the ascendancies, an orb and all soulstones.
+    for (id, value) in [(942, 1), (1066, 10), (1067, 1)] {
+        let mut stat = parsed.stats.stats[0].clone();
+        (stat.id, stat.value) = (id, Some(value));
+        parsed.stats.stats.push(stat);
+    }
+    parsed.stats.stats.iter_mut().find(|s| s.id == 12).unwrap().value = Some(60);
+    parsed.head.header.level = 60;
+    parsed.stats.stats.sort_by_key(|s| s.id);
+    save = parsed.encode_extended(tables.save_tables()).unwrap();
+    // `tools/esr-client.py` can play this character (`ESR_SAVE`).
+    if let Some(path) = std::env::var_os("D2_ESR_SAVE_OUT") {
+        std::fs::write(path, &save).unwrap();
+    }
+    save = play(&save, &["/perk 930", "/perk 927", "/perk 928", "/perk 946", "/perk 930"]);
+    assert_eq!(own(&save, &tables), [1, 1, 0, 1, 0, 5], "three points at level 60, one perk per row, one specialization");
+    save = play(&save, &["/perk -927", "/perk -930", "/perk -927"]);
+    assert_eq!(own(&save, &tables), [2, 1, 0, 0, 0, 0], "the deepest row first, for five respecs");
+}
+
+/// The orb opens the choice, tiers come from soulstones and bosses, their bonuses count like an item's, and giving
+/// the ascendancy up takes everything back.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_ascendancies_grow_and_can_be_given_up() {
+    const STRENGTH: u32 = 0;
+    const CLASS_SKILLS: (u32, u32) = (83, 1);
+    let name = "Climber";
+    let (mut control, mut wire, tables) = rich_sorceress(name);
+    let stat = |control: &mut Control, wire: &mut Wire, (id, param): (u32, u32)| {
+        wire.settle(Duration::from_millis(700));
+        control.debug(json!({"op": "stat", "name": name, "stat": id, "param": param}))["value"].as_i64().unwrap()
+    };
+    let give = |control: &mut Control, wire: &mut Wire, code: &str| {
+        let item = control.debug(json!({"op": "spawn-item", "name": name, "code": code, "quality": "normal", "level": 60}))["guid"].as_u64().unwrap() as u32;
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 0 }));
+        wire.settle(Duration::from_millis(500));
+        item
+    };
+    let (strength, skills) = (stat(&mut control, &mut wire, (STRENGTH, 0)), stat(&mut control, &mut wire, CLASS_SKILLS));
+    wire.say("/ascend 1");
+    assert_eq!(stat(&mut control, &mut wire, (1064, 0)), 0, "the orb comes first");
+    let orb = give(&mut control, &mut wire, "u16");
+    let at = control.debug(json!({"op": "player", "name": name}));
+    let [x, y] = [&at["x"], &at["y"]].map(|v| v.as_u64().unwrap() as u32);
+    wire.send(ClientMessage::UseItem(c2s::UseItem { item_id: orb, x, y }));
+    assert_eq!(stat(&mut control, &mut wire, (1067, 0)), 1);
+    wire.say("/ascend 1");
+    assert_eq!(stat(&mut control, &mut wire, (1064, 0)), 1);
+    assert_eq!(stat(&mut control, &mut wire, (STRENGTH, 0)), strength + 60);
+    assert_eq!(stat(&mut control, &mut wire, CLASS_SKILLS), skills + 1);
+    // Two soulstones are counted and gone. The tenth would give the fourth tier.
+    for _ in 0..2 {
+        give(&mut control, &mut wire, "u19");
+    }
+    assert_eq!(stat(&mut control, &mut wire, (1066, 0)), 2);
+    // Nihlathak counts in Hell only, a map boss everywhere.
+    control.debug(json!({"op": "warp", "name": name, "level": 2}));
+    wire.settle(Duration::from_millis(500));
+    for (class, progress) in [(526, 0x41), (973, 0x51)] {
+        let boss = control.debug(json!({"op": "spawn-monster", "name": name, "class": class, "dx": 12, "dy": 0}))["guid"].clone();
+        control.debug(json!({"op": "kill", "name": name, "guid": boss}));
+        assert_eq!(stat(&mut control, &mut wire, (1065, 0)), progress, "after monster {class}");
+    }
+    assert_eq!(stat(&mut control, &mut wire, CLASS_SKILLS), skills + 4);
+    wire.say("/ascend 0");
+    assert_eq!([(1064, 0), (1065, 0), (1066, 0), (1067, 0)].map(|id| stat(&mut control, &mut wire, id)), [0, 0x40, 0, 0]);
+    assert_eq!([(STRENGTH, 0), CLASS_SKILLS].map(|id| stat(&mut control, &mut wire, id)), [strength, skills]);
+    let save = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
+    assert_eq!(save.stats.stats.iter().find(|s| s.id == 1065).and_then(|s| s.value), Some(0x40), "on the save");
+}
+
+/// Potions and the Alchemist: an elixir's effect grows with the others, a kept potion is still there, and an item
+/// whose usage condition fails is not used.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_alchemist_perks_change_potions() {
+    const DAMAGE: u32 = 25;
+    const ALL_SKILLS: u32 = 127;
+    let name = "Brewer";
+    let (mut control, mut wire, _tables) = rich_sorceress(name);
+    let stat = |control: &mut Control, wire: &mut Wire, id: u32, set: Option<i32>| {
+        wire.settle(Duration::from_millis(500));
+        control.debug(json!({"op": "stat", "name": name, "stat": id, "set": set}))["value"].as_i64().unwrap()
+    };
+    let take = |control: &mut Control, wire: &mut Wire, code: &str| {
+        let item = control.debug(json!({"op": "spawn-item", "name": name, "code": code, "quality": "normal", "level": 60}))["guid"].as_u64().unwrap() as u32;
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 0 }));
+        wire.settle(Duration::from_millis(500));
+        item
+    };
+    let drink = |control: &mut Control, wire: &mut Wire, item_id: u32| {
+        let at = control.debug(json!({"op": "player", "name": name}));
+        let [x, y] = [&at["x"], &at["y"]].map(|v| v.as_u64().unwrap() as u32);
+        wire.send(ClientMessage::UseItem(c2s::UseItem { item_id, x, y }));
+    };
+    control.debug(json!({"op": "warp", "name": name, "level": 2}));
+    wire.settle(Duration::from_millis(500));
+    // Without the perk the Elixir of Reincarnation cannot be used.
+    let elixir = take(&mut control, &mut wire, "35p");
+    drink(&mut control, &mut wire, elixir);
+    assert_eq!(stat(&mut control, &mut wire, 944, None), 0);
+    stat(&mut control, &mut wire, 939, Some(1));
+    drink(&mut control, &mut wire, elixir);
+    assert_eq!(stat(&mut control, &mut wire, 944, None), 1);
+    // An elixir alone, then two running ones. The Reincarnation is not counted.
+    let slaughter = take(&mut control, &mut wire, "05p");
+    let before = stat(&mut control, &mut wire, DAMAGE, None);
+    drink(&mut control, &mut wire, slaughter);
+    let plain = stat(&mut control, &mut wire, DAMAGE, None) - before;
+    assert!(plain > 100, "{plain}");
+    let skill = take(&mut control, &mut wire, "02p");
+    drink(&mut control, &mut wire, skill);
+    assert!(stat(&mut control, &mut wire, ALL_SKILLS, None) > 0);
+    stat(&mut control, &mut wire, 935, Some(1));
+    assert_eq!(stat(&mut control, &mut wire, DAMAGE, None) - before, plain * 110 / 100);
+    // Bottomless Vials keeps a healing potion, and it can be used again.
+    let potion = take(&mut control, &mut wire, "hp5");
+    stat(&mut control, &mut wire, 940, Some(1));
+    for _ in 0..2 {
+        wire.seen.clear();
+        drink(&mut control, &mut wire, potion);
+        wire.settle(Duration::from_millis(500));
+        let removed = wire.seen.iter().any(|m| matches!(m, Msg::Server(ServerMessage::ItemOwned(i)) if i.item_id == potion));
+        assert!(!removed, "the potion stays");
+    }
+}
+
+/// A crafting perk works from the moment it is learned until it is given up, on what is already worn.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_blacksmith_perks_raise_worn_items() {
+    const EXTENDED_REACH: u32 = 957;
+    const UNBREAKABLE: u32 = 956;
+    let name = "Smith";
+    const BODY: u32 = 3;
+    let (mut control, mut wire, _) = rich_sorceress(name);
+    let armor = control.debug(json!({"op": "spawn-item", "name": name, "code": "rng", "quality": "normal", "level": 1}))["guid"].as_u64().unwrap() as u32;
+    wire.settle(Duration::from_millis(300));
+    wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: armor, to_cursor: 1 }));
+    wire.settle(Duration::from_millis(400));
+    wire.send(ClientMessage::ItemToBody(c2s::ItemToBody { item_id: armor, body_loc: BODY }));
+    wire.settle(Duration::from_millis(400));
+    let mut stat = |id: u32, set: Option<i32>| {
+        let mut request = json!({"op": "stat", "name": name, "stat": id, "param": 0});
+        if let Some(value) = set {
+            request["set"] = value.into();
+        }
+        let value = control.debug(request)["value"].as_i64().unwrap();
+        wire.settle(Duration::from_millis(300));
+        value
+    };
+    assert_eq!([stat(516, None), stat(1012, None)], [0, 0]);
+    stat(EXTENDED_REACH, Some(1));
+    stat(UNBREAKABLE, Some(1));
+    let durability = stat(1012, None);
+    assert_eq!(stat(516, None), 25);
+    assert!((1..=20).contains(&durability), "{durability}");
+    stat(EXTENDED_REACH, Some(0));
+    assert_eq!([stat(516, None), stat(1012, None)], [0, durability]);
+    // A raised item comes again with its new numbers, and once.
+    const MITHRIL: u32 = 947;
+    stat(MITHRIL, Some(1));
+    stat(MITHRIL, Some(1));
+    let sent = wire.seen.iter().filter(|m| matches!(m, Msg::Server(ServerMessage::ItemOwned(i)) if i.item_id == armor)).count();
+    assert!((2..=5).contains(&sent), "{sent}");
+    println!("ESR PASS blacksmith: +{durability}% damage from worn durability");
+}
+
+/// Mass Dig comes and goes with its perk. An artefact casts its skill once, outside town, and then cools down.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_archaeologist_perks_give_skills() {
+    const MASS_DIG_SKILL: u32 = 1566;
+    const ARTEFACTS: u32 = 990;
+    let name = "Digger";
+    let (mut control, mut wire, _tables) = rich_sorceress(name);
+    let stat = |control: &mut Control, wire: &mut Wire, id: u32, param: u32, set: Option<i32>| {
+        wire.settle(Duration::from_millis(400));
+        control.debug(json!({"op": "stat", "name": name, "stat": id, "param": param, "set": set}))["value"].as_i64().unwrap()
+    };
+    let level = |control: &mut Control, wire: &mut Wire| stat(control, wire, 97, MASS_DIG_SKILL, None);
+    assert_eq!(level(&mut control, &mut wire), 0);
+    stat(&mut control, &mut wire, 989, 0, Some(1));
+    assert_eq!(level(&mut control, &mut wire), 1);
+    stat(&mut control, &mut wire, 989, 0, Some(0));
+    assert_eq!(level(&mut control, &mut wire), 0);
+    stat(&mut control, &mut wire, ARTEFACTS, 0, Some(1));
+    let take = |control: &mut Control, wire: &mut Wire| {
+        let item = control.debug(json!({"op": "spawn-item", "name": name, "code": "aa3", "quality": "normal", "level": 60}))["guid"].as_u64().unwrap() as u32;
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 0 }));
+        wire.settle(Duration::from_millis(500));
+        item
+    };
+    let used = |control: &mut Control, wire: &mut Wire, item_id: u32| {
+        let at = control.debug(json!({"op": "player", "name": name}));
+        let [x, y] = [&at["x"], &at["y"]].map(|v| v.as_u64().unwrap() as u32);
+        wire.seen.clear();
+        wire.send(ClientMessage::UseItem(c2s::UseItem { item_id, x, y }));
+        wire.settle(Duration::from_millis(500));
+        wire.seen.iter().any(|m| matches!(m, Msg::Server(ServerMessage::ItemOwned(i)) if i.item_id == item_id))
+    };
+    let first = take(&mut control, &mut wire);
+    assert!(!used(&mut control, &mut wire, first), "in town");
+    control.debug(json!({"op": "warp", "name": name, "level": 2}));
+    let before = stat(&mut control, &mut wire, 398, 0, None);
+    assert!(used(&mut control, &mut wire, first));
+    assert_eq!(stat(&mut control, &mut wire, 398, 0, None) - before, 200);
+    let second = take(&mut control, &mut wire);
+    assert!(!used(&mut control, &mut wire, second), "cooling down");
+}
+
+/// Writes a character with items worth a look in the graphical client to the file `D2_ESR_SHOW_OUT`.
+#[test]
+#[ignore = "needs the ESR data"]
+fn show_character_for_the_client() {
+    let Some(path) = std::env::var_os("D2_ESR_SHOW_OUT") else { return };
+    let name = "Showy";
+    let (mut control, mut wire, _tables) = rich_sorceress(name);
+    control.debug(json!({"op": "stat", "name": name, "stat": 990, "param": 0, "set": 1}));
+    let items = [
+        json!({"code": "aa1", "quality": "normal"}), json!({"code": "aa3", "quality": "normal"}), json!({"code": "35p", "quality": "normal"}),
+        json!({"code": "yft", "quality": "unique", "row": 538}), json!({"code": "cm1", "quality": "unique", "sockets": 1}),
+    ];
+    for mut item in items {
+        for (key, value) in [("op", json!("spawn-item")), ("name", json!(name)), ("level", json!(99))] {
+            item[key] = value;
+        }
+        let reply = control.debug(item);
+        eprintln!("SHOW {reply}");
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: reply["guid"].as_u64().unwrap() as u32, to_cursor: 0 }));
+        wire.settle(Duration::from_millis(500));
+    }
+    std::fs::write(path, wire.leave()).unwrap();
+}
+
+/// Items with a chance to cast of a skill numbered above 1023 come back, and a character with a broken item list is
+/// refused without ending the game of the others.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_items_of_high_skills_load_and_a_bad_character_is_refused() {
+    let name = "Keeper";
+    let (mut control, mut wire, tables) = rich_sorceress(name);
+    const GUARDIAN_ANGEL: u32 = 538;
+    let item = control.debug(json!({"op": "spawn-item", "name": name, "code": "yft", "quality": "unique", "level": 99, "row": GUARDIAN_ANGEL}))["guid"].as_u64().unwrap() as u32;
+    wire.settle(Duration::from_millis(300));
+    wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 0 }));
+    wire.settle(Duration::from_millis(500));
+
+    let save = wire.leave();
+    drop(control);
+    let (_host, address) = Host::spawn(&required("D2_SERVER_TEST_DATA_D2R"), &required("D2_SERVER_ESR_MODS_DIR"));
+    let mut source = DataRoot::native_d2r(&required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    // This player keeps the game open.
+    let mut watcher = Wire::connect(address);
+    watcher.join("Watcher", 1, &native_starter::create(&mut source, "Watcher", 1, false, false, 5, 1_700_000_000).unwrap(), true);
+    let items = |save: &[u8]| D2rSave::parse_extended(save, tables.save_tables()).unwrap().items.player.items.len();
+    let held = items(&save);
+    let visit = |save: &[u8]| {
+        let mut wire = Wire::connect(address);
+        wire.join(name, 1, save, false);
+        wire.settle(Duration::from_millis(500));
+        wire.leave()
+    };
+    let save = visit(&save);
+    assert_eq!(items(&save), held);
+
+    // Two items in one place.
+    let mut parsed = D2rSave::parse_extended(&save, tables.save_tables()).unwrap();
+    let list = &mut parsed.items.player;
+    let twin = list.items.last().unwrap().clone();
+    list.items.push(twin);
+    list.count += 1;
+    let broken = parsed.encode_extended(tables.save_tables()).unwrap();
+    let mut refused = Wire::connect(address);
+    refused.send(ClientMessage::JoinGame(open_game::join_request(0, 1, true, 0, name.as_bytes())));
+    refused.raw(&open_game::upload_parts_d2r(&broken).unwrap().into_iter().flat_map(|part| ClientMessage::SaveUpload(part).encode()).collect::<Vec<_>>());
+    refused.server("0x02 load successful", |m| matches!(m, ServerMessage::LoadSuccessful(_)).then_some(()));
+    let closed = std::iter::from_fn(|| refused.inbox.recv_timeout(TIMEOUT).ok()).any(|m| {
+        assert!(!matches!(m, Msg::Server(ServerMessage::LoadComplete(_))));
+        matches!(m, Msg::Closed(_))
+    });
+    assert!(closed);
+    assert_eq!(items(&visit(&save)), held, "the game goes on");
+}
+
+/// A belt column keeps to one kind of elixir, and the backpack fills the cells that empty.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_belts_refill_from_the_backpack() {
+    let name = "Belter";
+    // Without the potions of a new character.
+    let (mut control, mut wire, tables) = sorceress_with(name, |save| {
+        save.items.player.items.clear();
+        save.items.player.count = 0;
+    });
+    let mut guids = Vec::new();
+    for code in ["18p", "02p", "05p", "06p", "01p", "01p"] {
+        let item = control.debug(json!({"op": "spawn-item", "name": name, "code": code, "quality": "normal", "level": 1}))["guid"].as_u64().unwrap() as u32;
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 0 }));
+        wire.settle(Duration::from_millis(500));
+        guids.push(item);
+    }
+    wire.send(ClientMessage::UseBeltItem(c2s::UseBeltItem { item_id: guids[0], ..Default::default() }));
+    wire.settle(Duration::from_millis(500));
+    let save = wire.leave();
+    let items = D2rSave::parse_extended(&save, tables.save_tables()).unwrap().items.player.items;
+    let mut held: Vec<_> = items
+        .iter()
+        .map(|r| (item_from_d2r(&r.item, tables.save_tables()).map(|(item, _)| item.code_str().trim().to_string()).unwrap_or_default(), u32::from(r.item.mode) == u32::from(d2_items::item_codec::MODE_BELT), r.item.stored.as_ref().map(|at| at.x)))
+        .filter(|(code, ..)| ["18p", "01p", "02p"].contains(&code.as_str()))
+        .collect();
+    held.sort();
+    assert_eq!(held.len(), 3, "{held:?}");
+    assert_eq!(held.iter().filter(|(_, belt, _)| !belt).map(|(code, ..)| code.as_str()).collect::<Vec<_>>(), ["01p"], "{held:?}");
+    assert!(held.contains(&("01p".into(), true, Some(0))) && held.contains(&("02p".into(), true, Some(1))), "{held:?}");
+}
+
+/// Attacks with a crossbow fire bolts, which reload while the next ones are fired.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_crossbows_fire_and_reload_bolts() {
+    const BOLTS: u32 = 514;
+    const CROSSBOW_MARK: u32 = 296;
+    let name = "Bolter";
+    let (mut control, mut wire, _tables) = rich_sorceress(name);
+    control.debug(json!({"op": "stat", "name": name, "stat": 2, "param": 0, "set": 100}));
+    for (code, body_loc) in [("lxb", 4), ("cqv", 5)] {
+        let item = control.debug(json!({"op": "spawn-item", "name": name, "code": code, "quality": "normal", "level": 1}))["guid"].as_u64().unwrap() as u32;
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 1 }));
+        wire.settle(Duration::from_millis(400));
+        wire.send(ClientMessage::ItemToBody(c2s::ItemToBody { item_id: item, body_loc }));
+        wire.settle(Duration::from_millis(400));
+    }
+    let bolts = |control: &mut Control| control.debug(json!({"op": "stat", "name": name, "stat": BOLTS, "param": 0}))["value"].as_i64().unwrap();
+    assert_eq!(bolts(&mut control), 3);
+    let mark = control.debug(json!({"op": "stat", "name": name, "stat": CROSSBOW_MARK, "param": 0}))["value"].as_i64().unwrap();
+    assert!(mark > 0, "every crossbow carries it");
+    control.debug(json!({"op": "warp", "name": name, "level": 2}));
+    wire.settle(Duration::from_millis(400));
+    wire.send(ClientMessage::SelectSkill(c2s::SelectSkill { skill: 0, hand: 0x8000, source: u32::MAX }));
+    wire.settle(Duration::from_millis(200));
+    let at = control.debug(json!({"op": "player", "name": name}));
+    let [x, y] = [&at["x"], &at["y"]].map(|v| v.as_u64().unwrap() as u16);
+    let mut left = Vec::new();
+    for _ in 0..5 {
+        wire.send(ClientMessage::Cast(CastCommand { hand: CastHand::Left, repeat: CastRepeat::Press, stand: true, target: CastTarget::Point { x: x + 8, y } }));
+        wire.settle(Duration::from_millis(400));
+        left.push(bolts(&mut control));
+    }
+    assert_eq!(left[..3], [2, 1, 0], "{left:?}");
+    assert!(left[3..].iter().all(|&n| n <= 1), "{left:?}");
+    wire.settle(Duration::from_secs(9));
+    assert_eq!(bolts(&mut control), 3);
+    println!("ESR PASS crossbow bolts {left:?}");
 }

@@ -682,7 +682,7 @@ fn uber_tristram_death_loot_and_mini_uber_organ_drops() {
         is_player: true,
         magic_find: 0,
         gold_bonus: 0,
-        quest_record: None,
+        perks: 0, gold_found: 0, quest_record: None,
     };
     for (boss_class, expected_organ, label) in [
         (LILITH, *b"dhn ", "Lilith -> Diablo's Horn"),

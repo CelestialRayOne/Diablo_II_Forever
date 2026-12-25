@@ -648,6 +648,7 @@ mod container_and_spawn_tests {
             expansion: true,
             strength: 200,
             dexterity: 200,
+            perks: 0,
             weapon_req_percent: 0,
             quest_record: Vec::new(),
             world_busy: false,

@@ -147,7 +147,7 @@ mod tests {
         inventory.class_id = Some(1);
         inventory.expansion = true;
         inventory.player_guid = 1;
-        let player = CubePlayer {
+        let player = CubePlayer { perks: 0,
             guid: 1,
             class_id: 1,
             level: 50,

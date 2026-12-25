@@ -2,6 +2,7 @@
 //! the collision search and marks the item's cell with 0x200. After the first frame, clients
 //! entering the room see the existing ground item with 0x9C action 3.
 
+use super::esr_crafting::{Maker, Origin};
 use std::sync::Arc;
 
 use super::drop::{self, DropContext, DropHost, VictimKind};
@@ -134,6 +135,7 @@ impl LootData {
         if native {
             tables.load_native_items(&read(crate::properties::PROPERTY_GROUPS_MEMBER)?)?;
             tables.load_native_stash_flags(&mut read)?;
+            tables.load_property_names(&mut read)?;
             super::runeword::load_native_crafting(&mut tables.runes, &read(super::runeword::RUNES_EXT)?)?;
         }
         tbl::parse_gems_and_sets(&mut tables, &read(tbl::GEMS_MEMBER)?, &read(tbl::SETS_MEMBER)?)?;
@@ -250,6 +252,10 @@ pub(crate) struct Loot {
     pub(crate) deleted: Vec<(Option<u32>, u8, u32)>,
     /// One bit per unique item row, through index 0x1000 inclusive.
     pub(crate) unique_spawn: Vec<u32>,
+    /// Whom the items being made are for.
+    pub(crate) maker: Maker,
+    /// What vendors pay, for drops that are sold at once.
+    pub(crate) npc_tables: Option<Arc<crate::npc::NpcTables>>,
     /// Walks queued by `Loot::interact` for the area.
     pub(crate) walk_requests: Vec<super::walk::WalkRequest>,
     /// The players' dynamic paths for item, player and NPC approaches.
@@ -264,6 +270,10 @@ pub(crate) struct Loot {
     pub(crate) cross_player_pickups: u32,
     /// Durability and quantity regeneration timers keyed by item ID with due frames.
     pub(crate) replenish_timers: std::collections::BTreeMap<u32, u32>,
+    /// ESR: the item in use right now is not used up.
+    pub(crate) keep_used: bool,
+    /// The item being used casts a skill in place of its spell.
+    pub(crate) casts_scroll: bool,
     /// Current game frame mirrored from the area for arming item timers.
     pub(crate) current_frame: u32,
     /// Ground items saved when idle rooms unload, keyed by room index.
@@ -353,6 +363,10 @@ pub(crate) struct Killer {
     pub(crate) gold_bonus: i32,
     /// Quest record for the player killer or the player who owns the killing pet or hireling.
     pub(crate) quest_record: Option<[u16; 48]>,
+    /// The credited player's perks for items.
+    pub(crate) perks: u64,
+    /// The credited player's Total Gold Found.
+    pub(crate) gold_found: i32,
 }
 
 /// The game inputs of one drop.
@@ -386,6 +400,10 @@ impl Loot {
             quest_item_events: Vec::new(),
             cross_player_pickups: 0,
             replenish_timers: std::collections::BTreeMap::new(),
+            keep_used: false,
+            casts_scroll: false,
+            maker: Default::default(),
+            npc_tables: None,
             current_frame: 0,
             inactive_items: std::collections::BTreeMap::new(),
             guids: None,
@@ -442,6 +460,14 @@ impl Loot {
             guids.set(UnitType::Item, created.0);
         }
         created
+    }
+
+    /// Run `make` with every item in it made for `maker`.
+    pub(crate) fn made_for<T>(&mut self, maker: Maker, make: impl FnOnce(&mut Self) -> T) -> T {
+        let before = std::mem::replace(&mut self.maker, maker);
+        let made = make(self);
+        self.maker = before;
+        made
     }
 
     /// Direct drops and treasure rolls share the game's unique history, item IDs and seeds.
@@ -546,7 +572,20 @@ impl Loot {
         {
             return Vec::new();
         }
-        let ctx = DropContext {
+        let ctx = self.drop_context(game, victim, killer, conditions);
+        let data = Arc::clone(&self.data);
+        let (selected, level_band) = victim.treasure_and_level(&data.tcs, &ctx, killer);
+        let first = self.items.len();
+        let created = self.made_for(drop_maker(killer), |loot| {
+            let mut host = Host { loot, map, seed, victim, game, killer, price: None };
+            drop::roll_item_and_get_treasure_class(&data.tables, &data.tcs, &mut host, &ctx, selected, level_band)
+        });
+        debug_assert!(created.iter().all(|&i| i >= first));
+        created
+    }
+
+    fn drop_context<'a>(&self, game: &DropGame, victim: &Victim, killer: Option<&Killer>, conditions: drop::DropConditions<'a>) -> DropContext<'a> {
+        DropContext {
             expansion: game.expansion,
             difficulty: game.difficulty,
             nearby_players: match killer {
@@ -559,15 +598,28 @@ impl Loot {
             magic_find: killer.map_or(0, |k| k.magic_find),
             gold_bonus: killer.map(|k| k.gold_bonus),
             victim_level: victim.level.max(1),
-            conditions,
-        };
+            conditions: drop::DropConditions { perks: drop_maker(killer).perks, gold_found: killer.map_or(0, |k| k.gold_found), ..conditions },
+        }
+    }
+
+    /// Drop at most one item of a treasure class at `victim`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drop_one_of(
+        &mut self,
+        map: &mut CollisionMap,
+        game: &DropGame,
+        victim: &Victim,
+        killer: Option<&Killer>,
+        seed: &mut Seed,
+        conditions: drop::DropConditions<'_>,
+        treasure: usize,
+    ) -> Vec<usize> {
+        let ctx = self.drop_context(game, victim, killer, conditions);
         let data = Arc::clone(&self.data);
-        let (selected, level_band) = victim.treasure_and_level(&data.tcs, &ctx, killer);
-        let first = self.items.len();
-        let mut host = Host { loot: self, map, seed, victim, game };
-        let created = drop::roll_item_and_get_treasure_class(&data.tables, &data.tcs, &mut host, &ctx, selected, level_band);
-        debug_assert!(created.iter().all(|&i| i >= first));
-        created
+        self.made_for(drop_maker(killer), |loot| {
+            let mut host = Host { loot, map, seed, victim, game, killer, price: None };
+            drop::roll_item_to_drop(&data.tables, &data.tcs, &mut host, &ctx, treasure, drop::quality::INVALID, 1)
+        })
     }
 
     /// Roll chest treasure on the object's seed. Use the chest tier as the victim level for quality
@@ -596,16 +648,18 @@ impl Loot {
             magic_find: attacker.map_or(0, |k| k.magic_find),
             gold_bonus: attacker.map(|k| k.gold_bonus),
             victim_level: tier,
-            conditions: Default::default(),
+            conditions: drop::DropConditions { perks: drop_maker(attacker).perks, gold_found: attacker.map_or(0, |k| k.gold_found), ..Default::default() },
         };
         let data = Arc::clone(&self.data);
-        let mut host = Host { loot: self, map, seed, victim: object, game };
-        drop::roll_item_to_drop(&data.tables, &data.tcs, &mut host, &ctx, treasure, quality, 6)
+        self.made_for(drop_maker(attacker), |loot| {
+            let mut host = Host { loot, map, seed, victim: object, game, killer: attacker, price: None };
+            drop::roll_item_to_drop(&data.tables, &data.tcs, &mut host, &ctx, treasure, quality, 6)
+        })
     }
 
     /// Drop the requested class beside the object without a file index or flags.
     pub(crate) fn spawn_object_drop(&mut self, map: &mut CollisionMap, game: &DropGame, object: &Victim, seed: &mut Seed, class_id: i32, quality: i32, file_index: i32) -> Option<usize> {
-        let mut host = Host { loot: self, map, seed, victim: object, game };
+        let mut host = Host { loot: self, map, seed, victim: object, game, killer: None, price: None };
         host.create_item(class_id, quality, file_index, 0)
     }
 
@@ -753,9 +807,20 @@ struct Host<'a> {
     seed: &'a mut Seed,
     victim: &'a Victim,
     game: &'a DropGame,
+    killer: Option<&'a Killer>,
+    /// The gold pile that is the price of the last drop.
+    price: Option<usize>,
+}
+
+fn drop_maker(killer: Option<&Killer>) -> Maker {
+    Maker::new(killer.map_or(0, |killer| killer.perks), Origin::Drop)
 }
 
 impl ItemUnits for Loot {
+    fn maker(&self) -> Maker {
+        self.maker
+    }
+
     fn create_item_unit(&mut self) -> (u32, Seed, Seed) {
         Loot::create_item_unit(self)
     }
@@ -765,7 +830,25 @@ impl ItemUnits for Loot {
     }
 }
 
+impl Host<'_> {
+    /// What the item is worth to a vendor when the killer's drops are sold at once.
+    fn price_of(&self, item: &Item) -> Option<i32> {
+        use crate::npc::price;
+        let tables = &self.loot.data.tables;
+        let vendor = super::esr_finds::sold_to(tables, item, self.loot.maker.perks)?;
+        let npc = self.loot.npc_tables.as_ref()?;
+        let record = self.killer.and_then(|killer| killer.quest_record);
+        let quest = |quest: u8, state: u8| record.as_ref().is_some_and(|record| crate::quest::get(record, quest, state));
+        let ctx = price::PriceCtx { player_level: 0, reduced_prices: 0, difficulty: usize::from(self.game.difficulty), quest: &quest };
+        Some(price::transaction_cost(tables, npc, &ctx, item, vendor, price::SELL))
+    }
+}
+
 impl DropHost for Host<'_> {
+    fn is_price(&self, item: usize) -> bool {
+        self.price == Some(item)
+    }
+
     fn seed(&mut self) -> &mut Seed {
         self.seed
     }
@@ -775,6 +858,11 @@ impl DropHost for Host<'_> {
         if class_id < 0 {
             return None;
         }
+        let perks = self.loot.maker.perks;
+        let (class_id, forced_socket) = match perks {
+            0 => (class_id, false),
+            _ => super::esr_finds::upgrade(&self.loot.data.tables, class_id, perks, self.seed),
+        };
         // Skip creation if the drop search finds no room.
         let mut from = self.victim.pos;
         if !self.victim.object && self.loot.data.tables.data_profile().settings().items.relocate_blocked_drops {
@@ -801,9 +889,22 @@ impl DropHost for Host<'_> {
         if self.victim.object {
             ctx.flags = drop_flags as u32;
         }
-        let item = self.loot.generate_ground_item(&ctx)?;
+        let mut item = self.loot.generate_ground_item(&ctx)?;
+        if forced_socket && super::esr_finds::can_take_socket(&self.loot.data.tables, &item) {
+            generate::set_socket_count(&self.loot.data.tables, &mut item, 1);
+        }
+        let price = self.price_of(&item);
+        if let Some(price) = price {
+            let gold = self.loot.data.tables.class_from_code(u32::from_le_bytes(*b"gld "))?;
+            self.loot.cancel_item_replenish(&item);
+            (ctx.class_id, ctx.quality, ctx.file_index) = (gold, drop::quality::NORMAL, 0);
+            item = self.loot.generate_ground_item(&ctx)?;
+            item.set(generate::stat::GOLD, price);
+        }
         self.loot.put_treasure(self.map, item, room);
-        Some(self.loot.items.len() - 1)
+        let index = self.loot.items.len() - 1;
+        self.price = price.map(|_| index);
+        Some(index)
     }
 
     fn item_is_gold(&self, item: usize) -> bool {
@@ -903,6 +1004,7 @@ mod audit_tests {
             action_stamp: 0,
             unported: Vec::new(),
             socketed: Vec::new(),
+            shown: Default::default(),
             native: None,
             named: Default::default(),
         };
@@ -996,7 +1098,7 @@ mod audit_tests {
         };
         let game = DropGame { expansion: true, difficulty: 0, player_count: 1, party_in_level: 1, closed_non_ladder: false };
         {
-            let mut host = Host { loot: &mut loot, map: &mut map, seed: &mut seed, victim: &victim, game: &game };
+            let mut host = Host { loot: &mut loot, map: &mut map, seed: &mut seed, victim: &victim, game: &game, killer: None, price: None };
             host.set_item_gold(idx, 777);
         }
         let drops = loot.take_audit_drops();

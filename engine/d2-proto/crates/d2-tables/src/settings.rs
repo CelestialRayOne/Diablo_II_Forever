@@ -154,6 +154,17 @@ pub struct GameSettings {
     pub monster_hud: bool,
     pub gold_pickup: Option<GoldPickup>,
     pub formula_stats: FormulaStats,
+    /// Items that need a perk (ESR).
+    pub unusable_items: Option<crate::unusable_items::UnusableItems>,
+    pub craft_perks: Option<crate::craft_perks::CraftPerks>,
+    /// How crossbows fire.
+    pub crossbow: Option<crate::crossbow::CrossbowRules>,
+    /// How belts share and refill their columns.
+    pub belts: Option<crate::belts::BeltRules>,
+    /// What stacked materials turn into.
+    pub conversions: Option<crate::conversions::Conversions>,
+    pub socket_perks: Option<crate::socket_perks::SocketPerks>,
+    pub dig_perks: Option<crate::dig_perks::DigPerks>,
     /// Plugin files by name without the author.
     plugins: BTreeMap<String, Table>,
 }
@@ -208,6 +219,13 @@ impl GameSettings {
         monster_hud: false,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
+        unusable_items: None,
+        craft_perks: None,
+        crossbow: None,
+        belts: None,
+        conversions: None,
+        socket_perks: None,
+        dig_perks: None,
         plugins: BTreeMap::new(),
     };
 
@@ -227,6 +245,13 @@ impl GameSettings {
         monster_hud: false,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
+        unusable_items: None,
+        craft_perks: None,
+        crossbow: None,
+        belts: None,
+        conversions: None,
+        socket_perks: None,
+        dig_perks: None,
         plugins: BTreeMap::new(),
     };
 
@@ -262,6 +287,21 @@ impl GameSettings {
         self.items.maximum_sockets = false;
     }
 
+    /// Whether learning or losing this stat changes what [`Self::perks`] gives.
+    pub fn is_item_perk(&self, stat: u16) -> bool {
+        self.perks(|id| i32::from(id == stat)) != 0
+    }
+
+    /// The perks a character has that change items, sixteen bits each: those that allow one, for crafting, for
+    /// sockets, for finds. `own` is its own value of a stat, without items.
+    pub fn perks(&self, own: impl Fn(u16) -> i32) -> u64 {
+        let items = self.unusable_items.as_ref().map_or(0, |rules| rules.perks(&own));
+        let craft = self.craft_perks.as_ref().map_or(0, |rules| rules.learned(&own));
+        let sockets = self.socket_perks.as_ref().map_or(0, |rules| rules.learned(&own));
+        let finds = self.dig_perks.as_ref().map_or(0, |rules| rules.learned(&own));
+        u64::from(items) | u64::from(craft) << 16 | u64::from(sockets) << 32 | u64::from(finds) << 48
+    }
+
     /// The settings of files by name (without `.toml` and the author).
     pub fn parse(files: BTreeMap<String, String>) -> Result<(Self, Vec<String>), String> {
         let mut plugins = BTreeMap::new();
@@ -273,6 +313,13 @@ impl GameSettings {
         let core = plugins.remove(LOADER_FILE).unwrap_or_default();
         let mut settings = Self::D2RLOADER;
         settings.plugins = plugins;
+        settings.craft_perks = settings.plugin("blacksmith", "").and_then(crate::craft_perks::CraftPerks::read);
+        settings.socket_perks = crate::socket_perks::SocketPerks::read(settings.plugin("jeweler", ""), settings.plugin("archaeology", ""));
+        settings.crossbow = crate::crossbow::read(&settings);
+        settings.belts = crate::belts::read(&settings);
+        settings.conversions = settings.plugin("material-upgrade", "").and_then(crate::conversions::Conversions::read);
+        settings.dig_perks = crate::dig_perks::DigPerks::read(settings.plugin("archaeology", ""));
+        settings.unusable_items = settings.plugin("unusable-items", "").map(crate::unusable_items::UnusableItems::read);
         let mut problems = Vec::new();
         settings.apply_core(&mut Section { file: LOADER_FILE, name: "", table: &core, problems: &mut problems });
         settings.apply_plugins(&mut problems);

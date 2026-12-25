@@ -42,7 +42,7 @@ fn check_ordinary_sunder(data: &Arc<LootData>, monster: Victim) {
             let mut loot = Loot::new(Arc::clone(data), 7);
             let mut map = drop_spot::open_area(1, (0, 0), 100);
             let mut seed = Seed::from_initial(2_411_713);
-            let killer = Killer { is_player: true, magic_find, gold_bonus: 0, quest_record: None };
+            let killer = Killer { is_player: true, magic_find, gold_bonus: 0, perks: 0, gold_found: 0, quest_record: None };
             let conditions = DropConditions { open_host: true, desecrated, ..Default::default() };
             let victim = Victim { level, ..monster };
             let drops = loot.decide_drops_with(&mut map, &game, &victim, Some(&killer), &mut seed, conditions);
@@ -76,7 +76,7 @@ fn check_herald_sunders(data: &Arc<LootData>, monster: Victim) {
             let conditions = DropConditions {
                 open_host: true, desecrated: true, herald_tier, herald_treasure_level, ..Default::default()
             };
-            let killer = Killer { is_player: true, magic_find: 0, gold_bonus: 0, quest_record: None };
+            let killer = Killer { is_player: true, magic_find: 0, gold_bonus: 0, perks: 0, gold_found: 0, quest_record: None };
             let mut loot = Loot::new(Arc::clone(data), 7);
             let mut map = drop_spot::open_area(1, (0, 0), 100);
             let mut seed = Seed::from_words(4_149_721_618, 670);
@@ -125,7 +125,7 @@ fn native_treasure_columns_fallback_and_quest_precedence() {
     for bit in [0, 1, 5, 13, 15] {
         let mut record = [0; 48];
         record[6] = 1 << bit;
-        let killer = Killer { is_player: true, magic_find: 0, gold_bonus: 0, quest_record: Some(record) };
+        let killer = Killer { is_player: true, magic_find: 0, gold_bonus: 0, perks: 0, gold_found: 0, quest_record: Some(record) };
         let expected = if bit == 13 { 4 } else { 8 };
         assert_eq!(victim(Unique).treasure_and_level(&tcs, &ctx, Some(&killer)), (expected, 50));
     }

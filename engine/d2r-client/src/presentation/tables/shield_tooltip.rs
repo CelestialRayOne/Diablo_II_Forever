@@ -93,7 +93,7 @@ impl Shields {
             if lists.into_iter().flat_map(|l| &l.sets).flat_map(|(_, group)| group).any(|s| relevant(&s)) {
                 return None;
             }
-            lists.into_iter().flat_map(|l| l.base.iter().chain(&l.runeword)).filter(relevant)
+            lists.into_iter().flat_map(|l| l.base.iter().chain(&l.runeword).chain(&l.raised)).filter(relevant)
                 .try_fold(0i64, |total, s| total.checked_add(s.value))
         };
         if let Some((class_block, added)) = class_key.as_ref().and_then(|key| self.class_block.get(key)).zip(stat(TOBLOCK)) {
@@ -137,7 +137,10 @@ impl Shields {
             (None, HoverField::Absent) if hover.identified == Some(false) => Some(Vec::new()),
             _ => return,
         };
-        let Some(stats) = resolved_stats else { return };
+        let Some(mut stats) = resolved_stats else { return };
+        if let HoverField::Value(lists) = &hover.stats {
+            stats.extend(&lists.raised);
+        }
         let stat = |id: u16| -> Option<i64> {
             stats
                 .iter()

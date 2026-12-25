@@ -600,7 +600,7 @@ fn own_lists(h: &Held, rules: &ItemRules, masks: &BTreeMap<String, u8>, relevant
             continue;
         }
         let applies = match list.kind {
-            StatListKind::Base | StatListKind::Runeword => true,
+            StatListKind::Base | StatListKind::Runeword | StatListKind::Raised => true,
             StatListKind::Set(i) => set_list_active(h, i, rules, masks)?,
         };
         if applies {

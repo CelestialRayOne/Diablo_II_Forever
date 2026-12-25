@@ -138,6 +138,10 @@ pub(crate) const ITEMFLAG_MONSTER: u32 = 0x1000;
 pub(super) struct LootItemUnits<'a>(pub(super) &'a mut Loot);
 
 impl ItemUnits for LootItemUnits<'_> {
+    fn maker(&self) -> crate::item::esr_crafting::Maker {
+        self.0.maker
+    }
+
     fn create_item_unit(&mut self) -> (u32, crate::seed::Seed, crate::seed::Seed) {
         self.0.create_item_unit()
     }

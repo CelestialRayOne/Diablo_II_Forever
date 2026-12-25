@@ -151,8 +151,8 @@ pub(crate) trait DefenseHost {
         0
     }
     /// Percents of every kind of damage this unit takes, applied one after the other before absorption.
-    fn incoming_shares(&self, _defender: UnitId) -> [i32; 2] {
-        [100; 2]
+    fn incoming_shares(&self, _defender: UnitId) -> [i32; 3] {
+        [100; 3]
     }
     /// Whether a monster's resistances have a player's limits.
     fn caps_monster_resistance(&self, _defender: UnitId) -> bool {

@@ -51,6 +51,10 @@ pub enum DebugCommand {
     Warp { level: i32 },
     /// The player's own unit.
     Player,
+    /// The total of one of the player's stats. `set` first gives the player's own stat that value.
+    Stat { id: u32, param: u32, set: Option<i32> },
+    /// The player kills a monster.
+    Kill { guid: u32 },
     /// A monster by its unit id.
     Monster { guid: u32 },
 }
@@ -114,6 +118,25 @@ impl LiveWorld {
                 self.debug_player(index)
             }
             DebugCommand::Player => self.debug_player(index),
+            DebugCommand::Stat { id, param, set } => {
+                let unit = self.player_unit_id(index).ok_or("the player has no unit")?;
+                if let Some(value) = set {
+                    self.write_own_stats(index, unit, &[(u16::try_from(id).map_err(|error| error.to_string())?, value)]);
+                }
+                Ok(vec![("value", number(self.area.st.units[unit as usize].stat(crate::stat_key::StatKey::new(id, param))))])
+            }
+            DebugCommand::Kill { guid } => {
+                let killer = self.player_unit_id(index).ok_or("the player has no unit")?;
+                let killed = self.area.with_game_ctx(Some(&mut self.game), |ctx| {
+                    let victim = ctx.find_monster(guid)?;
+                    ctx.um(victim).set(stat::HITPOINTS, 0);
+                    ctx.kill_monster_by(victim, Some(killer), true);
+                    Some(victim)
+                });
+                killed.ok_or_else(|| format!("no monster {guid}"))?;
+                self.area.sync_players_out(&mut self.game);
+                self.debug_monster(guid)
+            }
             DebugCommand::Monster { guid } => self.debug_monster(guid),
         }
     }

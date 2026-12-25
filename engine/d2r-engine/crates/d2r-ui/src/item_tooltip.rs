@@ -167,6 +167,17 @@ pub struct Look {
     chat_colors: [Option<[f32; 4]>; CHAT_CODES.len()],
 }
 
+/// The codes from `=` on, as the 3.3 exe (0x14090C1C9) takes them from the tooltip style.
+const STYLE_CODES: [Tint; 17] = [
+    Tint::Default, Tint::Quest, Tint::Rare, Tint::Crafted, Tint::Tempered, Tint::Magic, Tint::Set, Tint::Unique, Tint::HealthPotion,
+    Tint::ManaPotion, Tint::RejuvPotion, Tint::Gold, Tint::Socketed, Tint::Rune, Tint::Ethereal, Tint::EventItems, Tint::Desecrated,
+];
+
+/// The codes from `N` on, which are the exe's own (0x141D74398).
+const FIXED_CODES: [[u8; 3]; 9] = [
+    [238, 214, 141], [6, 165, 221], [255, 128, 255], [170, 170, 255], [0, 255, 0], [255, 255, 118], [208, 62, 62], [130, 197, 255], [255, 0, 0],
+];
+
 impl Look {
     pub fn from_assets(a: &Assets) -> Self {
         let base = a.var("TooltipStyle");
@@ -207,6 +218,16 @@ impl Look {
             colors,
             chat_colors,
         }
+    }
+
+    /// The colour of a code [`code_tint`] does not know.
+    fn code_color(&self, code: char) -> Option<[f32; 4]> {
+        if let Some(at) = CHAT_CODES.iter().position(|&(c, _)| c == code) {
+            return self.chat_colors[at];
+        }
+        let past = |first: char| (code as usize).checked_sub(first as usize);
+        let fixed = |&[r, g, b]: &[u8; 3]| [r, g, b, 255].map(|v| f32::from(v) / 255.);
+        STYLE_CODES.get(past('=')?).map(|&tint| self.color(tint)).or_else(|| FIXED_CODES.get(past('N')?).map(fixed))
     }
 
     pub fn color(&self, t: Tint) -> [f32; 4] {
@@ -264,8 +285,7 @@ fn runs_in(text: &str, start: [f32; 4], look: &Look, unresolved: &mut Vec<char>,
             rest = &after[code.len_utf8()..];
             let next = match code_tint(code) {
                 Some(t) => Some(look.color(t)),
-                None if chat => CHAT_CODES.iter().position(|&(c, _)| c == code).and_then(|i| look.chat_colors[i]),
-                None => None,
+                None => look.code_color(code),
             };
             match next {
                 Some(rgb) => switch(&mut out, &mut cur, &mut color, rgb),
@@ -818,6 +838,8 @@ pub struct ItemFacts<'a> {
     pub quantity: Option<(i64, i64)>,
     /// The charm description and a loose gem or rune's socket effects, under the quantity.
     pub filler_lines: Vec<Line<'a>>,
+    /// What using the item does.
+    pub use_line: Option<Line<'a>>,
     /// The belt's extra potion slots line, formatted by the presenter.
     pub belt_size: Option<Line<'a>>,
     /// (current, maximum)
@@ -827,6 +849,8 @@ pub struct ItemFacts<'a> {
     pub required_level: Option<Requirement>,
     /// The class restriction line (red when `met == Some(false)`, like a requirement)
     pub class_only: Option<ClassOnly>,
+    /// The lines about needed perks: the template's and the perk's text key, and whether the character has it.
+    pub required_perks: Vec<(String, String, bool)>,
     /// The weapon class and attack speed line, formatted by the presenter (may hold `ÿc` codes).
     pub attack_speed: Option<Line<'a>>,
     /// formatted property lines, top to bottom
@@ -888,6 +912,7 @@ impl<'a> ItemFacts<'a> {
         if let Some((a, b)) = self.two_hand_damage {
             out.push(Line::new(fill(&t("ItemStats1m"), &[a, b]), Tint::Default));
         }
+        out.extend(self.use_line.iter().cloned());
         if let Some((a, b)) = self.quantity {
             out.push(Line::new(fill(&t("ItemStats1i"), &[a, b]), Tint::Default));
         }
@@ -906,6 +931,9 @@ impl<'a> ItemFacts<'a> {
                 let tint = if r.met == Some(false) { Tint::Red } else { Tint::Default };
                 out.push(Line::new(fill(&t(key), &[r.value]), tint));
             }
+        }
+        for (line, perk, met) in &self.required_perks {
+            out.push(Line::new(t(line).replacen("%s", &t(perk), 1), if *met { Tint::Default } else { Tint::Red }));
         }
         out.extend(self.attack_speed.iter().cloned());
         if self.identified == Some(false) {

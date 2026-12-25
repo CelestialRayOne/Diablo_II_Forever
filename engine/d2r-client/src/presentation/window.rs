@@ -217,6 +217,8 @@ mod loot_card_tests;
 mod stat_spend_press;
 mod shared_bank;
 mod assign_all; // The assign-all stat spend confirmation
+mod ascendancies;
+mod mod_windows;
 mod press_trace;
 mod ground_query;
 mod waypoint_press;
@@ -239,7 +241,8 @@ use super::npc_body_frame as diag;
 use d2r_render::map_cows::external_body::{FrameTicket, Readout};
 #[cfg(feature = "world")]
 mod overhead;
-mod item_hints; // item-tooltips: the item card hint rows and their Shift / Ctrl quick actions
+mod item_hints;
+mod material_upgrades; // item-tooltips: the item card hint rows and their Shift / Ctrl quick actions
 use super::tables::Tables;
 use super::vendor::VendorPresenter;
 use super::waypoint::{WaypointPresenter, WaypointTables};
@@ -1232,6 +1235,7 @@ struct UiState {
     loot: crate::loot::Runtime,
     #[cfg(d2r_world_host)]
     loot_reveal: loot_keys::Reveal,
+    bolt_clock: crate::crossbow::BoltClock,
     tables: Tables,
     /// None: the installed layout could not be read (logged); the panel stays closed.
     layout: Option<InventoryLayout>,
@@ -1255,6 +1259,7 @@ struct UiState {
     stat_spend_press: stat_spend_press::StatSpendPress,
     /// The Shift (assign all) stat spend confirmation (`assign_all`).
     assign_all: assign_all::AssignAllConfirm,
+    mod_windows: mod_windows::ModWindows,
     /// None: the installed Advanced Stats layout could not be read (logged); its button then opens nothing.
     adv_layout: Option<AdvancedStatsLayout>,
     adv: AdvancedStatsPanel,
@@ -2680,6 +2685,7 @@ impl UiState {
             || self.quest_log.is_open() || self.stash.is_open() || self.hireling.is_open()
             || self.party.is_open() || self.waypoint.is_open() || self.cube.is_open()
             || self.vendor.is_open() || self.npc_menu.is_open() || self.object_scroll.is_open()
+            || self.mod_windows.is_open()
             || self.inv_tabs.is_side_panel_open()
             || self.message_log.is_expanded()
             || (npc_service_safety_on() && wire_any_panel_open(self.snapshot.wire.as_deref()))
@@ -2731,6 +2737,7 @@ impl UiState {
         self.waypoint.dismiss();
         self.party.close();
         self.cube.dismiss(self.snapshot.cube.as_deref());
+        self.mod_windows.close();
         self.message_log.set_expanded(false);
     }
 
@@ -2862,6 +2869,9 @@ impl UiState {
             } else if !self.quest_log.is_open() {
                 self.toggle_quest_log();
             }
+        }
+        if ev.specialization {
+            self.mod_windows.toggle(0, &self.snapshot.hud.attributes);
         }
         if ev.belt_arrow {
             self.toggle_belt();
@@ -3134,6 +3144,7 @@ impl UiState {
                     self.stash.tabs.select(d2r_ui::stash_tabs::PERSONAL);
                     self.message_log.set_expanded(false);
                     self.close_panels();
+                    self.mod_windows.reset();
                     self.waypoint.reset();
                 }
             }
@@ -4591,6 +4602,7 @@ impl App {
             loot: Default::default(),
             #[cfg(d2r_world_host)]
             loot_reveal: Default::default(),
+            bolt_clock: Default::default(),
             bestiary_pointer: Default::default(),
             level_up: Default::default(),
             bestiary_live: super::bestiary_live::Live::from_env(),
@@ -4613,6 +4625,7 @@ impl App {
             info_generation: None,
             stat_spend_press: stat_spend_press::StatSpendPress::default(),
             assign_all: Default::default(),
+            mod_windows: Default::default(),
             adv_layout,
             adv: AdvancedStatsPanel::default(),
             tree_layout,
@@ -6095,7 +6108,8 @@ impl App {
         let ref_window = crate::mods::with_reference_panels(|host| host.active_panel().is_some()).then(|| info_panels::ref_window(ui_mode, [w, h]));
         let notice_modal = ui.vendor.notice_modal(ui.snapshot.vendor.as_deref())
             || ui.assign_all.is_open()
-            || ref_window.is_some_and(|r| r.contains(input.cursor));
+            || ref_window.is_some_and(|r| r.contains(input.cursor))
+            || ui.mod_windows.covers().any(|r| r.contains(input.cursor));
         // Right-click (`RMB`) while in single-item smith Repair cursor mode cancels the repair
         // cursor cleanly and consumes that right press so it never buys a shop item or casts a right-hand skill.
         let cancel_repair_rmb = vendor_repair_rmb_cancel_on()
@@ -6254,6 +6268,14 @@ impl App {
             ui.panel.set_red_slots(0);
             ui.panel.set_ghost_slot(None);
         }
+        ui.tables.reader = ui.snapshot.skills.clone();
+        ui.tables.count_bolts(&mut ui.bolt_clock, &ui.snapshot);
+        ui.tables.blocked_slot = crate::native_profile::data_profile().settings().socket_perks.as_ref().and_then(|rules| {
+            rules.blocked_ring_slot(rules.learned(|id| ui.snapshot.hud.attributes.get(&id).map_or(0, |&value| value as i32)))
+        });
+        ui.panel.set_mirror(ui.tables.blocked_slot);
+        let now = std::time::Instant::now();
+        d2r_ui::inventory::set_cooling(ui.snapshot.cooling.iter().filter_map(|one| Some((one.item, one.share(now)?))).collect());
         if crate::live_items::broken_equip_on() && (!fast_frame || ui.panel.is_open()) {
             ui.panel.set_red_items(unusable_item_ids(
                 ui.snapshot.inventory.as_deref(),
@@ -6322,6 +6344,7 @@ impl App {
         let belt_boxes = belt_state.boxes;
         let mut lower = model::lower_hud(&ui.snapshot, &ui.tables, &belt, &ui.belt_labels, open);
         lower.mini_menu_open = ui.classic_mini_menu_open;
+        lower.specialization = ui.mod_windows.alert(&ui.snapshot.hud.attributes, ui.char_panel.is_open());
         lower.belt_counts = belt.column_counts(ui.belt_panel.open);
         lower.running = ui.moves.run_lock; // The Run button shows the Run Lock
         let (show_life_orb_text, show_mana_orb_text) = ui.overlay.options.store.read().map_or((false, false), |s| {
@@ -6360,8 +6383,9 @@ impl App {
             c.unusable = skill_red.unusable(c.id, c.source);
         }
         let binds = crate::ui::skill_keys::bind_row(crate::ui::skill_keys::binds_shown(&ui.overlay.options.store), &ui.snapshot,
-            |id| ui.tables.skill(id).and_then(|s| s.icon.as_ref()).map(|i| d2r_ui::playtest_hud::Icon { sheet: &i.sheet, frame: i.frame }), |id, source| skill_red.unusable(id, source), &ui.skill_keys);
+            |id| ui.tables.skill(id).and_then(|s| s.icon.as_ref()).map(|i| d2r_ui::playtest_hud::Icon { sheet: &i.sheet, frame: i.frame }), |id, source| skill_red.unusable(id, source), |id| ui.tables.bolts_of(&ui.snapshot, id), &ui.skill_keys);
         let mut sheet = skills.as_ref().map_or_else(d2r_ui::character_panel::CharacterSheet::default, |s| model::character_sheet(&ui.snapshot, &ui.tables, s));
+        sheet.mod_buttons = ui.mod_windows.buttons(&ui.snapshot.hud.attributes);
         if char_open && model::running_defense_on() {
             let at = Instant::now();
             sheet.defense_zero_running = ui.snapshot.movement.is_some_and(|m| {
@@ -6445,6 +6469,7 @@ impl App {
         };
         let gold = &mut ui.gold;
         let assign_all = &mut ui.assign_all;
+        let mod_windows = &mut ui.mod_windows;
         let mut assign_all_yes = None;
         let picker = &mut ui.picker;
         // The replay follows the log, offers `Speech` for a confirmed page and hides the description.
@@ -7148,6 +7173,7 @@ impl App {
                 covered.extend(book_layout.as_ref().map(|b| b.tab_strip));
             }
             covered.extend(ref_window);
+            covered.extend(mod_windows.covers());
             if let Some(l) = quest_layout.filter(|_| quest_log.is_open()) {
                 covered.push(QuestLogPanel::bounds(u, l));
             }
@@ -7796,6 +7822,7 @@ impl App {
             if drawn_quest.is_none() {
                 npc_choice = npc_menu.draw(u, npc_menu_view.as_deref());
             }
+            mod_windows.draw(u, &ui.snapshot.hud.attributes, shift_held);
             // The open mod reference panel over the panels; its window took the pointer under it (`notice_modal`).
             if crate::mods::with_reference_panels(|host| host.active_panel_mut().map(|panel| panel.draw(u))).is_some_and(|frame| frame.consumed) {
                 over_panel = true;
@@ -8071,7 +8098,11 @@ impl App {
                     lines.push(item_tooltip::Line::new(format!("Quantity: {count}"), Tint::Default));
                 }
                 let look = item_tooltip::Look::from_assets(u.assets);
-                let card = item_tooltip::Card::new(lines, Vec::new());
+                let hints = material_upgrades::rules().filter(|_| count > 0).map_or_else(Vec::new, |rules| {
+                    material_upgrades::lines(rules, code, count, |key| Some(u.assets.text(&format!("@{key}"))).filter(|text| text != key))
+                        .into_iter().map(|line| item_tooltip::Line::new(line, Tint::Default)).collect()
+                });
+                let card = item_tooltip::Card::new(lines, hints);
                 let drawn_rect = item_tooltip::draw_card(u, &look, slot_rect, &card);
                 #[cfg(test)]
                 if let Some(rect) = drawn_rect {
@@ -8420,14 +8451,18 @@ impl App {
                     ui.panel.clear_local_selection();
                     ui.panel.forget_press();
                 }
-            } else if let Some(click) = advanced
+            } else if let Some((click, right)) = advanced.map(|click| (click, false)).or_else(|| {
+                let (code, _) = ui.stash.hovered_slot().filter(|_| secondary_pressed && !gold_was_open && !notice_modal)?;
+                Some((d2r_ui::stash_tabs::AdvancedClick { tab: ui.stash.tabs.tab(), code: code.to_owned(), ctrl: item_ctrl, shift: press_shift }, true))
+            })
                 && ui.panel.selected_item(&inventory).is_none()
                 && !stash_carrying
                 && !cube_carrying
                 && ui.snapshot.item_targeting.is_none()
             {
+                let keys = material_upgrades::Keys { ctrl: click.ctrl, shift: click.shift, alt: ui.alt, right };
                 bank_action = super::panels::bank_item_size(&click.code)
-                    .and_then(|size| t.withdraw(&ui.snapshot, &ui.stash.tabs, click, size));
+                    .and_then(|size| t.material_click(&ui.snapshot, &ui.stash.tabs, click, keys, size));
             }
         }
         let press_ctrl = item_ctrl || pointer.is_some_and(|p| p.bank_ctrl);
@@ -10476,7 +10511,11 @@ impl App {
                     sent.extend(crate::wire::chat_input::server_command("/respec").map(Action::Wire));
                 }
             }
+            Some(PanelAction::ModWindow(window)) => ui.mod_windows.toggle(window, &ui.snapshot.hud.attributes),
             Some(PanelAction::Close | PanelAction::ToggleAdvancedStats) | None => {}
+        }
+        for command in ui.mod_windows.take_commands() {
+            sent.extend(crate::wire::chat_input::server_command(&command).map(Action::Wire));
         }
         if !input.down || !ui.char_panel.is_open() {
             ui.stat_spend_press.clear();
@@ -18466,12 +18505,9 @@ fn build_item_tooltip_lines_with_viewer<'a>(
         };
         facts.attack_speed = tables.weapon_rows.attack_speed_line(&item.hover, viewer_class_id, &lookup);
         facts.filler_lines = filler_desc_lines(&item.hover, tables, &lookup);
-        // Put the potion's use description under its name.
-        if facts.filler_lines.is_empty()
-            && let Some(text) = tables.weapon_rows.spell_desc_line(&item.hover, viewer_class, &lookup)
-        {
-            facts.filler_lines.push(item_tooltip::Line::new(text, Tint::Default));
-        }
+        let formula = |text: &str| tables.skill_desc.item_formula(tables.reader.as_deref()?.desc_inputs.as_ref()?, text);
+        facts.use_line = tables.weapon_rows.spell_desc_line(&item.hover, viewer_class, &lookup, &formula)
+            .map(|text| item_tooltip::Line::new(text, Tint::Default));
         // An ear owner's class and level lines (`ear_owner_lines`, installed ui.json).
         facts.owner_lines = ear_owner_lines(item.hover.ear_owner, tables, &|k| ui_strings.get(k).cloned());
         // Requirement lines for the character, store and active hireling equipment.
@@ -18494,7 +18530,8 @@ fn build_item_tooltip_lines_with_viewer<'a>(
     } else {
         facts.lines(item_lookup)
     };
-    if show_item_level {
+    // A simple item has no level, which ESR players need not be told.
+    if show_item_level && (item.hover.item_level.is_some() || !crate::native_profile::data_profile().is_d2rloader()) {
         let value = item.hover.item_level.map(|level| level.to_string()).unwrap_or_else(|| {
             ui_strings.get("Unknown").cloned().unwrap_or_else(|| "Unknown".to_owned())
         });
@@ -18679,7 +18716,7 @@ fn hover_facts_with_viewer_formats_op_base_attribute_stats() {
         hover: ItemHover {
             quality: Some(HoverQuality::Magic),
             identified: Some(true),
-            stats: HoverField::Value(HoverStatLists {
+            stats: HoverField::Value(HoverStatLists { raised: Vec::new(),
                 base: vec![HoverStat { id: 360, param: 0, value: 4 }],
                 runeword: Vec::new(),
                 sets: Vec::new(),

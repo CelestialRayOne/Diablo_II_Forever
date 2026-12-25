@@ -116,6 +116,12 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
             level: at_least_zero("level", None)?,
         },
         "player" => DebugCommand::Player,
+        "stat" => DebugCommand::Stat {
+            id: at_least_zero("stat", None)? as u32,
+            param: at_least_zero("param", Some(0))? as u32,
+            set: command.get("set").and_then(Value::as_i64).and_then(|value| i32::try_from(value).ok()),
+        },
+        "kill" => DebugCommand::Kill { guid: at_least_zero("guid", None)? as u32 },
         "monster" => DebugCommand::Monster {
             guid: command
                 .get("guid")

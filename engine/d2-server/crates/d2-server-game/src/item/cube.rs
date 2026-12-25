@@ -1,5 +1,6 @@
 //! Match and execute Horadric Cube recipes from `cubemain.bin`.
 
+use super::esr_crafting::{Maker, Origin};
 use std::io;
 use std::sync::Arc;
 
@@ -219,6 +220,8 @@ pub(crate) struct CubePlayer {
     pub(crate) item_format: u16,
     /// Skip ladder recipes for single-player network hosts.
     pub(crate) ladder_excluded: bool,
+    /// The player's perks for items.
+    pub(crate) perks: u64,
 }
 
 /// Local day of month and weekday, with Sunday numbered zero.
@@ -623,7 +626,9 @@ fn remove_runeword(item: &mut Item) {
         return;
     }
     item.flags &= !flag::RUNEWORD;
-    item.prefixes[0] = 0;
+    if item.quality != quality::MAGIC {
+        item.prefixes[0] = 0;
+    }
     if let Some(at) = item.mods.iter().position(|l| l.state == STATE_RUNEWORD && l.flags & 0x40 != 0) {
         item.mods.remove(at);
     }
@@ -801,6 +806,10 @@ impl Loot {
             let items = &self.inventory(client).items;
             cube.iter().map(|&k| items[k].guid).collect()
         };
+        let with_coupon = {
+            let items = &self.inventory(client).items;
+            super::esr_finds::coupon_recipe(tables, player.perks, cube.iter().map(|&k| items[k].class_id))
+        };
         // Check a forced unique against the inventory that would remain after
         // consumption. A refusal must not register the unique as spawned.
         if tables.uses_d2r34_rules() {
@@ -819,6 +828,7 @@ impl Loot {
         }
         for n in 0..3 {
             let out = recipe.outputs[n];
+            let mut is_new = false;
             let special = match out.kind {
                 kind::COW_PORTAL => Some(SpecialOutput::Cow),
                 kind::PANDEMONIUM_PORTAL => Some(SpecialOutput::Pandemonium),
@@ -939,8 +949,14 @@ impl Loot {
                         suffix: out.suffixes.map(i32::from),
                     };
                     steps.push(CubeStep::Create { class: class_id, quality: quality_id, file_index, item_level, flags });
-                    let created = generate::create_item_instance_with_forced(tables, self, &ctx, forced);
+                    let created = self.made_for(Maker { perks: player.perks, origin: Origin::Cube }, |loot| {
+                        generate::create_item_instance_with_forced(tables, loot, &ctx, forced)
+                    });
+                    is_new = created.is_some();
                     if let Some(mut item) = created {
+                        if with_coupon {
+                            super::esr_finds::coupon_ethereal(tables, &mut item);
+                        }
                         ordinals[n] = units;
                         units += 1;
                         item.mode = mode::CURSOR;
@@ -990,6 +1006,9 @@ impl Loot {
                         }
                     }
                 }
+            }
+            if is_new {
+                super::esr_crafting::brilliant_quality(tables, item, player.perks);
             }
             let row = tables.item(item.class_id).expect("items row");
             let mut rep_packets: Vec<Vec<u8>> = Vec::new();

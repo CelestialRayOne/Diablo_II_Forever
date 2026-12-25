@@ -97,9 +97,8 @@ pub const STRING_TABLES: [&str; 6] = [
     "data/local/lng/strings/commands.json",
 ];
 
-/// Read only selected keys from additional tables, preserving earlier translations.
-/// ItemStats1j is the presumed connector for the maximum-level CombinedXP line.
-pub const STRING_KEYS: [(&str, &str); 1] = [("data/local/lng/strings/item-modifiers.json", "ItemStats1j")];
+/// Gives the keys no other table has. Mods keep interface texts here (`SpecializationsSheetEntry` of ESR).
+pub const FILL_TABLE: &str = "data/local/lng/strings/item-modifiers.json";
 
 /// Original file reader (`data/...` path -> bytes).
 pub trait Files {
@@ -545,7 +544,7 @@ fn parse_faces(bytes: Vec<Result<Vec<u8>, String>>, names: &[String; Face::COUNT
     Some(out)
 }
 
-/// Loads vanilla [`STRING_TABLES`], overlays namespaced mod strings (later file wins), then fills missing [`STRING_KEYS`].
+/// Loads vanilla [`STRING_TABLES`], overlays namespaced mod strings (later file wins), then fills missing keys from [`FILL_TABLE`].
 pub(crate) fn load_strings(files: &dyn Files) -> HashMap<String, String> {
     let mut strings = HashMap::new();
     for t in STRING_TABLES {
@@ -560,21 +559,9 @@ pub(crate) fn load_strings(files: &dyn Files) -> HashMap<String, String> {
             Err(e) => eprintln!("906 ui WARNING string table {t}: {e}"),
         }
     }
-    for (t, key) in STRING_KEYS {
-        if strings.contains_key(key) {
-            continue;
-        }
-        match files.read(t) {
-            Ok(b) => {
-                if let Ok(Value::Array(rows)) = serde_json::from_slice::<Value>(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)) {
-                    let row = rows.iter().find(|r| r.get("Key").and_then(Value::as_str) == Some(key));
-                    if let Some(v) = row.and_then(|r| r.get("enUS")).and_then(Value::as_str) {
-                        strings.insert(key.to_string(), v.to_string());
-                    }
-                }
-            }
-            Err(e) => eprintln!("906 ui WARNING string table {t}: {e}"),
-        }
+    match files.read(FILL_TABLE) {
+        Ok(b) => add_strings(&mut strings, &b),
+        Err(e) => eprintln!("906 ui WARNING string table {FILL_TABLE}: {e}"),
     }
     strings
 }

@@ -144,16 +144,16 @@ impl Ctx<'_> {
     }
 
     /// Percents of a hit a unit takes one after the other: the Armor Shrine's, and the damage reduction stat's.
-    pub(crate) fn esr_incoming_shares(&self, unit: UnitId) -> [i32; 2] {
+    pub(crate) fn esr_incoming_shares(&self, unit: UnitId) -> [i32; 3] {
         let settings = self.st.rules.data_profile().settings();
         if settings.plugin(EFFECTS.0, EFFECTS.1).is_none() {
-            return [100; 2];
+            return [100; 3];
         }
         let armor = if self.u(unit).state(shrine_state::ARMOR) { number(settings, "armor_damage_reduction") as i32 } else { 0 };
         let stat = match number(settings, "damage_reduction_stat") {
             id @ 1.. => self.u(unit).stat(id as u32),
             _ => 0,
         };
-        [armor, stat].map(|less| 100 - less.clamp(0, 100))
+        [100 - armor.clamp(0, 100), 100 - stat.clamp(0, 100), self.blessed_share(unit)]
     }
 }

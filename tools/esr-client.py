@@ -3,13 +3,13 @@ usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_LAG=ping,jitter,loss%] esr-client.p
 The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home."""
 import os,subprocess,sys,time
 from pathlib import Path
-R=Path("E:/diablo 2 forever"); sys.path.insert(0,str(R/"engine/d2r-client/scripts"))
+R=Path("E:/diablo 2 forever"); LANE=os.environ.get("LANE"); W=R/"lanes"/LANE if LANE else R; sys.path.insert(0,str(R/"engine/d2r-client/scripts"))
 from gpu_harness.serve_control import ServeControl
 from gpu_harness.common import base_env
-GAME=Path("F:/Diablo II Resurrected"); MODS=Path(os.environ.get("ESR_MODS",str(R/"mods"))); HOME=R/"run/client-home"
+GAME=Path("F:/Diablo II Resurrected"); MODS=Path(os.environ.get("ESR_MODS",str(R/"mods"))); HOME=R/("run/client-home"+("-"+LANE if LANE else ""))
 cls=int(sys.argv[1]) if len(sys.argv)>1 else 0
-name=["Amy","Sory","Necky","Pally","Barby","Druey","Assy","Locky"][cls]; name=os.environ.get("ESR_NAME",name); port=4100+cls; cap=60; JOIN=int(os.environ.get('JOIN_S','60'))
-out=R/f"run/esr-client/{cls}"; saves=out/"d2r-saves"; frames=out/"frames"
+name=["Amy","Sory","Necky","Pally","Barby","Druey","Assy","Locky"][cls]; name=os.environ.get("ESR_NAME",name); port=4100+cls+(10*(1+sorted(p.name for p in (R/"lanes").iterdir()).index(LANE)) if LANE else 0); cap=60; JOIN=int(os.environ.get('JOIN_S','60'))
+out=R/f"run/esr-client{'-'+LANE if LANE else ''}/{cls}"; saves=out/"d2r-saves"; frames=out/"frames"
 for d in(saves,frames,HOME): d.mkdir(parents=True,exist_ok=True)
 for f in [*frames.glob("*.png"),*saves.glob(f"{name}.d2s*")]: f.unlink()  # a backup of the last run's hero blocks the new one's save
 steps=out/"steps.txt"
@@ -23,7 +23,7 @@ walk_shot 2500 Shot
 report 500 Report
 leave 500 Leave
 """)
-exe=lambda repo,n: R/f"engine/target/{repo}/x86_64-pc-windows-msvc/debug/{n}.exe"
+exe=lambda repo,n: W/f"engine/target/{repo}/x86_64-pc-windows-msvc/debug/{n}.exe"
 class Server(ServeControl):
     """ESR goes in as an extra argument; the helper has no option for it."""
     def __init__(s,*a,**k):
@@ -66,6 +66,8 @@ try:
                 else:
                     if os.environ.get("ESR_WARP"):
                         time.sleep(float(os.environ.get("ESR_WARP_S","12"))); server.send({"cmd":"debug","op":"warp","name":name,"level":int(os.environ["ESR_WARP"])}); say("warped")
+                    for op in os.environ.get("ESR_DEBUG","").split(";"):  # "seconds {json};…" after the join
+                        if op.strip(): wait,cmd=op.strip().split(" ",1); time.sleep(float(wait)); server.send({"cmd":"debug","name":name,**__import__("json").loads(cmd)})
             rc=client.wait(timeout=cap+30 if joined else 1)
         except subprocess.TimeoutExpired: say("client did not end; stopping it")
 finally:

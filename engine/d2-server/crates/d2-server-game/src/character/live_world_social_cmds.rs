@@ -369,10 +369,18 @@ impl LiveWorld {
         if command.eq_ignore_ascii_case(b"/respec") && settings.player.respec {
             let alive = self.area.st.units.iter().any(|u| u.client == Some(index) && u.stat(STAT_HITPOINTS) > 0);
             if alive {
-                self.dev_cmd_respec(index, "");
+                if self.pay_for_respec(index) {
+                    self.dev_cmd_respec(index, "");
+                }
             } else {
                 self.send_system_chat(Some(index), b"Cannot reset character right now.");
             }
+            return true;
+        }
+        if let Some(stat) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/perk ")) && self.perk_command(index, stat) {
+            return true;
+        }
+        if let Some(choice) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/ascend ")) && self.ascendancy_command(index, choice) {
             return true;
         }
         if command.eq_ignore_ascii_case(b"/stance") && self.area.st.rules.data_profile().is_d2rloader() {
@@ -1598,7 +1606,7 @@ mod tests {
             let mut add = |class_id: i32, code: u32, x: i32| {
                 let (guid, seed, item_seed) = loot.create_item_unit();
                 let row = tables.tables.item(class_id).unwrap();
-                let item = Item {
+                let item = Item { shown: Default::default(),
                     guid,
                     class_id,
                     code,
@@ -1741,7 +1749,7 @@ mod tests {
                 let loot = world.area.st.loot.as_mut().unwrap();
                 let (guid, seed, item_seed) = loot.create_item_unit();
                 let item_type = loot.data.tables.item(src_cid).unwrap().item_type();
-                loot.inventory(0).items.push(Item {
+                loot.inventory(0).items.push(Item { shown: Default::default(),
                     guid,
                     class_id: src_cid,
                     code: src_code,

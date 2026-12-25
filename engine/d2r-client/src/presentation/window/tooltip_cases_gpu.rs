@@ -421,7 +421,7 @@ fn snapshot(world: &World, rules: &ItemRules, items: &mut LiveItems, wire: &Pric
         Some(rules),
         items,
         Some(PLAYER),
-        PlayerStats { class: Some(BARBARIAN), level: Some(level), strength: Some(strength), dexterity: Some(dexterity) },
+        PlayerStats { class: Some(BARBARIAN), level: Some(level), strength: Some(strength), dexterity: Some(dexterity), perks: 0 },
         &totals,
         Some(true),
         None,

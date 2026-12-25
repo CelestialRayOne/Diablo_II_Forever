@@ -158,7 +158,7 @@ const DROP_RULES: &[Field] = &[
 
 const ITEMS: &[Field] = &[
     text("DropConditionCalc", 0, 256),
-    text("UsageConditionCalc", 0x100, 256),
+    formula("UsageConditionCalc", 0x100, Linker::ItemCode),
     int("diablocloneweight", 0x200),
     byte("ShowLevel", 0x204),
     byte("AdvancedStashStackable", 0x205),

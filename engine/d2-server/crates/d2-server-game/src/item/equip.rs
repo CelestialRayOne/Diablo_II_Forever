@@ -45,6 +45,8 @@ pub(crate) struct Wearer {
     pub(crate) dexterity: i32,
     /// Signed passive bonus on the native weapon type, independent of the current hands.
     pub(crate) weapon_req_percent: i32,
+    /// The perks that matter to items, as [`perks`] gives them.
+    pub(crate) perks: u64,
     /// Treat flag 0x2000000 as expansion status for format-0 unique level requirements. Its exact
     /// meaning remains uncertain.
     pub(crate) expansion: bool,
@@ -166,6 +168,24 @@ pub(crate) fn required_level(tables: &ItemTables, item: &Item, children: &[Item]
     total.max(0)
 }
 
+/// The perks of a character that matter to items. `own` is its own value of a stat, without items.
+pub(crate) fn perks(profile: crate::DataProfile, own: impl Fn(u32) -> i32) -> u64 {
+    profile.settings().perks(|id| own(id.into()))
+}
+
+/// Whether a mod's rules let someone with these perks use the item.
+fn allowed(tables: &ItemTables, item: &Item, children: &[Item], perks: u64) -> bool {
+    let Some(rules) = &tables.data_profile().settings().unusable_items else { return true };
+    let code = item.code.to_le_bytes();
+    rules.usable(&d2_tables::unusable_items::Facts {
+        code: std::str::from_utf8(&code).unwrap_or_default(),
+        quality: item.quality as u8,
+        sockets: current(item, super::generate::stat::ITEM_NUMSOCKETS) > 0,
+        runeword: item.flags & flag::RUNEWORD != 0,
+        stat: &|id| children.iter().fold(current(item, id.into()), |sum, child| sum.wrapping_add(current(child, id.into()))),
+    }, perks as u32)
+}
+
 /// Check equipment requirements including strength and dexterity from socket fillers.
 pub(crate) fn check_equip_requirements(tables: &ItemTables, item: &Item, children: &[Item], wearer: &Wearer, include_socketed: bool) -> bool {
     let Some(row) = tables.item(item.class_id) else { return false };
@@ -181,6 +201,7 @@ pub(crate) fn check_equip_requirements(tables: &ItemTables, item: &Item, childre
     for child in children {
         percent = percent.wrapping_add(current(child, STAT_REQ_PERCENT));
     }
+    percent = super::esr_crafting::requirement_percent(tables, item.class_id, wearer.perks, percent);
     if percent != 0 {
         str_adjust = apply_percent(req_str, percent);
         dex_adjust = apply_percent(req_dex, percent);
@@ -206,7 +227,7 @@ pub(crate) fn check_equip_requirements(tables: &ItemTables, item: &Item, childre
     if item.item_type == item_type::BOOK && current(item, super::generate::stat::QUANTITY) <= 0 {
         return false;
     }
-    tables.restricted_class(item.item_type).is_none_or(|class| i32::from(class) == wearer.class_id)
+    tables.restricted_class(item.item_type).is_none_or(|class| i32::from(class) == wearer.class_id) && allowed(tables, item, children, wearer.perks)
 }
 
 /// Check hireling attributes, generic skill and affix levels, identification, book quantity and
@@ -237,7 +258,7 @@ pub(crate) fn check_monster_equip_requirements(
     let str_ok = strength > 0 && strength >= req_str + str_adjust;
     let dex_ok = dexterity > 0 && dexterity >= req_dex + dex_adjust;
     // Monsters use generic level requirements even for class skills.
-    let monster_wearer = Wearer { class_id: -1, level, strength, dexterity, weapon_req_percent: 0, expansion };
+    let monster_wearer = Wearer { class_id: -1, level, strength, dexterity, perks: 0, weapon_req_percent: 0, expansion };
     let level_ok = level >= required_level(tables, item, children, &monster_wearer);
     if !(str_ok && dex_ok && level_ok && item.flags & flag::IDENTIFIED != 0) {
         return false;
@@ -245,7 +266,7 @@ pub(crate) fn check_monster_equip_requirements(
     if item.item_type == item_type::BOOK && current(item, super::generate::stat::QUANTITY) <= 0 {
         return false;
     }
-    tables.restricted_class(item.item_type).is_none_or(|class| {
+    allowed(tables, item, children, 0) && tables.restricted_class(item.item_type).is_none_or(|class| {
         i32::from(class) == CLASS_BARBARIAN && matches!(monster_class, 0x230 | 0x231)
     })
 }
@@ -317,12 +338,18 @@ pub(crate) fn find_best_body_loc(tables: &ItemTables, item: &Item, items: &[Item
     if loc1 == loc2 {
         return if first.is_none() { loc1 } else { 0 };
     }
-    match (first, second) {
+    let loc = match (first, second) {
         (Some(existing), None) if items_compatible(tables, item, existing, wearer) => loc2,
         (None, None) => loc1,
         (None, Some(existing)) if items_compatible(tables, item, existing, wearer) => loc1,
         _ => 0,
-    }
+    };
+    if blocked_slot(tables, wearer) == Some(loc) { 0 } else { loc }
+}
+
+/// The ring slot that a perk of the wearer keeps empty.
+fn blocked_slot(tables: &ItemTables, wearer: &Wearer) -> Option<u8> {
+    tables.data_profile().settings().socket_perks.as_ref()?.blocked_ring_slot(d2_tables::socket_perks::of(wearer.perks))
 }
 
 /// Check whether the player may wield this pair.
@@ -361,7 +388,7 @@ fn can_dual_wield(tables: &ItemTables, paired: Option<&Item>, new: &Item, wearer
 
 /// Action 1 equips into a free slot.
 pub(crate) fn equip_action(tables: &ItemTables, loc: u8, item: &Item, items: &[Item], wearer: &Wearer) -> u8 {
-    if !body_location_fit(tables, loc, item) || !check_equip_requirements(tables, item, &item.socketed, wearer, true) {
+    if !body_location_fit(tables, loc, item) || blocked_slot(tables, wearer) == Some(loc) || !check_equip_requirements(tables, item, &item.socketed, wearer, true) {
         return 0;
     }
     swap_action(tables, loc, item, items, &|paired, new| can_dual_wield(tables, paired, new, wearer))
@@ -373,7 +400,7 @@ pub(crate) fn equip_action_skip_requirements(tables: &ItemTables, loc: u8, item:
     if !body_location_fit(tables, loc, item) {
         return 0;
     }
-    let wearer = Wearer { class_id, level: 0, strength: 0, dexterity: 0, weapon_req_percent: 0, expansion: true };
+    let wearer = Wearer { class_id, level: 0, strength: 0, dexterity: 0, perks: 0, weapon_req_percent: 0, expansion: true };
     swap_action(tables, loc, item, items, &|paired, new| can_dual_wield(tables, paired, new, &wearer))
 }
 
@@ -482,7 +509,7 @@ mod tests {
 
         let (data, _) = installed();
         let tables = &data.tables;
-        let wearer = Wearer { class_id: 1, level: 18, strength: 30, dexterity: 30, weapon_req_percent: 0, expansion: true };
+        let wearer = Wearer { class_id: 1, level: 18, strength: 30, dexterity: 30, perks: 0, weapon_req_percent: 0, expansion: true };
         for (stat, other, last_req) in [(STAT_SKILL_ON_ITEM, STAT_NONCLASS_SKILL, 30), (STAT_NONCLASS_SKILL, STAT_SKILL_ON_ITEM, 36)] {
             let mut item = make_item(tables, 1, b"amu ", mode::CONTAINER, 0, 0);
             item.quality = quality::SET;
@@ -526,7 +553,7 @@ mod tests {
         let (data, _) = installed();
         let tables = &data.tables;
         let mut item = make_item(tables, 1, b"amu ", mode::CONTAINER, 0, 0);
-        let mut wearer = Wearer { class_id: 0, level: 28, strength: 30, dexterity: 30, weapon_req_percent: 0, expansion: true };
+        let mut wearer = Wearer { class_id: 0, level: 28, strength: 30, dexterity: 30, perks: 0, weapon_req_percent: 0, expansion: true };
         // Rugged (10) and of Protection (13). An invalid ID contributes nothing.
         item.prefixes = [(tables.affix.prefix_start + 26) as u16, u16::MAX, 0];
         item.suffixes[0] = 2;

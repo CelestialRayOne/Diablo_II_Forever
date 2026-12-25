@@ -66,6 +66,7 @@ fn audio_fixture_net(session: Session, world: ClientWorld, sounds: ItemSounds) -
         sockets_filled: HashMap::new(),
         // The requirement views read uniqueitems / setitems `lvl req` once.
         requirement_views: crate::item_requirements::RequirementViews::load(),
+        item_cooldowns: Default::default(),
         started: Instant::now(),
         player: None,
         stash: StashSession::default(),

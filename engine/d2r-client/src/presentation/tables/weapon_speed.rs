@@ -74,12 +74,24 @@ pub enum PotionScale {
     Mana,
 }
 
+/// The number of a use description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpellValue {
+    /// The text alone.
+    None,
+    Fixed(i64),
+    Formula(String),
+    /// Behind the text.
+    After(String),
+}
+
 /// A misc.txt use description (module note): `spelldescstr` and its value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpellDesc {
     pub key: String,
-    pub calc: i64,
+    pub value: SpellValue,
     pub scale: PotionScale,
+    pub color: Option<char>,
 }
 
 /// The charm line.
@@ -89,6 +101,11 @@ pub const FILLER_LINE: &str = "ExInsertSocketsX";
 /// A gem or rune's effect blocks, top down: label key, gems.txt apply type (0 weapon, 1 helm, 2 shield).
 pub const FILLER_BLOCKS: [(&str, usize); 4] =
     [("GemXp3", 0), ("GemXp4", 1), ("GemXp1", 1), ("GemXp2", 2)];
+/// The files with the texts of the use descriptions.
+const USE_STRINGS: [&str; 5] = [
+    "data/local/lng/strings/skills.json", "data/local/lng/strings/item-runes.json", ITEM_GEMS,
+    "data/local/lng/strings/item-modifiers.json", "data/local/lng/strings/item-names.json",
+];
 /// The strings of these rows outside item-modifiers.json: the gem labels (item-gems.json) and the throwing
 /// potion's class line (ui.json).
 const OWN_STRINGS: [(&str, &str); 5] = [
@@ -185,6 +202,11 @@ impl WeaponRows {
         let mut rows = Self::parse(&weapons, &armor, &misc, &types).ok_or("missing columns in weapons.txt, armor.txt, misc.txt or itemtypes.txt")?;
         rows.anim = Some(AnimData::parse(&anim, plrtype.as_deref())?);
         rows.potion_percent = Self::parse_potion_percent(&charstats).ok_or("missing columns in charstats.txt")?;
+        let keys: HashSet<String> = rows.spell_descs.values().map(|desc| desc.key.clone()).collect();
+        for file in USE_STRINGS {
+            let Ok(strings) = files.read(file).and_then(|bytes| strings_en(&String::from_utf8_lossy(&bytes))) else { continue };
+            rows.strings.extend(strings.into_iter().filter(|(key, _)| keys.contains(key)));
+        }
         for file in [ITEM_GEMS, UI_STRINGS] {
             let strings = strings_en(&String::from_utf8_lossy(&files.read(file)?))?;
             for (_, key) in OWN_STRINGS.iter().filter(|(f, _)| *f == file) {
@@ -197,6 +219,7 @@ impl WeaponRows {
 
     fn parse(weapons: &[u8], armor: &[u8], misc: &[u8], types: &[u8]) -> Option<Self> {
         let chains = type_chains(&Tsv::parse(types))?;
+        let weapons_txt = weapons;
         let w = Tsv::parse(weapons);
         let (code, t1, t2, wclass, speed) = (w.col("code")?, w.col("type")?, w.col("type2")?, w.col("wclass")?, w.col("speed")?);
         let cell = |row: &Vec<String>, i: usize| row.get(i).map_or("", |s| s.trim()).to_owned();
@@ -255,31 +278,44 @@ impl WeaponRows {
                 (!c.is_empty()).then_some((c, kind))
             })
             .collect();
-        let spell_descs = Self::parse_spell_descs(&m).unwrap_or_default();
+        let mut spell_descs = Self::parse_spell_descs(&m).unwrap_or_default();
+        for table in [weapons_txt, armor] {
+            spell_descs.extend(Self::parse_spell_descs(&Tsv::parse(table)).unwrap_or_default());
+        }
         Some(Self { weapons, kicks, fillers, spell_descs, potion_percent: HashMap::new(), strings: HashMap::new(), anim: None })
     }
 
-    /// misc.txt `spelldesc` 2 and 4 rows (module note).
+    pub fn is_crossbow(&self, code: &str) -> bool {
+        self.weapons.get(code).is_some_and(|weapon| weapon.wclass.eq_ignore_ascii_case("xbw"))
+    }
+
+    /// The rows with a `spelldesc` (the writer is 0x1402C1B80 of the 3.3 exe): 1 is the text alone, 2 and 4 put a
+    /// number into it, 3 adds it. The number is `calc1`, or `spelldesccalc` where a table has only that.
     fn parse_spell_descs(m: &Tsv) -> Option<HashMap<String, SpellDesc>> {
-        let (code, desc, key, calc, stat1) = (m.col("code")?, m.col("spelldesc")?, m.col("spelldescstr")?, m.col("spelldesccalc")?, m.col("stat1")?);
+        let (code, desc, key) = (m.col("code")?, m.col("spelldesc")?, m.col("spelldescstr")?);
+        let (calcs, stat1, color) = ([m.col("calc1"), m.col("spelldesccalc")], m.col("stat1"), m.col("spelldesccolor"));
         let cell = |row: &Vec<String>, i: usize| row.get(i).map_or("", |s| s.trim()).to_owned();
         Some(
             m.rows
                 .iter()
                 .filter_map(|row| {
-                    let spelldesc_2 = match cell(row, desc).as_str() {
-                        "2" => true,
-                        "4" => false,
+                    let mode = cell(row, desc);
+                    let spelldesc_2 = mode == "2";
+                    let (c, k) = (cell(row, code), cell(row, key));
+                    let calc = calcs.iter().flatten().map(|&at| cell(row, at)).find(|calc| !calc.is_empty()).unwrap_or_default();
+                    let value = match mode.as_str() {
+                        "1" => SpellValue::None,
+                        "3" => SpellValue::After(calc),
+                        "2" | "4" => calc.parse().map_or_else(|_| SpellValue::Formula(calc), SpellValue::Fixed),
                         _ => return None,
                     };
-                    let (c, k) = (cell(row, code), cell(row, key));
-                    let calc = cell(row, calc).parse().ok()?;
-                    let scale = match cell(row, stat1).as_str() {
+                    let color = color.and_then(|at| cell(row, at).parse::<u8>().ok()).filter(|&color| color > 0).map(|color| char::from(b'0' + color.min(38)));
+                    let scale = match stat1.map(|at| cell(row, at)).unwrap_or_default().as_str() {
                         "hpregen" | "hitpoints" if spelldesc_2 => PotionScale::Health,
                         "manarecovery" | "mana" if spelldesc_2 => PotionScale::Mana,
                         _ => PotionScale::None,
                     };
-                    (!c.is_empty() && !k.is_empty()).then_some((c, SpellDesc { key: k, calc, scale }))
+                    (!c.is_empty() && !k.is_empty()).then_some((c, SpellDesc { key: k, value, scale, color }))
                 })
                 .collect(),
         )
@@ -298,17 +334,45 @@ impl WeaponRows {
 
     /// The use description row of a misc item ("Points: 60"), or `None` (no description, an unknown string, or a
     /// potion whose viewer class is not known yet).
-    pub fn spell_desc_line(&self, hover: &ItemHover, class: Option<&str>, lookup: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-        let desc = self.spell_descs.get(hover.base_code.as_deref()?)?;
-        let value = match desc.scale {
-            PotionScale::None => desc.calc,
-            scale => {
-                let (hp, mp) = *self.potion_percent.get(&class?.to_ascii_lowercase())?;
-                desc.calc * if scale == PotionScale::Health { hp } else { mp } / 100
+    pub fn spell_desc_line(
+        &self, hover: &ItemHover, class: Option<&str>, lookup: &dyn Fn(&str) -> Option<String>, formula: &dyn Fn(&str) -> Option<i64>,
+    ) -> Option<String> {
+        let desc = [&hover.base_code, &hover.armor_base_code].into_iter().flatten().find_map(|code| self.spell_descs.get(code.as_str()))?;
+        let template = lookup(&desc.key)?;
+        let value = match &desc.value {
+            SpellValue::None => None,
+            SpellValue::Fixed(value) => Some(*value),
+            SpellValue::Formula(text) => Some(formula(text)?),
+            SpellValue::After(text) => return Some(format!("{template} {}", formula(text)?)),
+        };
+        let text = match value {
+            None => template,
+            Some(value) => {
+                let value = match desc.scale {
+                    PotionScale::None => value,
+                    scale => {
+                        let (hp, mp) = *self.potion_percent.get(&class?.to_ascii_lowercase())?;
+                        value * if scale == PotionScale::Health { hp } else { mp } / 100
+                    }
+                };
+                d2r_ui::item_stat_lines::fill_number(&template, |place| {
+                    let sign = if value < 0 { "-" } else if place.plus { "+" } else { "" };
+                    match place.decimals {
+                        // The formula counts tenths, hundredths or thousandths.
+                        Some(digits @ 1..=3) => {
+                            let unit = 10_u64.pow(digits as u32);
+                            let size = value.unsigned_abs();
+                            format!("{sign}{}.{:0digits$}", size / unit, size % unit)
+                        }
+                        _ => format!("{sign}{}", value.unsigned_abs()),
+                    }
+                })?
             }
         };
-        let template = lookup(&desc.key)?;
-        Some(template.replacen("%d", &value.to_string(), 1).replace("%%", "%"))
+        Some(match desc.color {
+            Some(color) => format!("ÿc{color}{text}"),
+            None => text,
+        })
     }
 
     /// The item's faster attack rate total, when every list that can add it is known.
@@ -447,12 +511,21 @@ mod tests {
         .unwrap();
         let strings: HashMap<&str, &str> = [("ItemStats1q", "Points: %d"), ("ItemStatsrejuv1", "Heals %d%% Life and Mana"), ("OpenHoradricCube", "Right Click to Open")].into();
         let lookup = |k: &str| strings.get(k).map(|s| s.to_string());
-        let line = |code: &str, class: Option<&str>| rows.spell_desc_line(&ItemHover { base_code: Some(code.into()), ..Default::default() }, class, &lookup);
+        let line = |code: &str, class: Option<&str>| rows.spell_desc_line(&ItemHover { base_code: Some(code.into()), ..Default::default() }, class, &lookup, &|text| (text == "level*3").then_some(288));
         assert_eq!(line("hp1", Some("Barbarian")).as_deref(), Some("Points: 60"));
         assert_eq!(line("hp1", Some("Amazon")).as_deref(), Some("Points: 45"));
         assert_eq!(line("mp1", Some("Sorceress")).as_deref(), Some("Points: 40"));
         assert_eq!(line("hp1", None), None, "no class yet: no guessed value");
         assert_eq!(line("rvs", None).as_deref(), Some("Heals 35% Life and Mana"));
-        assert_eq!(line("box", Some("Barbarian")), None, "spelldesc 1 is unresolved");
+        assert_eq!(line("box", None).as_deref(), Some("Right Click to Open"));
+
+        let misc = b"code\ttype\ttype2\tstat1\tspelldesc\tspelldescstr\tcalc1\tspelldesccalc\tspelldesccolor\nxb1\t\t\t\t2\tReload\tlevel*3\t7\t4\nxb2\t\t\t\t3\tOpenHoradricCube\tlevel*3\t\t\nxb3\t\t\t\t4\tReload\tunknown\t\t\n";
+        rows.spell_descs = WeaponRows::parse_spell_descs(&Tsv::parse(misc)).unwrap();
+        let strings: HashMap<&str, &str> = [("Reload", "Reload Time: %.2f, 100%%"), ("OpenHoradricCube", "Right Click to Open")].into();
+        let lookup = |k: &str| strings.get(k).map(|s| s.to_string());
+        let line = |code: &str| rows.spell_desc_line(&ItemHover { base_code: Some(code.into()), ..Default::default() }, None, &lookup, &|text| (text == "level*3").then_some(288));
+        assert_eq!(line("xb1").as_deref(), Some("ÿc4Reload Time: 2.88, 100%"));
+        assert_eq!(line("xb2").as_deref(), Some("Right Click to Open 288"));
+        assert_eq!(line("xb3"), None);
     }
 }

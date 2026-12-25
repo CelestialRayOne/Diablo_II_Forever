@@ -266,7 +266,7 @@ fn run_matrix(geometry: bool, mut capture: impl FnMut(&mut super::App, &CharmSpe
             panic!("expected one bag item for row {}", spec.row);
         };
         assert_eq!(item.hover.item_level, Some(83));
-        let player = PlayerStats { class: Some(0), level: Some(75), strength: Some(50), dexterity: Some(50) };
+        let player = PlayerStats { class: Some(0), level: Some(75), strength: Some(50), dexterity: Some(50), perks: 0 };
         let view = requirements
             .publish(Some(&rules), &items, Some(1), player, &[(0, 50), (2, 50)], Some(true), None, &|i| wire.header(i))
             .unwrap();

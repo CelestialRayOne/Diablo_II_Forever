@@ -534,7 +534,7 @@ fn ui_gpu_dump() {
             let lower = LowerHud { belt: std::array::from_fn(|c| items.iter().find(|i| i.slot == c as u8).and_then(|i| i.icon).map(|sheet| Icon { sheet, frame: 0 })), ..Default::default() };
             let _ = d2r_ui::playtest_hud::draw_lower(u, &lower);
             let keys = ["D", "J"];
-            let binds: Vec<_> = keys.iter().map(|k| SkillSlot { icon: Some(Icon { sheet: "Spells/Sorceress/SoSkillicon", frame: 0 }), hotkey: Some(k), quantity: None, unusable: false }).collect();
+            let binds: Vec<_> = keys.iter().map(|k| SkillSlot { icon: Some(Icon { sheet: "Spells/Sorceress/SoSkillicon", frame: 0 }), hotkey: Some(k), ..Default::default() }).collect();
             d2r_ui::playtest_hud::draw_skill_binds(u, &binds);
             hovered = belt_tip::hovered(u, false, &state, &[], false);
             if let Some(hv) = hovered {
@@ -581,7 +581,7 @@ fn ui_gpu_dump() {
             snapshot.hud.right_skill = Some(36);
             snapshot.hud.mana = Some(100);
             let rule = skill_use::Rule::with(Some(&table), skill_use::in_town(&snapshot), snapshot.skills.as_deref(), snapshot.hud.mana);
-            let binds = skill_keys::bind_row(shown, &snapshot, icon_of, |id, source| rule.unusable(id, source), &keys);
+            let binds = skill_keys::bind_row(shown, &snapshot, icon_of, |id, source| rule.unusable(id, source), |_| None, &keys);
             assert_eq!(binds.len(), 5);
             let mut lower = LowerHud { left_skill: SkillSlot { icon: icon_of(39), ..Default::default() }, right_skill: SkillSlot { icon: icon_of(36), hotkey: Some("D"), ..Default::default() }, ..Default::default() };
             rule.mark_hud(&mut lower, &snapshot);
@@ -999,7 +999,7 @@ fn skill_bar_follows_bindings_option_and_quick_cast_only_changes_the_key() {
         let st: store::Shared = std::sync::Arc::new(std::sync::RwLock::new(store_with(&doc)));
         let shown = skill_keys::binds_shown(&st);
         assert_eq!(shown, sb && super::switch_on(skill_keys::BINDS_ENV), "quick cast {qc}, bindings {sb}: the bar follows the bindings row");
-        let binds = skill_keys::bind_row(shown, &snapshot, icon_of, |_, _| false, &keys);
+        let binds = skill_keys::bind_row(shown, &snapshot, icon_of, |_, _| false, |_| None, &keys);
         if shown {
             let got: Vec<_> = binds.iter().map(|b| (b.hotkey, b.icon.map(|i| i.frame))).collect();
             assert_eq!(got, vec![(Some("D"), Some(0)), (Some("L"), Some(4)), (Some("Q"), Some(36))], "every bound skill with a key, slot order");
@@ -1051,7 +1051,7 @@ fn town_red_marks_skills_without_intown_in_town_only() {
     }
     let icon_of = |id: u16| Some(Icon { sheet: "Spells/Sorceress/SoSkillicon", frame: u32::from(id) });
     let rule = skill_use::Rule::with(Some(&table), true, snapshot.skills.as_deref(), None);
-    let binds = skill_keys::bind_row(true, &snapshot, icon_of, |id, source| rule.unusable(id, source), &keys);
+    let binds = skill_keys::bind_row(true, &snapshot, icon_of, |id, source| rule.unusable(id, source), |_| None, &keys);
     assert_eq!(binds.iter().map(|b| b.unusable).collect::<Vec<_>>(), vec![true, false, true], "Attack and Throw red, Unsummon not");
     let mut lower = LowerHud::default();
     rule.mark_hud(&mut lower, &snapshot);
@@ -1426,10 +1426,10 @@ fn bind_row_lists_the_bound_slots_in_slot_order() {
         keys[i] = Some(k.to_string());
     }
     let icon_of = |id: u16| (id != 999).then_some(Icon { sheet: "Spells/Sorceress/SoSkillicon", frame: u32::from(id % 30) });
-    let row = skill_keys::bind_row(true, &snapshot, icon_of, |_, _| false, &keys);
+    let row = skill_keys::bind_row(true, &snapshot, icon_of, |_, _| false, |_| None, &keys);
     assert_eq!(row.iter().map(|s| s.hotkey).collect::<Vec<_>>(), [Some("1"), Some("3")]);
     assert_eq!(row[1].quantity, Some(12));
-    assert!(skill_keys::bind_row(false, &snapshot, icon_of, |_, _| false, &keys).is_empty());
+    assert!(skill_keys::bind_row(false, &snapshot, icon_of, |_, _| false, |_| None, &keys).is_empty());
 }
 
 /// Round 3 (2): the recorder takes the Controls row `record` (K), not while typing; the HUD key row names the bound

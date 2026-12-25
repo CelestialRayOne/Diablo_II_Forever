@@ -207,7 +207,7 @@ fn installed_cube_transmutes_match_the_recorded_vectors() {
             inventory.expansion = true;
             inventory.player_guid = 1;
         }
-        let player = CubePlayer {
+        let player = CubePlayer { perks: 0,
             guid: 1,
             class_id: v.class,
             level: v.level,
@@ -260,7 +260,7 @@ fn installed_native_cube_colossal_summit_recipe_requires_five_materials_and_hell
         assert_eq!((row.outputs[0].lvl, row.outputs[0].quantity), (137, 1));
         let mut loot = Loot::new(data.clone(), 1);
         let mut host = VectorHost { date: Default::default(), level: 90, special: false };
-        let mut player = CubePlayer { guid: 1, class_id: 0, level: 90, difficulty: 2, expansion: true, item_format: 0x65, ladder_excluded: true };
+        let mut player = CubePlayer { guid: 1, class_id: 0, level: 90, difficulty: 2, expansion: true, item_format: 0x65, ladder_excluded: true, perks: 0 };
         let inputs = [b"ua1 ", b"ua2 ", b"ua3 ", b"ua4 ", b"ua5 "];
         loot.set_native_inventory_owner(0, 0, 2).unwrap();
         for (i, code) in inputs.into_iter().rev().enumerate() {
@@ -314,7 +314,7 @@ fn installed_native_cube_sunder_recipes_match_and_respect_carry_groups() {
             (406, 432, 437, 193, &[b"r23 ", b"gpw ", b"xa3 ", b"xa4 ", b"xa5 "][..]),
         ] {
             for difficulty in 0..=2 {
-                let player = CubePlayer { guid: 1, class_id: 7, level: 90, difficulty, expansion: true, item_format: 0x65, ladder_excluded: true };
+                let player = CubePlayer { guid: 1, class_id: 7, level: 90, difficulty, expansion: true, item_format: 0x65, ladder_excluded: true, perks: 0 };
                 let mut host = VectorHost { date: Default::default(), level: player.level, special: false };
                 let mut loot = Loot::new(Arc::clone(&data), 1);
                 loot.set_native_inventory_owner(0, 7, 3).unwrap();
@@ -464,7 +464,7 @@ fn installed_cube_forced_affix_tampered_repair_recharge_and_ladder() {
             inv.class_id = Some(1);
             inv.expansion = true;
             inv.player_guid = 1;
-            let player = CubePlayer { guid: 1, class_id: 1, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded };
+            let player = CubePlayer { guid: 1, class_id: 1, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded, perks: 0 };
             let mut host = VectorHost { date: LocalDate { day: 15, day_of_week: 3 }, level: 50, special: false };
             loot.transmute(0, &player, &mut host)
         };
@@ -537,7 +537,7 @@ fn installed_cube_forced_affix_tampered_repair_recharge_and_ladder() {
         inv.class_id = Some(1);
         inv.expansion = true;
         inv.player_guid = 1;
-        let player = CubePlayer { guid: 1, class_id: 1, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: true };
+        let player = CubePlayer { guid: 1, class_id: 1, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: true, perks: 0 };
         let mut host = VectorHost { date: LocalDate { day: 15, day_of_week: 3 }, level: 50, special: false };
         let res = loot.transmute(0, &player, &mut host);
         assert!(res.recipe.is_some(), "Ort + chipped gem + weapon repair+recharge recipe matched");
@@ -576,7 +576,7 @@ fn installed_cube_forced_affix_tampered_repair_recharge_and_ladder() {
         inv.class_id = Some(1);
         inv.expansion = true;
         inv.player_guid = 1;
-        let player = CubePlayer { guid: 1, class_id: 1, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: true };
+        let player = CubePlayer { guid: 1, class_id: 1, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: true, perks: 0 };
         let mut host = VectorHost { date: LocalDate { day: 15, day_of_week: 3 }, level: 50, special: false };
         let res = loot.transmute(0, &player, &mut host);
         assert_eq!(res.recipe, Some(0));
@@ -611,7 +611,7 @@ fn installed_cube_transmute_arms_replenish_and_clears_consumed_inputs() {
     let Some(mut archives) = archives() else { return };
     let data = LootData::load(&mut archives).expect("load loot data");
     let shared = Arc::new(data);
-    let player = CubePlayer { guid: 1, class_id: 1, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: false };
+    let player = CubePlayer { guid: 1, class_id: 1, level: 50, difficulty: 0, expansion: true, item_format: 0x65, ladder_excluded: false, perks: 0 };
     let mut host = VectorHost { date: LocalDate { day: 15, day_of_week: 3 }, level: 50, special: false };
 
     // 1. Cloned USE_ITEM output (Hel + TP scroll unsocketing a damaged self-repairing armor).

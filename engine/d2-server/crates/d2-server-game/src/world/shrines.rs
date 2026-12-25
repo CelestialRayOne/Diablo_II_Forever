@@ -300,14 +300,24 @@ pub(crate) fn apply_shrine_effect(
         return applied;
     };
     applied.handler = Some(shrine_handler(row.code));
-    apply_to_unit(world, area, game, shrine_guid, client, player_unit, row, &mut applied);
+    let owner = (u32::from(UNIT_OBJECT), shrine_guid);
+    apply_to_unit(world, area, game, owner, client, player_unit, row, &mut applied);
     let center = world.objects.iter().find(|object| object.guid == shrine_guid).map(|object| object.position);
     let others = center.map(|center| area.with_ctx(|ctx| ctx.shares_shrine(center, player_unit, row.code)));
     for (unit, client) in others.into_iter().flatten() {
-        apply_to_unit(world, area, game, shrine_guid, client, unit, row, &mut applied);
+        apply_to_unit(world, area, game, owner, client, unit, row, &mut applied);
     }
     area.sync_players_out(game);
     applied
+}
+
+/// Give a player the effect of the first shrine with `code`, as its own source. Only for effects without a place.
+pub(crate) fn grant_shrine_effect(world: &mut World<'_>, area: &mut Area, game: &mut Game, client: usize, code: u8) {
+    let Some(row) = (0..=u8::MAX).map_while(|id| world.population.shrine_row(id)).find(|row| row.code == code) else { return };
+    area.sync_players_in(game);
+    let Some((unit, guid)) = area.st.units.iter().find(|u| u.kind == UNIT_PLAYER && u.client == Some(client)).map(|u| (u.id, u.guid)) else { return };
+    apply_to_unit(world, area, game, (u32::from(UNIT_PLAYER), guid), client, unit, row, &mut ShrineApplied::default());
+    area.sync_players_out(game);
 }
 
 /// Give one unit the effect. `client` is the player it belongs to.
@@ -316,14 +326,14 @@ fn apply_to_unit(
     world: &mut World<'_>,
     area: &mut Area,
     game: &mut Game,
-    shrine_guid: u32,
+    owner: (u32, u32),
     client: usize,
     player_unit: UnitId,
     row: ShrineRow,
     applied: &mut ShrineApplied,
 ) {
     let handler = shrine_handler(row.code);
-    let owner = (u32::from(UNIT_OBJECT), shrine_guid);
+    let shrine_guid = owner.1;
     if esr::apply(area, player_unit, owner, row) {
         return;
     }

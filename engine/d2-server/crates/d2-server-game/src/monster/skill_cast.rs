@@ -772,7 +772,8 @@ impl Ctx<'_> {
             }
         };
         // Transformed modes use the form's speed without a frame bonus.
-        let (anim_state, bonus) = self.form_skill_anim(player, skill_id, new_mode, anim_state, bonus);
+        let (mut anim_state, bonus) = self.form_skill_anim(player, skill_id, new_mode, anim_state, bonus);
+        self.crossbow_timing(player, new_mode, skill_id, &mut anim_state);
         let frame = self.now();
         // A cast can interrupt knockback while its path still tracks the attacker.
         // Replace the tracked unit without changing the saved point.
@@ -812,7 +813,7 @@ impl Ctx<'_> {
         // The casting hand identifies the item supplying a charged skill.
         let owner = item_charges::hand_owner(self.st, player, left, skill_id);
         self.st.combat.current_skill.insert(player, skill_id);
-        self.st.combat.begin_cast(player);
+        self.begin_skill_cast(player, skill_id);
         if owner == crate::item::skill_select::OWN {
             self.st.combat.current_owner.remove(&player);
         } else {
@@ -1435,11 +1436,11 @@ impl Ctx<'_> {
         let class = self.u(player).class as usize;
         let minimum = self.combat_rules().and_then(|r| r.classes.get(class)).map_or(0, |c| c.minimum_casting_delay);
         let global = self.skill_calc_value(player, row.global_delay, skill_id, level);
-        if global > 0 {
+        if global > 0 && !self.fire_bolt(player, global) {
             self.set_timeout_effect(player, global.max(minimum));
         }
         let local = self.skill_calc_value(player, row.delay, skill_id, level);
-        if local <= 0 {
+        if local <= 0 || self.st.combat.scroll_casting {
             return;
         }
         let at = (self.now() as i32).wrapping_add(local.max(minimum));

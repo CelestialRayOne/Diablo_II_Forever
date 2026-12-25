@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod affix;
+pub(crate) mod belt_refill;
 pub(crate) mod belt_steal;
 pub(crate) mod belt_use;
 #[cfg(test)]
@@ -21,6 +22,8 @@ pub(crate) mod esr_data_tests;
 #[cfg(test)]
 mod cube_vectors;
 pub(crate) mod drop;
+pub(crate) mod esr_crafting;
+pub(crate) mod esr_finds;
 pub(crate) mod drop_spot;
 pub(crate) mod equip;
 #[cfg(test)]

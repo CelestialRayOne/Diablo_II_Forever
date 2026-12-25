@@ -93,7 +93,7 @@ fn levitation_mastery_combines_weapon_and_socket_percent_before_ethereal_discoun
     let mut tables = ItemTables::synthetic(items.into(), types, vec![]);
     let mut weapon = make_item(&tables, 1, b"test", mode::CONTAINER, 0, 0);
     let helmet = make_item(&tables, 2, b"helm", mode::CONTAINER, 0, 0);
-    let wearer = Wearer { class_id: 7, level: 12, strength: 50, dexterity: 36, weapon_req_percent: -10, expansion: true };
+    let wearer = Wearer { class_id: 7, level: 12, strength: 50, dexterity: 36, perks: 0, weapon_req_percent: -10, expansion: true };
     assert!(!check_equip_requirements(&tables, &weapon, &[], &wearer, false));
     tables.load_native_items(&[0; 4]).unwrap();
     let meets = |item: &Item, w: Wearer| check_equip_requirements(&tables, item, &item.socketed, &w, true);
@@ -164,7 +164,7 @@ fn rolled_charm(tables: &ItemTables, index: usize, seed: u32) -> Item {
 }
 
 fn check_sunders(tables: &ItemTables) {
-    let wearer = Wearer { class_id: 1, level: 75, strength: 50, dexterity: 50, weapon_req_percent: 0, expansion: true };
+    let wearer = Wearer { class_id: 1, level: 75, strength: 50, dexterity: 50, perks: 0, weapon_req_percent: 0, expansion: true };
     let bonuses = |item: &Item, level| player_item_stats(tables, std::slice::from_ref(item), None, &Wearer { level, ..wearer });
     // Original, pre-crafted and crafted rows, immunity, penalty and optional passive pierce.
     for (indices, immunity, resist, low, high, pierce) in [

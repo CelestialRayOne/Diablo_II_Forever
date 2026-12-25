@@ -249,7 +249,8 @@ fn number(cell: &str) -> Option<i64> {
 }
 
 fn jewel_base(lists: &ItemStats) -> Option<Vec<HoverStat>> {
-    let [base] = lists.lists.as_slice() else { return None };
+    let (base, rest) = lists.lists.split_first()?;
+    if rest.iter().any(|list| list.kind != StatListKind::Raised) { return None; }
     if base.kind != StatListKind::Base { return None; }
     Some(base.stats.iter().map(|stat| HoverStat { id: stat.id, param: stat.param, value: stat.value }).collect())
 }

@@ -65,6 +65,7 @@ pub(crate) fn make_item(tables: &ItemTables, guid: u32, code: &[u8; 4], item_mod
         action_stamp: 0,
         unported: Vec::new(),
         socketed: Vec::new(),
+        shown: Default::default(),
         native: None,
         named: Default::default(),
     };
@@ -116,6 +117,7 @@ fn test_picker(quest_record: Vec<u16>) -> Picker {
         level: 30,
         strength: 80,
         dexterity: 80,
+        perks: 0,
         weapon_req_percent: 0,
         expansion: true,
         pos: (10, 10),
@@ -180,7 +182,7 @@ fn reload_classic_stored_scepter(slot: u8, location: d2_items::items::BodyLoc) {
     assert_eq!((saved.code, saved.mode, saved.page, saved.body_loc), (*b"scp ", MODE_STORED, 1, u32::from(slot)));
     let list = &image[range];
 
-    let wearer = Wearer { class_id: 3, level: 8, strength: 27, dexterity: 20, weapon_req_percent: 0, expansion: false };
+    let wearer = Wearer { class_id: 3, level: 8, strength: 27, dexterity: 20, perks: 0, weapon_req_percent: 0, expansion: false };
     let mut loot = Loot::new(Arc::clone(&data), 2);
     loot.inventory(0).class_id = Some(3);
     loot.inventory(0).player_guid = OWNER;
@@ -418,7 +420,7 @@ fn save_restore_socket_fillers_equip_and_iron_golem_runeword() {
         !restored_axe.socketed[0].mods.is_empty(),
         "restored Chipped Ruby filler should apply gems.txt weaponMod stats"
     );
-    let wearer = Wearer { class_id: 1, level: 20, strength: 80, dexterity: 80, weapon_req_percent: 0, expansion: true };
+    let wearer = Wearer { class_id: 1, level: 20, strength: 80, dexterity: 80, perks: 0, weapon_req_percent: 0, expansion: true };
     let inv = restored.inventory(0);
     let item_stats = player_item_stats(tables, &inv.items, inv.primary_weapon, &wearer);
     // A chipped ruby adds minimum and maximum fire damage (48 and 49).
@@ -620,7 +622,7 @@ fn quest_consumables_special_items_bonuses() {
         assert!(res.respec);
         assert!(res.packets.is_empty());
         assert!(loot.inventory(0).items.iter().any(|i| i.guid == 203));
-        let removal = loot.consume_respec_token(0, 1, 203);
+        let removal = loot.consume_stored_item(0, 1, 203);
         assert!(removal.iter().any(|p| p[0] == 0x9D && p[1] == 5), "consume 0x9D action 5");
         assert!(!loot.inventory(0).items.iter().any(|i| i.guid == 203), "toa consumed");
     }
@@ -687,7 +689,7 @@ fn quest_item_events_and_tc4_boss_quest_drops() {
 
     let roll_codes = |record: [u16; 48]| -> Vec<(u32, i32)> {
         let mut l = Loot::new(Arc::clone(&data), 99);
-        let killer = Killer { is_player: true, magic_find: 0, gold_bonus: 0, quest_record: Some(record) };
+        let killer = Killer { is_player: true, magic_find: 0, gold_bonus: 0, perks: 0, gold_found: 0, quest_record: Some(record) };
         let mut seed = Seed::from_words(0xCAFE_BABE, 0x1234_5678);
         l.decide_drops(&mut crate::item::drop_spot::open_area(1, (0, 0), 1000), &game, &victim, Some(&killer), &mut seed);
         assert!(l.unported.is_empty(), "decide_drops_with unported: {:?}", l.unported);
@@ -796,7 +798,7 @@ fn replenish_durability_and_quantity_timers() {
     body_inv.items.push(corpse_armor);
     loot.corpses.push(CorpseInventory { guid: 900, owner_client: 0, room: Some(1), inventory: body_inv });
     let picker = test_picker(vec![0u16; 48]);
-    let wearer = Wearer { class_id: 1, level: 30, strength: 80, dexterity: 80, weapon_req_percent: 0, expansion: true };
+    let wearer = Wearer { class_id: 1, level: 30, strength: 80, dexterity: 80, perks: 0, weapon_req_percent: 0, expansion: true };
     assert!(loot.equip_corpse_items(0, &picker, &wearer, 900));
     assert!(loot.unported.is_empty(), "corpse pickup replenish unported: {:?}", loot.unported);
     assert_eq!(loot.replenish_timers.get(&302), Some(&751), "500 + 2500/10 + 1 = 751");

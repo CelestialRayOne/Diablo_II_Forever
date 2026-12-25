@@ -166,7 +166,10 @@ impl Ctx<'_> {
             if arms.drawn_bow().is_none() {
                 for index in 0..count {
                     let copy = (index > 0 || row.param[10] == 0).then_some((level, percent));
-                    if !self.warlock_swing(player, victim, skill, tohit, bonus, copy, 1) {
+                    self.st.combat.later_blade = index > 0;
+                    let swung = self.warlock_swing(player, victim, skill, tohit, bonus, copy, 1);
+                    self.st.combat.later_blade = false;
+                    if !swung {
                         break;
                     }
                 }

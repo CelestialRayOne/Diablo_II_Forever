@@ -2938,7 +2938,7 @@ mod sigil;
 #[path = "warlock_cast_tests.rs"]
 mod warlock_cast;
 #[path = "warlock_weapon_tests.rs"]
-mod warlock_weapon;
+pub(in crate::monster::live::combat) mod warlock_weapon;
 #[path = "skill_bonus_tests.rs"]
 mod skill_bonus;
 #[path = "esr_rules_tests.rs"]

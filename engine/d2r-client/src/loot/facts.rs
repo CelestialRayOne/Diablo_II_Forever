@@ -430,7 +430,7 @@ mod tests {
         let scalar = HashSet::from([0, 1, 2, 3]);
         let stat = |id, value| HoverStat { id, param: 0, value };
         let mut h = ItemHover {
-            stats: HoverField::Value(HoverStatLists {
+            stats: HoverField::Value(HoverStatLists { raised: Vec::new(),
                 base: vec![stat(0, 0), stat(1, 3), HoverStat { param: 1, ..stat(2, 7) }, stat(4, 9)],
                 runeword: vec![stat(1, -2)],
                 sets: vec![(0, vec![stat(3, 5)])],

@@ -94,7 +94,7 @@ impl LegacyAction {
         Some(Self {
             skill,
             rows: (0..record.frames.min(u32::from(u16::MAX)) as u16).map(|f| (drawn, f)).collect(),
-            step: step(record.speed, mode_rate(mode, uses_attack_rate)),
+            step: crate::attack::crossbow_step(drawn.code(), wc, record.frames, false).unwrap_or_else(|| step(record.speed, mode_rate(mode, uses_attack_rate))),
             hold_row: None,
             travels: false,
         })

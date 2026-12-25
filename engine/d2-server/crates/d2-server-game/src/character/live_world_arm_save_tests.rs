@@ -97,7 +97,7 @@ fn live_rejoin_keeps_either_primary_arm_on_both_weapon_sets() {
         world.game.clients[0].connection_state = STATE_IN_GAME;
         (world, admission)
     };
-    let wearer = Wearer { class_id: 4, level: 1, strength: 30, dexterity: 20, weapon_req_percent: 0, expansion: true };
+    let wearer = Wearer { class_id: 4, level: 1, strength: 30, dexterity: 20, perks: 0, weapon_req_percent: 0, expansion: true };
     let (mut world, mut admission) = join(&header_only(NAME, 4));
     for swapped in [false, true] {
         for primary in [body::LEFT_ARM, body::RIGHT_ARM] {

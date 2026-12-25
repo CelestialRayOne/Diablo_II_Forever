@@ -240,7 +240,11 @@ pub(super) fn object_drops(world: &mut World<'_>, st: &mut State, game: &Game) {
             is_player: true,
             magic_find: player.stat(ITEM_MAGICBONUS),
             gold_bonus: player.stat(ITEM_GOLDBONUS),
-            quest_record: None,
+            quest_record: client.and_then(|client| {
+                st.quests.as_deref().and_then(|q| q.player_by_client(client).map(|player| q.players[player].record))
+            }),
+            gold_found: st.gold_found(player.id),
+            perks: crate::item::equip::perks(st.rules.data_profile(), |id| player.base_stats().get(&id.into()).copied().unwrap_or(0)),
         });
         let unit = world.population.units.iter().position(|unit| unit.kind == UNIT_OBJECT && unit.guid as u32 == guid);
         let treasure = chest_treasure(world, &loot, level, difficulty, expansion);
@@ -280,6 +284,9 @@ pub(super) fn object_drops(world: &mut World<'_>, st: &mut State, game: &Game) {
             ObjectRequest::ChestDrops { count, quality, retry_magic, .. } => chest.chest_drops(&mut loot, count, quality.max(0), retry_magic),
             ObjectRequest::SparklyChestDrops { roll, .. } => chest.sparkly_drops(&mut loot, roll),
             _ => {}
+        }
+        if let Some(client) = client {
+            st.container_opened(client);
         }
         // These callbacks roll before linking the opening animation. The host
         // flushes that animation after draining the deferred drop request.

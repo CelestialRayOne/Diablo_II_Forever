@@ -201,7 +201,7 @@ pub(super) fn body_target(item: &ItemView, inv: &InventoryView, tables: &Tables)
     if candidates.is_empty() && shield {
         candidates = vec![body_loc::RIGHT_ARM, body_loc::LEFT_ARM];
     }
-    candidates.retain(|loc| (1..=10).contains(loc));
+    candidates.retain(|loc| (1..=10).contains(loc) && Some(*loc) != tables.blocked_slot);
     let worn = |loc: u8| inv.items.iter().find(|i| i.location == Location::Equipment(loc));
     let arm = |loc: u8| loc == body_loc::RIGHT_ARM || loc == body_loc::LEFT_ARM;
     // Hands: a weapon replaces the worn weapon and a shield the worn shield (no second weapon in the free hand);

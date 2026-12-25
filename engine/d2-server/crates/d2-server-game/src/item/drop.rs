@@ -33,6 +33,10 @@ pub(crate) struct DropConditions<'a> {
     pub(crate) game_quests: Option<&'a crate::quest::Record>,
     /// The stats drop rules ask for, read from the credited player.
     pub(crate) killer_stats: &'a [(u16, i32)],
+    /// The credited player's perks for items.
+    pub(crate) perks: u64,
+    /// The credited player's Total Gold Found.
+    pub(crate) gold_found: i32,
 }
 
 /// The game, victim and attacker inputs of one drop, resolved by the caller.
@@ -68,6 +72,10 @@ pub(crate) trait DropHost {
     fn item_type(&self, item: usize) -> i32;
     fn item_gold(&self, item: usize) -> i32;
     fn set_item_gold(&mut self, item: usize, gold: i32);
+    /// Whether the item is the price of what dropped, which no gold find changes.
+    fn is_price(&self, _item: usize) -> bool {
+        false
+    }
 }
 
 /// One pending treasure class traversal step.
@@ -87,10 +95,13 @@ pub(crate) fn adjust_drop(magic_find: i32, diminish: i32, adjusted: i32) -> i32 
     adjusted.wrapping_mul(mf) / (mf + diminish) + 100
 }
 
+fn reduction(chance: i32, modifier: u16) -> i32 {
+    (u32::from(modifier).wrapping_mul(chance as u32) as i32) / 1024
+}
+
 /// Apply the modifier in 1024ths before testing whether the draw is below 0x80.
 fn cascade_hit(seed: &mut Seed, chance: i32, modifier: u16) -> bool {
-    let reduce = (u32::from(modifier).wrapping_mul(chance as u32) as i32) / 1024;
-    let roll = chance.wrapping_sub(reduce);
+    let roll = chance.wrapping_sub(reduction(chance, modifier));
     if roll <= 0 {
         return true;
     }
@@ -153,8 +164,17 @@ pub(crate) fn item_quality(tables: &ItemTables, class_id: i32, ctx: &DropContext
             if chance <= min {
                 chance = min;
             }
+            if result == quality::UNIQUE {
+                chance = super::esr_crafting::unique_range(tables, class_id, ctx.conditions.perks, chance);
+            }
             if cascade_hit(seed, chance, mods[mod_index]) {
                 return result;
+            }
+            if result == quality::UNIQUE {
+                let range = chance.wrapping_sub(reduction(chance, mods[mod_index]));
+                if super::esr_finds::second_unique_roll(tables, class_id, ctx.conditions.perks, range, seed) {
+                    return result;
+                }
             }
         }
         if type_row.magic() {
@@ -174,6 +194,9 @@ pub(crate) fn item_quality(tables: &ItemTables, class_id: i32, ctx: &DropContext
     }
     let roll = ratio.hi_quality[0].wrapping_sub(diff / ratio.hi_quality[1]).wrapping_mul(0x80);
     if roll <= 0 || seed.draw_below(roll) < 0x80 {
+        return quality::SUPERIOR;
+    }
+    if super::esr_finds::superior(tables, ctx.conditions.perks, seed) {
         return quality::SUPERIOR;
     }
     let roll = ratio.normal[0].wrapping_sub(diff / ratio.normal[1]).wrapping_mul(0x80);
@@ -450,7 +473,7 @@ pub(crate) fn roll_item_to_drop(
                                 }
                                 if let Some(item) = host.create_item(class_id, item_quality_value, file_index, drop_flags) {
                                     let link = entry.item_link_node_id as u16;
-                                    if host.item_is_gold(item) && link != 0 {
+                                    if host.item_is_gold(item) && link != 0 && !host.is_price(item) {
                                         let gold = host.item_gold(item);
                                         host.set_item_gold(item, (gold.wrapping_mul(i32::from(link)) >> 8).max(0));
                                     }
@@ -458,7 +481,9 @@ pub(crate) fn roll_item_to_drop(
                                     if created.len() as i32 >= max_items {
                                         return created;
                                     }
-                                    apply_gold_bonus(host, item, ctx.gold_bonus);
+                                    if !host.is_price(item) {
+                                        apply_gold_bonus(tables, host, item, ctx);
+                                    }
                                 }
                             }
                         }
@@ -475,14 +500,15 @@ pub(crate) fn roll_item_to_drop(
 }
 
 /// Apply the gold bonus.
-fn apply_gold_bonus(host: &mut dyn DropHost, item: usize, bonus: Option<i32>) {
-    let Some(bonus) = bonus else { return };
+fn apply_gold_bonus(tables: &ItemTables, host: &mut dyn DropHost, item: usize, ctx: &DropContext<'_>) {
+    let Some(bonus) = ctx.gold_bonus else { return };
     if host.item_type(item) != item_type::GOLD {
         return;
     }
     let total = bonus.wrapping_add(100);
     let gold = host.item_gold(item);
-    host.set_item_gold(item, (gold.wrapping_mul(total) / 100).max(0));
+    let gold = (gold.wrapping_mul(total) / 100).max(0);
+    host.set_item_gold(item, super::esr_finds::gold(tables, ctx.conditions.perks, ctx.conditions.gold_found, gold));
 }
 
 /// Monster traits that select a treasure class.

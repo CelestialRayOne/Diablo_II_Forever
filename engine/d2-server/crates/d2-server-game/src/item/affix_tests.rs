@@ -166,6 +166,7 @@ fn item_for(data: &LootData, v: &AffixVector) -> Item {
         action_stamp: 0,
         unported: Vec::new(),
         socketed: Vec::new(),
+        shown: Default::default(),
         native: None,
         named: Default::default(),
     }

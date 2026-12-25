@@ -1142,7 +1142,7 @@ fn loot_trace(root: &DataRoot, difficulty: u8, seeds: &[u32], trace: &mut Trace)
     };
     let loot_data = Arc::clone(&data.loot);
     let game = DropGame { expansion: true, difficulty, player_count: 1, party_in_level: 1, closed_non_ladder: false };
-    let killer = Killer { is_player: true, magic_find: 300, gold_bonus: 100, quest_record: Some([0; 48]) };
+    let killer = Killer { is_player: true, magic_find: 300, gold_bonus: 100, perks: 0, gold_found: 0, quest_record: Some([0; 48]) };
     let roll = |victim: &Victim, seed: u32| -> Vec<String> {
         let mut loot = Loot::new(Arc::clone(&loot_data), seed);
         let mut map = open_area(1, (0, 0), 1000);

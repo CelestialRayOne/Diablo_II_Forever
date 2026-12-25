@@ -614,11 +614,8 @@ impl Ctx<'_> {
                 self.cast_proc(t, proc_skill, proc_level, Some(t), 0);
                 return 1;
             }
-        } else if let Some(t) = target {
-            self.cast_proc(unit, proc_skill, proc_level, Some(t), 1);
-            return 1;
         } else {
-            self.cast_proc(unit, proc_skill, proc_level, None, 1);
+            self.with_crossbow_proc(unit, |ctx| ctx.cast_proc(unit, proc_skill, proc_level, target, 1));
         }
         1
     }
@@ -881,7 +878,10 @@ impl Ctx<'_> {
         xy: (i32, i32),
         param: i32,
     ) -> Option<(Option<(u8, u32)>, Option<(i32, i32)>)> {
-        self.as_own_cast(unit, |ctx| ctx.cast_item_effect_skill(unit, skill, level, target, xy, param))
+        self.as_own_cast(unit, |ctx| {
+            ctx.mark_crossbow_proc(unit);
+            ctx.cast_item_effect_skill(unit, skill, level, target, xy, param)
+        })
     }
 
     fn cast_item_effect_skill(

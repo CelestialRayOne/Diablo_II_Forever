@@ -7,6 +7,7 @@
 //! in a straight line by `velocity * 16` fixed-point units per frame until contact. Attack checks
 //! hits at the start.
 
+use crate::monster::live::combat::esr_finds::ScrollUse;
 use crate::stat_key::StatKey;
 use std::collections::BTreeMap;
 
@@ -563,7 +564,7 @@ mod cast_visibility_tests {
         let (mut area, game) = encounter(1, 2);
         let data = std::sync::Arc::new(LootData::new(ItemTables::synthetic(vec![], vec![], vec![])));
         let mut loot = Loot::new(data, 0);
-        let item = Item {
+        let item = Item { shown: Default::default(),
             guid: ITEM_GUID,
             class_id: 0,
             code: u32::from_le_bytes(*b"hp1 "),
@@ -975,6 +976,12 @@ pub(crate) struct Unit {
     synced_hpregen: i32,
     /// Worn items with a bleed length (ESR).
     pub(crate) bleed_sources: i32,
+    /// The bonuses of an ESR ascendancy, as part of the worn equipment.
+    pub(crate) ascendancy: Vec<(StatKey, i32)>,
+    /// What ESR's Archaeologist perks give, as part of the worn equipment.
+    pub(crate) finds: Vec<(StatKey, i32)>,
+    /// The frames at which the player opened containers lately.
+    pub(crate) opened: Vec<u32>,
     /// The unit follows ESR's stat rules (`max-life-one`).
     esr: bool,
     synced_manarecovery: i32,
@@ -2577,6 +2584,7 @@ impl Area {
             strength: wearer.strength,
             dexterity: wearer.dexterity,
             weapon_req_percent: wearer.weapon_req_percent,
+            perks: wearer.perks,
             // NPC dialogue can advance the current difficulty's record between item events.
             quest_record: self
                 .quests()
@@ -2710,7 +2718,7 @@ impl Area {
         let Some(item) = inventory.items.iter().find(|item| item.guid == guid) else { return false };
         let player = &self.st.units[unit as usize];
         let equipped = item.mode == mode::EQUIPMENT;
-        if !equipped && !stats::active_charm(&loot.data.tables, item, &stats::equipment_wearer(player, self.st.rules.expansion, 0)) {
+        if !equipped && !stats::active_charm(&loot.data.tables, item, &stats::equipment_wearer(player, self.st.rules.data_profile(), self.st.rules.expansion, 0)) {
             return false;
         }
         let old = combat::item_bridge::EquipmentMaxima::capture(player);
@@ -2749,7 +2757,15 @@ impl Area {
         self.sync_players_in(game);
         let unit = self.st.units.iter().find(|u| u.client == Some(client)).map(|u| u.id);
         let previous = unit.and_then(|u| self.st.combat.right_skill.get(&u).copied());
-        let used = crate::item::belt_use::use_belt_in_area(&mut self.st, game, client, guid, use_merc, in_town, town_portal)?;
+        let scroll = if use_merc { ScrollUse::Other } else { self.ready_scroll(client, guid) };
+        if scroll == ScrollUse::Refused {
+            return Some(crate::item::pickup::Status::Ok);
+        }
+        let before = if use_merc { None } else { self.st.before_potion(game, client, guid) };
+        let used = crate::item::belt_use::use_belt_in_area(&mut self.st, game, client, guid, use_merc, in_town, town_portal);
+        self.st.after_potion(game, client, before, used.as_ref());
+        self.cast_scroll(scroll, used.as_ref());
+        let used = used?;
         // Emptying the selected right-hand item skill refreshes the aura just like a manual
         // selection.
         if let Some(unit) = unit
@@ -2775,6 +2791,26 @@ impl Area {
         self.award_item_experience(game, &used);
         self.sync_players_in(game);
         used.status
+    }
+
+    fn ready_scroll(&mut self, client: usize, guid: u32) -> ScrollUse {
+        let Some(player) = self.st.units.iter().find(|u| u.client == Some(client)).map(|u| u.id) else { return ScrollUse::Other };
+        let scroll = self.with_ctx(|ctx| ctx.scroll_use(player, client, guid));
+        if let Some(loot) = self.st.loot.as_mut() {
+            loot.casts_scroll = matches!(scroll, ScrollUse::Ready(_));
+        }
+        scroll
+    }
+
+    fn cast_scroll(&mut self, scroll: ScrollUse, used: Option<&crate::item::belt_use::AreaUse>) {
+        if let Some(loot) = self.st.loot.as_mut() {
+            loot.casts_scroll = false;
+        }
+        if let (ScrollUse::Ready(index), Some(used)) = (scroll, used)
+            && used.used
+        {
+            self.with_ctx(|ctx| ctx.cast_scroll(used.player, index));
+        }
     }
 
     /// Cast the skill an item use asked for at the player's target, or at the player.
@@ -2809,16 +2845,16 @@ impl Area {
     ) -> Option<crate::item::pickup::Status> {
         let (status, respec) = self.use_stored_item_with_respec(game, client, guid, in_town, town_portal)?;
         if respec {
-            self.consume_respec_token(game, client, guid);
+            self.consume_stored_item(game, client, guid);
         }
         status
     }
 
     /// Queue the removal after the reset's direct skill messages and before the inventory refresh.
-    pub(crate) fn consume_respec_token(&mut self, game: &mut Game, client: usize, guid: u32) {
+    pub(crate) fn consume_stored_item(&mut self, game: &mut Game, client: usize, guid: u32) {
         let Some(loot) = self.st.loot.as_mut() else { return };
         let target = &mut game.clients[client];
-        for packet in loot.consume_respec_token(client, target.guid, guid) {
+        for packet in loot.consume_stored_item(client, target.guid, guid) {
             target.queue_packet(&packet);
         }
         for (_, what) in loot.unported.drain(..) {
@@ -2838,7 +2874,15 @@ impl Area {
         town_portal: Option<&mut dyn FnMut(&mut crate::path::CollisionMap) -> bool>,
     ) -> Option<(Option<crate::item::pickup::Status>, bool)> {
         self.sync_players_in(game);
-        let used = crate::item::belt_use::use_stored_in_area(&mut self.st, game, client, guid, in_town, town_portal)?;
+        let scroll = self.ready_scroll(client, guid);
+        if scroll == ScrollUse::Refused {
+            return Some((Some(crate::item::pickup::Status::Ok), false));
+        }
+        let before = self.st.before_potion(game, client, guid);
+        let used = crate::item::belt_use::use_stored_in_area(&mut self.st, game, client, guid, in_town, town_portal);
+        self.st.after_potion(game, client, before, used.as_ref());
+        self.cast_scroll(scroll, used.as_ref());
+        let used = used?;
         self.with_ctx(|ctx| {
             if let Some(at) = used.state_event {
                 ctx.set_event_kind(used.player, EVENT_REMOVE_STATE, at, 0, 0);
@@ -4937,6 +4981,9 @@ fn blank_unit(id: UnitId, kind: u32, guid: u32, class_id: i32, seed: Seed) -> Un
         synced_hpregen: 0,
         synced_manarecovery: 0,
         bleed_sources: 0,
+        ascendancy: Vec::new(),
+        finds: Vec::new(),
+        opened: Vec::new(),
         esr: false,
         expiry_before_regen: -1,
         room_link: 0,
@@ -6335,6 +6382,7 @@ impl Ctx<'_> {
         }
         if has_start && self.u(unit).mode == mode::DEATH {
             self.boss_set_death(unit);
+            self.ascendancy_boss_death(unit);
         }
         if has_start {
             self.umod_dispatch(unit, combat::umod::UmodPhase::ModeChange);
@@ -6743,6 +6791,8 @@ impl Ctx<'_> {
     /// Report whether damage landed before any on-hit events mutate the result.
     fn resolve_combat_queue_entry(&mut self, attacker: UnitId, victim: UnitId) -> bool {
         let mut landed = false;
+        // Spells the hit casts are attacks of their own.
+        let later_blade = std::mem::take(&mut self.st.combat.later_blade) && self.improves("mirrored_blades_single_attack");
         let Some(index) = self.u(attacker).combat_queue.iter().position(|e| e.target == victim) else { return false };
         let mut damage = self.u(attacker).combat_queue[index].damage.clone();
         let range = if self.u(attacker).kind == UNIT_MONSTER { 3 } else { 1 };
@@ -6769,7 +6819,9 @@ impl Ctx<'_> {
             }
             {
                 use combat::skill_sor::Other;
-                self.dispatch_sorc_events(7, attacker, Other::Unit(victim), Some(&mut damage));
+                if !later_blade {
+                    self.dispatch_sorc_events(7, attacker, Other::Unit(victim), Some(&mut damage));
+                }
                 self.dispatch_sorc_events(3, victim, Other::Unit(attacker), Some(&mut damage));
             }
             if damage.result_flags & 1 != 0 {
@@ -6860,6 +6912,7 @@ impl Ctx<'_> {
         if apply {
             defense::apply_defensive_reduction(self, attacker, victim, damage);
         }
+        self.raise_crossbow_hit(attacker, damage);
         if d2_mod::has_global_hooks() {
             let (attacker_guid, attacker_kind) = {
                 let u = self.u(attacker);
@@ -6937,6 +6990,7 @@ impl Ctx<'_> {
             if new_hp < 0x100 {
                 new_hp = 0;
             }
+            new_hp = self.life_after_hit(victim, hp, new_hp);
             self.um(victim).set(stat::HITPOINTS, new_hp);
         }
         self.drain(victim, combat::cstat::MANA, damage.mana_leech);
@@ -7224,7 +7278,7 @@ impl Ctx<'_> {
 
     /// Use the mode transition target as the killer for treasure drops.
     fn try_drop_treasure(&mut self, unit: UnitId) {
-        self.try_drop_treasure_with(unit, false);
+        self.try_drop_treasure_with(unit, false, None);
     }
 
     /// Quality uses the attacker and its immediate AI owner, independent of quest credit.
@@ -7328,7 +7382,8 @@ impl Ctx<'_> {
     }
 
     /// Apply the Find Item modifier to [`Self::try_drop_treasure`].
-    fn try_drop_treasure_with(&mut self, unit: UnitId, item_find: bool) {
+    /// `one_of` drops a single item of that treasure class instead of the monster's own treasure.
+    fn try_drop_treasure_with(&mut self, unit: UnitId, item_find: bool, one_of: Option<usize>) {
         // A resurrected monster skips its death drop. Legacy Find Item goes
         // straight to treasure selection once the corpse passes the skill checks.
         let native = self.st.loot.as_ref().is_some_and(|loot| loot.data.tcs.native_monsters.is_some());
@@ -7341,6 +7396,12 @@ impl Ctx<'_> {
         let killer_client = attacker
             .and_then(|k| self.drop_quest_player(k))
             .and_then(|p| self.u(p).client);
+        // The owner of a minion gets credit for its kills. Without a player the monster answers.
+        let credited = attacker.and_then(|k| match self.u(k).kind {
+            UNIT_PLAYER => Some(k),
+            UNIT_MONSTER => self.ai_owner(k).filter(|&owner| self.u(owner).kind == UNIT_PLAYER),
+            _ => None,
+        });
         let killer = attacker.map(|k| {
             let quest_record = killer_client.and_then(|client| {
                 self.st
@@ -7354,6 +7415,8 @@ impl Ctx<'_> {
                 magic_find: self.drop_magic_find(k),
                 gold_bonus: self.drop_gold_bonus(k),
                 quest_record,
+                perks: credited.map_or(0, |player| self.unit_perks(player)),
+                gold_found: credited.map_or(0, |player| self.st.gold_found(player)),
             }
         });
         let rules = self.st.class_rules(unit);
@@ -7367,18 +7430,14 @@ impl Ctx<'_> {
         };
         let u = self.u(unit);
         let (kind, boss_row) = self.drop_victim_kind(unit, rules.difficulty, native);
-        // The owner of a minion gets credit for its kills. Without a player the monster answers.
-        let credited = attacker.and_then(|k| match self.u(k).kind {
-            UNIT_PLAYER => Some(k),
-            UNIT_MONSTER => self.ai_owner(k).filter(|&owner| self.u(owner).kind == UNIT_PLAYER),
-            _ => None,
-        });
         let stats = self.u(credited.unwrap_or(unit));
         let killer_stats: Vec<_> = loot.data.tcs.killer_stats.iter().map(|&s| (s, stats.stat(u32::from(s)))).collect();
         let conditions = crate::item::drop::DropConditions {
             killer_stats: &killer_stats,
+            perks: 0,
+            gold_found: 0,
             item_find,
-            extra_items: if rules.class.flag(flag::PRIME_EVIL) { 0 } else { attacker.map_or(0, |k| self.esr_extra_items(k)) },
+            extra_items: if one_of.is_some() || rules.class.flag(flag::PRIME_EVIL) { 0 } else { attacker.map_or(0, |k| self.esr_extra_items(k)) },
             boss_row,
             desecrated: native && u.desecrated(),
             herald_tier: if native { u.stat(crate::item::tc::native::HERALD_TIER) } else { 0 },
@@ -7406,7 +7465,10 @@ impl Ctx<'_> {
         } else {
             None
         };
-        loot.decide_drops_with(&mut self.st.map, &game, &victim, killer.as_ref(), &mut seed, conditions);
+        match one_of {
+            Some(treasure) => loot.drop_one_of(&mut self.st.map, &game, &victim, killer.as_ref(), &mut seed, conditions, treasure),
+            None => loot.decide_drops_with(&mut self.st.map, &game, &victim, killer.as_ref(), &mut seed, conditions),
+        };
         if loot.audit_enabled {
             loot.audit_drop_client = prev_audit_client;
         }
@@ -7567,7 +7629,8 @@ impl Ctx<'_> {
     pub(crate) fn melee_attack1(&mut self, player: UnitId, target: UnitId) {
         self.cancel_interaction(player);
         self.st.combat.select_melee_attack(player);
-        let (state, bonus) = self.form_attack1(player).unwrap_or_else(|| {
+        self.begin_skill_cast(player, combat::skill::ATTACK);
+        let (mut state, bonus) = self.form_attack1(player).unwrap_or_else(|| {
             if let Some(arms) = self.st.combat.arms.get(&player).cloned() {
                 return self.human_melee_animation(player, &arms);
             }
@@ -7577,6 +7640,7 @@ impl Ctx<'_> {
             let speed = anim::player_attack_speed(&record, self.u(player).stat(stat::ATTACKRATE));
             (AnimState::init(record, speed), anim::player_frame_bonus(class, 0))
         });
+        self.crossbow_timing(player, PLAYER_ATTACK1, combat::skill::ATTACK, &mut state);
         let frame = self.now();
         let target_ref = self.u(target).path_target_ref();
         let u = self.um(player);
@@ -7964,7 +8028,10 @@ fn melee_range_of(ctx: &Ctx<'_>, unit: UnitId) -> i32 {
     } else {
         ctx.equipped_weapon_info(unit)
             .and_then(|(guid, _, _)| ctx.equipped_item(guid))
-            .map_or(0, |item| i32::from(item.profile.range_adder))
+            .map_or(0, |item| {
+                let more = ctx.st.loot.as_ref().map_or(0, |loot| crate::item::esr_crafting::reach(&loot.data.tables, item.profile.class, ctx.unit_perks(unit)));
+                i32::from(item.profile.range_adder) + more
+            })
     }
 }
 
@@ -8256,6 +8323,7 @@ impl Ctx<'_> {
             if new_hp < 0x100 {
                 new_hp = 0;
             }
+            new_hp = ctx.life_after_hit(victim, hp, new_hp);
             ctx.um(victim).set(stat::HITPOINTS, new_hp);
         }
         if new_hp > 0 {
@@ -8419,7 +8487,7 @@ impl DefenseHost for Ctx<'_> {
     fn max_physical_resist_bonus(&self, defender: UnitId) -> i32 {
         if self.esr_combat() { self.u(defender).stat(combat::esr_combat::MAX_PHYSICAL_RESIST) } else { 0 }
     }
-    fn incoming_shares(&self, defender: UnitId) -> [i32; 2] {
+    fn incoming_shares(&self, defender: UnitId) -> [i32; 3] {
         self.esr_incoming_shares(defender)
     }
     fn caps_monster_resistance(&self, defender: UnitId) -> bool {
@@ -8579,7 +8647,7 @@ mod area_use_cast_tests {
     }
 
     fn used(cast_skill: Option<(i32, i32)>) -> AreaUse {
-        AreaUse { status: None, player: 0, merc: None, state_event: None, merc_state_event: None, merc_regen: None, respec: false, cast_skill, experience: 0 }
+        AreaUse { used: false, status: None, player: 0, merc: None, state_event: None, merc_state_event: None, merc_regen: None, respec: false, cast_skill, experience: 0 }
     }
 
     fn rules_with(profile: crate::RuntimeProfile) -> Rules {

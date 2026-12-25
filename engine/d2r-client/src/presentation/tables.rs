@@ -113,6 +113,12 @@ pub struct Tables {
     /// Base item `code` (`armor.txt` / `weapons.txt` / `misc.txt`) ->
     /// `bodylocs.txt` equipment slots (`body_loc::HEAD..=GLOVES`) inherited from `itemtypes.txt` `BodyLoc1`/`BodyLoc2`.
     item_body_locs: HashMap<String, Vec<u8>>,
+    /// The slot a perk of the character keeps empty.
+    pub blocked_slot: Option<u8>,
+    /// The bolts of a held crossbow.
+    pub bolts: Option<crate::crossbow::BoltView>,
+    /// The skills of the character who reads the tooltips.
+    pub reader: Option<std::sync::Arc<super::SkillsView>>,
     /// Base item `code` -> full `itemtypes.txt` type chain (`type`, `type2`, `Equiv1`, `Equiv2`).
     item_type_chains: HashMap<String, Vec<String>>,
     /// difficultylevels.txt resistance rows; None: not read (logged in `missing`).
@@ -129,6 +135,38 @@ pub struct Tables {
 }
 
 impl Tables {
+    /// The frames a skill of a crossbow takes to reload. `None`: it fires no bolts.
+    pub(super) fn bolt_frames(&self, snapshot: &super::Snapshot, skill: u16) -> Option<i32> {
+        let text = crate::casts::active_skill_costs()?.global_delay(skill)?;
+        let inputs = snapshot.skills.as_deref()?.desc_inputs.as_ref()?;
+        i32::try_from(self.skill_desc.item_formula(inputs, text)?).ok().filter(|&frames| frames > 0)
+    }
+
+    /// The bolts a skill button shows.
+    pub fn bolts_of(&self, snapshot: &super::Snapshot, skill: u16) -> Option<crate::crossbow::BoltView> {
+        self.bolts.filter(|_| self.bolt_frames(snapshot, skill).is_some())
+    }
+
+    /// Follow the bolts of a held crossbow.
+    pub fn count_bolts(&mut self, clock: &mut crate::crossbow::BoltClock, snapshot: &super::Snapshot) {
+        use d2r_ui::inventory::{Location, body_loc};
+        let held = snapshot.inventory.as_deref().is_some_and(|view| view.items.iter().any(|item| {
+            matches!(item.location, Location::Equipment(body_loc::RIGHT_ARM | body_loc::LEFT_ARM))
+                && item.hover.base_code.as_deref().is_some_and(|code| self.weapon_rows.is_crossbow(code))
+        }));
+        let now = std::time::Instant::now();
+        self.bolts = crate::crossbow::rules().filter(|_| held).map(|rules| {
+            let more = snapshot.stat_totals.iter().find(|(id, _)| *id == rules.max_stat).map_or(0, |&(_, value)| value);
+            let ready = snapshot.hud.attributes.get(&rules.current_stat).map_or(0, |&ready| ready as i32);
+            let frames = self.bolt_frames(snapshot, 0).unwrap_or(1);
+            let standing = snapshot.movement.is_some_and(|movement| matches!(movement.locomotion_at(now).0, crate::play::movement::locomotion::Locomotion::Neutral | crate::play::movement::locomotion::Locomotion::TownNeutral));
+            clock.update(rules, ready, rules.capacity(more), frames, standing, now)
+        });
+        if self.bolts.is_none() {
+            clock.clear();
+        }
+    }
+
     /// Both wording readers and the fixed-point flags must use the same stat numbering.
     fn load_stat_text(&mut self, view: TableView<'_>, installed: impl FnOnce() -> Result<Vec<u8>, String>) {
         let adv_by_id = std::env::var("D2R_ADV_STATS_PARSE").map_or(true, |v| v.trim() != "0");

@@ -100,7 +100,7 @@ impl Tables {
         let mut mods = Modifiers::default();
         if let Some(lists) = lists {
             enhanced_lists += usize::from(carries_percent(&lists.base)) + usize::from(carries_percent(&lists.runeword));
-            for stat in lists.base.iter().chain(&lists.runeword) {
+            for stat in lists.base.iter().chain(&lists.runeword).chain(&lists.raised) {
                 mods.add(self, stat.id, stat.param, stat.value)?;
             }
         }

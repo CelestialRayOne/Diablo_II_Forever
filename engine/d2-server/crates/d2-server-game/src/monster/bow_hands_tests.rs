@@ -128,7 +128,7 @@ fn bow_release_rechecks_the_current_form() {
 #[test]
 #[ignore = "requires a local Legacy Diablo II install via D2_SERVER_TEST_DATA"]
 fn either_arm_fires_at_units_and_points_and_spends_the_matching_quiver() {
-    let wearer = Wearer { class_id: 0, strength: 200, dexterity: 200, level: 90, weapon_req_percent: 0, expansion: true };
+    let wearer = Wearer { class_id: 0, strength: 200, dexterity: 200, level: 90, perks: 0, weapon_req_percent: 0, expansion: true };
     for (code, ammo, class, missile) in [(b"sbw ", b"aqv ", 1, missile::ARROW), (b"lxb ", b"cqv ", 7, missile::BOLT)] {
         for (bow_slot, ammo_slot) in [(4, 5), (5, 4)] {
             for point in [false, true] {

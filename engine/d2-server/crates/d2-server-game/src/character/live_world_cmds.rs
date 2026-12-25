@@ -928,7 +928,7 @@ mod tests {
     };
 
     fn test_item(guid: u32, class_id: i32, item_code: u32, mode: u8) -> generate::Item {
-        generate::Item {
+        generate::Item { shown: Default::default(),
             guid,
             class_id,
             code: item_code,

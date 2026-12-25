@@ -53,6 +53,14 @@ pub(crate) mod esr_affixes;
 pub(crate) mod esr_element;
 #[path = "esr_charge.rs"]
 pub(crate) mod esr_charge;
+#[path = "esr_alchemy.rs"]
+pub(crate) mod esr_alchemy;
+#[path = "esr_crossbow.rs"]
+pub(crate) mod esr_crossbow;
+#[path = "esr_finds.rs"]
+pub(crate) mod esr_finds;
+#[path = "esr_ascendancies.rs"]
+pub(crate) mod esr_ascendancies;
 #[path = "esr_demons.rs"]
 pub(crate) mod esr_demons;
 #[path = "esr_pets.rs"]
@@ -1081,6 +1089,10 @@ pub(crate) struct CombatState {
     pub(crate) escapes: Vec<crate::monster::ai::Escape>,
     /// A monster modifier is casting its skill.
     pub(crate) affix_casting: bool,
+    /// A skill scroll casts now. Its skill gets no cooldown of its own.
+    pub(crate) scroll_casting: bool,
+    pub(crate) scroll_cooldowns: esr_finds::ScrollCooldowns,
+    pub(crate) crossbows: esr_crossbow::Crossbows,
     /// Units casting the subskill of a skill right now.
     pub(crate) subskills: BTreeSet<(UnitId, i32)>,
     /// ESR: players whose skill cooldowns end on the next frame.
@@ -1091,6 +1103,14 @@ pub(crate) struct CombatState {
     pub(crate) shielded_drains: BTreeMap<UnitId, (u32, i32)>,
     /// ESR: which members of each boss set are dead.
     pub(crate) boss_set_deaths: [[bool; 3]; 2],
+    pub(crate) ascendancies: Option<std::sync::Arc<d2_tables::ascendancies::Ascendancies>>,
+    /// The Alchemist rules, once read, and what they remember of each player.
+    pub(crate) alchemy: Option<Option<std::sync::Arc<esr_alchemy::Alchemy>>>,
+    pub(crate) potions: BTreeMap<UnitId, esr_alchemy::Potions>,
+    /// ESR: shrine effects that potions gave, as the client and the shrine code.
+    pub(crate) granted_shrines: Vec<(usize, u8)>,
+    /// For the character rules, which empty it every frame.
+    pub(crate) boss_deaths: Vec<esr_ascendancies::BossDeath>,
     /// Current skill parameters for Strafe and Fend store remaining hits, target type and GUID.
     pub(crate) skill_params: BTreeMap<UnitId, [i32; 3]>,
     /// Whole sequence frame supplied by the attack event.
@@ -1192,6 +1212,8 @@ pub(crate) struct CombatState {
     /// Parent missile GUID for sub-missiles that inherit damage through `SrcMissDmg`.
     pub(crate) source_missile: Option<u32>,
     creation_bonus: skill_bonus::CreationBonus,
+    /// The hit being resolved is a later blade of a Mirrored Blades swing.
+    pub(crate) later_blade: bool,
     /// Extra missile server function log and portal-flag state (`missile_extra`).
     pub(crate) extra: missile_extra::ExtraMissileState,
 }
@@ -1345,11 +1367,19 @@ impl Default for CombatState {
             goblins: BTreeMap::new(),
             escapes: Vec::new(),
             affix_casting: false,
+            scroll_casting: false,
+            scroll_cooldowns: Default::default(),
+            crossbows: Default::default(),
             subskills: BTreeSet::new(),
             cooldown_resets: BTreeSet::new(),
             last_regen: BTreeMap::new(),
             shielded_drains: BTreeMap::new(),
             boss_set_deaths: [[false; 3]; 2],
+            ascendancies: None,
+            alchemy: None,
+            potions: BTreeMap::new(),
+            granted_shrines: Vec::new(),
+            boss_deaths: Vec::new(),
             skill_params: BTreeMap::new(),
             seq_data: BTreeMap::new(),
             cast_to_owner: BTreeSet::new(),
@@ -1382,6 +1412,7 @@ impl Default for CombatState {
             player_anim: None,
             source_missile: None,
             creation_bonus: Default::default(),
+            later_blade: false,
             extra: missile_extra::ExtraMissileState::default(),
             corpses: Vec::new(),
             new_corpses: Vec::new(),
@@ -2409,7 +2440,7 @@ pub(super) fn select_skill(st: &mut State, client: usize, skill: i32, left: bool
 }
 
 /// Queue direct sends before room updates.
-pub(super) fn flush_direct(st: &mut State, game: &mut Game) {
+pub(crate) fn flush_direct(st: &mut State, game: &mut Game) {
     for (client, packet) in std::mem::take(&mut st.combat.direct) {
         if let Some(c) = game.clients.get_mut(client) {
             c.queue_packet(&packet);
@@ -3024,15 +3055,16 @@ impl Ctx<'_> {
         self.cancel_interaction(player);
         self.barb_idle(player);
         let rate = self.skill_attack_rate(player, skill_id, &arms);
-        let speed = anim::player_attack_speed(&record, rate);
+        let mut anim = AnimState::init(record.clone(), anim::player_attack_speed(&record, rate));
+        self.crossbow_timing(player, new_mode, skill_id, &mut anim);
         let frame = self.now();
         let u = self.um(player);
         u.mode = new_mode;
         u.target = Some(target);
-        u.anim = AnimState::init(record, speed);
+        u.anim = anim;
         u.do_update = true;
         self.st.combat.current_skill.insert(player, skill_id);
-        self.st.combat.begin_cast(player);
+        self.begin_skill_cast(player, skill_id);
         self.st.combat.current_owner.remove(&player);
         self.st.combat.ranged.insert(player);
         self.st.combat.do_done.remove(&player);
@@ -3072,6 +3104,16 @@ impl Ctx<'_> {
         self.st.combat.seq_data.insert(player, data);
         if matches!(kind, 1 | 2) && self.st.combat.do_done.insert(player) && self.get_target_ex(player).is_some() {
             self.melee_attack_effect(player, skill::ATTACK);
+            self.start_attack_delays(player);
+        }
+    }
+
+    /// A mod can give the plain attack a cooldown.
+    fn start_attack_delays(&mut self, player: UnitId) {
+        let row = self.skill_row(skill::ATTACK);
+        if self.uses_d2r34_skill(&row) && (row.global_delay >= 0 || row.delay >= 0) {
+            let level = skill_level(self.st, self.u(player), skill::ATTACK);
+            self.start_native_delays(player, skill::ATTACK, level, &row);
         }
     }
 
@@ -3092,6 +3134,7 @@ impl Ctx<'_> {
                 Some(skill::ATTACK) => {
                     self.st.combat.do_done.insert(player);
                     self.shoot_arrow(player);
+                    self.start_attack_delays(player);
                 }
                 Some(skill::THROW) => {
                     self.throw(player);

@@ -204,6 +204,7 @@ pub(crate) fn use_esr_settings() {
     let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
     let (settings, problems) = d2_tables::GameSettings::parse(
         [
+            file("crossbow-charges", "[crossbow_charges]\n"),
             file(
                 "d2rloader",
                 "[d2rcore.game_rules]\nhit_chance_min_percent = 0\nhit_chance_max_percent = 100\nrunning_block_percent = 100\n\
@@ -242,5 +243,8 @@ pub(crate) fn use_esr_settings() {
     )
     .unwrap();
     assert_eq!(problems, Vec::<String>::new());
-    d2_tables::settings::install(settings).unwrap();
+    // The data tests may have installed the package's own settings, which hold the same rules.
+    if d2_tables::settings::install(settings).is_err() {
+        assert!(d2_tables::DataProfile::D2rLoader.settings().plugin("bleed", "").is_some());
+    }
 }

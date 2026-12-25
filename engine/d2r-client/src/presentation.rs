@@ -187,6 +187,8 @@ pub struct Snapshot {
     /// Advanced Stats rows (vigor-shock `character_stats`: base attributes + items + states + op rows). A stat with
     /// any unknown source is absent. Default: none.
     pub stat_totals: Vec<(u16, i32)>,
+    /// The items that cool down.
+    pub cooling: Vec<crate::item_cooldowns::Cooling>,
     /// Character sheet defense includes base attributes, items and states. Leave it blank if any input is
     /// unknown or a rule is unsupported (Holy Shield or armor operations 5, 6 and 7).
     pub defense_total: Option<i32>,
@@ -1108,6 +1110,8 @@ pub struct HoverStatLists {
     pub runeword: Vec<HoverStat>,
     /// Set lists by set mask bit (0..5): they apply only with that set bonus active, which is not known here.
     pub sets: Vec<(u8, Vec<HoverStat>)>,
+    /// What the wearer's perks add to the item's numbers, in unshifted values. It has no lines.
+    pub raised: Vec<HoverStat>,
     /// Every list ended with its terminator and only byte padding followed. `false`: decoding stopped inside the
     /// last list present, which holds only the stats read before the stop; no later list was read.
     pub complete: bool,
@@ -2056,6 +2060,7 @@ pub fn offline_snapshot() -> Snapshot {
         expansion: None,
         resistance_totals: Default::default(),
         stat_totals: Vec::new(),
+        cooling: Vec::new(),
         defense_total: None,
         vital_maxima: [None; 3],
         vital_max_stamina_q8: None,
@@ -2191,7 +2196,7 @@ mod tests {
     #[test]
     fn own_poison_sources_count_complete_triplets_only() {
         let st = |id, value| HoverStat { id, param: 0, value };
-        let lists = |base: Vec<HoverStat>, sets: Vec<(u8, Vec<HoverStat>)>, complete| HoverStatLists { base, runeword: Vec::new(), sets, complete };
+        let lists = |base: Vec<HoverStat>, sets: Vec<(u8, Vec<HoverStat>)>, complete| HoverStatLists { base, runeword: Vec::new(), raised: Vec::new(), sets, complete };
         let venom = vec![st(57, 54), st(58, 54), st(59, 100), st(254, 59)];
         assert_eq!(lists(venom.clone(), Vec::new(), true).own_poison_sources(), Some(1));
         assert_eq!(lists(venom.clone(), Vec::new(), false).own_poison_sources(), None);

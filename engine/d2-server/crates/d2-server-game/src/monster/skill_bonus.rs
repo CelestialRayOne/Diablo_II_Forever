@@ -30,6 +30,12 @@ const fn base_function(func: i32) -> i32 {
 }
 
 impl Ctx<'_> {
+    /// Whether ESR's engine-improvements switches `rule` on.
+    pub(in crate::monster) fn improves(&self, rule: &str) -> bool {
+        let file = self.st.rules.data_profile().settings().plugin("engine-improvements", "");
+        file.and_then(|file| file.get(rule)).and_then(|on| on.as_bool()).unwrap_or(false)
+    }
+
     fn esr_bonuses(&self) -> bool {
         self.st.rules.data_profile().is_d2rloader()
     }

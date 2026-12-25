@@ -1212,3 +1212,70 @@ fn a_shadow_warrior_waits_for_its_cooldowns() {
         });
     }
 }
+
+/// A second application that changes the values of a state sends it again.
+#[test]
+fn a_state_with_new_values_is_sent_again() {
+    const STATE: u32 = 30;
+    crate::rules::use_esr_settings();
+    let mut area = area(ESR);
+    area.with_ctx(|ctx| {
+        let mut row = ctx.skill_row(0);
+        row.aurastat = [-1; 6];
+        row.aurastat[0] = stat::STRENGTH as _;
+        row.aurastatcalc[0] = ctx.skill_row(super::warlock_weapon::ECHO).calc[4];
+        let index = ctx.temp_list(PLAYER, 0);
+        ctx.um(PLAYER).states.lists[index].state = STATE;
+        ctx.set_state(PLAYER, STATE, true);
+        for again in [true, false] {
+            ctx.um(PLAYER).states.clear_changes();
+            ctx.aura_stats_into(PLAYER, PLAYER, index, 0, 1, &row);
+            assert_eq!(ctx.u(PLAYER).states.has_changes(), again, "only new values");
+        }
+    });
+}
+
+#[test]
+fn hits_and_spells_of_a_crossbow_skill_deal_more_damage() {
+    const CROSSBOW: i32 = 35;
+    const BONUS: u32 = 515;
+    const COOLDOWN: i32 = 60;
+    crate::rules::use_esr_settings();
+    let mut area = area(ESR);
+    let weapon = Equipped {
+        guid: 1, quality: 2, broken: false, disabled: false, stats: Default::default(),
+        profile: WeaponProfile { types: vec![CROSSBOW], ..Default::default() },
+    };
+    area.st.combat.arms.insert(PLAYER, Arms { weapon: Some(weapon), ..Default::default() });
+    area.st.units[PLAYER as usize].set(BONUS, 50);
+    area.with_ctx(|ctx| {
+        let raised = |ctx: &Ctx<'_>| {
+            let mut hit = Damage { phys: 100, dmg_total: 100, ..Default::default() };
+            ctx.raise_crossbow_hit(PLAYER, &mut hit);
+            (hit.phys, hit.dmg_total)
+        };
+        ctx.st.combat.begin_cast(PLAYER);
+        assert_eq!(raised(ctx), (100, 100), "another skill");
+        assert!(ctx.fire_bolt(PLAYER, COOLDOWN));
+        assert_eq!(raised(ctx), (250, 250), "100% and the stat");
+        // A spell of the hit counts, the one of being struck and an aura do not.
+        let spell = |ctx: &mut Ctx<'_>| ctx.as_own_cast(PLAYER, |ctx| {
+            ctx.mark_crossbow_proc(PLAYER);
+            raised(ctx).0
+        });
+        assert_eq!(ctx.with_crossbow_proc(PLAYER, spell), 250);
+        assert_eq!((spell(ctx), raised(ctx).0), (100, 250));
+        // The same use costs no second bolt.
+        ctx.fire_bolt(PLAYER, COOLDOWN);
+        assert_eq!(ctx.st.combat.crossbows.bolts[&PLAYER].ready, 2);
+        for _ in 0..3 {
+            ctx.st.combat.begin_cast(PLAYER);
+            ctx.fire_bolt(PLAYER, COOLDOWN);
+        }
+        assert_eq!(ctx.st.combat.crossbows.bolts[&PLAYER].ready, 0);
+        let mut anim = AnimState::init(AnimRecord { frames: 19, ..AnimRecord::default_record() }, 256);
+        ctx.crossbow_timing(PLAYER, pmode::ATTACK1, 0, &mut anim);
+        assert_eq!((19 * 256 + anim.speed - 1) / anim.speed, 6, "five frames and the one that ends it");
+    });
+    assert_eq!(area.st.reload_crossbows().len(), 0, "no client, nothing to send");
+}

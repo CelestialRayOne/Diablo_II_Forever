@@ -161,6 +161,10 @@ pub enum Action {
     Gold { tab: Tab, amount: i32 },
     /// Toggle a completed category's appearance. No access to a bank is required.
     Reward { state: u32, enabled: bool },
+    /// Turn units of a material into what its recipe makes, once or the whole stack.
+    Convert { class: u16, down: bool, all: bool },
+    /// Take units of a material to the belt, and what has no room there to the backpack.
+    ToBelt { class: u16, count: u8 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +219,19 @@ impl Request {
                 req.count = state;
                 req.amount = i32::from(enabled);
             }
+            Action::Convert { class, down, all } => {
+                req.action = 7;
+                req.source = Slot::material(class).wire()?;
+                req.count = u32::from(down) | u32::from(all) << 1;
+            }
+            Action::ToBelt { class, count } => {
+                if count == 0 {
+                    return Err(invalid("invalid stack move"));
+                }
+                req.action = 8;
+                req.source = Slot::material(class).wire()?;
+                req.count = count.into();
+            }
         }
         Ok(Control {
             header: wire::Header { kind: REQUEST, generation: self.generation },
@@ -233,6 +250,14 @@ impl Request {
             4 => Action::Sort { tab: from.tab },
             5 => Action::Gold { tab: from.tab, amount: r.amount },
             6 if matches!(r.amount, 0 | 1) => Action::Reward { state: r.count, enabled: r.amount != 0 },
+            7 | 8 => {
+                let class = from.material_class().ok_or_else(|| invalid("invalid material"))?;
+                if r.action == 7 {
+                    Action::Convert { class, down: r.count & 1 != 0, all: r.count & 2 != 0 }
+                } else {
+                    Action::ToBelt { class, count: r.count.try_into().map_err(invalid)? }
+                }
+            }
             _ => return Err(invalid("unknown stash action")),
         };
         let request = Self { nonce: r.nonce, generation: msg.header.generation, action };

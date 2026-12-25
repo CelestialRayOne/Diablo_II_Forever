@@ -550,8 +550,12 @@ impl SkillDescTable {
         Eval { t: self, inputs: &inputs, depth: 0 }.code("mair", skill, i64::from(rank)).ok()
     }
 
-    /// Evaluates one formula cell text on a skill at a level (tests and diagnostics).
-    #[cfg(test)]
+    /// The value of an item table's formula for the character.
+    pub fn item_formula(&self, inputs: &SkillDescInputs, text: &str) -> Option<i64> {
+        self.eval_text(inputs, 0, 0, text).ok()
+    }
+
+    /// Evaluates one formula cell text on a skill at a level.
     pub(crate) fn eval_text(&self, inputs: &SkillDescInputs, id: u16, level: i64, text: &str) -> Result<i64, Unresolved> {
         let e = calc::parse(text).ok_or_else(|| Unresolved::Code(text.to_owned()))?;
         let skill = *self.by_id.get(&id).ok_or(Unresolved::Missing(format!("skill {id}")))?;

@@ -369,6 +369,11 @@ fn complex_item(w: &mut BitWriter, tables: &ItemTables, item: &Item, flags: u32,
     // Write the item's own list, then partial set lists and the runeword list. With the runeword
     // flag set, even missing lists need a terminator.
     let count = set_lists as i32 + i32::from(runeword);
+    // The perks of the wearer, only while it is worn or a charm at work.
+    let worn = matches!(item.mode, mode::EQUIPMENT | mode::CONTAINER | mode::SOCKETED);
+    let shown = (!save && worn && !reset && item.shown != Default::default() && tables.data_profile().self_sized_stats()).then_some(&item.shown);
+    let mut raised = None;
+    let in_runeword = runeword && affix::get_stat_list(item, 0, 0x40).is_none();
     for index in -1..count {
         let list = if index < 0 {
             affix::get_stat_list(item, 0, 0x40)
@@ -378,14 +383,26 @@ fn complex_item(w: &mut BitWriter, tables: &ItemTables, item: &Item, flags: u32,
             let state = affix::SET_STATES[index as usize];
             affix::get_stat_list(item, state, 0x2040).or_else(|| affix::get_stat_list(item, state, 0x40))
         };
-        if let Some(list) = list {
-            if !reset {
-                stat_list(w, tables, &item.mods[list])?;
-            }
+        let own = list.map(|at| &item.mods[at]);
+        if let Some(shown) = shown.filter(|_| if in_runeword { index >= 0 && index == count - 1 } else { index < 0 }) {
+            let (lines, rest) = shown.lists(tables, own);
+            stat_list(w, tables, &lines)?;
+            raised = Some(rest).filter(|list| !list.stats.is_empty());
+        } else if let Some(own) = own.filter(|_| !reset) {
+            stat_list(w, tables, own)?;
         }
         if index < 0 || list.is_some() || runeword {
             end_stat_list(w, tables);
         }
+    }
+    // Only an item with a raise has this list, so the space behind the others tells whether it is there.
+    if let Some(raised) = raised {
+        for (key, value) in raised.stats {
+            stat_id(w, tables.data_profile(), key.stat());
+            w.number(self_sized::OPTIONAL, key.layer().into())?;
+            w.number(self_sized::SIGNED, value.into())?;
+        }
+        end_stat_list(w, tables);
     }
     Some(())
 }

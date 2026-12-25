@@ -519,6 +519,14 @@ pub enum ItemQuality {
 }
 
 impl ItemQuality {
+    /// The number of the tables and the wire.
+    pub fn raw(self) -> u8 {
+        match self {
+            Self::Other(raw) => raw,
+            known => (1..=9).find(|&raw| Self::from_raw(raw) == known).unwrap_or_default(),
+        }
+    }
+
     fn from_raw(raw: u8) -> Self {
         match raw {
             1 => ItemQuality::Inferior,

@@ -181,6 +181,12 @@ pub fn create_for_edition(
     for (id, param, value) in base.act_one_stats() {
         save.stats.stats.push(CharStat { id: id as u16, param: Some(u64::from(param)), value: Some(value as u64) });
     }
+    // ESR's respec counter.
+    let respecs = |key| profile.settings().plugin_int("respec-counter", "respec_counter", key).filter(|&value| value > 0);
+    if let (Some(id), Some(value)) = (respecs("stat_id"), respecs("starting_respecs")) {
+        save.stats.stats.push(CharStat { id: id as u16, param: Some(0), value: Some(value as u64) });
+        save.stats.stats.sort_by_key(|stat| stat.id);
+    }
     save.stats.stats.push(CharStat { id: profile.stat_id_terminator(), ..Default::default() });
 
     head.quests.version = 6;

@@ -690,7 +690,7 @@ fn monster_death_and_find_item_use_victim_treasure_and_preserve_draw_order() {
                 if attempt == 1 {
                     ctx.kill_monster_by(VICTIM, Some(PLAYER), true);
                 } else {
-                    ctx.try_drop_treasure_with(VICTIM, true);
+                    ctx.try_drop_treasure_with(VICTIM, true, None);
                 }
                 let case = format!("bits {bits:#x}, boss {boss:?}, flags {flags:#x}, difficulty {difficulty}, attempt {attempt}");
                 let drops = &ctx.st.loot.as_ref().unwrap().items;

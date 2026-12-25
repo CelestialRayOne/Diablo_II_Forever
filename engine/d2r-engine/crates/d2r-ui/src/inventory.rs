@@ -597,6 +597,8 @@ pub struct InventoryPanel {
     /// Optional ghosted weapon icon (`(body_loc, layout sprite name)`)
     /// drawn in an empty/lifted opposite arm slot over the red backdrop.
     ghost_slot: Option<(u8, String)>,
+    /// A ring slot that stands for the other one while it is empty.
+    mirror: Option<u8>,
     /// The act whose palette gives [`InventoryPanel::fills`] (`Some(None)`: unknown act, Act I).
     palette_act: Option<Option<u8>>,
     /// Bag and slot cell fills ([`CellFills`]); `None` draws none.
@@ -723,6 +725,18 @@ impl InventoryPanel {
     /// paint in an empty/lifted opposite arm slot this frame.
     pub fn set_ghost_slot(&mut self, ghost: Option<(u8, String)>) {
         self.ghost_slot = ghost;
+    }
+
+    /// The ring slot that a perk keeps empty. While it is, it shows the ring of the other one, and a click on it
+    /// counts for that one.
+    pub fn set_mirror(&mut self, slot: Option<u8>) {
+        self.mirror = slot;
+    }
+
+    /// The slot that the empty slot `loc` stands for.
+    fn mirrored(&self, inventory: &Inventory<'_>, loc: u8) -> Option<u8> {
+        let other = if loc == body_loc::RIGHT_RING { body_loc::LEFT_RING } else { body_loc::RIGHT_RING };
+        (self.mirror == Some(loc) && inventory.item_at(Location::Equipment(loc)).is_none()).then_some(other)
     }
 
     /// Per-item ethereal alpha and quantity badges for this frame.
@@ -1138,7 +1152,7 @@ impl InventoryPanel {
             && !ui.blocked
         {
             let hover = bag_target.or_else(|| {
-                layout.slots.iter().map(|slot| (Location::Equipment(slot.body_loc), transform.rect(slot.rect))).find(|(_, area)| area.contains(cursor))
+                layout.slots.iter().map(|slot| (Location::Equipment(self.mirrored(inventory, slot.body_loc).unwrap_or(slot.body_loc)), transform.rect(slot.rect))).find(|(_, area)| area.contains(cursor))
             });
             if let Some((to, area)) = hover
                 && let Some(verdict) = self.placement(inventory, to)
@@ -1181,7 +1195,8 @@ impl InventoryPanel {
         let slot_id = id(&["inventory", "slot"]);
         for slot in &layout.slots {
             let area = transform.rect(slot.rect);
-            let location = Location::Equipment(slot.body_loc);
+            let mirrored = self.mirrored(inventory, slot.body_loc);
+            let location = Location::Equipment(mirrored.unwrap_or(slot.body_loc));
             let item = inventory.item_at(location);
             let hit = ui.interact(slot_id ^ u64::from(slot.body_loc), area, true);
             let visible = item.filter(|item| Some(item.id) != selected);
@@ -1204,6 +1219,9 @@ impl InventoryPanel {
                         area.h,
                     );
                     draw_item_scaled(ui, item, item_area, true, self.item_visual(item.id), slot.scale);
+                    if mirrored.is_some() {
+                        ui.fill(area, [0., 0., 0., 0.5]);
+                    }
                     if hit.hovered {
                         self.hovered = Some(item.id);
                     }
@@ -1543,6 +1561,40 @@ pub(crate) fn button_enabled(ui: &mut Ui<'_>, wid: &str, b: &ButtonLayout, at: [
     resp.clicked
 }
 
+thread_local! {
+    static COOLING: std::cell::RefCell<Vec<(u32, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The items that cool down in this frame, with the share still to go.
+pub fn set_cooling(items: Vec<(u32, f32)>) {
+    COOLING.with(|cooling| *cooling.borrow_mut() = items);
+}
+
+/// The frame of a sweep of `frames` pictures. The first one covers everything.
+fn cooldown_frame(share: f32, frames: u32) -> u32 {
+    (((1. - share) * frames as f32) as u32).min(frames.saturating_sub(1))
+}
+
+/// Darkens the part of an item's picture at `icon` that still cools down.
+pub(crate) fn draw_cooldown(ui: &mut Ui<'_>, item: u32, icon: Rect) {
+    let share = COOLING.with(|cooling| cooling.borrow().iter().find(|&&(id, _)| id == item).map(|&(_, share)| share));
+    if let Some(share) = share {
+        draw_shade(ui, share, icon);
+    }
+}
+
+/// Darkens `share` of the picture at `icon`, counter-clockwise from the top.
+pub(crate) fn draw_shade(ui: &mut Ui<'_>, share: f32, icon: Rect) {
+    const SHEET: &str = "PANEL/CrossbowCharges/Sweep";
+    const SHADE: [f32; 4] = [0., 0., 0., 0.45];
+    let Some(sheet) = ui.sheet(SHEET) else { return };
+    let (width, height) = sheet.frame_size(0);
+    if width > 0 {
+        let at = Rect::new(icon.x, icon.y, icon.w, icon.w * height as f32 / width as f32);
+        ui.image_in(&sheet, cooldown_frame(share, sheet.frames), at, SHADE);
+    }
+}
+
 /// Tint colour for an item icon (`[1, 1, 1, ethereal_icon_alpha]` when ethereal, `[1, 1, 1, 1]` otherwise).
 pub fn item_icon_tint(assets: &crate::assets::Assets, visual: ItemVisual) -> [f32; 4] {
     let alpha = if visual.ethereal { ethereal_icon_alpha(assets) } else { 1.0 };
@@ -1583,7 +1635,9 @@ pub(crate) fn draw_item_fitted(ui: &mut Ui<'_>, item: &Item<'_>, area: Rect, vis
                 size = [size[0] * fit, size[1] * fit];
             }
             let at = [area.x + (area.w - size[0]) * 0.5, area.y + (area.h - size[1]) * 0.5];
-            ui.image_in(&sheet, 0, Rect::new(at[0], at[1], size[0], size[1]), tint);
+            let at = Rect::new(at[0], at[1], size[0], size[1]);
+            ui.image_in(&sheet, 0, at, tint);
+            draw_cooldown(ui, item.id, at);
         } else {
             let mode_ratio = ui.mode.layout_height() / crate::ui::LAYOUT_HEIGHT;
             let mut color = crate::style::WHITE;
@@ -1617,7 +1671,9 @@ pub(crate) fn draw_item_styled(ui: &mut Ui<'_>, item: &Item<'_>, area: Rect, cen
         } else {
             [area.x, area.y]
         };
-        ui.image_in(&sheet, 0, Rect::new(at[0], at[1], size[0], size[1]), tint);
+        let at = Rect::new(at[0], at[1], size[0], size[1]);
+        ui.image_in(&sheet, 0, at, tint);
+        draw_cooldown(ui, item.id, at);
     } else {
         let mode_ratio = ui.mode.layout_height() / crate::ui::LAYOUT_HEIGHT;
         let mut color = crate::style::WHITE;

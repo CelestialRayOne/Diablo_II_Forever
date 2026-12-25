@@ -246,6 +246,9 @@ pub enum StatListKind {
     Set(u8),
     /// Flag `RUNEWORD`: always applies.
     Runeword,
+    /// What the wearer's perks add to a worn item's numbers. It always applies, in unshifted values, and has no
+    /// lines. Only in records whose stats store their own size.
+    Raised,
 }
 
 /// One decoded stat.
@@ -371,9 +374,34 @@ pub fn decode_stat_lists(stream: &[u8], start: usize, set_mask: u8, runeword: bo
             return out;
         }
     }
+    // The terminator alone fills more than a byte, so this much space is another list and not padding.
+    if defs.self_sized() && stream.len() * 8 >= r.bit_pos() + 8 {
+        let read = raised_list(&mut r, defs);
+        out.lists.push(StatList { kind: StatListKind::Raised, complete: read.is_ok(), stats: read.as_ref().cloned().unwrap_or_default() });
+        if let Err(stop) = read {
+            out.stop = Some(stop);
+            return out;
+        }
+    }
     out.end_bit = Some(r.bit_pos());
     out.trailing_bits = Some((stream.len() * 8).saturating_sub(r.bit_pos()));
     out
+}
+
+/// The [`StatListKind::Raised`] list: ids, parameters and unshifted values without pairs.
+fn raised_list(r: &mut Reader, defs: &StatDefs) -> Result<Vec<ItemStat>, StatStop> {
+    use d2_bits::self_sized::{ID, OPTIONAL, SIGNED};
+    let mut stats = Vec::new();
+    loop {
+        let id = r.bits(ID).map_err(|_| StatStop::Truncated { stat: None, field: "stat id" })? as u16;
+        if id == defs.stat_id_terminator() {
+            return Ok(stats);
+        }
+        defs.get(id).ok_or(StatStop::UnknownStat(id))?;
+        let mut number = |kind, field| r.bits(kind).map_err(|_| StatStop::Truncated { stat: Some(id), field });
+        let (param, value) = (number(OPTIONAL, "param")?, number(SIGNED, "value")?);
+        stats.push(ItemStat { id, param: param as u32, value: value as i64, val_shift: 0 });
+    }
 }
 
 fn stopped(stop: StatStop) -> ItemStats {

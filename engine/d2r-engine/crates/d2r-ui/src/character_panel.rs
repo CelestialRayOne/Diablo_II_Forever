@@ -303,6 +303,8 @@ pub struct CharacterSheet<'a> {
     pub resistance_caps: [Option<i32>; 4],
     /// Totals of stats 36, 37 and 38 (physical, magic, maximum magic resistance); `None` = unknown ([`resistance::DamageRow`]).
     pub damage_resists: [Option<i32>; 3],
+    /// In [`MOD_WINDOWS`] order.
+    pub mod_buttons: [ModButton; 2],
     pub left: SkillStats<'a>,
     pub right: SkillStats<'a>,
 }
@@ -571,6 +573,25 @@ pub enum PanelAction {
     ToggleAdvancedStats,
     /// The line with the remaining stat points was pressed.
     PointCounter,
+    /// The button of a mod's window ([`MOD_WINDOWS`]).
+    ModWindow(usize),
+}
+
+/// Windows a mod can open from the sheet: the button, its label and its click message.
+pub const MOD_WINDOWS: [(&str, &str, &str); 2] = [
+    ("SpecializationButton", "SpecializationTitle", "PanelManager:OpenPanel:SpecializationsOpen"),
+    ("AscendancyButton", "AscendancyTitle", "PanelManager:OpenPanel:AscendanciesOpen"),
+];
+
+/// How the button of a mod's window looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModButton {
+    #[default]
+    Hidden,
+    /// Something to spend: frames 0 to 2.
+    Plus,
+    /// Everything spent: frames 3 to 5.
+    Minus,
 }
 
 /// What a text box shows.
@@ -1081,6 +1102,11 @@ impl CharacterPanel {
             if !level_up && w.base_path().starts_with("LevelUpInfo/") {
                 continue;
             }
+            let mod_window = MOD_WINDOWS.iter().position(|(button, title, _)| w.base_path() == *button || w.base_path() == *title);
+            let mod_button = mod_window.map(|at| sheet.mod_buttons[at]);
+            if mod_button == Some(ModButton::Hidden) {
+                continue;
+            }
             let r = px(w.rect);
             let wid = id(&["character_panel", &w.path]);
             match w.kind.as_str() {
@@ -1186,7 +1212,10 @@ impl CharacterPanel {
                     }
                     let enabled = stat.is_none_or(&can_spend);
                     let (r, resp) = if let Some(sh) = w.str("filename").and_then(|f| ui.sheet(f)) {
-                        let frames = w.frames_for(sh.frames);
+                        let mut frames = w.frames_for(sh.frames);
+                        if mod_button == Some(ModButton::Minus) && sh.frames >= 6 {
+                            frames = Frames { normal: frames.normal + 3, pressed: frames.pressed + 3, hovered: frames.hovered + 3, disabled: frames.disabled + 3 };
+                        }
                         let (fw, fh) = sh.frame_size(frames.normal);
                         let r = Rect::new(r.x, r.y, ui.px(fw as f32), ui.px(fh as f32));
                         let resp = ui.interact(wid, r, enabled);
@@ -1233,6 +1262,7 @@ impl CharacterPanel {
                             (None, Some(ADVANCED_MESSAGE), _) | (None, _, "SbAdvanced") => {
                                 Some(PanelAction::ToggleAdvancedStats)
                             }
+                            _ if mod_window.is_some() => mod_window.map(PanelAction::ModWindow),
                             _ => action,
                         };
                     }
@@ -1859,6 +1889,7 @@ mod tests {
             resistances: [Some(26), Some(75), Some(75), Some(74)],
             resistance_caps: [Some(75), Some(75), Some(75), Some(75)],
             damage_resists: [None; 3],
+            mod_buttons: Default::default(),
             left: SkillStats { skill: Some("B. Hammer"), damage: Measured::One([826, 837]), rating_row: Some(false), ..Default::default() },
             right: SkillStats { skill: Some("Attack"), damage: Measured::Two([4, 8], [2, 3]), rating: Measured::Two(30, 60), ..Default::default() },
         };

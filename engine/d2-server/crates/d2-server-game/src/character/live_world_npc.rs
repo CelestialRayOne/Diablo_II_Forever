@@ -9,6 +9,7 @@
 //! the loot stream and spawning hirelings near the seller.
 //! Refused menu items still lack a player-sourced drop message.
 
+use crate::item::esr_crafting::{Maker, Origin};
 use crate::stat_key::StatKey;
 use std::sync::Arc;
 
@@ -905,7 +906,9 @@ impl LiveWorld {
         let (difficulty, expansion, closed_non_ladder) = (self.difficulty, self.area.st.rules.expansion, self.area.st.closed_non_ladder());
         let Some(loot) = self.area.st.loot.as_mut() else { return };
         let mut world = stock::StockWorld { seed: self.rng.npc_control(), loot, tables, difficulty, expansion, closed_non_ladder };
+        let before = std::mem::replace(&mut world.loot.maker, Maker::new(who.picker.perks, Origin::Vendor));
         stock::fill_shared_stock(&mut world, npc, store_level, player_level);
+        world.loot.maker = before;
     }
 
     /// Roll fourteen gamble items, repair them and place them unidentified in the player's private
@@ -918,12 +921,13 @@ impl LiveWorld {
         let Some(npc) = self.npc.control.npc(view.class) else { return };
         npc.proxies.insert(0, store::GambleInventory { player, items: Vec::new(), removals: Vec::new() });
         let Some(loot) = self.area.st.loot.as_mut() else { return };
+        let maker = Maker::new(who.picker.perks, Origin::Gamble);
         let items = &mut npc.proxies[0].items;
         let t = &data.tables;
         let mut place = |_: &mut crate::seed::Seed, roll: rolls::GambleRoll| -> bool {
             let mut ctx = store::template_context(roll.class, roll.quality, roll.level, expansion, difficulty, view.class);
             ctx.closed_non_ladder = closed_non_ladder;
-            let Some(mut item) = store::create_from_template(loot, t, &ctx) else { return true };
+            let Some(mut item) = loot.made_for(maker, |loot| store::create_from_template(loot, t, &ctx)) else { return true };
             item.page = PAGE_INVENTORY;
             store::repair_item(t, &mut item);
             item.flags &= !flag::IDENTIFIED;
@@ -1301,7 +1305,8 @@ impl Area {
         let mut ctx = store::template_context(class_id, i32::from(quality), item_level, rules.expansion, rules.difficulty, picker.class_id);
         ctx.closed_non_ladder = self.st.closed_non_ladder();
         ctx.source_is_player = true;
-        let mut item = store::create_from_template(self.st.loot.as_mut()?, t, &ctx)?;
+        let maker = Maker::new(picker.perks, Origin::Request);
+        let mut item = self.st.loot.as_mut()?.made_for(maker, |loot| store::create_from_template(loot, t, &ctx))?;
         let created = (item.code, item.guid);
         let max = crate::item::affix::max_durability(t, &item);
         if max > 0 {

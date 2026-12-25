@@ -75,7 +75,7 @@ fn eligibility(data: &Arc<LootData>, combat: &CombatRules) {
     assert_eq!(items[0].socketed[0].file_index, 420);
     assert_eq!(items[1].socketed[0].file_index, 425);
     let mut wearer = crate::item::equip::Wearer {
-        class_id: 0, level: 74, strength: 60, dexterity: 25, weapon_req_percent: 0, expansion: true,
+        class_id: 0, level: 74, strength: 60, dexterity: 25, perks: 0, weapon_req_percent: 0, expansion: true,
     };
     assert_eq!(equip_action(&data.tables, 1, &items[1], &[], &wearer), 0);
     wearer.level = 75;

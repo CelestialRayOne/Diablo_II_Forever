@@ -51,6 +51,7 @@ fn fresh_ground_drops_arm_replenish_timers_on_creation_and_keep_them_on_pickup()
     // Picking up the ground item later keeps its original creation timer intact.
     loot.current_frame = 350;
     let picker = Picker {
+        perks: 0,
         guid: 42, pos: (101, 100), room: Some(1), level: 60, class_id: 0, expansion: true,
         strength: 80, dexterity: 120, weapon_req_percent: 0, quest_record: vec![0; 48],
         world_busy: false, alive: true, party_id: u16::MAX, party: Vec::new(),
@@ -146,6 +147,7 @@ fn stack_merge_and_auto_stack_clear_destroyed_source_timers() {
     loot.refresh_item_replenish(&ground_jav, 150);
     loot.put_on_ground(&mut map, crate::item::ground::GroundItem::new(ground_jav, Some(1)));
     let picker = Picker {
+        perks: 0,
         guid: 42, pos: (100, 100), room: Some(1), level: 30, class_id: 0, expansion: true,
         strength: 80, dexterity: 80, weapon_req_percent: 0, quest_record: vec![0; 48],
         world_busy: false, alive: true, party_id: u16::MAX, party: Vec::new(),

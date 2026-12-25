@@ -136,7 +136,7 @@
 //!
 //! CPU tests: authored fixture rows and items only (no game data). Not built or run by prep.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use d2r_assets::item_catalog::{CatalogFiles, WireRow};
@@ -358,6 +358,8 @@ enum QualityKind {
 #[derive(Debug)]
 pub struct QualityLevels {
     uniques: Result<HashMap<u16, Option<u32>>, String>,
+    /// The unique records of which one copy can be worn (ESR's `equip1`).
+    equip_once: HashSet<u16>,
     sets: Result<HashMap<u16, Option<u32>>, String>,
     skills: Result<HashMap<u16, SkillRow>, String>,
     /// magicprefix / magicsuffix / automagic records in record order.
@@ -381,6 +383,7 @@ impl Default for QualityLevels {
         let unread = "not read".to_owned();
         QualityLevels {
             uniques: Err(unread.clone()),
+            equip_once: HashSet::new(),
             sets: Err(unread.clone()),
             skills: Err(unread.clone()),
             prefixes: Err(unread.clone()),
@@ -401,6 +404,7 @@ impl QualityLevels {
         let text = |rel: &str| files.read(rel).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
         QualityLevels {
             uniques: text(UNIQUEITEMS).and_then(|t| parse_levels(&t)),
+            equip_once: if crate::native_profile::data_profile().is_d2rloader() { text(UNIQUEITEMS).map(|t| parse_equip_once(&t)).unwrap_or_default() } else { HashSet::new() },
             sets: text(SETITEMS).and_then(|t| parse_levels(&t)),
             skills: text(SKILLS).and_then(|t| parse_skills(&t)),
             prefixes: text(MAGICPREFIX).and_then(|t| parse_affixes(&t)),
@@ -668,6 +672,14 @@ fn parse_levels(text: &str) -> Result<HashMap<u16, Option<u32>>, String> {
     Ok(out)
 }
 
+fn parse_equip_once(text: &str) -> HashSet<u16> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines().map(|line| line.split('\t').map(str::trim).collect::<Vec<_>>());
+    let header = lines.next().unwrap_or_default();
+    let col = |name: &str| header.iter().position(|h| *h == name);
+    let (Some(id), Some(once)) = (col("*ID"), col("equip1")) else { return HashSet::new() };
+    lines.filter(|cells| cells.get(once).is_some_and(|cell| !matches!(*cell, "" | "0"))).filter_map(|cells| cells.get(id)?.parse().ok()).collect()
+}
+
 /// A record's `lvl req`: a row outside the table names no record, so it adds nothing (module note).
 fn record_level(table: Result<&HashMap<u16, Option<u32>>, &String>, row: u16) -> Result<u32, Unknown> {
     match table.map_err(|_| Unknown::QualityTableUnknown)?.get(&row) {
@@ -784,12 +796,68 @@ struct Lines {
     strength: Line,
     dexterity: Line,
     class: ClassLine,
+    perks: PerkLines,
+}
+
+/// The rules of `d2_tables::unusable_items` an item falls under, as bits, and those the character meets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PerkLines {
+    needed: u32,
+    learned: u32,
+    /// No one can use the item, or another one works in its place.
+    never: bool,
+}
+
+impl PerkLines {
+    fn of(item: &ItemInput, children: &[ItemInput], owner: Owner) -> Self {
+        let Some(rules) = &crate::native_profile::data_profile().settings().unusable_items else { return Self::default() };
+        // A simple item is sent without a quality.
+        let quality = item.quality.unwrap_or(ItemQuality::Normal);
+        let (Some(code), Some(flags)) = (item.code, item.flags) else { return Self::default() };
+        let stat = |id: u16| -> i32 {
+            let of = |tail: &InstanceTail| match tail {
+                InstanceTail::Decoded { stats, .. } => stats.lists.iter().flat_map(|list| &list.stats).filter(|s| s.id == id).map(|s| s.internal() as i32).sum(),
+                _ => 0,
+            };
+            of(item.tail) + children.iter().map(|child| of(child.tail)).sum::<i32>()
+        };
+        let facts = d2_tables::unusable_items::Facts {
+            code,
+            quality: quality.raw(),
+            sockets: flags.socketed(),
+            runeword: flags.has(ItemFlags::RUNEWORD),
+            stat: &stat,
+        };
+        Self {
+            needed: rules.matching(&facts).fold(0, |bits, (at, _)| bits | 1 << at),
+            learned: if owner.is_mercenary { 0 } else { owner.stats.perks as u32 },
+            never: !rules.usable(&facts, u32::MAX),
+        }
+    }
+
+    fn unmet(self) -> bool {
+        self.never || self.needed & !self.learned != 0
+    }
+
+    fn lines(self) -> Vec<(String, String, bool)> {
+        let Some(rules) = &crate::native_profile::data_profile().settings().unusable_items else { return Vec::new() };
+        let key = |text: &str| text.strip_prefix("@d2r:").unwrap_or(text).to_owned();
+        rules.rules.iter().enumerate().filter(|(at, _)| self.needed & (1 << at) != 0)
+            .map(|(at, rule)| (key(&rules.line), key(&rule.title), self.learned & (1 << at) != 0)).collect()
+    }
 }
 
 impl Lines {
     fn unknown(why: Unknown) -> Self {
         let line = Line::Unknown(why);
-        Lines { level: line, strength: line, dexterity: line, class: ClassLine::Unknown(why) }
+        Lines { level: line, strength: line, dexterity: line, class: ClassLine::Unknown(why), perks: PerkLines::default() }
+    }
+
+    /// Whether a known requirement is not met.
+    fn unmet(&self) -> bool {
+        let unmet = |line: Line| matches!(line, Line::Shown(r) if r.met == Some(false));
+        let class_unmet = matches!(self.class, ClassLine::Shown(c) if c.met == Some(false));
+        class_unmet || self.perks.unmet() || unmet(self.level) || unmet(self.strength) || unmet(self.dexterity)
     }
 
     /// Sets the tooltip's requirement fields (`None` for every line not shown).
@@ -797,6 +865,7 @@ impl Lines {
         facts.required_level = self.level.shown();
         facts.required_strength = self.strength.shown();
         facts.required_dexterity = self.dexterity.shown();
+        facts.required_perks = self.perks.lines();
         facts.class_only = match self.class {
             ClassLine::Shown(c) => Some(c),
             ClassLine::EveryClass | ClassLine::Unknown(_) => None,
@@ -814,6 +883,9 @@ trait RequirementTables {
     /// The class code of a class item's base row: `Some(None)` every class, `None` not known.
     fn item_class(&self, code: &str) -> Option<Option<&str>>;
     fn is_weapon(&self, code: &str) -> Option<bool>;
+    fn is_type(&self, code: &str, kind: &str) -> Option<bool> {
+        if kind == "weap" { self.is_weapon(code) } else { None }
+    }
     /// `lvl req` of a uniqueitems / setitems record ([`record_level`]).
     fn quality_level(&self, kind: QualityKind, row: u16) -> Result<u32, Unknown>;
     /// skills.txt `reqlevel` / `charclass` of a skill ([`skill_record`]).
@@ -828,6 +900,10 @@ trait RequirementTables {
     fn rolls(&self, _item: &LiveItem, _affixes: Option<&LevelAffixes>) -> Option<crate::roll_ranges::ItemRolls> {
         None
     }
+    /// Only one copy of this unique can be worn.
+    fn equip_once(&self, _row: u16) -> bool {
+        false
+    }
 }
 
 /// The installed tables of one publish.
@@ -837,6 +913,9 @@ struct Tables<'a> {
 }
 
 impl RequirementTables for Tables<'_> {
+    fn equip_once(&self, row: u16) -> bool {
+        self.levels.equip_once.contains(&row)
+    }
     fn base_requirements(&self, code: &str) -> Option<[Option<u32>; 3]> {
         self.rules.requirement_cells(code)
     }
@@ -848,6 +927,9 @@ impl RequirementTables for Tables<'_> {
     }
     fn is_weapon(&self, code: &str) -> Option<bool> {
         self.rules.is_weapon(code)
+    }
+    fn is_type(&self, code: &str, kind: &str) -> Option<bool> {
+        self.rules.is_type(code, kind)
     }
     fn quality_level(&self, kind: QualityKind, row: u16) -> Result<u32, Unknown> {
         record_level(
@@ -969,7 +1051,7 @@ fn always_active(tail: &InstanceTail, id: u16) -> Result<Vec<(u32, i64)>, Unknow
                     for stat in list.stats.iter().filter(|s| s.id == id) {
                         match list.kind {
                             StatListKind::Set(_) => return Err(Unknown::SetBonusChangesIt),
-                            StatListKind::Base | StatListKind::Runeword => found.push((stat.param, stat.internal())),
+                            StatListKind::Base | StatListKind::Runeword | StatListKind::Raised => found.push((stat.param, stat.internal())),
                         }
                     }
                 }
@@ -1181,7 +1263,7 @@ fn class_line(tables: &dyn RequirementTables, item: &ItemInput, player: PlayerSt
 
 /// The requirement lines of `item` (module note). `children` are its tracked socket fillers (`LiveItems::socketed`).
 fn requirement_lines(tables: &dyn RequirementTables, item: &ItemInput, children: &[ItemInput], player: Owner) -> Lines {
-    Lines { class: class_line(tables, item, player.stats), ..attribute_lines(tables, item, children, player) }
+    Lines { class: class_line(tables, item, player.stats), perks: PerkLines::of(item, children, player), ..attribute_lines(tables, item, children, player) }
 }
 
 /// The level / strength / dexterity lines (module note); the class line is set by [`requirement_lines`].
@@ -1225,7 +1307,13 @@ fn attribute_lines(tables: &dyn RequirementTables, item: &ItemInput, children: &
                 }
             }
         }
-        Ok((own + sockets.percent, flags.has(ItemFlags::ETHEREAL), sockets))
+        let mut percent = own + sockets.percent;
+        if let Some(rules) = crate::native_profile::data_profile().settings().craft_perks.as_ref().filter(|_| !player.is_mercenary) {
+            let is = |kind: &str| item.code.and_then(|code| tables.is_type(code, kind)) == Some(true);
+            let learned = d2_tables::craft_perks::of(player.stats.perks);
+            percent = rules.requirement_percent(learned, i32::try_from(percent).unwrap_or(i32::MAX), &is).into();
+        }
+        Ok((percent, flags.has(ItemFlags::ETHEREAL), sockets))
     })();
     let attribute = |value: Option<u32>| attribute_gate.and_then(|(percent, ethereal, _)| attribute_value(value, percent, ethereal));
     // A positive total must reach the requirement. Leave the result unknown if the total is missing
@@ -1240,6 +1328,7 @@ fn attribute_lines(tables: &dyn RequirementTables, item: &ItemInput, children: &
         strength: line(attribute(base[1]), total_met(player.totals.strength, sockets.strength)),
         dexterity: line(attribute(base[2]), total_met(player.totals.dexterity, sockets.dexterity)),
         class: ClassLine::EveryClass,
+        perks: PerkLines::default(),
     }
 }
 
@@ -1279,10 +1368,7 @@ impl RequirementsView {
     /// True when any confirmed requirement (class, strength, dexterity, or level) of `item_id`
     /// is explicitly unmet (`met == Some(false)`).
     pub fn has_unmet(&self, item_id: u32) -> bool {
-        let Some(lines) = self.lines.get(&item_id) else { return false };
-        let unmet = |line: Line| matches!(line, Line::Shown(r) if r.met == Some(false));
-        let class_unmet = matches!(lines.class, ClassLine::Shown(c) if c.met == Some(false));
-        class_unmet || unmet(lines.level) || unmet(lines.strength) || unmet(lines.dexterity)
+        self.lines.get(&item_id).is_some_and(Lines::unmet)
     }
 }
 
@@ -1302,7 +1388,7 @@ fn build_view(
     // The affixes and format of every item the view reads: the shown items and every socket filler.
     let facts: HashMap<u32, LevelFacts> =
         items.items().filter(|i| shown(*i) || filler(*i)).map(|i| (i.id, LevelFacts::of(i, header))).collect();
-    let lines = items
+    let mut lines: HashMap<u32, Lines> = items
         .items()
         .filter(|i| shown(*i))
         .filter_map(|i| {
@@ -1324,12 +1410,50 @@ fn build_view(
             Some((i.id, requirement_lines(tables, &item, &children, owner)))
         })
         .collect();
+    let own = |i: &&LiveItem| relevant(i.holder, player) && i.holder != Holder::Vendor;
+    for id in idle_items(tables, &items.items().filter(own).collect::<Vec<_>>(), &lines) {
+        if let Some(lines) = lines.get_mut(&id) {
+            lines.perks.never = true;
+        }
+    }
     let rolls = items
         .items()
         .filter(|i| shown(*i))
         .filter_map(|i| Some((i.id, tables.rolls(i, facts.get(&i.id)?.affixes.as_ref().ok())?)))
         .collect();
     RequirementsView { lines, rolls }
+}
+
+/// ESR's groups of charms of which one works at a time, by code.
+fn charm_groups() -> &'static [Vec<String>] {
+    static GROUPS: std::sync::OnceLock<Vec<Vec<String>>> = std::sync::OnceLock::new();
+    GROUPS.get_or_init(|| {
+        let groups = crate::native_profile::data_profile().settings().plugin("charm-dedup", "").and_then(|t| t.get("groups")?.as_array());
+        groups.into_iter().flatten().filter_map(|group| Some(group.as_array()?.iter().filter_map(|code| code.as_str().map(str::to_owned)).collect())).collect()
+    })
+}
+
+/// The character's items another one switches off: a second copy of a unique worn once, and the younger charms of
+/// a group.
+fn idle_items(tables: &dyn RequirementTables, items: &[&LiveItem], lines: &HashMap<u32, Lines>) -> Vec<u32> {
+    let once = |i: &&&LiveItem| i.quality == Some(ItemQuality::Unique) && matches!(i.quality_row, WireRow::Row(row) if tables.equip_once(row));
+    let slot = |i: &LiveItem| match i.place {
+        Place::Equipped(slot) => Some(slot),
+        _ => None,
+    };
+    let worn: Vec<_> = items.iter().filter(once).filter_map(|i| Some((i.quality_row, slot(i).filter(|slot| *slot <= 10)?))).collect();
+    let copies = items.iter().filter(once).filter(|i| match slot(i) {
+        Some(11..) => false,
+        own => worn.iter().any(|(row, slot)| *row == i.quality_row && own.is_none_or(|own| *slot < own)),
+    });
+    let carried = |i: &&&LiveItem| matches!(i.place, Place::Bag { .. } | Place::Extra { .. }) && lines.get(&i.id).is_some_and(|l| !l.unmet());
+    let charms = charm_groups().iter().flat_map(|group| {
+        let mut ids: Vec<u32> = items.iter().filter(|i| i.code.as_ref().is_some_and(|code| group.iter().any(|one| one == code.as_str().trim_end())))
+            .filter(carried).map(|i| i.id).collect();
+        ids.sort_unstable();
+        ids.into_iter().skip(1)
+    });
+    copies.map(|i| i.id).chain(charms).collect()
 }
 
 fn mercenary_item<'a>(item: &LiveItem, owner: &'a HirelingView) -> Option<(&'a HirelingView, &'a ItemView)> {
@@ -1543,6 +1667,9 @@ impl RequirementViews {
 }
 
 fn admit_runeword_requirements(lines: Lines, owner: Owner) -> Result<(), EquipRefusal> {
+    if lines.perks.unmet() {
+        return Err(EquipRefusal::PerkMissing);
+    }
     match lines.class {
         ClassLine::EveryClass | ClassLine::Shown(ClassOnly { met: Some(true), .. }) => {}
         ClassLine::Shown(ClassOnly { met: Some(false), .. }) => return Err(EquipRefusal::WrongClass),
@@ -1586,6 +1713,9 @@ pub fn torso_runeword_route(runeword: bool, torso_worn: bool, swap_place: bool) 
 }
 
 fn admit_equip_requirements(lines: Lines, owner: Owner) -> Result<(), EquipRefusal> {
+    if lines.perks.unmet() {
+        return Err(EquipRefusal::PerkMissing);
+    }
     match lines.class {
         ClassLine::EveryClass | ClassLine::Shown(ClassOnly { met: Some(true), .. }) => {}
         ClassLine::Shown(ClassOnly { met: Some(false), .. }) => return Err(EquipRefusal::WrongClass),
@@ -1786,7 +1916,7 @@ mod tests {
 
     const ID: u32 = 0x40;
     /// Base strength / dexterity 25 / 10 (never compared) and no stat totals.
-    const ME_STATS: PlayerStats = PlayerStats { class: Some(0), level: Some(4), strength: Some(25), dexterity: Some(10) };
+    const ME_STATS: PlayerStats = PlayerStats { class: Some(0), level: Some(4), strength: Some(25), dexterity: Some(10), perks: 0 };
     const ME: Owner = Owner { is_mercenary: false, stats: ME_STATS, totals: StatTotals { strength: None, dexterity: None, levitation: Levitation::Unavailable }, expansion: Some(true) };
 
     /// ME with other published values.
@@ -2476,6 +2606,7 @@ mod tests {
             strength: Line::Zero,
             dexterity: Line::Unknown(Unknown::SetBonusChangesIt),
             class: ClassLine::Shown(ClassOnly { key: "PalOnly", met: Some(false) }),
+            perks: PerkLines::default(),
         };
         let mut facts = ItemFacts { required_strength: Some(Requirement { value: 1, met: None }), ..Default::default() };
         lines.fill(&mut facts);
@@ -2496,12 +2627,14 @@ mod tests {
         let f = fixture();
         let tail = empty();
         let high = PlayerStats {
+            perks: 0,
             class: Some(1), // sor
             level: Some(80),
             strength: Some(150),
             dexterity: Some(150),
         };
         let low = PlayerStats {
+            perks: 0,
             class: Some(1),
             level: Some(1),
             strength: Some(10),

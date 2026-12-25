@@ -109,7 +109,7 @@ const STAT_VALUE: u32 = 71;
 /// States reserved for set bonuses.
 const SET_BONUS_STATES: [u16; 6] = [0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA];
 
-fn item_unit(item: &Item) -> UnitRef {
+pub(super) fn item_unit(item: &Item) -> UnitRef {
     UnitRef { kind: unit_type::ITEM, guid: item.guid, class_id: item.class_id }
 }
 
@@ -254,8 +254,8 @@ fn manage_set_bonus(g: &mut Graph, tables: &ItemTables, items: &[Item], player: 
     }
 }
 
-/// Attach socket fillers before processing set bonuses and activating the parent item's stats.
-fn add_stats_list(g: &mut Graph, tables: &ItemTables, items: &[Item], player: UnitRef, item: &Item, active: bool) {
+/// Build an item's list with its socket fillers.
+fn build_stats_list(g: &mut Graph, tables: &ItemTables, item: &Item, perks: u64) {
     let costs = &tables.stat_costs;
     build_item_list(g, costs, item);
     let gem_type = tables.item(item.class_id).map_or(0, |r| r.gem_apply_type());
@@ -265,17 +265,35 @@ fn add_stats_list(g: &mut Graph, tables: &ItemTables, items: &[Item], player: Un
         if filler.mods.is_empty() {
             super::affix::apply_gem_stats(tables, &mut filler, gem_type);
         }
+        if let Some(hidden) = super::esr_crafting::primordial_modifier(tables, &filler, perks) {
+            g.shown.push((filler.guid, super::esr_crafting::Shown::of_lines(&hidden)));
+            filler.mods.push(hidden);
+        }
         build_item_list(g, costs, &filler);
         // An item cannot dual wield, so its filler is active.
         g.set_item_stat_active(costs, item_unit(item), item_unit(&filler), true, false);
     }
+}
+
+fn update_set(g: &mut Graph, tables: &ItemTables, items: &[Item], player: UnitRef, item: &Item) {
     if item.quality == QUALITY_SET {
         let mask = if item.mode == mode::EQUIPMENT { equipped_set_mask(tables, items, item) } else { 0 };
         update_set_item_states(g, tables, item, mask);
         manage_set_bonus(g, tables, items, player, item);
     }
+}
+
+/// Activate the stats of a built item.
+fn attach_stats_list(g: &mut Graph, tables: &ItemTables, player: UnitRef, item: &Item, active: bool) {
     let swap = item.mode == mode::EQUIPMENT && matches!(item.body_loc, SWAP_RIGHT | SWAP_LEFT);
-    g.set_item_stat_active(costs, player, item_unit(item), active, swap);
+    g.set_item_stat_active(&tables.stat_costs, player, item_unit(item), active, swap);
+}
+
+/// Attach socket fillers before processing set bonuses and activating the parent item's stats.
+fn add_stats_list(g: &mut Graph, tables: &ItemTables, items: &[Item], player: UnitRef, item: &Item, active: bool) {
+    build_stats_list(g, tables, item, 0);
+    update_set(g, tables, items, player, item);
+    attach_stats_list(g, tables, player, item, active);
 }
 
 /// Only usable charms in the backpack or an extra page's charm rectangle that meet the wearer's
@@ -326,12 +344,19 @@ pub(crate) fn player_graph(tables: &ItemTables, items: &[Item], primary: Option<
     let equipped = equipped_weapon(tables, items, primary).map(|w| w.guid);
     let mut duplicates = carry1::inactive_copies(tables, items);
     duplicates.extend(grouped_charms(tables, items, wearer));
-    for item in items {
-        if !attaches(tables, item, wearer, &duplicates) {
-            continue;
+    // Perks raise the worn items that do not count, too, such as the other weapon set.
+    let worn: Vec<(&Item, bool)> = items.iter().map(|item| (item, attaches(tables, item, wearer, &duplicates)))
+        .filter(|(item, counts)| *counts || wearer.perks != 0 && item.mode == mode::EQUIPMENT).collect();
+    for &(item, counts) in &worn {
+        build_stats_list(&mut g, tables, item, wearer.perks);
+        if counts {
+            update_set(&mut g, tables, items, player, item);
         }
+    }
+    super::esr_crafting::raise_worn(&mut g, tables, &worn, items, wearer.perks, &|id| base.get(&StatKey::from(u32::from(id))).copied().unwrap_or(0));
+    for (item, _) in worn.into_iter().filter(|one| one.1) {
         let active = !(can_dual_wield(wearer.class_id) && Some(item.guid) != equipped && tables.is_a(item.class_id, WEAPON));
-        add_stats_list(&mut g, tables, items, player, item, active);
+        attach_stats_list(&mut g, tables, player, item, active);
     }
     (g, root)
 }
@@ -477,7 +502,8 @@ fn sync_inventory(
     rules: &StateRules,
     combat: &mut CombatState,
 ) {
-    let (g, root) = equipment_graph(data, inventory, unit, expansion);
+    let (mut g, root) = equipment_graph(data, inventory, unit, expansion);
+    super::esr_crafting::show(inventory, std::mem::take(&mut g.shown));
     inventory.item_stats = g.bonuses(&data.tables.stat_costs, root);
     unit.bleed_sources = g.sources(root, crate::monster::live::combat::esr_combat::BLEED_LENGTH);
     sync_item_states(data, rules, unit, &inventory.item_stats);
@@ -530,13 +556,14 @@ pub(crate) fn refresh_levitation(st: &mut State, player: UnitId) -> bool {
     before != st.units[player as usize].stat(key)
 }
 
-pub(crate) fn equipment_wearer(unit: &crate::monster::live::Unit, expansion: bool, weapon_req_percent: i32) -> Wearer {
+pub(crate) fn equipment_wearer(unit: &crate::monster::live::Unit, profile: crate::DataProfile, expansion: bool, weapon_req_percent: i32) -> Wearer {
     Wearer {
         class_id: unit.class_id,
         level: unit.stat(LEVEL),
         strength: unit.stat(STRENGTH),
         dexterity: unit.stat(DEXTERITY),
         weapon_req_percent,
+        perks: super::equip::perks(profile, |id| unit.base_stats().get(&StatKey::from(id)).copied().unwrap_or(0)),
         expansion,
     }
 }
@@ -667,7 +694,7 @@ pub(crate) fn recalc_equipment(st: &mut State, player: UnitId, client: usize, br
             let inv = &mut loot.inventories[slot];
             let tables = &loot.data.tables;
             let unit = &mut st.units[player as usize];
-            let wearer = equipment_wearer(unit, expansion, mastery.map_or(0, |key| unit.stat(key)));
+            let wearer = equipment_wearer(unit, tables.data_profile(), expansion, mastery.map_or(0, |key| unit.stat(key)));
             if !update_equipment_slot(tables, inv, loc, &wearer, enabling) {
                 continue;
             }
@@ -693,7 +720,7 @@ pub(super) fn equipment_graph(
     expansion: bool,
 ) -> (Graph, usize) {
     // Only charms check requirements when attaching the stat lists.
-    let wearer = equipment_wearer(unit, expansion, 0);
+    let wearer = equipment_wearer(unit, data.tables.data_profile(), expansion, 0);
     let player = UnitRef { kind: unit_type::PLAYER, guid: unit.guid, class_id: unit.class_id };
     // No environment clock in the area: the time-of-day ops (6, 7) add nothing.
     let env = Env { charstats: charstats_env(&data.charstats), time: None };
@@ -706,6 +733,14 @@ pub(super) fn equipment_graph(
         if let Some(list) = list {
             graph.detach(costs, list);
         }
+    }
+    for bonus in [&unit.ascendancy, &unit.finds].into_iter().filter(|bonus| !bonus.is_empty()) {
+        let costs = &data.tables.stat_costs;
+        let list = graph.alloc(0x40, player.kind, player.guid);
+        for &(key, value) in bonus {
+            graph.add_stat(costs, list, key.stat(), value, key.layer());
+        }
+        graph.attach(costs, player, list, true);
     }
     (graph, root)
 }
@@ -802,7 +837,7 @@ mod tests {
     }
 
     fn wearer(class_id: i32) -> Wearer {
-        Wearer { class_id, level: 99, strength: 500, dexterity: 500, weapon_req_percent: 0, expansion: true }
+        Wearer { class_id, level: 99, strength: 500, dexterity: 500, perks: 0, weapon_req_percent: 0, expansion: true }
     }
 
     /// Check that a dual-wielding Barbarian's secondary weapon stays inactive. Stored equipment
@@ -1037,7 +1072,7 @@ mod carry1_tests {
     }
 
     fn wearer() -> Wearer {
-        Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, weapon_req_percent: 0, expansion: true }
+        Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, perks: 0, weapon_req_percent: 0, expansion: true }
     }
 
     /// A carry1 unique charm giving `value` of `STAT`.

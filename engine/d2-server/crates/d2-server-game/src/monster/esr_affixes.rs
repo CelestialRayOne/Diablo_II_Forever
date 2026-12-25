@@ -281,7 +281,7 @@ impl Ctx<'_> {
     /// Burn a share of a player's whole mana. One burn has to end before any monster can start another.
     fn affix_mana_burn(&mut self, monster: UnitId, player: UnitId, settings: &Table) {
         let (mana, max) = (self.u(player).stat(MANA), self.u(player).stat(MAXMANA));
-        if self.u(player).kind != UNIT_PLAYER || mana <= 0 || max <= 0 || !self.affix_ready(player, id::MANA_BURN, WHOLE) {
+        if self.u(player).kind != UNIT_PLAYER || self.mana_burn_immune(player) || mana <= 0 || max <= 0 || !self.affix_ready(player, id::MANA_BURN, WHOLE) {
             return;
         }
         let burnt = i64::from(max) * i64::from(number(settings, "mana_burn_percent")) / 100;
