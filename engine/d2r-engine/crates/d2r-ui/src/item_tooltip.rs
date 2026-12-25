@@ -1004,8 +1004,10 @@ mod tests {
         assert_eq!(r[1].1, look.color(Tint::Magic));
         assert_eq!(r[2].1, look.color(Tint::Default));
         let r = runs("Defense: ÿcU(1-2)ÿc3", look.color(Tint::Default), &look, &mut bad);
+        assert_eq!(r, vec![("Defense: ".to_string(), look.color(Tint::Default)), ("(1-2)".to_string(), [130. / 255., 197. / 255., 1., 1.])]);
+        let r = runs("Defense: ÿc!(1-2)ÿc3", look.color(Tint::Default), &look, &mut bad);
         assert_eq!(r, vec![("Defense: (1-2)".to_string(), look.color(Tint::Default))]);
-        assert_eq!(bad, ['U']);
+        assert_eq!(bad, ['!']);
     }
 
     #[test]
@@ -1020,9 +1022,12 @@ mod tests {
         let mut bad = Vec::new();
         assert_eq!(
             chat_runs("|c00FF0000aÿc7bÿc6cÿcAdÿcUeÿc=fÿc<g|rh", base, &look, &mut bad),
-            vec![("a".to_string(), [1., 0., 0., 1.]), ("bcdefg".to_string(), look.color(Tint::Rare)), ("h".to_string(), base)]
+            vec![
+                ("a".to_string(), [1., 0., 0., 1.]), ("bc".to_string(), look.color(Tint::Rare)), ("d".to_string(), look.color(Tint::Tempered)),
+                ("e".to_string(), [130. / 255., 197. / 255., 1., 1.]), ("fg".to_string(), look.color(Tint::Default)), ("h".to_string(), base),
+            ]
         );
-        assert_eq!(bad, ['6', 'A', 'U', '=', '<']);
+        assert_eq!(bad, ['6', '<']);
         bad.clear();
         assert_eq!(runs("ÿc6aÿc7bÿc:cÿc;dÿc<e", base, &look, &mut bad), vec![("abcde".to_string(), base)]);
         assert_eq!(bad, ['6', '7', ':', ';', '<']);

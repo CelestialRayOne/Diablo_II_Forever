@@ -381,9 +381,9 @@ fn a_loader_session_gets_the_rating_and_damage_of_a_hit() {
         let bytes = game.clients[0].queue.chain().concat();
         (bytes.first() == Some(&d2_gs::d2r::SHEET_HANDS)).then(|| NativeEvent::decode(&bytes[..49]).unwrap())
     };
-    // 100 + 5 * 20, half as much again; bare hands add the strength in percent.
+    // 100 + 5 * 20 + 5 of the class, half as much again; bare hands add the strength in percent.
     let expected = SheetHands {
-        sides: [SheetHand { rating: 300, physical: [5 << 8, 9 << 8], percent: [100, 100] }; 2],
+        sides: [SheetHand { rating: 307, physical: [5 << 8, 9 << 8], percent: [100, 100] }; 2],
         elements: [11, 22],
     };
     assert_eq!(hands(&mut area, &mut game), Some(NativeEvent::SheetHands(expected)));
