@@ -74,7 +74,7 @@ fn check_herald_sunders(data: &Arc<LootData>, monster: Victim) {
             let game = DropGame { expansion: true, difficulty: 2, player_count: players, party_in_level: players, closed_non_ladder: false };
             let victim = Victim { level, kind: Unique, playercount: Some(players), ..monster };
             let conditions = DropConditions {
-                open_host: true, desecrated: true, herald_tier, herald_treasure_level, ..Default::default()
+                open_host: true, desecrated: true, herald: herald_tier > 0, herald_tier, herald_treasure_level, ..Default::default()
             };
             let killer = Killer { is_player: true, magic_find: 0, gold_bonus: 0, perks: 0, gold_found: 0, quest_record: None };
             let mut loot = Loot::new(Arc::clone(data), 7);
@@ -118,6 +118,7 @@ fn native_treasure_columns_fallback_and_quest_precedence() {
     }
     ctx.difficulty = 2;
     ctx.conditions.herald_tier = 3;
+    ctx.conditions.herald = true;
     assert_eq!(victim(Unique).treasure_and_level(&tcs, &ctx, None), (8, 50));
     ctx.conditions.herald_treasure_level = 6;
     assert_eq!(victim(Unique).treasure_and_level(&tcs, &ctx, None), (8, 56));
@@ -162,6 +163,7 @@ fn native_treasure_installed_upgrades_and_find_item() {
         let mut herald = ctx;
         herald.conditions.open_host = true;
         herald.conditions.herald_tier = 1;
+        herald.conditions.herald = true;
         assert!(sunder.rule.allows(&herald));
         assert_eq!(sunder.entries.len(), 6);
         assert!(sunder.entries.iter().all(|e| e.flags == TC_UNIQUE && e.item_link_node_id > 0));

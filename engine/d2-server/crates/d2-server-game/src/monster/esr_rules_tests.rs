@@ -93,7 +93,7 @@ fn a_herald_counts_as_a_boss_and_a_prime_evil() {
         let mark = |herald| Some(TerrorStats { level: 1, experience: 0, players: 1, herald });
         area.st.units[ZOMBIE as usize].terror = mark(None);
         area.with_ctx(|ctx| assert!(!ctx.marked_boss(ZOMBIE) && !ctx.marked_prime_evil(ZOMBIE), "only terrorized"));
-        area.st.units[ZOMBIE as usize].terror = mark(Some(Herald { tier: 1, damage_percent: 0, treasure_level: 1, live_name: None }));
+        area.st.units[ZOMBIE as usize].terror = mark(Some(Herald { tier: 1, follower: false, damage_percent: 0, boost: 0, treasure_level: 1, live_name: None }));
         area.with_ctx(|ctx| assert_eq!((ctx.marked_boss(ZOMBIE), ctx.marked_prime_evil(ZOMBIE)), (counts, counts), "{profile}"));
     }
 }
@@ -1279,4 +1279,77 @@ fn hits_and_spells_of_a_crossbow_skill_deal_more_damage() {
         assert_eq!((19 * 256 + anim.speed - 1) / anim.speed, 6, "five frames and the one that ends it");
     });
     assert_eq!(area.st.reload_crossbows().len(), 0, "no client, nothing to send");
+}
+
+/// A skill that freezes stops a monster only until the state ends (engine-stability).
+#[test]
+fn a_monster_frozen_by_a_skill_thinks_again() {
+    use crate::monster::live::EVENT_AI_THINK;
+    for (profile, thinks) in [(VANILLA, false), (ESR, true)] {
+        area(profile).with_ctx(|ctx| {
+            state(ctx, PLAYER, ZOMBIE, 1);
+            ctx.remove_kind(ZOMBIE, EVENT_AI_THINK);
+            let list = ctx.u(ZOMBIE).states.lists.iter().position(|l| l.state == 1).unwrap();
+            let list = ctx.u(ZOMBIE).states.lists[list].clone();
+            ctx.run_expire(ZOMBIE, &list);
+            assert!(!ctx.u(ZOMBIE).state(1));
+            assert_eq!(ctx.timers.pending(TimerFamily::Monster, ZOMBIE, EVENT_AI_THINK) > 0, thinks, "{profile}");
+        });
+    }
+}
+
+/// Life near the largest number must not wrap below zero when it is healed (monster-life-cap).
+#[test]
+fn healing_a_huge_life_stops_at_its_maximum() {
+    area(ESR).with_ctx(|ctx| {
+        ctx.um(ZOMBIE).set(stat::MAXHP, i32::MAX);
+        ctx.um(ZOMBIE).set(stat::HITPOINTS, i32::MAX - 100);
+        ctx.apply_healing(ZOMBIE, 1000);
+        assert_eq!(ctx.u(ZOMBIE).stat(stat::HITPOINTS), i32::MAX);
+    });
+}
+
+#[test]
+fn an_invincible_owner_pays_nothing_for_its_golem() {
+    use super::warlock_weapon::MIRROR;
+    for (profile, lost) in [(VANILLA, 10 << 8), (ESR, 0)] {
+        let mut area = area(profile);
+        area.st.rules.class.skills[0] = MIRROR as i16;
+        std::sync::Arc::make_mut(&mut area.st.combat.rules.as_mut().unwrap().skills)[MIRROR as usize].param[3] = 50;
+        area.with_ctx(|ctx| {
+            state(ctx, PLAYER, PLAYER, 679);
+            ctx.assign_minion_owner(OTHER, Some(PLAYER), false, false);
+            let mut damage = Damage { dmg_total: 20 << 8, ..Default::default() };
+            assert_eq!(ctx.blood_golem_share_damage(OTHER, Some(&mut damage)), 1);
+            assert_eq!(LIFE - ctx.u(PLAYER).stat(stat::HITPOINTS), lost, "{profile}");
+            assert_eq!(damage.dmg_total, 10 << 8, "the golem is relieved all the same");
+        });
+    }
+}
+
+/// calc4 is the number of newer chains that ends a chain (miasma-chains-cap).
+#[test]
+fn a_new_miasma_chain_ends_the_oldest() {
+    use super::warlock_weapon::{ECHO, MIRROR};
+    for (profile, alive) in [(VANILLA, [true, true, true]), (ESR, [false, true, true])] {
+        let mut area = area(profile);
+        let rows = std::sync::Arc::make_mut(&mut area.st.combat.rules.as_mut().unwrap().skills);
+        rows[MIRROR as usize].calc[3] = rows[ECHO as usize].calc[4];
+        area.with_ctx(|ctx| {
+            let mut row = ctx.missile_row(1).unwrap();
+            row.srv_do_func = 45;
+            let mut tick = |ctx: &mut Ctx<'_>, guid: u32| {
+                let mut flight = ctx.st.combat.flights[&guid].clone();
+                ctx.miasma_step(guid, &mut flight, &row);
+            };
+            let chains = [0; 3].map(|_| {
+                let args = skill_sor::missile_args(1, MIRROR, 1, None, (110, 100));
+                let guid = ctx.creating_missile(PLAYER, &args).unwrap();
+                tick(ctx, guid);
+                guid
+            });
+            chains.iter().for_each(|&guid| if ctx.st.combat.flights.contains_key(&guid) { tick(ctx, guid) });
+            assert_eq!(chains.map(|guid| ctx.st.combat.flights.contains_key(&guid)), alive, "{profile}");
+        });
+    }
 }

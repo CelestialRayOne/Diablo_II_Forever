@@ -40,7 +40,7 @@ impl MonsterTreasure {
             _ => {
                 let columns = self.monsters.get(usize::try_from(class).ok()?)?[d];
                 match kind {
-                    _ if source.herald_tier > 0 && columns[3] > 0 => columns[3],
+                    _ if source.herald && columns[3] > 0 => columns[3],
                     VictimKind::Normal => columns[0],
                     VictimKind::Champion => columns[1],
                     _ => columns[2],
@@ -171,7 +171,7 @@ impl Rule {
         self.conditions.iter().all(|&term| match term {
             Condition::Difficulty(difficulty) => ctx.difficulty == difficulty,
             Condition::Desecrated(required) => source.desecrated == required,
-            Condition::Herald => source.herald_tier > 0,
+            Condition::Herald => source.herald,
             Condition::TierAbove(n) => source.herald_tier > n,
             Condition::TierBelow(n) => source.herald_tier < n,
             Condition::Stat(stat, order, limit) => {
@@ -212,9 +212,15 @@ mod tests {
         let mut ctx = DropContext::default();
         for tier in 0..=6 {
             ctx.conditions.herald_tier = tier;
+            ctx.conditions.herald = tier > 0;
             assert_eq!(extra.allows(&ctx), (3..=4).contains(&tier));
             assert_eq!(double.allows(&ctx), tier >= 5);
         }
+        // A follower has the tier of its Herald without the rank.
+        let herald = Rule { conditions: Condition::parse(b"cond('monstertestelite', herald)"), ..Rule::default() };
+        assert!(herald.allows(&ctx));
+        ctx.conditions.herald = false;
+        assert!(!herald.allows(&ctx) && double.allows(&ctx));
         let unknown = Rule { conditions: Condition::parse(b"unknown()"), ..Rule::default() };
         assert!(!unknown.allows(&ctx));
     }

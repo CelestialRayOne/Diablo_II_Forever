@@ -7,9 +7,10 @@
 //! in a straight line by `velocity * 16` fixed-point units per frame until contact. Attack checks
 //! hits at the start.
 
+use crate::preset_resources::act1_town::moor_border::room_population::PopulationTables;
 use crate::monster::live::combat::esr_finds::ScrollUse;
 use crate::stat_key::StatKey;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::DataProfile;
 use crate::egress::frame::{Client, Game, PlayerTimer, STATE_IN_GAME, STATE_JOINING};
@@ -1376,7 +1377,11 @@ pub(crate) struct State {
     pub(crate) region: MonsterRegion,
     /// Loaded monster rosters by level ID. Look up the room's level first and fall back to `region`.
     pub(crate) level_regions: std::collections::BTreeMap<i32, MonsterRegion>,
-    terror_zone: Option<(ActiveZone, i32)>,
+    terror_zone: Option<(Arc<ActiveZone>, i32)>,
+    /// The modifier of the ordinary monsters in this game's terror zones, chosen once.
+    zone_umod: Option<u8>,
+    /// Modifier weights and follower classes, once a level is filled.
+    population_tables: Option<Arc<PopulationTables>>,
     pub(crate) colossal: combat::colossal::Encounter,
     heralds: herald::Encounters,
     /// Optional custom difficulty scaling (`1..=8`); `None` scales automatically by actual players.
@@ -1945,8 +1950,12 @@ fn try_with_dynamic_path<R>(st: &mut State, unit: UnitId, f: impl FnOnce(&mut Dy
 }
 
 impl Area {
-    pub(crate) fn terror_levels(&self) -> &[u32] {
-        self.st.terror_zone.as_ref().map_or(&[], |(zone, _)| &zone.levels)
+    pub(crate) fn terror_spawns(&self) -> Option<(Arc<ActiveZone>, u8)> {
+        self.st.terror_zone.as_ref().map(|(zone, _)| (zone.clone(), self.st.zone_umod.unwrap_or(0)))
+    }
+
+    pub(crate) fn set_population_tables(&mut self, tables: Arc<PopulationTables>) {
+        self.st.population_tables = Some(tables);
     }
 
     /// ESR's stat 530 lets a player walk through monsters. Masks set by a skill stay as they are.
@@ -1962,10 +1971,23 @@ impl Area {
 
     /// Only future spawns see the new zone and reference level.
     pub fn set_terror_zone(&mut self, zone: Option<&ActiveZone>, reference: i32) {
-        if self.st.terror_zone.as_ref().map(|(zone, _)| zone) != zone {
+        if self.st.terror_zone.as_ref().map(|(zone, _)| &**zone) != zone {
             self.st.heralds.rotate();
         }
-        self.st.terror_zone = zone.cloned().map(|zone| (zone, reference));
+        self.st.terror_zone = zone.cloned().map(|zone| (Arc::new(zone), reference));
+        if self.st.zone_umod.is_none()
+            && let Some(zone) = zone
+        {
+            let pool = || zone.always_umods.iter().filter(|m| (0..=44).contains(&m.unique_mod) && m.chance > 0);
+            let total = pool().map(|m| m.chance).sum();
+            if total > 0 {
+                let mut roll = self.st.combat.game_seed.draw_below(total) as i32;
+                self.st.zone_umod = pool().find(|m| {
+                    roll -= m.chance;
+                    roll < 0
+                }).map(|m| m.unique_mod as u8);
+            }
+        }
     }
 
     /// Allocate corpse IDs from the same atomic counter as player IDs.
@@ -2102,6 +2124,8 @@ impl Area {
             region,
             level_regions: std::collections::BTreeMap::new(),
             terror_zone: None,
+            zone_umod: None,
+            population_tables: None,
             colossal: combat::colossal::Encounter::default(),
             heralds: herald::Encounters::default(),
             custom_players: None,
@@ -4758,6 +4782,9 @@ fn push_live_monster(st: &mut State, spawn: &SpawnSpec, flags: u16) -> NewMonste
     monster
 }
 
+/// Creation flag of champions, uniques and their followers, which get no terror zone modifier.
+const ELITE: u16 = 0x300;
+
 /// Hirelings load without a room. Level zero has no monster region, so every appearance slot draws
 /// from the unit seed.
 pub(crate) fn push_monster_without_room(st: &mut State, spawn: &SpawnSpec) -> NewMonster {
@@ -5341,11 +5368,17 @@ fn init_difficulty(rules: &Rules) -> usize {
 
 const DESECRATED: u32 = 189;
 const HERALD: u32 = 228;
+/// Fire, lightning, cold, poison and magic skill damage.
+const ELEMENT_MASTERIES: [u32; 5] = [329, 330, 331, 332, 357];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Herald {
     tier: i32,
+    /// A follower has the bonuses but not the rank.
+    follower: bool,
     damage_percent: i32,
+    /// The tier's part of the damage.
+    boost: i32,
     treasure_level: i32,
     /// Only live encounters lack a population entry that owns their name seed.
     live_name: Option<u16>,
@@ -5363,8 +5396,8 @@ impl Ctx<'_> {
     /// Apply the tier after the unique initializers. A populated treasure
     /// column alone does not make the class eligible for a Herald spawn.
     fn apply_herald_tier(&mut self, unit: UnitId, tier: u32) {
-        use combat::{cstat, summon::montype};
-        let Some(mut terror) = self.u(unit).terror else { return };
+        use combat::summon::montype;
+        let Some(terror) = self.u(unit).terror else { return };
         let rules = self.st.class_rules(unit);
         if terror.herald.is_some() || !rules.runs_d2r_added_content() || !rules.expansion || rules.difficulty != 2
             || rules.class.cannot_herald || !self.check_monster_type(unit, montype::UNIQUE)
@@ -5374,25 +5407,50 @@ impl Ctx<'_> {
         }
         let Some((zone, _)) = &self.st.terror_zone else { return };
         let Some(index) = tier.checked_sub(1) else { return };
-        let Some(&bonus) = zone.herald_tiers.get(index as usize) else { return };
+        let Some(bonus) = zone.herald_tiers.get(index as usize) else { return };
+        let (health, damage, treasure_level) = (bonus.health_percent, bonus.damage_percent, bonus.treasure_level);
+        self.herald_bonus(unit, tier, false, health, damage, treasure_level);
+    }
+
+    /// The modifier an ordinary monster gets in a terror zone.
+    fn add_zone_umod(&mut self, unit: UnitId, flags: u16) {
+        if flags & (ELITE | 2) == 0 && self.u(unit).terror.is_some()
+            && let (Some(tables), Some(umod)) = (&self.st.population_tables, self.st.zone_umod)
+            && let Some(umod) = tables.zone_umod(self.u(unit).class_id, self.st.rules.expansion, umod)
+        {
+            self.init_umods(unit, umod, false);
+        }
+    }
+
+    /// The bonuses a tier gives to the Herald or to one of its followers.
+    fn herald_bonus(&mut self, unit: UnitId, tier: u32, follower: bool, health: u32, damage: i32, treasure_level: i32) {
+        use combat::cstat;
         let u = &mut self.st.units[unit as usize];
+        let Some(mut terror) = u.terror else { return };
         let hp = i64::from(u.stat(stat::MAXHP));
-        let extra = (hp * i64::from(bonus.health_percent) / 100).min(i64::from(i32::MAX) - hp) as i32;
+        let extra = (hp * i64::from(health) / 100).min(i64::from(i32::MAX) - hp) as i32;
         for id in [stat::MAXHP, stat::HITPOINTS] {
             let base = u.stats.entry(id.into()).or_default();
             *base = base.saturating_add(extra);
         }
-        let damage = u.stats.entry(cstat::DAMAGEPERCENT.into()).or_default();
-        *damage = damage.saturating_add(bonus.damage_percent);
+        for id in ELEMENT_MASTERIES.into_iter().chain([cstat::DAMAGEPERCENT]) {
+            let base = u.stats.entry(id.into()).or_default();
+            *base = base.saturating_add(damage);
+        }
         terror.herald = Some(Herald {
             tier: tier as i32,
-            damage_percent: *damage,
-            treasure_level: bonus.treasure_level,
+            follower,
+            damage_percent: u.stats[&cstat::DAMAGEPERCENT.into()],
+            boost: damage,
+            treasure_level,
             live_name: None,
         });
         u.terror = Some(terror);
         u.set(crate::item::tc::native::HERALD_TIER, tier as i32);
-        u.states.set_from_creation(&self.st.rules.states, HERALD);
+        if !follower {
+            u.set(stat::HPREGEN, 0);
+            u.states.set_from_creation(&self.st.rules.states, HERALD);
+        }
     }
 }
 
@@ -5411,10 +5469,11 @@ fn terror_stats(st: &State, rules: &Rules, level: Option<i32>, players: usize) -
     } else {
         i32::from(class.level[0]) + (d as i32) * 25
     };
+    let own = zone.rules_at(id);
     Some(TerrorStats {
-        level: zone.rules.monster_level(base, *reference),
-        experience: zone.rules.boosted_experience(class.exp[d] as u16),
-        players: zone.rules.difficulty_scale.max(players as i32).max(1),
+        level: own.monster_level(base, *reference),
+        experience: own.boosted_experience(class.exp[d] as u16),
+        players: own.difficulty_scale.max(players as i32).max(1),
         herald: None,
     })
 }
@@ -5771,6 +5830,10 @@ impl Ctx<'_> {
                 }
                 if self.st.rules.runs_d2r_added_content() && list.skill == self.fixed(combat::skill_pet::HEALTH_LINK) as u32 {
                     self.expire_health_link(unit, list.state);
+                }
+                // engine-stability: a monster frozen by a skill thinks again, as after a cold hit.
+                if self.esr_combat() && list.state == STATE_FREEZE && !combat::summon::check_for_mode_zero_death(&*self.st, unit) {
+                    self.resume_ai_expire(unit, list.state);
                 }
             }
             // Resume AI after expiry.
@@ -7440,6 +7503,7 @@ impl Ctx<'_> {
             extra_items: if one_of.is_some() || rules.class.flag(flag::PRIME_EVIL) { 0 } else { attacker.map_or(0, |k| self.esr_extra_items(k)) },
             boss_row,
             desecrated: native && u.desecrated(),
+            herald: native && u.terror.and_then(|terror| terror.herald).is_some_and(|h| !h.follower),
             herald_tier: if native { u.stat(crate::item::tc::native::HERALD_TIER) } else { 0 },
             herald_treasure_level: u.terror.and_then(|terror| terror.herald).map_or(0, |h| h.treasure_level),
             open_host: self.st.quests.as_ref().is_some_and(|quests| quests.open_host),
@@ -8067,7 +8131,11 @@ impl Ctx<'_> {
     }
 
     fn esr_herald(&self, unit: UnitId) -> bool {
-        self.esr_combat() && self.u(unit).terror.is_some_and(|terror| terror.herald.is_some())
+        self.esr_combat() && self.herald_leader(unit)
+    }
+
+    pub(crate) fn herald_leader(&self, unit: UnitId) -> bool {
+        self.u(unit).terror.and_then(|terror| terror.herald).is_some_and(|herald| !herald.follower)
     }
 }
 

@@ -7,12 +7,12 @@ fn list() -> Vec<d2_tables::settings::Value> {
 
 #[test]
 fn an_aura_comes_from_the_entries_a_level_allows() {
-    assert_eq!(pick_aura(&list(), 0, 30), Some((1608, 30)));
-    assert_eq!(pick_aura(&list(), 1, 30), Some((1609, 15)));
-    assert_eq!(pick_aura(&list(), 2, 30), Some((1608, 30)));
-    assert_eq!(pick_aura(&list(), 2, 60), Some((9, 10)));
-    assert_eq!(pick_aura(&list(), 0, 150), Some((1608, 99)));
-    assert_eq!(pick_aura(&[], 0, 30), None);
+    assert_eq!(pick_aura(&list(), 0, 30, -1), Some((1608, 30)));
+    assert_eq!(pick_aura(&list(), 1, 30, -1), Some((1609, 15)));
+    assert_eq!(pick_aura(&list(), 2, 30, -1), Some((1608, 30)));
+    assert_eq!(pick_aura(&list(), 2, 60, -1), Some((9, 10)));
+    assert_eq!(pick_aura(&list(), 0, 150, -1), Some((1608, 99)));
+    assert_eq!(pick_aura(&[], 0, 30, -1), None);
 }
 
 #[test]

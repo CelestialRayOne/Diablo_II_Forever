@@ -500,7 +500,7 @@ impl Field {
                 let id = digits
                     .parse::<u16>()
                     .ok()
-                    .filter(|n| *n < 511 && digits.bytes().all(|b| b.is_ascii_digit()))
+                    .filter(|n| *n < u16::MAX && digits.bytes().all(|b| b.is_ascii_digit()))
                     .ok_or_else(|| format!("invalid stat {key}"))?;
                 Self::Stat(id)
             }
@@ -939,13 +939,21 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_stats_above_the_originals_can_be_tested() {
+        let mut item = Facts { code: "rin".into(), ..Default::default() };
+        item.stats.insert(1050, 3);
+        assert_eq!(evaluate("ItemDisplay[STAT1050>2]:", &item).unwrap().show, Some(false));
+        assert_eq!(evaluate("ItemDisplay[STAT1050>3]:", &item), None);
+    }
+
+    #[test]
     fn malformed_and_unsupported_rules_reject_whole_file() {
         for bad in [
             "[RW OR]:",
             "[()]:",
             "[!]:",
             "[rin))]:",
-            "[STAT511>0]:",
+            "[STAT65535>0]:",
             "[CLVL>5]:",
             "[SOCK=]:",
             "[]: %PRICE%",

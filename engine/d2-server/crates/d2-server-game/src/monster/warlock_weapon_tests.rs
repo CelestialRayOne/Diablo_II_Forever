@@ -249,6 +249,28 @@ fn warp_resolves_at_impact_with_one_cooldown_and_one_area_roll() {
 }
 
 #[test]
+fn the_warp_obeys_the_teleport_rule_of_the_level() {
+    use crate::path::COLLIDE_DOOR;
+
+    // Rule 2 with a door in the way ends the missile. Rule 0 leaves only the damage.
+    for (rule, door, at, damage) in [(2, true, (100, 100), 0), (2, false, AIM, 1), (0, false, (100, 100), 1), (1, true, AIM, 1)] {
+        let mut combat = synthetic();
+        combat.sorc.level_teleport = vec![rule; 200];
+        let mut area = field(combat, &[(110, 103)]);
+        area.with_ctx(|ctx| ctx.spawn_missile_function(0, WARP));
+        while let Some(flight) = area.st.combat.flights.values().next() {
+            // It closes behind the missile.
+            if door && cell(flight.fixed).0 > 105 {
+                area.st.map.add_width(Some(0), 104, 100, 1, COLLIDE_DOOR);
+            }
+            area.st.frame += 1;
+            area.with_ctx(|ctx| ctx.missile_step(1));
+        }
+        assert_eq!((area.st.units[0].pos, hits(&area, 1)), (at, damage), "rule {rule}, door {door}");
+    }
+}
+
+#[test]
 fn native_weapon_gate_rejects_empty_or_broken_arms_and_legacy_dispatch() {
     let mut area = field(synthetic(), &[]);
     area.st.rules.runtime_profile = crate::RuntimeProfile::legacy_114d();
