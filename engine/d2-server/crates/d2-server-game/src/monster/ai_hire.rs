@@ -2,7 +2,7 @@
 //! states.
 
 use super::ai::{
-    AiHost, AiMonster, AiParam, EVENT_AI_THINK, SkillField, Think, UNIT_PLAYER, UnitId, change_mode_and_target,
+    AiHost, AiMonster, AiParam, EVENT_AI_THINK, SkillField, Think, UNIT_MONSTER, UNIT_PLAYER, UnitId, change_mode_and_target,
     command_walk_to_unit, find_best_target, get_distance, is_monster_attacking, mode, plan_next_ai_move,
     set_path_overrides, walk_random_offset, walk_random_offset_around_unit,
 };
@@ -556,9 +556,16 @@ fn pet_owner_or_relocate<H: AiHost>(h: &mut H, m: &mut AiMonster, guid: u32) -> 
     None
 }
 
-/// The owner's best target unless it carries unit flag bit 30.
+/// MonStats `petIgnore`: traps, windows and the like, which a pet does not attack for its owner.
+const PET_IGNORE: usize = 19;
+
+pub(super) fn ignored_by_pets<H: AiHost>(h: &H, unit: UnitId) -> bool {
+    h.unit_type(unit) == UNIT_MONSTER && h.monster_stats(h.unit_class(unit)).is_some_and(|s| s.flag(PET_IGNORE))
+}
+
+/// The owner's best target unless pets ignore its class.
 fn owner_best_target<H: AiHost>(h: &mut H, m: &mut AiMonster, owner: UnitId) -> Option<UnitId> {
-    find_best_target_for(h, m, owner).filter(|&b| h.unit_flags(b) >> 30 & 1 == 0)
+    find_best_target_for(h, m, owner).filter(|&b| !ignored_by_pets(h, b))
 }
 
 /// Fight near the owner or follow the owner.
