@@ -1436,12 +1436,7 @@ impl StashTabs {
         if self.tab == SHARED {
             let n = self.caps.shared_pages;
             let at = |r: LRect| transform.rect(LRect { x: l.nav_at[0] + r.x, y: l.nav_at[1] + r.y, ..r });
-            // With many pages a held Shift turns ten of them, Ctrl a hundred, stopping at the first and the last.
-            let step = match modifiers {
-                Some((true, _)) if n > 100 => 100,
-                Some((_, true)) if n > 10 => 10,
-                _ => 1,
-            };
+            let step = i32::try_from(page_step(modifiers, usize::from(n))).unwrap_or(1);
             for (arrow, dir) in [(&l.left, -1i32), (&l.right, 1)] {
                 let Some(a) = arrow else { continue };
                 let next = (i32::from(self.page) + dir * step).clamp(0, i32::from(n.max(1)) - 1);
@@ -1452,6 +1447,7 @@ impl StashTabs {
                     self.page = next as u16;
                     out.event = Some(TabsEvent::SharedPage(self.page));
                 }
+                page_hint(ui, &format!("stash/shared/{dir}"), r, usize::from(n));
             }
             if let Some((r, key, style)) = &l.page_text {
                 let shown = format_pages(&ui.assets.text(key), u32::from(self.page) + 1, u32::from(n));
@@ -1707,14 +1703,50 @@ impl StashTabs {
                 } else {
                     ui.interact(id(&[&wid]), btn_area, true)
                 };
+                page_hint(ui, &wid, btn_area, page_count);
                 if resp.clicked {
-                    let next = if idx == 0 { (sub_page + page_count - 1) % page_count } else { (sub_page + 1) % page_count };
+                    let next = turned_page(sub_page, page_count, idx != 0, page_step(modifiers, page_count));
                     self.set_sub_page(self.tab, next);
                     out.selector_clicked = true;
                 }
             }
         }
         out
+    }
+}
+
+/// The pages Shift and Ctrl turn at once in a strip of `pages`.
+fn page_jumps(pages: usize) -> [usize; 2] {
+    if pages > 100 { [10, 100] } else { [5, 10] }
+}
+
+/// The pages one click turns with (Ctrl, Shift) held.
+fn page_step(modifiers: Option<(bool, bool)>, pages: usize) -> usize {
+    let [shift, ctrl] = page_jumps(pages);
+    match modifiers {
+        Some((true, _)) => ctrl,
+        Some((_, true)) => shift,
+        _ => 1,
+    }
+}
+
+/// The page after a turn of `step`. A single step goes round; a jump stops at the first and the last page.
+fn turned_page(page: usize, pages: usize, forward: bool, step: usize) -> usize {
+    let last = pages.saturating_sub(1);
+    match (forward, step) {
+        (true, 1) if page >= last => 0,
+        (false, 1) if page == 0 => last,
+        (true, _) => (page + step).min(last),
+        (false, _) => page.saturating_sub(step),
+    }
+}
+
+/// Tells at an arrow which keys turn several pages, where there are enough of them.
+fn page_hint(ui: &mut Ui<'_>, wid: &str, area: Rect, pages: usize) {
+    let [shift, ctrl] = page_jumps(pages);
+    if pages > shift {
+        let tip = crate::options::tip_style(ui, &Value::Null);
+        ui.tooltip(id(&[wid, "jump"]), area, &format!("Hold Shift: {shift} pages at once\nHold Ctrl: {ctrl} pages at once"), &tip);
     }
 }
 

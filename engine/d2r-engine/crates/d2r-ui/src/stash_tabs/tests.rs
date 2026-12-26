@@ -9,6 +9,17 @@ fn pages_fill_the_installed_placeholders() {
 }
 
 #[test]
+fn shift_and_ctrl_turn_several_pages_and_stop_at_the_ends() {
+    let turn = |page, pages, forward, held| turned_page(page, pages, forward, page_step(held, pages));
+    let (plain, shift, ctrl) = (Some((false, false)), Some((false, true)), Some((true, false)));
+    assert_eq!([turn(0, 30, true, plain), turn(0, 30, true, shift), turn(0, 30, true, ctrl)], [1, 5, 10]);
+    assert_eq!([turn(28, 30, true, shift), turn(3, 30, false, ctrl)], [29, 0], "a jump stops");
+    assert_eq!([turn(29, 30, true, plain), turn(0, 30, false, plain)], [0, 29], "one step goes round");
+    assert_eq!([turn(0, 1000, true, shift), turn(0, 1000, true, ctrl)], [10, 100], "a long strip has longer jumps");
+    assert_eq!(turn(0, 1, true, ctrl), 0);
+}
+
+#[test]
 fn capabilities_gate_the_tabs() {
     let none = StashCaps::default();
     assert!(none.tab_enabled(PERSONAL) && !none.tab_enabled(SHARED) && !(2..=4).any(|t| none.tab_enabled(t)));
