@@ -19,6 +19,7 @@ const STAT_THROWABLE: u32 = 125;
 const FLAG_BROKEN: u32 = 0x100;
 const CLASS_BARBARIAN: i32 = 4;
 const CLASS_ASSASSIN: i32 = 6;
+const CLASS_WARLOCK: i32 = 7;
 /// Crafted items cap at one level below the class maximum in experience.txt.
 const EXPERIENCE_MAX_LEVEL: i32 = 99;
 /// Required level offsets in unique (0x36) and set (0x32) rows.
@@ -267,7 +268,10 @@ pub(crate) fn check_monster_equip_requirements(
         return false;
     }
     allowed(tables, item, children, 0) && tables.restricted_class(item.item_type).is_none_or(|class| {
-        i32::from(class) == CLASS_BARBARIAN && matches!(monster_class, 0x230 | 0x231)
+        match tables.merc_wear.get(&monster_class) {
+            Some(wear) => wear.class == Some(class),
+            None => i32::from(class) == CLASS_BARBARIAN && matches!(monster_class, 0x230 | 0x231),
+        }
     })
 }
 
@@ -292,6 +296,9 @@ fn type_flags(tables: &ItemTables, item: &Item, wearer: &Wearer) -> [bool; 10] {
 
 /// Return true for a compatible item pair.
 fn items_compatible(tables: &ItemTables, new: &Item, existing: &Item, wearer: &Wearer) -> bool {
+    if holds_two_handed(tables, wearer.class_id, new) || holds_two_handed(tables, wearer.class_id, existing) {
+        return can_dual_wield(tables, Some(existing), new, wearer);
+    }
     let n = type_flags(tables, new, wearer);
     let e = type_flags(tables, existing, wearer);
     (n[0] && e[2])
@@ -352,6 +359,27 @@ fn blocked_slot(tables: &ItemTables, wearer: &Wearer) -> Option<u8> {
     tables.data_profile().settings().socket_perks.as_ref()?.blocked_ring_slot(d2_tables::socket_perks::of(wearer.perks))
 }
 
+/// The Warlock levitates a two-handed melee weapon, which leaves a hand free.
+fn holds_two_handed(tables: &ItemTables, class_id: i32, item: &Item) -> bool {
+    class_id == CLASS_WARLOCK
+        && tables.item(item.class_id).is_some_and(|r| r.two_handed())
+        && tables.is_a(item.class_id, item_type::MELEE_WEAPON)
+}
+
+/// Whether two items without ammunition leave a hand for each other. The Barbarian holds versatile
+/// weapons in one hand; the Warlock's levitated weapon goes with the type his class row names.
+pub(crate) fn hands_allow_pair(tables: &ItemTables, class_id: i32, pair: [&Item; 2]) -> bool {
+    let [a, b] = pair;
+    [(a, b), (b, a)].into_iter().all(|(held, beside)| {
+        if holds_two_handed(tables, class_id, held) {
+            let only = tables.two_handed_off_hand.get(class_id as usize).copied().unwrap_or(-1);
+            return only <= 0 || tables.is_a(beside.class_id, i32::from(only));
+        }
+        let row = tables.item(held.class_id);
+        !row.is_some_and(|r| r.two_handed()) || (class_id == CLASS_BARBARIAN && row.is_some_and(|r| r.one_or_two_handed()))
+    })
+}
+
 /// Check whether the player may wield this pair.
 fn can_dual_wield(tables: &ItemTables, paired: Option<&Item>, new: &Item, wearer: &Wearer) -> bool {
     let Some(paired) = paired else { return true };
@@ -366,13 +394,8 @@ fn can_dual_wield(tables: &ItemTables, paired: Option<&Item>, new: &Item, wearer
     if quiver(paired) || quiver(new) {
         return false;
     }
-    for i in [paired, new] {
-        let row = tables.item(i.class_id);
-        let two = row.is_some_and(|r| r.two_handed());
-        let either = row.is_some_and(|r| r.one_or_two_handed());
-        if two && !(wearer.class_id == CLASS_BARBARIAN && either) {
-            return false;
-        }
+    if !hands_allow_pair(tables, wearer.class_id, [paired, new]) {
+        return false;
     }
     let weapon = |i: &Item| tables.is_a(i.class_id, item_type::WEAPON);
     if weapon(paired) && weapon(new) {

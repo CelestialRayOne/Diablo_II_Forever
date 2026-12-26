@@ -116,6 +116,49 @@ fn classic_merc_can_equip(tables: &ItemTables, class_id: i32, item_class: i32) -
     classic_may_wear(classic_wtypes(class_id).unwrap_or([-1, -1]), is_a)
 }
 
+/// What a hireling's class may hold, from `rightArmItemType`, `leftArmItemType` and `canNotUseTwoHandedItems`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MercWear {
+    pub(crate) right: i32,
+    pub(crate) left: i32,
+    pub(crate) one_handed: bool,
+    /// The player class whose own items he may wear (`equivalentcharclass`).
+    pub(crate) class: Option<u8>,
+}
+
+impl MercWear {
+    /// Whether the item goes in his right and his left arm.
+    fn arms(&self, tables: &ItemTables, item_class: i32) -> [bool; 2] {
+        [self.right, self.left].map(|ty| ty > 0 && tables.is_a(item_class, ty))
+    }
+}
+
+pub(crate) fn merc_wear(monstats_ext: &[u8], hireling: &[u8]) -> std::io::Result<std::collections::BTreeMap<i32, MercWear>> {
+    use crate::monster::live::combat::merc_load::HIRELING_STRIDE;
+    let (_, monsters) = crate::preset_resources::table_records(monstats_ext, "monstats_ext.bin", 0x20)?;
+    let (_, hirelings) = crate::preset_resources::table_records(hireling, "hireling.bin", HIRELING_STRIDE)?;
+    let ty = |r: &[u8], at: usize| i32::from(i16::from_le_bytes([r[at], r[at + 1]]));
+    Ok(monsters.chunks_exact(0x20).enumerate().filter_map(|(id, r)| {
+        let (right, left) = (ty(r, 0x1C), ty(r, 0x1E));
+        let class = hirelings.chunks_exact(HIRELING_STRIDE)
+            .find(|h| i32::from_le_bytes(h[0x08..0x0C].try_into().expect("4 bytes")) == id as i32)
+            .map(|h| h[0x74]).filter(|&class| class < 8);
+        (right > 0 || left > 0).then_some((id as i32, MercWear { right, left, one_handed: r[0x1B] != 0, class }))
+    }).collect())
+}
+
+/// Resurrected's rule: armor and helms go with every hireling, the arms take the types his monster row names,
+/// and a class's own items only fit the hireling that stands for that class.
+fn native_merc_can_equip(tables: &ItemTables, wear: MercWear, item: &Item) -> bool {
+    let Some(row) = tables.item(item.class_id) else { return false };
+    if tables.restricted_class(item.item_type).is_some_and(|class| wear.class != Some(class)) {
+        return false;
+    }
+    let is_a = |ty: i32| tables.is_a(item.class_id, ty);
+    is_a(mtype::ARMOR) || is_a(mtype::HELM)
+        || (!(wear.one_handed && row.two_handed()) && wear.arms(tables, item.class_id).contains(&true))
+}
+
 /// All hirelings accept armor and helms. Rogues use bows, desert guards spears or polearms and Iron
 /// Wolves shields or one-handed swords. Act V barbarians accept primal helms and either one-handed
 /// axes (0x230) or swords (0x231). The classic 1.13c rules use the hireling table's weapon types
@@ -123,6 +166,9 @@ fn classic_merc_can_equip(tables: &ItemTables, class_id: i32, item_class: i32) -
 pub(crate) fn merc_can_equip_type(tables: &ItemTables, class_id: i32, item: &Item) -> bool {
     if tables.runtime_profile().uses_classic_113c_rules() {
         return classic_merc_can_equip(tables, class_id, item.class_id);
+    }
+    if let Some(&wear) = tables.merc_wear.get(&class_id) {
+        return native_merc_can_equip(tables, wear, item);
     }
     let is_a = |ty: i32| tables.is_a(item.class_id, ty);
     let two_handed = tables.item(item.class_id).is_some_and(|r| r.two_handed());
@@ -137,11 +183,37 @@ pub(crate) fn merc_can_equip_type(tables: &ItemTables, class_id: i32, item: &Ite
     }
 }
 
-/// Use the primary slot except for Iron Wolf shields, which use the left arm.
-pub(crate) fn merc_equip_body_loc(tables: &ItemTables, class_id: i32, item: &Item) -> u8 {
+/// Whether the item goes with what the hireling's other arm holds.
+fn fits_other_arm(tables: &ItemTables, class_id: i32, item: &Item, loc: u8, worn: &[Item]) -> bool {
+    use super::equip::{body, monster_can_dual_wield};
+    let other = match loc {
+        body::RIGHT_ARM => body::LEFT_ARM,
+        body::LEFT_ARM => body::RIGHT_ARM,
+        _ => return true,
+    };
+    let paired = worn.iter().find(|i| i.mode == mode::EQUIPMENT && i.body_loc == other);
+    // Two weapons go together when each arm's type is a weapon he may hold.
+    let both = |wear: &MercWear| paired.is_some_and(|p| {
+        let row = |i: &Item| tables.item(i.class_id).is_some_and(|r| r.two_handed());
+        !row(item) && !row(p) && wear.arms(tables, item.class_id) == [true; 2] && wear.arms(tables, p.class_id) == [true; 2]
+    });
+    tables.merc_wear.get(&class_id).is_some_and(both) || monster_can_dual_wield(tables, paired, item, class_id)
+}
+
+/// Use the primary slot except for Iron Wolf shields, which use the left arm. With the native tables the arm whose
+/// type fits; when both do, a free one.
+pub(crate) fn merc_equip_body_loc(tables: &ItemTables, class_id: i32, item: &Item, worn: &[Item]) -> u8 {
     let Some((_, loc1, loc2)) = tables.item_type_row(item.item_type).map(|t| t.body()) else {
         return 0;
     };
+    if let Some(wear) = tables.merc_wear.get(&class_id) {
+        let free = |loc: u8| !worn.iter().any(|i| i.mode == mode::EQUIPMENT && i.body_loc == loc);
+        return match wear.arms(tables, item.class_id) {
+            [false, true] => loc2,
+            [true, true] if !free(loc1) && free(loc2) => loc2,
+            _ => loc1,
+        };
+    }
     if class_id == merc_class::IRON_WOLF && tables.is_a(item.class_id, mtype::SHIELD) {
         loc2
     } else {
@@ -415,11 +487,11 @@ impl Loot {
             return MercEquipOutcome { merc_sound: Some(SOUND_MERC_REJECT), ..noop(Status::Ok) };
         }
         // Swap with the equipped item.
-        let loc = merc_equip_body_loc(tables, merc_class, &cursor_item);
-        if loc == 0 {
+        let worn = &self.hirelings.iter().find(|h| h.guid == merc_guid).expect("hireling inventory").inventory.items;
+        let loc = merc_equip_body_loc(tables, merc_class, &cursor_item, worn);
+        if loc == 0 || !fits_other_arm(tables, merc_class, &cursor_item, loc, worn) {
             return MercEquipOutcome { merc_sound: Some(SOUND_MERC_SWAP_FAIL), ..noop(Status::Ok) };
         }
-        let worn = &self.hirelings.iter().find(|h| h.guid == merc_guid).expect("hireling inventory").inventory.items;
         if !super::socket::can_wear(tables, &cursor_item, worn, &[loc])
             || (super::socket::has_restricted_filler(tables, &cursor_item)
                 && !self.inventories.iter().any(|owner| owner.client == client && owner.rotw))
@@ -810,8 +882,8 @@ mod tests {
         assert!(merc_can_equip_type(tables, merc_class::IRON_WOLF, &shield));
         assert!(merc_can_equip_type(tables, merc_class::IRON_WOLF, &sword_1h));
         assert!(!merc_can_equip_type(tables, merc_class::IRON_WOLF, &sword_2h));
-        assert_eq!(merc_equip_body_loc(tables, merc_class::IRON_WOLF, &shield), 5);
-        assert_eq!(merc_equip_body_loc(tables, merc_class::IRON_WOLF, &sword_1h), 4);
+        assert_eq!(merc_equip_body_loc(tables, merc_class::IRON_WOLF, &shield, &[]), 5);
+        assert_eq!(merc_equip_body_loc(tables, merc_class::IRON_WOLF, &sword_1h, &[]), 4);
         // Barbarian 0x230: 1H axe + primal helm; 0x231: 1H/2H sword + primal helm.
         assert!(merc_can_equip_type(tables, merc_class::BARB_AXE, &axe_1h));
         assert!(!merc_can_equip_type(tables, merc_class::BARB_AXE, &axe_2h));
