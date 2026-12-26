@@ -253,8 +253,9 @@ impl Url {
         let mut stream = TcpStream::connect_timeout(&SocketAddr::V4(self.host), WAIT)?;
         stream.set_read_timeout(Some(WAIT))?;
         stream.set_write_timeout(Some(WAIT))?;
-        // HTTP/1.0: the answer ends with the connection and has no chunks.
-        write!(stream, "{method} {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", self.path, self.host, body.len())?;
+        // HTTP/1.0: the answer ends with the connection and has no chunks. Sent as one piece: a simple router may read only once.
+        let ask = format!("{method} {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", self.path, self.host, body.len());
+        stream.write_all(ask.as_bytes())?;
         let mut answer = Vec::new();
         match stream.take(LIMIT).read_to_end(&mut answer) {
             Err(e) if answer.is_empty() => return Err(e),
@@ -491,7 +492,7 @@ mod tests {
                 loop {
                     let n = stream.read(&mut buffer).unwrap();
                     text.push_str(std::str::from_utf8(&buffer[..n]).unwrap());
-                    if n == 0 || text.starts_with("GET") || text.contains("</s:Envelope>") {
+                    if n == 0 || (text.starts_with("GET") && text.contains("\r\n\r\n")) || text.contains("</s:Envelope>") {
                         break;
                     }
                 }
