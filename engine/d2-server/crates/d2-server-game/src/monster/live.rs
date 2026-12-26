@@ -1018,6 +1018,10 @@ pub(crate) struct Unit {
 }
 
 impl Unit {
+    pub(crate) fn is_herald(&self) -> bool {
+        self.terror.and_then(|terror| terror.herald).is_some_and(|herald| !herald.follower)
+    }
+
     pub(crate) fn desecrated(&self) -> bool {
         self.terror.is_some()
     }
@@ -2241,9 +2245,6 @@ impl Area {
             }
             let monster = push_monster_with_region(&mut self.st, spawn, player_count, true, record);
             let id = monster.id;
-            if record.is_none() && self.st.rules.runs_d2r_added_content() {
-                self.st.register_herald_population(id, spawn);
-            }
             attach_monster_path(&mut self.st, id as usize);
             self.with_ctx(|ctx| {
                 ctx.finish_monster_init(monster);
@@ -3542,7 +3543,7 @@ impl Area {
         self.dispatch_player_timers_with_objects(frame, game, &ticks, player_objects, rescue);
         self.dispatch_timers_with_recovery(frame, &[TimerFamily::Monster], Some(game), &PlayerTicks::default(), &mut |_, _, _, _| {}, rescue);
         self.leash_pets(game);
-        self.deliver_herald();
+        self.step_heralds();
         // Flush player relocations and vitals (teleport, knockback, skill movement, damage) to
         // `game.clients` before object timers run: object event handlers (`object_effects.rs`)
         // call `sync_players_in` and would otherwise overwrite `unit.pos` with pre-timer coords.
@@ -7254,8 +7255,8 @@ impl Ctx<'_> {
             if self.st.audit_enabled {
                 self.record_audit_boss_kill(victim, attacker);
             }
-            if let Some(attacker) = attacker && self.st.terror_zone.is_some() {
-                self.herald_kill(victim, attacker);
+            if attacker.is_some() && self.st.terror_zone.is_some() {
+                self.herald_kill(victim);
             }
             quest_hooks::on_monster_killed(self, victim, attacker);
         }
@@ -7536,7 +7537,7 @@ impl Ctx<'_> {
             extra_items: if one_of.is_some() || rules.class.flag(flag::PRIME_EVIL) { 0 } else { attacker.map_or(0, |k| self.esr_extra_items(k)) },
             boss_row,
             desecrated: native && u.desecrated(),
-            herald: native && u.terror.and_then(|terror| terror.herald).is_some_and(|h| !h.follower),
+            herald: native && u.is_herald(),
             herald_tier: if native { u.stat(crate::item::tc::native::HERALD_TIER) } else { 0 },
             herald_treasure_level: u.terror.and_then(|terror| terror.herald).map_or(0, |h| h.treasure_level),
             open_host: self.st.quests.as_ref().is_some_and(|quests| quests.open_host),
@@ -8169,7 +8170,7 @@ impl Ctx<'_> {
     }
 
     pub(crate) fn herald_leader(&self, unit: UnitId) -> bool {
-        self.u(unit).terror.and_then(|terror| terror.herald).is_some_and(|herald| !herald.follower)
+        self.u(unit).is_herald()
     }
 }
 

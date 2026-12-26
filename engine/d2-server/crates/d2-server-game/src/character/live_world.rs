@@ -4757,6 +4757,7 @@ impl LiveWorld {
             self.area.resolve_anya_actions(&mut act5.world, &mut self.game);
         }
         self.open_waypoints_in_passing();
+        self.announce_heralds();
         self.goblin_escapes();
         // Frame count controls when timers run. Their elapsed-time checks use
         // the same clock as the events that armed them.

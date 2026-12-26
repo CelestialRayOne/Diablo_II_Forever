@@ -633,3 +633,48 @@ fn esr_data_hirelings_hold_what_their_monster_row_names() {
     assert_eq!(merc_equip_body_loc(tables, wolf, &make(b"buc "), &[]), 5);
     assert_eq!(merc_equip_body_loc(tables, wolf, &make(b"ssd "), &[]), 4);
 }
+
+/// The rewards of the uber bosses and of Diablo Clone roll each stat over its whole range in `uniqueitems.txt`.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_uber_rewards_roll_what_their_rows_say() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let (attributes, resistances, percents) = ([0, 1, 2, 3], [39, 41, 43, 45], [255, 256, 257, 258]);
+    let rows = |lists: &[(&[u32], i32, i32)]| -> Vec<(u32, i32, i32)> {
+        lists.iter().flat_map(|&(stats, min, max)| stats.iter().map(move |&stat| (stat, min, max))).collect()
+    };
+    let torch = rows(&[(&attributes, 20, 30), (&resistances, 20, 30), (&[89], 10, 10), (&percents, 6, 13)]);
+    let annihilus = rows(&[(&[127], 1, 1), (&attributes, 10, 20), (&resistances, 10, 20), (&[85], 5, 10), (&[76, 77], 10, 20)]);
+    let t = &DATA.tables;
+    let mut loot = Loot::new(Arc::clone(&DATA), 1);
+    for (name, wanted) in [(b"Hellfire Torch".as_slice(), torch), (b"Annihilus", annihilus)] {
+        let at = t.uniques.iter().position(|row| row.name == name).unwrap();
+        let class = t.class_from_code(t.uniques[at].code).unwrap();
+        let context = GenContext { item_level: 130, file_index: at as i32 + 1, ..context(class, quality::UNIQUE) };
+        let (mut seen, mut skills) = (BTreeMap::<u32, BTreeSet<i32>>::new(), BTreeSet::new());
+        for _ in 0..600 {
+            let item = generate::create_item_instance(t, &mut loot.rng, &context).unwrap();
+            let own = values(&item);
+            for group in [attributes, resistances] {
+                let of: BTreeSet<_> = own.iter().filter(|(stat, _)| group.contains(stat)).map(|(_, value)| value).collect();
+                assert_eq!(of.len(), 1, "one roll for all four of {group:?}");
+            }
+            for list in &item.mods {
+                skills.extend(list.stats.iter().filter(|(key, _)| key.stat() == 83).map(|&(key, value)| (key.layer(), value)));
+            }
+            for (stat, value) in own {
+                seen.entry(stat).or_default().insert(value);
+            }
+        }
+        let name = String::from_utf8_lossy(name);
+        for (stat, min, max) in wanted {
+            let values = seen.remove(&stat).unwrap_or_default();
+            assert_eq!(values, (min..=max).collect(), "{name}: stat {stat}");
+        }
+        if name == "Hellfire Torch" {
+            assert_eq!(skills, (0..8).map(|class| (class, 2)).collect(), "two levels for one of the eight classes");
+            seen.remove(&83);
+        }
+        assert!(seen.is_empty(), "{name} has more: {seen:?}");
+    }
+}
