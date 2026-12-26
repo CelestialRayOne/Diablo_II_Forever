@@ -396,12 +396,15 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Command, Box<dyn E
                 Some(dir) => gateway::characters::resolve_save_version(dir)?,
                 None => d2_save::d2r::DEFAULT_VERSION,
             };
-            Some(Arc::new(gateway::characters::Provider::with_mods_dir(
+            let characters = Arc::new(gateway::characters::Provider::with_mods_dir(
                 server_exe,
                 data_dir,
                 mods_dir,
                 expected_save_version,
-            )))
+            ));
+            let helper = Arc::clone(&characters);
+            std::thread::spawn(move || helper.warm());
+            Some(characters)
         }
         _ => return Err("--profile must be 1.14d or 3.4".into()),
     };

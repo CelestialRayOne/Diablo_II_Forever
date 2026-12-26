@@ -82,6 +82,10 @@ A rejected request returns a nonzero exit code. Diagnostics go to stderr.
   hardcore, death, expansion and ladder. The gateway combines progression with the
   flags for the character list and separately authenticates the account.
 
+`realm-characters` does both for many requests in one process, so the tables are read once. A request
+is a line `create SIZE` or `inspect SIZE` followed by that many bytes, the reply a line with its size
+and the bytes. Size 0 refuses the request.
+
 A valid creation request looks like this.
 
 ```json

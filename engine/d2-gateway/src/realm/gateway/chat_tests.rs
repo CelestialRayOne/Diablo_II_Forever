@@ -727,25 +727,25 @@ fn quic_native34_rotw_warlock_and_classic_channel_presence() {
     let script = format!(
         "#!/bin/sh\n\
          set -eu\n\
-         op=\"$1\"\n\
-         if [ \"$op\" = \"create-realm-character\" ]; then\n\
-           if LC_ALL=C grep -q '\"WarlockQ\"'; then\n\
-             cat \"{}\"\n\
+         input=\"$0.in\"\n\
+         while read -r op size; do\n\
+           head -c \"$size\" >\"$input\"\n\
+           if LC_ALL=C grep -aq WarlockQ \"$input\"; then\n\
+             save=\"{}\"\n\
+             reply='{{\"version\":{},\"edition\":3,\"name\":\"WarlockQ\",\"class\":7,\"level\":1,\"flags\":96,\"progression\":0,\"max_difficulty\":0,\"act\":0,\"appearance\":[1,2,3,4,5,6,7,8,9,10,11],\"colors\":[11,10,9,8,7,6,5,4,3,2,1]}}'\n\
            else\n\
-             cat \"{}\"\n\
+             save=\"{}\"\n\
+             reply='{{\"version\":{},\"edition\":1,\"name\":\"ClassicQ\",\"class\":1,\"level\":1,\"flags\":0,\"progression\":0,\"max_difficulty\":0,\"act\":0,\"appearance\":[2,2,2,2,2,2,2,2,2,2,2],\"colors\":[3,3,3,3,3,3,3,3,3,3,3]}}'\n\
            fi\n\
-         elif [ \"$op\" = \"inspect-realm-character\" ]; then\n\
-           if LC_ALL=C grep -aq \"WarlockQ\"; then\n\
-             printf '{{\"version\":{},\"edition\":3,\"name\":\"WarlockQ\",\"class\":7,\"level\":1,\"flags\":96,\"progression\":0,\"max_difficulty\":0,\"act\":0,\"appearance\":[1,2,3,4,5,6,7,8,9,10,11],\"colors\":[11,10,9,8,7,6,5,4,3,2,1]}}\\n'\n\
+           if [ \"$op\" = \"create\" ]; then\n\
+             wc -c <\"$save\" | tr -d ' '; cat \"$save\"\n\
            else\n\
-             printf '{{\"version\":{},\"edition\":1,\"name\":\"ClassicQ\",\"class\":1,\"level\":1,\"flags\":0,\"progression\":0,\"max_difficulty\":0,\"act\":0,\"appearance\":[2,2,2,2,2,2,2,2,2,2,2],\"colors\":[3,3,3,3,3,3,3,3,3,3,3]}}\\n'\n\
+             echo \"${{#reply}}\"; printf %s \"$reply\"\n\
            fi\n\
-         else\n\
-           exit 4\n\
-         fi\n",
+         done\n",
         warlock_path.display(),
-        classic_path.display(),
         DEFAULT_VERSION,
+        classic_path.display(),
         DEFAULT_VERSION,
     );
     std::fs::write(&helper, script).unwrap();
