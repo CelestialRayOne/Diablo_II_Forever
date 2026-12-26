@@ -2,6 +2,7 @@
 //! the mod's own settings (`d2rloader/config/celestialrayone.*.toml`).
 
 use super::*;
+use crate::item::stats::{WeaponStats, update_weapon_stats};
 use crate::monster::anim;
 use crate::monster::damage::{self, physical_bounds};
 use crate::monster::hit::{self, HitHost, StateArgs, apply_percent};
@@ -388,22 +389,21 @@ impl Ctx<'_> {
         true
     }
 
-    /// What a hit of `player` does now, for the character panel.
+    /// What a hit of `player` does now, for the character panel. With two weapons each skill has numbers for both.
     pub(crate) fn sheet_hands(&mut self, player: UnitId) -> SheetHands {
         let combat = &self.st.combat;
         let skills = [&combat.left_skill, &combat.right_skill].map(|side| side.get(&player).copied().unwrap_or(0));
-        let rating = HitHost::attack_rate(self, player);
-        let weapon = HitHost::active_weapon_tohit_bonus(self, player).unwrap_or(0) + self.u(player).stat(hit::stat::ITEM_TOHIT_PERCENT);
-        let sides = skills.map(|skill| {
-            let level = super::skill_level(self.st, self.u(player), skill);
-            let own = self.skill_calc(player, |c| c.calc_to_hit(skill, level));
-            let bounds = self.shield_bash_bounds(player, skill, level).or_else(|| self.kick_sheet_bounds(player, skill, level)).unwrap_or_else(|| physical_bounds(self, player, true, None, (0, 0), 0));
-            SheetHand {
-                rating: rating.wrapping_add(apply_percent(rating, weapon.wrapping_add(own), 100)).max(0) as u32,
-                physical: [bounds.min, bounds.max].map(|bound| bound.max(0) as u32),
-                percent: [bounds.min_percent, bounds.max_percent].map(|own| own.wrapping_add(bounds.percent)),
-            }
-        });
+        let two = self.two_weapons(player);
+        let [sides, other] = match two {
+            Some(weapons) => weapons.map(|weapon| {
+                self.look_at_weapon(player, Some(weapon));
+                Some(skills.map(|skill| self.sheet_hand(player, skill, Some(weapon))))
+            }),
+            None => [Some(skills.map(|skill| self.sheet_hand(player, skill, None))), None],
+        };
+        if two.is_some() {
+            self.look_at_weapon(player, None);
+        }
         let unit = self.u(player);
         let element = |bound: u32, mastery: u32| {
             let bound = unit.stat(bound).max(0);
@@ -418,7 +418,44 @@ impl Ctx<'_> {
         ].into_iter().filter(|&(_, max, _)| unit.stat(max) > 0).fold([0u32; 2], |[low, high], (min, max, mastery)| {
             [low.saturating_add(element(min, mastery)), high.saturating_add(element(max, mastery))]
         });
-        SheetHands { sides, elements }
+        SheetHands { sides: sides.unwrap_or_default(), elements, other }
+    }
+
+    /// Count the stats of this weapon alone, or again those of the one in use.
+    fn look_at_weapon(&mut self, player: UnitId, weapon: Option<u32>) {
+        if weapon.is_some() {
+            return update_weapon_stats(self.st, player, WeaponStats::Only(weapon));
+        }
+        update_weapon_stats(self.st, player, WeaponStats::Equipped);
+        damage::DamageHost::recalc_dual_wield_weapon_stats(self, player, 0);
+    }
+
+    fn sheet_hand(&mut self, player: UnitId, skill: i32, weapon: Option<u32>) -> SheetHand {
+        let level = super::skill_level(self.st, self.u(player), skill);
+        let row = self.skill_row(skill);
+        let mut percent = self.skill_calc(player, |c| c.calc_to_hit(skill, level));
+        if row.progressive() {
+            percent = percent.wrapping_add(self.u(player).stat(skill_ass::STAT_PROGRESSIVE_TOHIT));
+        }
+        let rating = if row.kick() {
+            // A kick has neither the rating of the weapon nor its mastery, but the percentages of all that is worn.
+            update_weapon_stats(self.st, player, WeaponStats::Only(None));
+            let rating = HitHost::attack_rate(self, player);
+            self.look_at_weapon(player, weapon);
+            rating
+        } else {
+            let held = weapon.or_else(|| self.active_weapon_guid(player)).and_then(|guid| self.equipped_item(guid)).map(|held| held.profile.clone());
+            percent = percent.wrapping_add(held.map_or(0, |profile| self.item_bonus(player, &profile, 0)));
+            HitHost::attack_rate(self, player)
+        };
+        percent = percent.wrapping_add(self.u(player).stat(hit::stat::ITEM_TOHIT_PERCENT));
+        let bounds = self.shield_bash_bounds(player, skill, level).or_else(|| self.kick_sheet_bounds(player, skill, level))
+            .unwrap_or_else(|| physical_bounds(self, player, true, weapon, (0, 0), 0));
+        SheetHand {
+            rating: rating.wrapping_add(apply_percent(rating, percent, 100)).max(0) as u32,
+            physical: [bounds.min, bounds.max].map(|bound| bound.max(0) as u32),
+            percent: [bounds.min_percent, bounds.max_percent].map(|own| own.wrapping_add(bounds.percent)),
+        }
     }
 
     /// weapon-block-rules: a claw in each hand, a sword in each hand, or one sword held with both hands.

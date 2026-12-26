@@ -756,6 +756,8 @@ pub(super) fn equipment_graph(
 pub(crate) enum WeaponStats {
     Damage { selected: Option<u32>, reset: bool },
     Equipped,
+    /// This weapon and no other, whichever hands and class; the character panel looks at one at a time.
+    Only(Option<u32>),
 }
 
 /// The speed adjustment uses physical arm slots even when the skill activates the left weapon.
@@ -800,12 +802,13 @@ pub(crate) fn update_weapon_stats(st: &mut crate::monster::live::State, id: crat
             graph.set_item_stat_active(&tables.stat_costs, owner, item_unit(weapon), active, false);
         }
     };
-    if matches!(pass, WeaponStats::Damage { reset: true, .. }) {
+    if matches!(pass, WeaponStats::Damage { reset: true, .. } | WeaponStats::Only(_)) {
         set(equipped, false);
         set(other, false);
     }
     match pass {
         WeaponStats::Damage { .. } if !dual => {}
+        WeaponStats::Only(guid) => set(items.iter().find(|w| Some(w.guid) == guid), true),
         // A weaponless skill leaves the other list alone after the optional reset.
         WeaponStats::Damage { selected: None, .. } => set(equipped, true),
         WeaponStats::Damage { selected: Some(guid), .. } if equipped.is_none_or(|w| w.guid != guid) => {
