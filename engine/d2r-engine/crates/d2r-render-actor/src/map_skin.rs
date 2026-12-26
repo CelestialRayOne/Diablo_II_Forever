@@ -386,8 +386,8 @@ pub struct SkinGroup {
 #[derive(Clone)]
 pub struct SkinMesh {
     pub name: String,
-    pub raw28: Vec<u8>,
-    pub indices: Vec<u32>,
+    pub raw28: std::sync::Arc<[u8]>,
+    pub indices: std::sync::Arc<[u32]>,
     pub palette: Vec<u32>,
     pub groups: Vec<SkinGroup>,
     pub raw_facts: Value,
@@ -400,9 +400,9 @@ impl SkinMesh {
     /// Checks the raw28 rows against the decoded model ([`crate::map_hair::check_raw28`]).
     /// `body_mesh`: the index this mesh takes in the Standard body (mesh names can repeat
     /// across model components, so the fallback draws are matched by index, not by name).
-    pub fn new(raw: &d2r_assets::vertex::RawVertexStream, mesh: &d2r_assets::model::Mesh, palette: &[u32], groups: Vec<SkinGroup>, body_mesh: usize) -> Result<Self> {
+    pub fn new(raw: &d2r_assets::vertex::RawVertexStream, mesh: &d2r_assets::model::Mesh, indices: &std::sync::Arc<[u32]>, palette: &[u32], groups: Vec<SkinGroup>, body_mesh: usize) -> Result<Self> {
         let raw_facts = crate::map_hair::check_raw28(raw, mesh)?;
-        Ok(Self { name: mesh.name.clone(), raw28: raw.bytes().to_vec(), indices: mesh.indices.clone(), palette: palette.to_vec(), groups, raw_facts, body_mesh, is_rarm: false })
+        Ok(Self { name: mesh.name.clone(), raw28: raw.shared_bytes(), indices: indices.clone(), palette: palette.to_vec(), groups, raw_facts, body_mesh, is_rarm: false })
     }
 }
 /// The Standard body draws (body mesh index, first index) the skin replaces while bound.

@@ -379,13 +379,13 @@ pub(super) fn stitch(
     for (idx, edits) in targets {
         let m = &mut meshes[idx];
         if let Some(raw) = &mut m.raw28 {
-            packed(raw, &mut m.palette, &edits)?;
+            packed(std::sync::Arc::make_mut(raw), &mut m.palette, &edits)?;
         }
         for c in casters.iter_mut().filter(|c| c.name == m.name) {
-            packed(&mut c.raw28, &mut c.palette, &edits)?;
+            packed(std::sync::Arc::make_mut(&mut c.raw28), &mut c.palette, &edits)?;
         }
         for s in skin.iter_mut().filter(|s| s.body_mesh == idx) {
-            packed(&mut s.raw28, &mut s.palette, &edits)?;
+            packed(std::sync::Arc::make_mut(&mut s.raw28), &mut s.palette, &edits)?;
         }
         for (v, e) in m.vertices.iter_mut().zip(edits) {
             let Some(e) = e else {
