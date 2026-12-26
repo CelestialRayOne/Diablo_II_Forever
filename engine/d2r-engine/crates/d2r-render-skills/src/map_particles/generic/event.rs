@@ -26,7 +26,11 @@ fn event_row(row: &Row, n: u8) -> Option<Row> {
 /// The plan of charge `n`; None when the event draws nothing here.
 pub(super) fn plan(read: Read, tables: &Tables, skill: u32, lvl: u32, n: u8) -> Option<Result<GenericPlan, String>> {
     let row = event_row(tables.skill(skill).ok()?, n)?;
-    Some(plan_row(read, tables, &row, skill, lvl))
+    Some(plan_row(read, tables, &row, skill, lvl).and_then(|mut plan| {
+        // The program places every missile of an event itself.
+        plan.create = &CLIENT_ONLY;
+        if plan.layers.iter().any(|layer| matches!(layer, Bound::CltDo(..))) { Ok(plan) } else { Err(format!("the event of skill {skill} cannot be planned")) }
+    }))
 }
 
 /// The charges an event with `param` releases: `prgstack`, or a calc3 above 0, adds the ones below it.

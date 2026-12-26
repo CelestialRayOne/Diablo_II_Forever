@@ -1470,6 +1470,46 @@ fn show_character_for_the_client() {
     std::fs::write(path, wire.leave()).unwrap();
 }
 
+/// Writes to the folder `D2_ESR_SHOW_DIR` a Sorceress who wears items with skills that act by themselves (sor.d2s) and a
+/// Warlock with every class skill (war.d2s), for the graphical client.
+#[test]
+#[ignore = "needs the ESR data"]
+fn skill_effect_characters_for_the_client() {
+    let Some(dir) = std::env::var_os("D2_ESR_SHOW_DIR").map(PathBuf::from) else { return };
+    let strong = |save: &mut D2rSave| {
+        for stat in &mut save.stats.stats {
+            match stat.id {
+                12 => stat.value = Some(99),
+                0 | 2 => stat.value = Some(300),
+                _ => {}
+            }
+        }
+    };
+    let name = "Sorry";
+    let (mut control, mut wire, tables) = sorceress_with(name, strong);
+    // Halaberd's Reign casts novas, Measured Wrath a Flame Wave when hit.
+    let worn = [("qbe", 1042, 1), ("w1a", 1377, 4)];
+    for (code, row, _) in worn {
+        let item = control.debug(json!({"op": "spawn-item", "name": name, "code": code, "quality": "unique", "level": 99, "row": row}));
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item["guid"].as_u64().unwrap() as u32, to_cursor: 0 }));
+        wire.settle(Duration::from_millis(500));
+    }
+    let mut save = D2rSave::parse_extended(&wire.leave(), tables.save_tables()).unwrap();
+    for (code, _, body_loc) in worn {
+        save.items.player.items.retain(|r| item_from_d2r(&r.item, tables.save_tables()).map_or(true, |(item, _)| item.body_loc != body_loc));
+        equip(&mut save, &tables, code, body_loc, None);
+    }
+    save.items.player.count = save.items.player.items.len() as _;
+    std::fs::write(dir.join("sor.d2s"), save.encode_extended(tables.save_tables()).unwrap()).unwrap();
+
+    let mut source = DataRoot::native_d2r(&required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let mut save = D2rSave::parse_extended(&native_starter::create(&mut source, "Locky", 7, false, false, 7, 1_700_000_000).unwrap(), tables.save_tables()).unwrap();
+    strong(&mut save);
+    save.skills.ranks.fill(10);
+    std::fs::write(dir.join("war.d2s"), save.encode_extended(tables.save_tables()).unwrap()).unwrap();
+}
+
 /// Items with a chance to cast of a skill numbered above 1023 come back, and a character with a broken item list is
 /// refused without ending the game of the others.
 #[test]
