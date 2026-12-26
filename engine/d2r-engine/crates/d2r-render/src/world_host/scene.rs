@@ -4009,7 +4009,10 @@ impl Scene {
         // The producer catalogue's file caches (raw meshes, textures, imported
         // models) released once every desired window is bound (the near_set_bound rule, every frame)
         // and no production used them for D2R_SRCCACHE_IDLE_S (5 s); D2R_SRCCACHE_RELEASE=0 keeps them.
-        let settled = !src.first_frame && !src.desired.is_empty() && src.desired.keys().all(|k| self.bound.contains_key(k) && src.gpu_only(k));
+        let all_bound = src.desired.keys().all(|k| self.bound.contains_key(k) && src.gpu_only(k));
+        let producing = src.generated.as_ref().map_or(0, |g| g.queue_len().1);
+        let settled = !src.first_frame && !src.desired.is_empty()
+            && crate::world_limits::windows_settled(all_bound, self.uploads.pending_count(), producing);
         if let Some(line) = d2r_map::generation::window_packets::source_cache_idle_tick(settled) {
             println!("906 SRCCACHE frame {frame}: {line}");
             self.events.push(json!({"frame":frame,"event":"srccache_release","line":line}));

@@ -151,6 +151,11 @@ pub fn far_preview_fits() -> bool {
 pub fn small_card_windows() -> Option<usize> {
     (!far_preview_fits()).then(|| WINDOW_CAP.load(Ordering::Relaxed) + 2)
 }
+/// Whether the files the windows are made from can go: every wanted window is bound, or, on a small card that may never
+/// bind them all, none is being made or uploaded.
+pub fn windows_settled(all_bound: bool, uploading: usize, producing: usize) -> bool {
+    all_bound || (small_card_windows().is_some() && uploading == 0 && producing == 0)
+}
 /// How many idle windows stay, and after how many frames without use a window is idle. On a small card the windows of
 /// the place left behind go at once under a travel's loading screen: the destination needs their room.
 pub fn idle_rule(travelling: bool, keep: usize, after: u64) -> (usize, u64) {
@@ -455,10 +460,12 @@ mod idle_keep_tests {
         set_window_cap(FAR_PREVIEW_WINDOWS);
         assert!(far_preview_fits());
         assert_eq!(small_card_windows(), None);
+        assert!(!windows_settled(false, 0, 0));
         assert_eq!(idle_rule(true, 6, 30), (6, 30));
         set_window_cap(VRAM_WINDOWS_MIN);
         assert!(!far_preview_fits());
         assert_eq!(small_card_windows(), Some(VRAM_WINDOWS_MIN + 2));
+        assert!(windows_settled(false, 0, 0) && !windows_settled(false, 1, 0) && !windows_settled(false, 0, 1));
         assert_eq!((idle_rule(true, 6, 30), idle_rule(false, 6, 30)), ((0, 0), (6, 30)));
     }
 
