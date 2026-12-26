@@ -59,7 +59,7 @@ pub fn overhead_recipient(
     }
 }
 
-pub use d2r_render::world_frame::unit_overlay::{OVERLAY_ASSETS, OverlayAsset, HOLDS};
+pub use d2r_render::world_frame::unit_overlay::{OVERLAY_ASSETS, OverlayAsset, HOLDS, mod_overlay};
 mod render_overlays;
 mod warlock_ground;
 // state-overlays 1211: classic cast-then-loop order and linked loop keep of the state cues.
@@ -106,11 +106,12 @@ impl OverlayAttachment {
 }
 
 fn overlay_asset(cue: &UnitOverlayCue) -> Result<OverlayAsset, OverlayRefusal> {
-    let asset = *OVERLAY_ASSETS.iter().find(|row| row.id == cue.overlay.id).ok_or(OverlayRefusal::UnverifiedRow)?;
+    let Some(&asset) = OVERLAY_ASSETS.iter().find(|row| row.name.eq_ignore_ascii_case(&cue.overlay.name)) else {
+        return mod_overlay(&cue.overlay.name, false).ok_or(OverlayRefusal::UnverifiedRow);
+    };
     let folder = asset.definition.rsplit_once('/').expect("verified overlay path").0;
     let legacy_path = format!("{folder}/{}.json", asset.name);
-    if !cue.overlay.name.eq_ignore_ascii_case(asset.name)
-        || !(cue.overlay.path.eq_ignore_ascii_case(&legacy_path) || cue.overlay.path.eq_ignore_ascii_case(asset.definition))
+    if !(cue.overlay.path.eq_ignore_ascii_case(&legacy_path) || cue.overlay.path.eq_ignore_ascii_case(asset.definition))
     {
         return Err(OverlayRefusal::RowMismatch);
     }
@@ -192,8 +193,18 @@ pub fn state_commands(
         use d2r_render::map_particles::castapi::monfx::warlock_demon::confirmed_ground;
         return warlock_ground::command(cue, world, confirmed_ground).into_iter().collect();
     }
+    // The Paladin auras, the warcries and the skills of the installed game have their own drawing of these states.
+    let drawn_by_route = match cue {
+        Cue::Set { unit, state, .. } | Cue::Off { unit, state, .. } => {
+            d2r_render::world_frame::warcry_recipients::witnessed(unit.0, *state) || (unit.0 == 1 && d2r_render::world_frame::warcry_recipients::monster_state(*state))
+                || super::state_cues::confirmed_auras::installed().is_some_and(|t| t.drawn(*state).is_some())
+                || crate::state_fx::installed_skill_sets(*state)
+        }
+        _ => false,
+    };
     let matches_asset = |a: &OverlayAsset, r: &super::state_overlays::OverlayRef| {
-        if a.id != r.id || !a.name.eq_ignore_ascii_case(&r.name) {
+        // By name: a mod may give the row another number.
+        if !a.name.eq_ignore_ascii_case(&r.name) {
             return false;
         }
         if a.definition.eq_ignore_ascii_case(&r.path) {
@@ -215,10 +226,10 @@ pub fn state_commands(
                 _ => None,
             };
             bind_ground.filter(|a| matches_asset(a, r))
-        })
+        }).or_else(|| mod_overlay(&r.name, true).filter(|_| !drawn_by_route))
     };
     let once = |r: &super::state_overlays::OverlayRef| {
-        OVERLAY_ASSETS.iter().copied().find(|a| matches_asset(a, r))
+        OVERLAY_ASSETS.iter().copied().find(|a| matches_asset(a, r)).or_else(|| mod_overlay(&r.name, false).filter(|_| !drawn_by_route))
     };
     match cue {
         Cue::Set { unit, state, cast, holds, linked } => {
@@ -270,7 +281,7 @@ pub fn state_commands(
                 if let Some(skill) = paladin_aura_skill {
                     // Only suppress caster states owned by `confirmed_auras`. Target debuff 29
                     // shares `convictionfront` (120) with caster state 28 and needs its own draw.
-                    let owned_by_confirmed_aura = *state != 29
+                    let owned_by_confirmed_aura = !(*state == 29 && d2r_assets::skill_identity::installed_state(29))
                         && super::state_cues::confirmed_auras::installed()
                             .map_or(true, |t| t.drawn(*state).is_some());
                     if owned_by_confirmed_aura && super::state_cues::confirmed_auras::on() {
@@ -298,6 +309,10 @@ pub fn state_commands(
                     return true;
                 }
                 if !matches!(owner, OverlayRecipient::Local { .. }) {
+                    return false;
+                }
+                // Only the skills of the installed game are drawn by a class; a mod's own skill leaves its state to these rows.
+                if !crate::state_fx::installed_skill_sets(*state) {
                     return false;
                 }
                 // Local Sorceress already renders Frozen/Shiver/Chilling Armor (38/39/40), Energy Shield (86) and

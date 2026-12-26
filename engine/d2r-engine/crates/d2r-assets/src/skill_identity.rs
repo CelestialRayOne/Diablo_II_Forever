@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 const SKILLS: &str = "data/global/excel/skills.txt";
 const MISSILES: &str = "data/global/excel/missiles.txt";
+const STATES: &str = "data/global/excel/states.txt";
 
 /// skills.txt columns that decide a skill's presentation.
 const SKILL_COLUMNS: [&str; 13] = [
@@ -189,6 +190,25 @@ pub fn game_missile(id: u16) -> u16 {
     gamefiles::active().map_or(id, |gf| gf.skill_identity().game_missile(id))
 }
 
+/// Whether states.txt row `state` still names the installed game's state. Code that knows a state by its number asks this:
+/// a mod may put another state in the row.
+pub fn installed_state(state: u16) -> bool {
+    static MOVED: std::sync::OnceLock<HashSet<u16>> = std::sync::OnceLock::new();
+    let Some(files) = gamefiles::active().filter(|f| f.has_overlays()) else { return true };
+    let moved = MOVED.get_or_init(|| match (files.read(STATES), files.read_base(STATES)) {
+        (Ok(active), Ok(base)) => moved_rows(&active, &base, "state"),
+        _ => HashSet::new(),
+    });
+    !moved.contains(&state)
+}
+
+/// The rows whose `column` names something else in `active` than in `base`.
+fn moved_rows(active: &[u8], base: &[u8], column: &str) -> HashSet<u16> {
+    let (active, base) = (Table::parse(active), Table::parse(base));
+    let name = |t: &Table, i: usize| (i < t.rows.len()).then(|| t.cell(i, column).to_ascii_lowercase());
+    (0..base.rows.len()).filter(|&i| name(&active, i) != name(&base, i)).filter_map(|i| u16::try_from(i).ok()).collect()
+}
+
 /// [`look`] for the 16-bit numbers of the wire.
 pub fn look16(id: u16) -> u16 {
     u16::try_from(look(id.into())).unwrap_or(id)
@@ -250,6 +270,12 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_a_mod_gave_to_another_state_is_no_installed_state() {
+        let moved = moved_rows(b"State\t*ID\nshout\t0\nothertaunt\t1\nextra\t2\n", b"State\t*ID\nShout\t0\ntaunt\t1\n", "state");
+        assert_eq!(moved, HashSet::from([1]));
+    }
 
     #[test]
     fn a_state_machine_follows_the_renderers_numbers() {

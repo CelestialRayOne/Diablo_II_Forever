@@ -553,9 +553,36 @@ pub fn hd_missile(map: &Value, name: &str) -> Option<String> {
         "erruption crack 2" => "erruption_crack_2",
         "erruption smoke 1" => "erruption_smoke_1",
         "erruption smoke 2" => "erruption_smoke_2",
-        _ => return None,
+        _ => return own_entity(name, |path| d2r_assets::gamefiles::active().is_some_and(|files| files.contains(path))),
     };
     map.get(alias).and_then(Value::as_str).map(str::to_string)
+}
+
+/// The entity file a missile names itself. The game writes each row's own key into its table before it reads
+/// `missiles.json` and replaces only the names listed there (0x1406640c0, 0x140664411).
+fn own_entity(name: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let key = entity_key(name);
+    (!key.is_empty() && exists(&format!("data/hd/missiles/{key}.json"))).then_some(key)
+}
+
+/// The HD key of a table name, as the game makes it (0x1406669f0): lower case, `_` for every other character than a
+/// letter or digit (an apostrophe goes), and `_` before a capital and before the first digit after a letter.
+pub(crate) fn entity_key(name: &str) -> String {
+    let name = name.trim_end_matches([' ', ')']).as_bytes();
+    let mut key = String::with_capacity(name.len() + 4);
+    for (i, &c) in name.iter().enumerate() {
+        if !c.is_ascii_alphanumeric() {
+            if c != b'\'' {
+                key.push('_');
+            }
+            continue;
+        }
+        key.push(char::from(c.to_ascii_lowercase()));
+        if name.get(i + 1).is_some_and(|next| next.is_ascii_uppercase() || (!c.is_ascii_digit() && next.is_ascii_digit())) {
+            key.push('_');
+        }
+    }
+    key
 }
 
 /// Reader of original files (`rel` game path -> bytes).
@@ -6594,6 +6621,34 @@ pub use player_caster::{attach_other, release_due_other, set_other_roots, Caster
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missile_without_an_entry_uses_the_entity_of_its_own_name() {
+        for (name, key) in [("blizzard1", "blizzard_1"), ("FireBall", "fire_ball"), ("volcano debris 2", "volcano_debris_2"),
+            ("frozenhorror arcticblast1", "frozenhorror_arcticblast_1"), ("moltenboulder-flyingrocks", "moltenboulder_flyingrocks"),
+            ("Tyrael's 12 (old) ", "tyraels_12__old"), ("a1b2", "a_1b_2")] {
+            assert_eq!(entity_key(name), key, "{name}");
+        }
+        let there = |path: &str| path == "data/hd/missiles/ember_2.json";
+        assert_eq!(own_entity("ember2", there).as_deref(), Some("ember_2"));
+        assert_eq!(own_entity("ember", there), None);
+    }
+
+    /// Which missiles of the mod are drawn only because of [`own_entity`].
+    #[test]
+    #[ignore = "live: needs D2R_MOD_DIR, D2R_GAME and D2R_GAME_FILES"]
+    fn mod_missiles_with_their_own_entity() {
+        let game = crate::map_particles::generic::census_tests::mount();
+        let read = |rel: &str| game.read(rel).map_err(|e| e.0);
+        let map = json_of(&read, MISSILES_JSON).unwrap();
+        for row in tsv_rows(&read(MISSILES_TXT).unwrap()) {
+            let Some(name) = row.get("Missile").filter(|n| !n.is_empty()) else { continue };
+            if map.get(entity_key(name)).is_none() && let Some(entity) = own_entity(name, |p| game.contains(p)) {
+                println!("own entity\t{name}\t{entity}\t{:?}", hd_missile(&map, name));
+                assert!(hd_missile(&map, name).is_some(), "{name}");
+            }
+        }
+    }
 
     #[test]
     fn an_overlay_without_weapon_flags_takes_every_state() {

@@ -5227,7 +5227,9 @@ impl Scene {
                         let (tinted, plain): (Vec<&str>, Vec<&str>) = paths.iter().map(String::as_str).partition(|p| mm::tint_of(p).is_some());
                         let mut sets = Vec::new();
                         if !plain.is_empty() {
-                            sets.push((crate::map_actor::ModelInstances::load(&mut src, &plain)?, None));
+                            // A skinned model (a sentry's bolt) flies in its bind pose.
+                            let models = mm::load_usable(&plain, |paths| crate::map_actor::ModelInstances::load_cloth(&mut src, paths, paths));
+                            sets.extend(models.map(|models| (models, None)));
                         }
                         for path in tinted {
                             sets.push((crate::map_actor::ModelInstances::load(&mut src, &[path])?, mm::tint_of(path)));

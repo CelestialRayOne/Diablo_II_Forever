@@ -21,6 +21,12 @@ enum Columns {
     WithClient,
 }
 
+/// The game creates `cltmissile` of every skill that names one and calls the client function after it (0x1402166e8), so a
+/// function that adds missiles of its own does not replace it.
+pub(crate) fn beside_the_client_function(skill: &super::Row) -> bool {
+    !matches!(int(skill, "srvdofunc").unwrap_or(0), 0 | 22) && skill.get("cltmissile").is_some_and(|v| !v.trim().is_empty())
+}
+
 impl TableCreate {
     fn creation(cx: &Ctx, columns: Columns) -> Result<(Creation, &'static str, i32), String> {
         let s = cx.skill;
@@ -65,6 +71,10 @@ impl Create for TableCreate {
         &[0, 22]
     }
     fn plan(&self, cx: &Ctx) -> Result<MissilePlan, String> {
+        if beside_the_client_function(cx.skill) {
+            // The client function brings the programs of its own missiles.
+            return table_chain_with_options(cx, Creation::Single, "cltmissile", 0, true);
+        }
         Self::resolve(cx, Columns::WithClient)
     }
 }

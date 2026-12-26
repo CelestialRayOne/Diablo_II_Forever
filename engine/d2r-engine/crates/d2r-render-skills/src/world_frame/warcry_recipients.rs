@@ -33,7 +33,7 @@ impl Recipient {
 pub fn witnessed(unit_type: u8, state: u16) -> bool {
     // 94 frenzy and 95 berserk (states.txt *ID on host 3.3.93847) join Shout 26, Battle Orders 32 and
     // Battle Command 51; the installed state rows resolve the drawing (`barbarian_warcries::Assets::state_source`).
-    matches!((unit_type, state), (0, 26 | 32 | 51 | 94 | 95 | 158))
+    matches!((unit_type, state), (0, 26 | 32 | 51 | 94 | 95 | 158)) && d2r_assets::skill_identity::installed_state(state)
 }
 
 /// [`witnessed`], plus Whirlwind 174 on other players. The local hero's Whirlwind overlay starts with its
@@ -47,7 +47,7 @@ pub fn witnessed_for(recipient: Recipient, state: u16) -> bool {
 /// Shout 26, Battle Orders 32, Battle Command 51 (allied mercs & summons receiving Barbarian or Call to Arms warcries),
 /// plus Taunt 27, Terror 56 (Howl / Grim Ward), and Battle Cry 89. `D2R_BARB_MONSTER_STATES=0` leaves them out.
 pub fn monster_state(state: u16) -> bool {
-    matches!(state, 26 | 27 | 32 | 51 | 56 | 89) && monster_states_on()
+    matches!(state, 26 | 27 | 32 | 51 | 56 | 89) && monster_states_on() && d2r_assets::skill_identity::installed_state(state)
 }
 
 /// `D2R_BARB_MONSTER_STATES=0` turns the monster debuff state overlays off.

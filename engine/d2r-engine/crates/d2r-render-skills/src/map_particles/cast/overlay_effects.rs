@@ -9,8 +9,8 @@ use crate::map_particles::castapi::diabclip::clip_plan;
 use crate::map_particles::castapi::overlay_clock::overlay_clock;
 use crate::prepared::packaging::{SimulationHost, EffectSimulation};
 use crate::world_frame::unit_overlay::{
-    OverlayAsset, HOLDS, MANA_SHRINE_PROGRAM, OPEN_WOUNDS_BLOOD_ID, REDEEMED_GHOST_ID, all_assets,
-    mana_shrine_context_on,
+    OverlayAsset, MANA_SHRINE_PROGRAM, OPEN_WOUNDS_BLOOD_ID, REDEEMED_GHOST_ID, all_assets,
+    is_hold, mana_shrine_context_on,
 };
 use d2r_particles::pvm::{EffectInstance, EffectProgram, InstanceConfig, SeedPolicy, UpdateContext};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ fn connected_assets() -> impl Iterator<Item = &'static OverlayAsset> {
 }
 
 fn held_asset(asset: &OverlayAsset) -> bool {
-    HOLDS.contains(asset) || warlock_demon::ground_asset() == Some(asset)
+    is_hold(asset.id) || warlock_demon::ground_asset() == Some(asset)
 }
 
 fn key(id: u16) -> u32 { BASE + u32::from(id) }
@@ -71,8 +71,7 @@ pub(super) fn plans(read: Read) -> Vec<(u32, Result<MissilePlan, String>)> {
             }
             let rows = rows.as_ref().map_err(Clone::clone)?;
             let row = rows.iter().find(|r| r.get("overlay").is_some_and(|s| s == asset.name)).ok_or("missing overlay row")?;
-            if row.get("*ID").and_then(|s| s.parse::<u16>().ok()) != Some(asset.id)
-                || !row.get("version").is_some_and(|s| matches!(s.as_str(), "0" | "100"))
+            if !row.get("version").is_some_and(|s| matches!(s.as_str(), "0" | "100"))
                 || !row.get("Character").is_some_and(|class| asset.definition.split('/').nth(3).is_some_and(|dir| dir.eq_ignore_ascii_case(class)))
             {
                 return Err(format!("{}: unsupported overlay row", asset.name));
@@ -257,6 +256,40 @@ impl EffectSimulation for OneShotOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Overlay rows of the mod's states that draw nothing, with the reason.
+    const NOTHING_TO_DRAW: [(&str, &str); 0] = [];
+
+    /// Every overlay the mod's states name has a drawing: held (`overlay1`, `overlay2`, the three of `pgsvoverlay`) and
+    /// played once (`castoverlay`, `removerlay`).
+    #[test]
+    #[ignore = "live: needs D2R_MOD_DIR, D2R_GAME and D2R_GAME_FILES"]
+    fn every_overlay_of_the_mods_states_has_a_drawing() {
+        use crate::world_frame::unit_overlay::{HOLDS, OVERLAY_ASSETS, mod_overlay};
+        let game = crate::map_particles::generic::census_tests::mount();
+        let read = |rel: &str| game.read(rel).map_err(|e| e.0);
+        let plans: std::collections::HashMap<_, _> = plans(&read).into_iter().collect();
+        let mut undrawn = std::collections::BTreeMap::new();
+        let mut drawn = 0;
+        for state in tsv_rows(&read("data/global/excel/states.txt").unwrap()) {
+            for (column, held) in [("overlay1", true), ("overlay2", true), ("pgsvoverlay", true), ("castoverlay", false), ("removerlay", false)] {
+                let Some(name) = state.get(column).filter(|n| !n.is_empty()) else { continue };
+                let known = if held { HOLDS.iter() } else { OVERLAY_ASSETS.iter() }.copied().find(|a| a.name.eq_ignore_ascii_case(name));
+                let why = match known.or_else(|| mod_overlay(name, held)) {
+                    None => "no definition".to_owned(),
+                    Some(asset) => match &plans[&key(asset.id)] {
+                        Ok(_) => { drawn += 1; continue }
+                        Err(e) => e.clone(),
+                    },
+                };
+                if !NOTHING_TO_DRAW.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                    undrawn.entry(format!("{name} {}: {why}", if held { "held" } else { "once" })).or_insert_with(Vec::new).push(state["state"].clone());
+                }
+            }
+        }
+        println!("{drawn} state overlays drawn");
+        assert!(undrawn.is_empty(), "{} without a drawing:\n{}", undrawn.len(), undrawn.iter().map(|(k, v)| format!("{k} {v:?}")).collect::<Vec<_>>().join("\n"));
+    }
 
     #[test]
     fn warlock_overlay_hit_sounds_match_tables() {

@@ -51,7 +51,7 @@ fn turn_unit(owner: StagedOverlayOwner) -> crate::map_particles::aura_turn::Unit
 }
 
 /// Zip 17 user report: the shrine buff above the hero "is wiggling left and right" while walking:
-/// a held shrine state overlay ([`crate::world_frame::unit_overlay::HOLDS`]) does not turn with its unit's
+/// a held shrine state overlay ([`crate::world_frame::unit_overlay::is_hold`]) does not turn with its unit's
 /// facing. Without a rotation the owner took the heading of the unit's facing, so every turn of a walked route turned
 /// the overhead sheet. SOURCE (STATIC, HD placement, Orientation14 /
 /// Facing21): the overlay entity's local transform is the height
@@ -62,7 +62,7 @@ fn turn_unit(owner: StagedOverlayOwner) -> crate::map_particles::aura_turn::Unit
 fn hold_fixed(row: u16) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("D2R_SHRINE_HOLD_FIXED").map_or(true, |v| v.trim() != "0"))
-        && crate::world_frame::unit_overlay::HOLDS.iter().any(|asset| asset.id == row)
+        && crate::world_frame::unit_overlay::is_hold(row)
 }
 
 #[derive(Default)]

@@ -418,10 +418,130 @@ pub fn npc_alert_on() -> bool {
     std::env::var("D2R_NPC_ALERT").map_or(true, |v| v.trim() != "0")
 }
 
-/// Every row the overlay host prepares: the one-shot rows, the held rows (with the NPC alert) and the ground-item gleam.
+/// The overlay.txt rows of a mounted mod beside the known ones. The numbers of [`OVERLAY_ASSETS`] and [`HOLDS`] are the
+/// installed game's and only keys here: a mod may move its rows, so a row is found by its name.
+#[derive(Default)]
+pub struct ModOverlays {
+    once: Vec<OverlayAsset>,
+    holds: Vec<OverlayAsset>,
+    /// overlay.txt row of every name, in lower case.
+    rows: std::collections::HashMap<String, u16>,
+}
+
+const MOD_ONCE: u16 = 0x4000;
+const MOD_HOLD: u16 = 0x6000;
+
+impl ModOverlays {
+    /// `exists`: whether the mod or the game has this overlay definition.
+    fn parse(overlays: &str, states: &str, exists: impl Fn(&str) -> bool) -> Self {
+        let table = |text: &'_ str, columns: &[&str]| -> Vec<Vec<String>> {
+            let mut lines = text.lines();
+            let head: Vec<&str> = lines.next().unwrap_or_default().split('\t').map(str::trim).collect();
+            let at: Vec<_> = columns.iter().map(|c| head.iter().position(|h| h == c)).collect();
+            lines.map(|l| {
+                let cells: Vec<&str> = l.split('\t').collect();
+                at.iter().map(|c| c.and_then(|c| cells.get(c)).map_or("", |v| v.trim()).to_owned()).collect()
+            }).collect()
+        };
+        let rows = table(overlays, &["overlay", "Character", "1ofN"]);
+        let mut out = Self::default();
+        for (i, row) in rows.iter().enumerate().filter(|(_, r)| !r[0].is_empty()) {
+            out.rows.entry(row[0].to_ascii_lowercase()).or_insert(i as u16);
+        }
+        // The held rows: what states.txt names, with the variants after it.
+        let mut held = std::collections::BTreeSet::new();
+        for state in table(states, &["overlay1", "overlay2", "pgsvoverlay"]) {
+            for (column, name) in state.iter().enumerate() {
+                let Some(&first) = out.rows.get(&name.to_ascii_lowercase()) else { continue };
+                let more = if column == 2 { 3 } else { rows[usize::from(first)][2].parse().unwrap_or(1).max(1) };
+                held.extend(first..first + more);
+            }
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let (id, name) = (i as u16, &row[0]);
+            if out.rows.get(&name.to_ascii_lowercase()) != Some(&id) || row[1].is_empty() {
+                continue;
+            }
+            let known = |list: &[OverlayAsset]| list.iter().any(|a| a.name.eq_ignore_ascii_case(name));
+            let (once, hold) = (!known(&OVERLAY_ASSETS), held.contains(&id) && !known(&HOLDS));
+            if !once && !hold {
+                continue;
+            }
+            let Some(definition) = definition_of(&row[1], name, &exists) else { continue };
+            let asset = |id| OverlayAsset { id, name: Box::leak(name.clone().into_boxed_str()), definition: Box::leak(definition.clone().into_boxed_str()) };
+            out.once.extend(once.then(|| asset(MOD_ONCE + id)));
+            out.holds.extend(hold.then(|| asset(MOD_HOLD + id)));
+        }
+        out
+    }
+}
+
+/// The definition of an overlay row: `<name>.json`, or the key the game makes of the name (`spark1`: `spark_1.json`).
+fn definition_of(folder: &str, name: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let path = |file: &str| format!("data/hd/overlays/{folder}/{file}.json").to_ascii_lowercase();
+    [path(name), path(&crate::map_particles::cast::entity_key(name))].into_iter().find(|p| exists(p))
+}
+
+/// The rows of the mounted mods; none without one.
+pub fn mod_overlays() -> &'static ModOverlays {
+    static ROWS: std::sync::OnceLock<ModOverlays> = std::sync::OnceLock::new();
+    static NONE: std::sync::LazyLock<ModOverlays> = std::sync::LazyLock::new(ModOverlays::default);
+    let Some(files) = d2r_assets::gamefiles::active().filter(|f| f.has_overlays()) else { return &NONE };
+    ROWS.get_or_init(|| {
+        let text = |rel: &str| files.read(rel).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let rows = ModOverlays::parse(&text("data/global/excel/overlay.txt"), &text("data/global/excel/states.txt"), |p| files.read(p).is_ok());
+        eprintln!("overlays of the mounted mods: {} played once, {} held", rows.once.len(), rows.holds.len());
+        rows
+    })
+}
+
+/// The mod's own row `name`, played once or held by a state.
+pub fn mod_overlay(name: &str, held: bool) -> Option<OverlayAsset> {
+    let rows = mod_overlays();
+    if held { &rows.holds } else { &rows.once }.iter().copied().find(|a| a.name.eq_ignore_ascii_case(name))
+}
+
+/// Whether the overlay with this key loops until its state ends.
+pub fn is_hold(id: u16) -> bool {
+    id & MOD_HOLD == MOD_HOLD || HOLDS.iter().any(|a| a.id == id)
+}
+
+/// The overlay.txt row of the overlay with this key.
+pub fn table_row(id: u16) -> u16 {
+    if id >= MOD_ONCE {
+        return id & !MOD_HOLD;
+    }
+    let name = OVERLAY_ASSETS.iter().chain(&HOLDS).find(|a| a.id == id).map(|a| a.name.to_ascii_lowercase());
+    name.and_then(|n| mod_overlays().rows.get(&n).copied()).unwrap_or(id)
+}
+
+/// Every row the overlay host prepares: the one-shot rows, the held rows (with the NPC alert), those of the mounted mods
+/// and the ground-item gleam.
 pub fn all_assets() -> impl Iterator<Item = &'static OverlayAsset> {
-    OVERLAY_ASSETS.iter().chain(HOLDS.iter().filter(|_| holds_on()))
+    let mods = mod_overlays();
+    OVERLAY_ASSETS.iter().chain(&mods.once).chain(HOLDS.iter().chain(&mods.holds).filter(|_| holds_on()))
         .chain(std::iter::once(&ITEM_GLEAM).filter(|_| item_gleam_on()))
+}
+
+#[cfg(test)]
+mod mod_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn a_mod_brings_its_own_rows_and_may_move_the_known_ones() {
+        let overlays = "overlay\tCharacter\t1ofN\nnull\t\t\nwarmup\tcommon\t1\nglow\tcommon\t2\nglow_b\tcommon\t2\nspark1\tcommon\t1\nquickness\tassassin\t1\nnofile\tcommon\t1\n";
+        let states = "state\toverlay1\toverlay2\tpgsvoverlay\na\tglow\t\t\nb\tquickness\tspark1\t\nc\tnofile\t\t\n";
+        let rows = ModOverlays::parse(overlays, states, |p| !p.contains("nofile") && !p.ends_with("/spark1.json"));
+        let list = |l: &[OverlayAsset]| l.iter().map(|a| (a.id & !MOD_HOLD, a.name, a.definition)).collect::<Vec<_>>();
+        let (glow, glow_b, spark) = ((2, "glow", "data/hd/overlays/common/glow.json"), (3, "glow_b", "data/hd/overlays/common/glow_b.json"),
+            (4, "spark1", "data/hd/overlays/common/spark_1.json"));
+        // `quickness` is a known held row, so only its place in the table is taken from the mod.
+        assert_eq!(list(&rows.holds), [glow, glow_b, spark]);
+        assert_eq!(list(&rows.once), [(1, "warmup", "data/hd/overlays/common/warmup.json"), glow, glow_b, spark, (5, "quickness", "data/hd/overlays/assassin/quickness.json")]);
+        assert_eq!(rows.rows["quickness"], 5);
+        assert!(rows.holds.iter().all(|a| is_hold(a.id)) && !rows.once.iter().any(|a| is_hold(a.id)));
+        assert_eq!(table_row(rows.holds[2].id), 4);
+    }
 }
 
 #[cfg(test)]

@@ -417,16 +417,22 @@ pub fn ring_action(skill: u32, clip: &str, clip_s: f32) -> Option<(cast::Release
     timing::for_state(skill, clip, clip_s)
 }
 
-/// A class skill that plays here: (skill id, class code) of the rows [`class_plans`] admits.
+/// A class skill that plays here: (skill id, class code) of the rows [`class_plans`] admits. The installed Sorceress skills
+/// have their own plans in [`cast`]; those a mod gives her go the way of every class.
 pub fn class_skill_rows(skills: &[BTreeMap<String, String>]) -> Vec<(u32, String, String)> {
+    class_skill_rows_of(skills, retail)
+}
+
+fn class_skill_rows_of(skills: &[BTreeMap<String, String>], retail: impl Fn(u32) -> bool) -> Vec<(u32, String, String)> {
     skills
         .iter()
         .filter_map(|s| {
-            let class = s.get("charclass").map(|c| c.trim()).filter(|c| !c.is_empty() && *c != "sor")?;
+            let class = s.get("charclass").map(|c| c.trim()).filter(|c| !c.is_empty())?;
             if int(s, "passive") == Some(1) {
                 return None;
             }
             let id = u32::try_from(int(s, "*Id")?).ok()?;
+            (class != "sor" || !retail(id)).then_some(())?;
             Some((id, class.to_string(), s.get("skill").cloned().unwrap_or_default()))
         })
         .collect()
@@ -2128,22 +2134,22 @@ pub fn class_plans(read: Read, print: bool) -> Vec<(u32, Result<MissilePlan, Str
             out.push((id, plan));
             continue;
         }
-        if target_state::is_target_state_row(row) {
+        // The server says when a state starts and ends, and the overlays of its row follow it (`wire::unit_overlay_visual`).
+        // Only the installed skills foresee it at the cast.
+        if hard && target_state::is_target_state_row(row) {
             let plan = TargetStatePlan::read(r, id, row, &states, &overlays, caster.clone()).map(|target| {
                 let plan = target.plan();
                 lines.push((id, format!("{name} ({id}, {class}): {}", target.summary())));
                 register_state(id, ClassStatePlan::TargetState(target));
                 plan
             });
-            if hard || plan.is_ok() {
-                if let Err(e) = &plan {
-                    lines.push((id, format!("{name} ({id}, {class}): WITHHELD (target state: {e})")));
-                }
-                out.push((id, plan));
-                continue;
+            if let Err(e) = &plan {
+                lines.push((id, format!("{name} ({id}, {class}): WITHHELD (target state: {e})")));
             }
+            out.push((id, plan));
+            continue;
         }
-        if is_state_skill(row, &states) {
+        if hard && is_state_skill(row, &states) {
             let plan = class_buff_plan(r, id, row, &states, &overlays, &caster).map(|b| {
                 let top = plan_of_buff(&b);
                 let ov = |o: &Option<CasterPlan>| o.as_ref().map_or("none".to_string(), |o| format!("{} -> {}", o.overlay, o.program));
@@ -2151,13 +2157,11 @@ pub fn class_plans(read: Read, print: bool) -> Vec<(u32, Result<MissilePlan, Str
                 register_state(id, ClassStatePlan::Buff(b, state_group(&skills, &states, row)));
                 top
             });
-            if hard || plan.is_ok() {
-                if let Err(e) = &plan {
-                    lines.push((id, format!("{name} ({id}, {class}): WITHHELD (state skill: {e})")));
-                }
-                out.push((id, plan));
-                continue;
+            if let Err(e) = &plan {
+                lines.push((id, format!("{name} ({id}, {class}): WITHHELD (state skill: {e})")));
             }
+            out.push((id, plan));
+            continue;
         }
         let plan = match resolve_class_plan(r, id, &name, hard, &caster) {
             Ok(ClassPlanSource::Missile(p)) => {
@@ -2346,6 +2350,7 @@ mod tests {
             row(&[("*Id", "9"), ("skill", "Critical Strike"), ("charclass", "ama"), ("passive", "1")]),
         ];
         let r = class_skill_rows(&skills);
+        assert!(class_skill_rows_of(&skills, |id| id != 36).iter().any(|r| r.0 == 36), "a Sorceress skill of a mod is a class skill");
         assert_eq!(r.iter().map(|(id, c, _)| (*id, c.as_str())).collect::<Vec<_>>(), vec![(6, "ama"), (8, "ama")]);
     }
 
