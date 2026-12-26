@@ -4643,7 +4643,7 @@ Odd	odd	1	1	x
                 // This catalog has no itemtypes.txt: the rune type and the fields after the name are UNRESOLVED.
                 rune: None,
                 charm: false,
-                find: None,
+                find: Some(Find::Known(Key { kind: Kind::Unique, id: 0 })),
                 event_item: None,
                 sockets: HoverField::Absent,
                 durability: HoverField::Unknown,
