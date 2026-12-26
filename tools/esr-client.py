@@ -1,14 +1,15 @@
 """Starts the ESR server and the graphical client on this PC, plays a scripted route and keeps screenshots.
-usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_LAG=ping,jitter,loss%] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
-The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home."""
-import os,subprocess,sys,time
+usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_CAP=seconds in the game] [ESR_LAG=ping,jitter,loss%] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
+The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home.
+Its private memory is written to memory.csv; above STOP_MB it is ended, so that it cannot take the machine down."""
+import ctypes,json,os,subprocess,sys,threading,time
 from pathlib import Path
 R=Path("E:/diablo 2 forever"); LANE=os.environ.get("LANE"); W=R/"lanes"/LANE if LANE else R; sys.path.insert(0,str(R/"engine/d2r-client/scripts"))
 from gpu_harness.serve_control import ServeControl
 from gpu_harness.common import base_env
 GAME=Path("F:/Diablo II Resurrected"); MODS=Path(os.environ.get("ESR_MODS",str(R/"mods"))); HOME=R/("run/client-home"+("-"+LANE if LANE else ""))
 cls=int(sys.argv[1]) if len(sys.argv)>1 else 0
-name=["Amy","Sory","Necky","Pally","Barby","Druey","Assy","Locky"][cls]; name=os.environ.get("ESR_NAME",name); port=4100+cls+(10*(1+sorted(p.name for p in (R/"lanes").iterdir()).index(LANE)) if LANE else 0); cap=60; JOIN=int(os.environ.get('JOIN_S','60'))
+name=["Amy","Sory","Necky","Pally","Barby","Druey","Assy","Locky"][cls]; name=os.environ.get("ESR_NAME",name); port=4100+cls+(10*(1+sorted(p.name for p in (R/"lanes").iterdir()).index(LANE)) if LANE else 0); cap=int(os.environ.get("ESR_CAP","60")); JOIN=int(os.environ.get('JOIN_S','60'))
 out=R/f"run/esr-client{'-'+LANE if LANE else ''}/{cls}"; saves=out/"d2r-saves"; frames=out/"frames"
 for d in(saves,frames,HOME): d.mkdir(parents=True,exist_ok=True)
 for f in [*frames.glob("*.png"),*saves.glob(f"{name}.d2s*")]: f.unlink()  # a backup of the last run's hero blocks the new one's save
@@ -32,13 +33,33 @@ class Server(ServeControl):
         subprocess.Popen=popen
         try: super().__init__(*a,**k)
         finally: subprocess.Popen=real
+STOP_MB=6000
+class Counters(ctypes.Structure): _fields_=[("size",ctypes.c_uint32),("faults",ctypes.c_uint32)]+[(n,ctypes.c_size_t) for n in "peak_resident resident a b c d private peak_private".split()]
+def end(process):
+    """The client's own warm server goes with it."""
+    subprocess.run(["taskkill","/T","/F","/PID",str(process.pid)],capture_output=True); process.wait()
+def watch(process,path):
+    c=Counters(); c.size=ctypes.sizeof(c); read=ctypes.windll.kernel32.K32GetProcessMemoryInfo; read.argtypes=[ctypes.c_void_p,ctypes.c_void_p,ctypes.c_uint32]
+    with open(path,"w") as f:
+        f.write("second,private MB,resident MB\n")
+        while process.poll() is None:
+            if read(int(process._handle),ctypes.byref(c),c.size):
+                f.write(f"{time.time()-t0:.0f},{c.private>>20},{c.resident>>20}\n"); f.flush()
+                if c.private>>20>STOP_MB: end(process); say("the client took",c.private>>20,"MB and was ended")
+            time.sleep(1)
 sys.path.insert(0,str(R/"tools"))
 from lag_proxy import Lag
 LAG=[float(x) for x in os.environ["ESR_LAG"].split(",")] if os.environ.get("ESR_LAG") else None; join=port+(100 if LAG else 0); lag=None
+def debug(cmd):
+    """A monster with "life" gets that life once it stands there."""
+    if cmd["op"]!="spawn-monster" or "life" not in cmd: return server.send({"cmd":"debug","name":name,**cmd})
+    try: server.debug("monster",name,guid=server.debug(name=name,**cmd)["guid"],life=cmd["life"])
+    except Exception as e: say("not placed:",e)
 t0=time.time(); say=lambda *a: print(f"[{time.time()-t0:5.1f}]",*a,flush=True)
 CLIENT=exe("d2r-client","d2r-client")
 fast=Path(str(CLIENT).replace("debug","release"))
 if fast.exists(): CLIENT=fast  # the release build runs at game speed
+CLIENT=Path(os.environ.get("ESR_CLIENT",CLIENT))
 server=Server(exe("d2-server","d2-server"),GAME,out/"server"); client=None; rc=None
 try:
     server.wait_ready(timeout_s=120); say("server ready")
@@ -58,6 +79,7 @@ try:
     env.update({k:v for k,v in os.environ.items() if k.startswith("D2R_")})  # one-off switches from the caller
     with open(out/"client.log","wb") as log:
         client=subprocess.Popen([str(CLIENT),"--mods-dir",str(MODS),"--d2r","realm","--test-drivers"],cwd=out,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+        threading.Thread(target=watch,args=(client,out/"memory.csv"),daemon=True).start()
         try:
             deadline=time.time()+JOIN; joined=False
             while time.time()<deadline and client.poll() is None and not joined:
@@ -67,11 +89,11 @@ try:
                     if os.environ.get("ESR_WARP"):
                         time.sleep(float(os.environ.get("ESR_WARP_S","12"))); server.send({"cmd":"debug","op":"warp","name":name,"level":int(os.environ["ESR_WARP"])}); say("warped")
                     for op in os.environ.get("ESR_DEBUG","").split(";"):  # "seconds {json};…" after the join
-                        if op.strip(): wait,cmd=op.strip().split(" ",1); time.sleep(float(wait)); server.send({"cmd":"debug","name":name,**__import__("json").loads(cmd)})
+                        if op.strip(): wait,cmd=op.strip().split(" ",1); time.sleep(float(wait)); debug(json.loads(cmd))
             rc=client.wait(timeout=cap+30 if joined else 1)
         except subprocess.TimeoutExpired: say("client did not end; stopping it")
 finally:
-    if client and client.poll() is None: client.kill(); client.wait()
+    if client and client.poll() is None: end(client)
     server.shutdown()
     if lag: lag.close(); say("lag: chunks",lag.chunks,"losses",lag.losses)
 say("client exit",rc,"; shots:",*[p.name for p in sorted(frames.glob("*.png"))])
