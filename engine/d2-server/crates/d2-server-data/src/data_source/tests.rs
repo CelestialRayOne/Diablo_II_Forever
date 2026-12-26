@@ -1318,3 +1318,19 @@ fn a_data_root_only_takes_profiles_its_layout_can_hold() {
     let io_error = io::Error::from(DataProfileMismatch { kind: DataKind::D2r, data_profile: D2r34Vanilla });
     assert_eq!(io_error.kind(), io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn sources_of_a_shared_root_build_a_thing_once() {
+    let archives = mod_archives();
+    let root = DataRoot::legacy(&archives.0);
+    let build = |source: &mut DataSource, value: u32| source.derived(b"thing", |_| io::Result::Ok(value)).unwrap();
+    let [mut one, mut two] = [(); 2].map(|()| root.open(false).unwrap());
+    assert_eq!((*build(&mut one, 1), *build(&mut two, 2)), (1, 2), "without sharing each has its own");
+
+    root.share_reads();
+    let [mut one, mut two] = [(); 2].map(|()| root.open(false).unwrap());
+    assert!(one.derived(b"thing", |_| Err::<u32, _>(io::Error::other("no"))).is_err());
+    let first = build(&mut one, 1);
+    assert!(Arc::ptr_eq(&first, &build(&mut two, 2)));
+    assert_eq!(*two.derived(b"other", |_| io::Result::Ok(3_u32)).unwrap(), 3);
+}

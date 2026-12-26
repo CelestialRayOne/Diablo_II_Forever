@@ -26,6 +26,7 @@
 //! origin: the archive filename, the file's path under its directory, or `storage:` and its path
 //! in the installed storage.
 
+use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
@@ -263,6 +264,7 @@ struct SharedReads {
     members: Mutex<HashMap<String, Option<ArchiveMember>>>,
     compiled: Mutex<Option<Arc<CompiledTables>>>,
     stores: Mutex<Vec<Box<dyn MemberStore>>>,
+    derived: Mutex<HashMap<Vec<u8>, Arc<dyn Any + Send + Sync>>>,
 }
 
 /// The roots that share their reads ([`DataRoot::share_reads`]), each with one store per
@@ -549,6 +551,25 @@ impl AssetOverlays {
 }
 
 impl DataSource {
+    /// What `make` builds from this root's files, built once for all sources that share their reads. Each user of
+    /// a `key` asks for the same type. Without sharing the caller gets its own.
+    pub fn derived<T: Any + Send + Sync, E>(
+        &mut self,
+        key: &[u8],
+        make: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
+        let shared = self.shared.clone();
+        let ready = shared.as_ref().and_then(|shared| lock(&shared.derived).get(key).cloned());
+        if let Some(ready) = ready.and_then(|ready| ready.downcast().ok()) {
+            return Ok(ready);
+        }
+        let made = Arc::new(make(self)?);
+        let Some(shared) = shared else { return Ok(made) };
+        // Two games may have built it at the same time: both take the first one.
+        let first = lock(&shared.derived).entry(key.to_owned()).or_insert_with(|| made.clone() as Arc<dyn Any + Send + Sync>).clone();
+        Ok(first.downcast().unwrap_or(made))
+    }
+
     /// Whether this source can supply a member, including converted and compiled members.
     pub fn contains(&mut self, member: &str) -> Result<bool, ArchiveError> {
         if let Some(index) = &self.overlays {

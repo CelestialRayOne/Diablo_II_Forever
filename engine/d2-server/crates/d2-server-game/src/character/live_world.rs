@@ -2138,6 +2138,12 @@ impl LiveData {
         live_world_act::read_world_tables(data_root, expansion, difficulty)
     }
 
+    /// Loaded once for all games of a root that shares its reads.
+    fn shared(data_root: &DataRoot, expansion: bool, difficulty: u8) -> io::Result<Self> {
+        let mut archives = data_root.open(expansion).map_err(io::Error::other)?;
+        archives.derived(b"live data", |_| Self::load(data_root, expansion, difficulty)).map(|data| (*data).clone())
+    }
+
     pub fn load(data_root: &DataRoot, expansion: bool, _difficulty: u8) -> io::Result<Self> {
         let mut archives = data_root.open(expansion).map_err(io::Error::other)?;
         let calendar = live_world_terror::load(data_root, &mut archives)?;
@@ -2351,7 +2357,7 @@ impl LiveWorld {
             {
                 data
             }
-            _ => LiveData::load(data_root, expansion, difficulty)?,
+            _ => LiveData::shared(data_root, expansion, difficulty)?,
         };
         let LiveData { data_root: loaded_root, calendar, tohit_factors, loot, hirelings, anim, arena, npc_tables, superuniques, .. } = data;
         // The preloaded bank is profile-agnostic: a game with another profile runs its own copy of the tables.

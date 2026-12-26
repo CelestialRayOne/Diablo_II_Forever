@@ -1050,6 +1050,11 @@ pub fn serve_until_with_options(
             "realm mode needs one or two live game slots"
         }));
     }
+    // Every game of the realm reads the same files and tables.
+    data_root.share_reads();
+    if data_root.is_native_d2r() {
+        data_root.for_native_edition(1).share_reads();
+    }
     let mut archives = data_root.open(true).map_err(io::Error::other)?;
     let data_build = archives.data_build().map_err(io::Error::other)?;
     let (tables, profile) = if data_root.is_native_d2r() {
