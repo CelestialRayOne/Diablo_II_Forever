@@ -1421,6 +1421,8 @@ mod tests {
         let mut draft = Draft {
             backpack: Vec::new(),
             personal: Vec::new(),
+            cube: Vec::new(),
+            cube_bounds: (3, 4),
             backpack_bounds: (10, 4),
             personal_bounds: (10, 10),
             stash: Stash::empty_for(d2_save::d2r::D2RLOADER_VERSION),
