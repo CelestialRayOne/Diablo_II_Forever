@@ -204,6 +204,7 @@ pub(crate) mod flag {
     pub(crate) const L_UNDEAD: usize = 11;
     pub(crate) const H_UNDEAD: usize = 12;
     pub(crate) const DEMON: usize = 13;
+    pub(crate) const FLYING: usize = 14;
     pub(crate) const KILLABLE: usize = 15;
     /// Mark summoners so they do not count toward the level's spawn total.
     pub(crate) const NEVER_COUNT: usize = 18;

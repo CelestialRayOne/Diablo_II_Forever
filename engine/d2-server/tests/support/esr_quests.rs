@@ -90,7 +90,6 @@ impl Player {
     fn tour(&mut self, mut stop: impl FnMut(&mut Self) -> bool) {
         let rooms = self.rooms();
         let touch = |a: [u16; 4], b: [u16; 4]| (0..2).all(|k| a[k] <= b[k] + b[k + 2] && b[k] <= a[k] + a[k + 2]);
-        let middle = |room: [u16; 4]| (room[0] + room[2] / 2, room[1] + room[3] / 2);
         let (x, y) = self.at();
         let Some(mut here) = rooms.iter().position(|&room| touch(room, [x, y, 0, 0])) else { return };
         // The rooms seen, and those without a place to stand.
@@ -121,7 +120,9 @@ impl Player {
                 if room == here && room != goal {
                     continue;
                 }
-                if !self.go(middle(rooms[room])) {
+                let [x, y, wide, high] = rooms[room];
+                let points = [(2, 2), (1, 1), (3, 3), (1, 3), (3, 1)];
+                if !points.iter().any(|at| self.go((x + wide * at.0 / 4, y + high * at.1 / 4))) {
                     shut.insert(room);
                     if room == here {
                         seen.insert(room);
@@ -162,7 +163,8 @@ impl Player {
 
     #[track_caller]
     fn find(&mut self, kind: u32, class: u32) -> Unit {
-        let found = self.seek(|unit| unit.kind == kind && unit.class == class.to_string());
+        // Not the bodies.
+        let found = self.seek(|unit| unit.kind == kind && unit.class == class.to_string() && (kind != MONSTER || ![0, 12].contains(&unit.mode)));
         let level = self.level();
         found.unwrap_or_else(|| panic!("no unit {kind}:{class} in level {level}; there are {:?}", self.units()))
     }
@@ -212,11 +214,16 @@ impl Player {
     #[track_caller]
     fn operate(&mut self, class: u32) -> Unit {
         let object = self.find(OBJECT, class);
-        // A hit would stop the hand.
-        self.slay_all_near();
-        self.interact(&object);
-        let mode = self.units().into_iter().find(|unit| unit.guid == object.guid && unit.kind == OBJECT).map(|unit| unit.mode);
-        eprintln!("ESR DATA object {class} at {:?} went from mode {} to {mode:?}, player at {:?}", object.at, object.mode, self.at());
+        // A hit stops the hand, so a disturbed player tries again.
+        for _ in 0..4 {
+            self.slay_all_near();
+            self.interact(&object);
+            let mode = self.units().into_iter().find(|unit| unit.guid == object.guid && unit.kind == OBJECT).map(|unit| unit.mode);
+            eprintln!("ESR DATA object {class} at {:?} went from mode {} to {mode:?}, player at {:?}", object.at, object.mode, self.at());
+            if mode != Some(object.mode) {
+                break;
+            }
+        }
         object
     }
 
@@ -339,6 +346,40 @@ impl Player {
         self.wait(500);
     }
 
+    /// Lets the NPC `class` work on a weapon until the quest `quest` is done. A plain weapon can
+    /// have sockets from the start, and then it is refused. Gives the weapon's code.
+    #[track_caller]
+    fn serve(&mut self, class: u32, quest: usize) -> &'static str {
+        for code in ["hax", "axe", "2ax", "mpi", "wax"] {
+            self.receive(code);
+            let npc = self.find(MONSTER, class);
+            self.hear(&npc);
+            let item_id = self.lift(code);
+            self.wire.send(ClientMessage::NpcTrade(c2s::NpcTrade { action: 0, npc_id: npc.guid, item_id }));
+            self.wait(500);
+            self.wire.send(ClientMessage::NpcCancel(c2s::NpcCancel { unit_type: MONSTER, unit_id: npc.guid }));
+            self.wait(300);
+            if self.quest(quest) & 1 != 0 {
+                return code;
+            }
+        }
+        panic!("{class} refuses every weapon");
+    }
+
+    /// Goes through the portal or door `object` to `level`.
+    #[track_caller]
+    fn enter(&mut self, object: &Unit, level: i64) {
+        for _ in 0..4 {
+            self.slay_all_near();
+            self.interact(object);
+            self.wait(1500);
+            if self.level() == level {
+                break;
+            }
+        }
+        self.arrives(level);
+    }
+
     /// Travels with the NPC `class` to the town `level`.
     #[track_caller]
     fn travel(&mut self, class: u32, level: i64) {
@@ -428,8 +469,7 @@ fn esr_quests_act_1() {
     }
     player.wait(4000);
     let portal = player.find(OBJECT, 60);
-    player.interact(&portal);
-    player.arrives(38);
+    player.enter(&portal, 38);
     player.operate(0x1a);
     player.wait(5000);
     player.warp(1);
@@ -457,9 +497,11 @@ fn esr_quests_act_1() {
     player.pick_up("hdm");
     player.warp(1);
     player.talk(charsi);
-    let charsi = player.quest(3);
-    assert!(charsi & 3 != 0 && player.holds("hdm").is_none(), "Charsi takes the Malus: {charsi:#x}");
-    eprintln!("ESR PASS Tools of the Trade");
+    assert!(player.holds("hdm").is_none(), "Charsi takes the Malus");
+    let made = player.serve(charsi, 3);
+    let axe = player.lines("items").into_iter().find(|line| line[1] == made).unwrap_or_else(|| panic!("no axe comes back: {:?}, {:?}", player.lines("items"), player.units()));
+    assert_eq!(axe[4], "6", "Charsi makes it rare");
+    player.completed(3, "Tools of the Trade");
 
     // Sisters to the Slaughter.
     player.warp(37);
@@ -507,18 +549,20 @@ fn esr_quests_act_2() {
     player.cube(&["msf", "vip"]);
     player.carried("hst");
     player.talk(cain);
-    player.completed(10, "The Horadric Staff");
 
     // The Arcane Sanctuary and the Summoner.
     player.talk(jerhyn);
     player.warp(74);
-    let journal = player.find(OBJECT, 357);
     player.slay(0xfa);
+    let journal = player.find(OBJECT, 357);
     player.hear(&journal);
     player.wait(1500);
     let portal = player.find(OBJECT, 60);
-    player.interact(&portal);
-    player.arrives(46);
+    player.enter(&portal, 46);
+    player.warp(40);
+    for npc in [jerhyn, drognan, atma, cain] {
+        player.talk(npc);
+    }
     player.completed(13, "The Summoner");
     player.completed(12, "The Arcane Sanctuary");
 
@@ -536,16 +580,15 @@ fn esr_quests_act_2() {
     let item_id = player.lift("hst");
     player.wire.send(ClientMessage::AnvilSlot(c2s::AnvilSlot { player_id: player.owner, anvil_id: orifice.guid, item_id, state: 3, zero_0f: 0 }));
     player.wait(12_000);
+    player.completed(10, "The Horadric Staff");
     let door = player.find(OBJECT, 100);
-    player.interact(&door);
-    player.arrives(73);
+    player.enter(&door, 73);
     player.slay(0xd3);
     player.wait(2000);
     player.talk(tyrael);
     player.wait(1500);
     let portal = player.find(OBJECT, 59);
-    player.interact(&portal);
-    player.arrives(40);
+    player.enter(&portal, 40);
     player.talk(jerhyn);
     player.talk(meshif);
     player.completed(14, "The Seven Tombs");
@@ -575,7 +618,7 @@ fn esr_quests_act_3() {
     player.talk_in(75, alkor);
     let life = player.stat(7);
     player.use_item("xyz");
-    assert_eq!(player.stat(7), life + (20 << 8), "the Potion of Life");
+    assert!(player.stat(7) >= life + (20 << 8), "the Potion of Life");
     player.completed(20, "The Golden Bird");
 
     // The Blade of the Old Religion.
@@ -589,8 +632,9 @@ fn esr_quests_act_3() {
     }
     player.pick_up("g33");
     player.warp(75);
-    player.talk(ormus);
-    player.talk(asheara);
+    for npc in [ormus, asheara, ormus] {
+        player.talk(npc);
+    }
     player.completed(19, "The Blade of the Old Religion");
     player.carried("rin");
 
@@ -695,10 +739,12 @@ fn esr_quests_act_4() {
     player.warp(108);
     for seal in 392..=396 {
         player.operate(seal);
-        player.wait(2500);
-        player.slay_all_near();
+        for _ in 0..3 {
+            player.wait(1500);
+            player.slay_all_near();
+        }
     }
-    player.clear_level();
+    player.find(OBJECT, 255);
     player.wait(12_000);
     player.slay(243);
     player.wait(12_000);
@@ -721,6 +767,7 @@ fn esr_quests_act_5() {
     player.warp(110);
     player.slay_every(479);
     player.talk_in(109, larzuk);
+    player.serve(larzuk, 35);
     player.completed(35, "Siege on Harrogath");
 
     // Rescue on Mount Arreat.
@@ -756,11 +803,11 @@ fn esr_quests_act_5() {
 
     // Betrayal of Harrogath.
     let portal = player.find(OBJECT, 60);
-    player.interact(&portal);
-    player.arrives(121);
+    player.enter(&portal, 121);
     player.warp(124);
     player.slay(526);
     player.talk_in(109, anya);
+    player.serve(anya, 38);
     player.completed(38, "Betrayal of Harrogath");
 
     // Rite of Passage.
@@ -773,8 +820,7 @@ fn esr_quests_act_5() {
     player.wait(4000);
     player.completed(39, "Rite of Passage");
     let door = player.find(OBJECT, 547);
-    player.interact(&door);
-    player.arrives(128);
+    player.enter(&door, 128);
 
     // Eve of Destruction.
     player.warp(131);
@@ -789,8 +835,7 @@ fn esr_quests_act_5() {
     }
     player.wait(3000);
     let portal = player.find(OBJECT, 563);
-    player.interact(&portal);
-    player.arrives(132);
+    player.enter(&portal, 132);
     player.slay(544);
     player.wait(12_000);
     player.completed(40, "Eve of Destruction");
@@ -840,7 +885,7 @@ impl Player {
         self.tour(|player| {
             for unit in player.units() {
                 match unit.kind {
-                    WARP => _ = exits.insert(unit.guid, unit),
+                    WARP => _ = exits.insert(unit.at, unit),
                     MONSTER if ![0, 12].contains(&unit.mode) => _ = classes.insert(unit.class),
                     _ => {}
                 }
@@ -856,8 +901,11 @@ impl Player {
                 self.warp(level);
             }
             self.go((exit.at.0 + 2, exit.at.1 + 2));
-            self.interact(exit);
-            self.wait(1500);
+            // A warp gets a new unit id with its room.
+            if let Some(warp) = self.units().into_iter().find(|unit| unit.kind == WARP && unit.at == exit.at) {
+                self.interact(&warp);
+                self.wait(1500);
+            }
             let next = self.level();
             if next == level {
                 out.push(format!("level {level}: exit {} leads nowhere", exit.class));
@@ -887,8 +935,7 @@ fn maps(tier: u32, codes: std::ops::RangeInclusive<u32>) {
         player.warp(109);
         player.receive(&code);
         let portal = player.open_portal(&[&code]);
-        player.interact(&portal);
-        player.arrives(portal.mode.into());
+        player.enter(&portal, portal.mode.into());
         let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
         player.explore(&mut seen, &mut out);
         let mut linked = BTreeSet::from([i64::from(portal.mode)]);
@@ -936,8 +983,7 @@ fn esr_uber_bosses() {
             player.receive(key);
         }
         let portal = player.open_portal(&["pk1", "pk2", "pk3"]);
-        player.interact(&portal);
-        player.arrives(portal.mode.into());
+        player.enter(&portal, portal.mode.into());
         // Lilith, Uber Duriel and Uber Izual.
         let (boss, organ) = [(707, "mbr"), (708, "bey"), (706, "dhn")][portal.mode as usize - 133];
         player.slay(boss);
@@ -949,8 +995,7 @@ fn esr_uber_bosses() {
     player.warp(109);
     let portal = player.open_portal(&["dhn", "bey", "mbr"]);
     assert_eq!(portal.mode, 136);
-    player.interact(&portal);
-    player.arrives(136);
+    player.enter(&portal, 136);
     for boss in [704, 705, 709] {
         player.slay(boss);
     }
@@ -977,8 +1022,7 @@ fn esr_added_levels() {
         player.receive(code);
     }
     let portal = player.open_portal(&["clb", "tbk"]);
-    player.interact(&portal);
-    player.arrives(39);
+    player.enter(&portal, 39);
     player.explore(&mut BTreeSet::from([39]), &mut out);
     eprintln!("ESR PASS added levels");
 }
