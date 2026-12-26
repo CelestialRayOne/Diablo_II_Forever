@@ -906,7 +906,9 @@ impl World<'_> {
         let town = self.create_object(map, RED_PORTAL, point, town_room, 0)?;
         self.object_mut(town).expect("created").timer_owner = Some(owner);
         let mut spawns = Vec::new();
-        let linked = if self.population.uses_preset_spawns(wild) && self.population.has_preset_spawn(target, SPAWN_TOWN_PORTAL) {
+        // ESR's maps start in levels without an arrival marker, where any free place serves.
+        let marked = self.population.uses_preset_spawns(wild) && self.population.has_preset_spawn(target, SPAWN_TOWN_PORTAL);
+        let linked = if marked || self.population.tables().data_profile().is_d2rloader() {
             self.link_portal(map, town, target, PortalReturn::Standard, &mut spawns)
         } else {
             Ok(None)

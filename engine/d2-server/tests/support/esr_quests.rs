@@ -369,13 +369,16 @@ impl Player {
     /// Goes through the portal or door `object` to `level`.
     #[track_caller]
     fn enter(&mut self, object: &Unit, level: i64) {
-        for _ in 0..4 {
+        // Some stand in a wall and open to one side only.
+        for (x, y) in [(2, 2), (4, 0), (0, 4), (-4, 0), (0, -4)] {
             self.slay_all_near();
+            self.go((object.at.0.wrapping_add_signed(x), object.at.1.wrapping_add_signed(y)));
             self.interact(object);
             self.wait(1500);
             if self.level() == level {
                 break;
             }
+            eprintln!("ESR DATA {} {} at {:?} stays shut for the player at {:?}", object.class, object.guid, object.at, self.at());
         }
         self.arrives(level);
     }
@@ -668,9 +671,12 @@ fn esr_quests_act_3() {
     player.cube(&["qey", "qbr", "qhr", "qf1"]);
     player.wield("qf2");
     let orb = player.find(OBJECT, 404);
-    for _ in 0..3 {
+    for _ in 0..4 {
+        player.slay_all_near();
         player.interact(&orb);
         player.wait(1500);
+        let orb = player.units().into_iter().find(|unit| unit.guid == orb.guid);
+        eprintln!("ESR DATA the orb {orb:?}, player at {:?} with {:?}", player.at(), player.lines("items"));
     }
     player.wait(3000);
     player.completed(18, "Khalim's Will");
@@ -812,7 +818,9 @@ fn esr_quests_act_5() {
 
     // Rite of Passage.
     player.warp(120);
-    player.operate(546);
+    let altar = player.find(OBJECT, 546);
+    player.slay_all_near();
+    player.hear(&altar);
     player.wait(6000);
     for ancient in 540..=542 {
         player.slay(ancient);
