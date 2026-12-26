@@ -28,6 +28,7 @@ pub fn at(bytes: &[u8], family: &str, index: u32) -> Result<(Vec<u8>, Selected)>
 }
 
 /// Shader resources by family (`data/hd/shaders/<family>.bin`), loaded and parsed once per session.
+#[derive(Default)]
 pub struct Uber {
     files: BTreeMap<String, OwnedShaderResource>,
 }

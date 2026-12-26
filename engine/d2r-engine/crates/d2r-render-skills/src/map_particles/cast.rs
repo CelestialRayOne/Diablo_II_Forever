@@ -2109,6 +2109,7 @@ fn build_phased_mode(cat: &mut Catalogue, repo: &Path, mut first: Option<(&BTree
     let mut plans: BTreeMap<u32, std::result::Result<MissilePlan, String>> = admitted().into_iter().map(|s| (s, plan_for_class(s))).collect();
     lap("skill plans", &mut build_timings);
     if d2r_assets::gamefiles::active().is_some_and(|game| game.has_overlays()) {
+        let _shared = super::generic::SharedTables::enter();
         for id in read(SKILLS_TXT).map(|b| tsv_rows(&b)).unwrap_or_default().iter().filter_map(|r| int(r, "*Id").and_then(|i| u32::try_from(i).ok())) {
             if retail(id) || plans.contains_key(&id) { continue; }
             if let Some(gc) = super::castapi::generic_cast(id) { plans.insert(id, Ok(gc.pack_plan())); }

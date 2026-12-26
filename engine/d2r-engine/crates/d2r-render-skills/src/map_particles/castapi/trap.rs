@@ -234,8 +234,9 @@ static MONSTER_TABLES: Mutex<Option<Result<Arc<MonsterTables>, String>>> = Mutex
 static MONSTER_MISSILES_CACHE: Mutex<BTreeMap<(String, String), Option<MonsterMissileSpec>>> = Mutex::new(BTreeMap::new());
 static PLANS: Mutex<BTreeMap<(u32, u8), Result<Arc<TrapPlan>, String>>> = Mutex::new(BTreeMap::new());
 static LINES: Mutex<(u32, BTreeMap<u32, u32>)> = Mutex::new((0, BTreeMap::new()));
-/// The local player's hard (base) skill ranks by skill id (`blvl` in the skill calcs).
+/// The skills.txt columns [`blvl_term`] reads, of every row.
 static SKILL_ROWS: Mutex<Option<Arc<Vec<BTreeMap<String, String>>>>> = Mutex::new(None);
+/// The local player's hard (base) skill ranks by skill id (`blvl` in the skill calcs).
 static BLVL: Mutex<BTreeMap<u32, u8>> = Mutex::new(BTreeMap::new());
 
 /// The host's local player hard rank of `skill` (`None`: unknown). HOST POLICY: a trap is the local player's own
@@ -611,7 +612,7 @@ impl MonsterTables {
             if let Some(id) = int(r, "*ID") {
                 missiles_by_id.insert(id, lower.clone());
             }
-            missiles.insert(lower, r.clone());
+            missiles.insert(lower, crate::map_particles::shared_tsv::filled(r));
         }
         let missiles_json = json_of(read, MISSILES_JSON)?;
         let animdata = read(crate::map_avatar::diablo_timing::ANIMDATA).ok();
@@ -1614,6 +1615,11 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
     }
 }
 
+/// The columns [`blvl_term`] reads: the rows stay for the session, and skills.txt has 300 more columns.
+fn calc_columns(r: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    ["skill", "*Id", "Param6"].iter().filter_map(|c| Some((c.to_string(), r.get(*c)?.clone()))).collect()
+}
+
 fn skill_row<'a>(rows: &'a [BTreeMap<String, String>], skill: u32) -> Result<&'a BTreeMap<String, String>, String> {
     rows.iter().find(|r| int(r, "*Id") == Some(skill as i32)).ok_or(format!("skills.txt has no row {skill}"))
 }
@@ -1634,7 +1640,7 @@ pub fn trap_plan(read: Read, skill: u32, level: u8) -> Result<TrapPlan, String> 
     let skills = tsv_rows(&read(SKILLS_TXT)?);
     if let Ok(mut g) = SKILL_ROWS.lock() {
         if g.is_none() {
-            *g = Some(Arc::new(skills.iter().cloned().collect()));
+            *g = Some(Arc::new(skills.iter().map(calc_columns).collect()));
         }
     }
     let s = skill_row(&skills, skill)?;
@@ -2268,6 +2274,14 @@ mod tests {
         assert_eq!(range_at("10 +  (lvl *  2)", 3), Some(16));
         assert_eq!(range_at("98", 7), Some(98));
         assert_eq!(range_at("lvl*2", 1), None);
+    }
+
+    #[test]
+    fn the_kept_skill_columns_answer_the_bolt_count() {
+        let row = |cells: &[(&str, &str)]| cells.iter().map(|(c, v)| (c.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let kept: Vec<_> = [row(&[("skill", "Shock Field"), ("*Id", "256"), ("Param6", "3"), ("anim", "TH")])].iter().map(calc_columns).collect();
+        assert_eq!(kept[0].len(), 3);
+        assert_eq!(blvl_term("ln12 + skill('Shock Field'.blvl)/skill('Shock Field'.par6)", &kept, |id| (id == 256).then_some(7)), Ok(2));
     }
 
     #[test]
