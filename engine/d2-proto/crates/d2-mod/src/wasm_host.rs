@@ -27,7 +27,8 @@
 //!   inbound call (`d2r_mod_init`, `d2r_mod_on_net_message`, `d2r_mod_on_packet`); hook callbacks see
 //!   the value from the most recent refresh.
 //! - `read_mod_file(path_ptr: i32, path_len: i32, out_ptr: i32, out_cap: i32) -> i32`
-//!   Reads a file relative to this mod's directory using the `read_asset` length protocol: if
+//!   `table:<name>` reads a declared table as JSON ([`crate::custom_table`]). Every other path
+//!   reads a file relative to this mod's directory using the `read_asset` length protocol: if
 //!   `out_cap == 0`, returns the file byte length without copying; otherwise copies the whole file
 //!   into `out_ptr` and returns the byte count. The path is UTF-8 (at most 1024 bytes), `/`
 //!   separated, and must consist only of plain components: absolute paths, `.`/`..`, backslashes,
@@ -922,6 +923,17 @@ impl ModPlugin for WasmPlugin {
                     let Ok(rel) = String::from_utf8(path_bytes) else {
                         return -3;
                     };
+                    if let Some(name) = rel.strip_prefix("table:") {
+                        let read = caller.data().mod_dir.as_deref().map(|dir| crate::custom_table::json_of(dir, name));
+                        let Some(Ok(json)) = read else { return -1 };
+                        if out_cap == 0 {
+                            return json.len() as i32;
+                        }
+                        if out_ptr < 0 || (out_cap as usize) < json.len() {
+                            return -2;
+                        }
+                        return write_out(&mut caller, out_ptr, out_cap, &json);
+                    }
                     let (file, len) = match open_mod_file(caller.data().mod_dir.as_deref(), &rel) {
                         Ok(opened) => opened,
                         Err(code) => return code,

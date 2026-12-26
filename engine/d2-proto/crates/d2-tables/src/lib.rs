@@ -5,14 +5,20 @@
 //! - [`calc`]: the formula cell compiler and bytecode evaluator for skill, missile and item formulas.
 //! - [`table`]: a tab-separated .txt table.
 //! - [`classic114`]: finds the classic 1.14d itemstatcost.txt in an installed classic game.
+//! - [`environment`]: a digest of what the enabled mods decide, to compare a host's files with a guest's.
 //! - [`fixed_rows`]: where a mod's tables hold the skills and missiles that have rules of their own.
+//! - [`logs`]: what a mod asks to see in the logs.
 //! - [`settings`]: the settings files a D2RLoader mod ships.
 //! - [`txt_tables`]: [`SaveTables`] read from a directory of .txt tables (the D2R tables are .txt files).
 
 pub mod calc;
 pub mod classic114;
 mod columns;
+pub mod decided;
+pub mod environment;
+pub mod extra_pages;
 pub mod fixed_rows;
+pub mod logs;
 pub mod profile;
 pub mod ascendancies;
 pub mod attack_rating;

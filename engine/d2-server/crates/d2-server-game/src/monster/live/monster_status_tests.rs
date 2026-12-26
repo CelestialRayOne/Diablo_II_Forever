@@ -389,3 +389,26 @@ fn a_loader_session_gets_the_rating_and_damage_of_a_hit() {
     assert_eq!(hands(&mut area, &mut game), Some(NativeEvent::SheetHands(expected)));
     assert_eq!(hands(&mut area, &mut game), None, "only when it changes");
 }
+
+#[test]
+fn the_sheet_shows_a_kick_with_its_own_percentage() {
+    const TALON: i32 = 6;
+    const TAIL: i32 = 7;
+    let (mut area, _game) = fixture(true);
+    let player = area.st.units.iter().find(|unit| unit.kind == UNIT_PLAYER).unwrap().id;
+    let mut skills = vec![combat::SkillRow::default(); 8];
+    for id in [TALON, TAIL] {
+        let row = &mut skills[id as usize];
+        row.flags = 0x200;
+        row.param[..2].copy_from_slice(&[25, 5]);
+        area.st.combat.skill_levels.entry(player).or_default().insert(id, 3);
+    }
+    skills[TAIL as usize].srvstfunc = 27;
+    area.st.combat.rules = Some(combat::CombatRules { skills: skills.into(), ..Default::default() });
+    area.st.units[player as usize].set(137, 10);
+    area.st.combat.left_skill.insert(player, TALON);
+    area.st.combat.right_skill.insert(player, TAIL);
+    let sides = area.with_ctx(|ctx| ctx.sheet_hands(player)).sides;
+    // Ten of the item's kick damage; 35 percent more at level three, and nothing of the parameters for the tail.
+    assert_eq!(sides.map(|side| side.physical), [[27 << 7; 2], [10 << 8; 2]]);
+}

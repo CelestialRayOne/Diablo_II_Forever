@@ -3,9 +3,9 @@
 //!
 //! Operations (`name` is a character in the game, compared without case):
 //!
-//! * `spawn-monster` `class` [`dx` `dy`] [`dead`]: a monster of MonStats row `class` next to the
+//! * `spawn-monster` `class` [`dx` `dy`] [`dead`] [`life`]: a monster of MonStats row `class` next to the
 //!   player, at its position moved by `dx`, `dy` (default 0 0) or the nearest free spot; when
-//!   `dead` is true, spawns the monster already in `mode::DEAD` (12) as a corpse;
+//!   `dead` is true, spawns the monster already in `mode::DEAD` (12) as a corpse; `life` is its life from the start;
 //! * `spawn-corpse` [`class`] [`dx` `dy` | `x` `y`] [`count`]: `count` (1 to 64, default 1) dead
 //!   monster corpses (`mode::DEAD` = 12) of MonStats row `class` (default 5, `zombie1`) at `(x, y)`
 //!   or the player's position moved by `dx`, `dy`;
@@ -26,7 +26,7 @@
 use serde_json::{Map, Value};
 
 use crate::builtins::dev_menu::SocketPlan;
-use crate::character::live_world::{DebugCommand, DebugReply, DebugValue};
+use super::{DebugCommand, DebugReply, DebugValue};
 
 const QUALITY_NAMES: [&str; 8] = [
     "low", "normal", "superior", "magic", "set", "rare", "unique", "crafted",
@@ -39,7 +39,7 @@ const MAX_CORPSE_SPAWN_COUNT: u32 = 64;
 const MAX_SOCKETS: u32 = 6;
 
 /// The player name and the operation of a `debug` command.
-pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugCommand), String> {
+pub fn parse(command: &Map<String, Value>) -> Result<(String, DebugCommand), String> {
     let op = command
         .get("op")
         .and_then(Value::as_str)
@@ -49,6 +49,11 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
         .ok_or("debug requires name: a character in the game")?;
+    Ok((name.to_owned(), operation(op, command)?))
+}
+
+/// The operation `op` with the fields of `command`.
+pub fn operation(op: &str, command: &Map<String, Value>) -> Result<DebugCommand, String> {
     let whole = |key: &str, default: Option<i32>| -> Result<i32, String> {
         match command.get(key) {
             None | Some(Value::Null) => default.ok_or_else(|| format!("{op} requires {key}")),
@@ -74,11 +79,13 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
             Some(_) => Err(format!("{key} is a boolean")),
         }
     };
-    let operation = match op {
+    let life = command.get("life").and_then(Value::as_i64).and_then(|life| i32::try_from(life).ok());
+    Ok(match op {
         "spawn-monster" => DebugCommand::SpawnMonster {
             class: at_least_zero("class", None)?,
             offset: [whole("dx", Some(0))?, whole("dy", Some(0))?],
             dead: optional_bool("dead")?,
+            life,
         },
         "spawn-corpse" => {
             let class = at_least_zero("class", Some(DEFAULT_CORPSE_CLASS))?;
@@ -130,12 +137,11 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
                 .and_then(Value::as_u64)
                 .and_then(|guid| u32::try_from(guid).ok())
                 .ok_or("monster requires guid: a unit id")?,
-            life: command.get("life").and_then(Value::as_i64).and_then(|life| i32::try_from(life).ok()),
+            life,
         },
         "trace" => DebugCommand::Trace,
         other => return Err(format!("unknown debug op {other:?}")),
-    };
-    Ok((name.to_owned(), operation))
+    })
 }
 
 fn socket_count(count: i32) -> Result<u32, String> {
@@ -199,7 +205,7 @@ fn quality(quality: Option<&Value>) -> Result<u8, String> {
 }
 
 /// The fields a `debug` event carries for a command's result.
-pub(crate) fn fields(reply: DebugReply) -> Map<String, Value> {
+pub fn fields(reply: DebugReply) -> Map<String, Value> {
     reply
         .into_iter()
         .map(|(key, value)| {
@@ -233,14 +239,16 @@ mod tests {
                 class: 392,
                 offset: [2, -1],
                 dead: false,
+                life: None,
             })
         );
         assert_eq!(
-            op(r#"{"op":"spawn-monster","name":"Alpha","class":271,"dy":null,"dead":true}"#),
+            op(r#"{"op":"spawn-monster","name":"Alpha","class":271,"dy":null,"dead":true,"life":512}"#),
             alpha(DebugCommand::SpawnMonster {
                 class: 271,
                 offset: [0, 0],
                 dead: true,
+                life: Some(512),
             })
         );
         assert_eq!(

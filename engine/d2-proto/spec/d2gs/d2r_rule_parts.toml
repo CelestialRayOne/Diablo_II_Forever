@@ -1,0 +1,23 @@
+doc = """Server-to-client list of the rule tables and settings files of the host's mods, sent right after ModManifest (0xE9)
+when CAP_D2RLOADER is negotiated. A client whose own files differ refuses in its ModHandshake (0xEA)."""
+seq = [
+  { id = "header", type = "header" },
+  { id = "parts", type = "part", repeat = "expr", repeat-expr = "header.count" },
+]
+
+[meta]
+id = "d2r_rule_parts"
+endian = "le"
+
+[types.header]
+seq = [
+  { id = "opcode", contents = [0xef] },
+  { id = "count", type = "u2", valid = { max = 4096 } },
+]
+
+[types.part]
+seq = [
+  { id = "digest", type = "u8" },
+  { id = "name_len", type = "u1", valid = { min = 1, max = 128 } },
+  { id = "name", size = "name_len" },
+]

@@ -91,7 +91,7 @@ fn page_field(p: Option<InvPage>) -> u8 {
         Some(InvPage::Cube) => 4,
         Some(InvPage::Stash) => 5,
         Some(InvPage::Belt) => 6,
-        Some(InvPage::Other(n)) => n + 1,
+        Some(InvPage::Other(_)) => 7,
     }
 }
 

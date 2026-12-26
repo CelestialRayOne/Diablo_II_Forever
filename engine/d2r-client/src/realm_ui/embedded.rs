@@ -1300,6 +1300,7 @@ mod logon_failure_return_tests {
                 expansion: true,
                 ladder: false,
                 title: None,
+                mods: Default::default(),
             },
             max_difficulty,
         )

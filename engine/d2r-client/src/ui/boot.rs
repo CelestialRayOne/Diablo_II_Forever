@@ -62,6 +62,17 @@ pub fn exported_vars() -> &'static [String] {
     EXPORTED_NOW.get().map_or(&[], Vec::as_slice)
 }
 
+static LANGUAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Sets the language of the texts, once the mods are known and before anything reads them.
+pub fn choose_language() {
+    let of_the_mod = || crate::native_profile::data_profile().settings().language.clone();
+    let chosen = LANGUAGE.get().filter(|word| *word != "mod").cloned().or_else(of_the_mod);
+    if let Some(language) = chosen {
+        d2r_assets::language::set(&language);
+    }
+}
+
 /// The stored Video values for this run (module note), and the stored Sound and Music for the front end's movie
 /// sound and jukebox (`music`, cinema note). Call it first in `main`, before any thread exists.
 pub fn early_exports() {
@@ -76,6 +87,7 @@ pub fn early_exports() {
         let v = |id: &str| s.get_i64(id).clamp(0, 100) as u8;
         super::audio::feed_music(v(store::ids::SOUND), v(store::ids::MUSIC));
     }
+    let _ = LANGUAGE.set(s.get(store::extras::ids::LANGUAGE).as_str().unwrap_or("mod").to_owned());
     if !super::switch_on(super::EXPORTS_ENV) {
         return;
     }

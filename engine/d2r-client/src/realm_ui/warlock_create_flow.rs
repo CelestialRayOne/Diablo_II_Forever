@@ -18,6 +18,9 @@ use d2r_ui::{
 const CLASS: u8 = 7;
 const LIMIT: usize = 15;
 const SCOPE: &str = "native/warlock/create";
+const MODEL_SCOPE: &str = "native/warlock/create/model";
+/// The list of hero models, from the list of editions: above its title.
+const MODELS_AT: [f32; 2] = [0., -190.];
 
 /// Implement only for a connected local writer and a create-new-only save service.
 /// Readiness queries must use cached state. On the worker, recheck the profile and
@@ -52,6 +55,9 @@ pub(super) struct Flow {
     dialog: Dialog,
     name: TextInput,
     rejected: bool,
+    /// The chosen hero model; `None` is the class's own.
+    model: Option<String>,
+    class: Option<u8>,
 }
 
 impl Default for Flow {
@@ -61,6 +67,8 @@ impl Default for Flow {
             // Do not filter the original edit through the realm CharacterName charset.
             name: TextInput::new(LIMIT, false),
             rejected: false,
+            model: None,
+            class: None,
         }
     }
 }
@@ -142,9 +150,22 @@ impl Flow {
         if ui.pointer_blocked() || !has_form(layouts) {
             return self.close(ctx, Step::Back);
         }
-        self.frame(ctx, creator, keys, |view, name, enabled| {
+        let mut model = self.model.take();
+        let mut class = self.class;
+        let step = self.frame(ctx, creator, keys, |view, name, enabled| {
+            if class != view.selected_class {
+                class = view.selected_class;
+                model = None;
+            }
+            model_list(ui, layouts, view, &mut model);
             draw_widgets(ui, layouts, view, name, enabled)
-        })
+        });
+        (self.model, self.class) = (model, class);
+        step
+    }
+
+    pub(super) fn model(&self) -> Option<String> {
+        self.model.clone()
     }
 
     fn edit(&mut self, keys: &[TextKey]) {
@@ -224,6 +245,18 @@ impl Flow {
             && creator.try_enqueue_new(identity);
         // Consume even a rejected request. Held Enter or a late release cannot replay it.
         self.close(ctx, if queued { Step::Queued } else { Step::Refused })
+    }
+}
+
+/// The hero models that fit the class, in a second list like the one of the editions. No list without any.
+fn model_list(ui: &mut Ui<'_>, layouts: &Layouts, view: &View<'_>, model: &mut Option<String>) {
+    let Some(class) = view.selected_class else { return };
+    let models = crate::mods::hero_models::fitting(CLASS_KEYS[usize::from(class)]);
+    let Some(node) = layouts.create.get("GameVersionDropdown").filter(|_| !models.is_empty()) else { return };
+    let names: Vec<String> = std::iter::once("Own look".to_owned()).chain(models.iter().map(|(_, name)| name.clone())).collect();
+    let mut index = model.as_ref().and_then(|id| models.iter().position(|(known, _)| known == id)).map_or(0, |i| i + 1);
+    if tree::dropdown(ui, MODEL_SCOPE, node, MODELS_AT, &mut index, &names, true) {
+        *model = index.checked_sub(1).map(|i| models[i].0.clone());
     }
 }
 

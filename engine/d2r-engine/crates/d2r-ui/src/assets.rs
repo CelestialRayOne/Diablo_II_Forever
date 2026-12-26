@@ -32,8 +32,6 @@ pub const FONT_BLIZZARD_GLOBAL: &str = "data/hd/ui/fonts/blizzardglobal-v5_81.tt
 /// The installed layout holding `LanguageFontRemapper` (SOURCE, frozen host 3.3.93847).
 pub const GLOBAL_DATA: &str = "data/global/ui/layouts/globaldatahd.json";
 /// The current UI language is English. A future Settings option passes another
-/// `LanguageFontRemapper` language name to [`font_names`].
-pub const FONT_LANGUAGE: &str = "English";
 /// Every font name of the installed `fontLoadingInfo` -> installed file. Each file's `name` table family matches its
 /// font name: `BlizzardGlobal` exactly; `Exocet Blizzard Mixed Caps`, `Formal BT`, `Philosopher`, `kodia`, `Iris`
 /// (typographic family of `Iris L`), `SNReiIWA-HW-Md`, `TBPGothic-DB`, `AR FangXinShuH7C95U20 EB`,
@@ -112,6 +110,10 @@ pub trait Files {
     fn namespaced_strings(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The fonts the mods add, as name and file.
+    fn mod_fonts(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// GameFiles when active, else CASC (`CascSource::locate`).
@@ -138,6 +140,9 @@ impl Files for GameReader {
     }
     fn namespaced_strings(&self) -> Vec<String> {
         d2r_assets::gamefiles::active().map(d2r_assets::item_catalog::overlay_string_files).unwrap_or_default()
+    }
+    fn mod_fonts(&self) -> Vec<(String, String)> {
+        d2r_assets::gamefiles::active().map(|files| added_fonts(files.paths())).unwrap_or_default()
     }
     fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
         if let Some(g) = d2r_assets::gamefiles::active() {
@@ -301,7 +306,7 @@ pub fn classic_item_icon_path(path: &str) -> Option<String> {
 }
 
 /// One decoded `SpA1` strip or shelf-packed DC6 atlas (RGBA8 straight alpha).
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
     pub name: String,
     pub frame_w: u32,
@@ -381,6 +386,61 @@ impl Sheet {
             frame_rects: Vec::new(),
         }
     }
+}
+
+/// A sheet read ahead of its first draw. Most panels stay closed for the whole session, and their plain pixels took
+/// 300 MB; unpacking takes 1 to 4 ms.
+struct PackedSheet {
+    /// The sheet without its pixels.
+    sheet: Sheet,
+    pixels: Vec<u8>,
+}
+
+impl PackedSheet {
+    fn of(mut sheet: Sheet) -> Self {
+        let mut pixels = lz4_flex::compress_prepend_size(&std::mem::take(&mut sheet.rgba));
+        pixels.shrink_to_fit();
+        Self { sheet, pixels }
+    }
+
+    fn unpack(&self) -> Sheet {
+        Sheet { rgba: lz4_flex::decompress_size_prepended(&self.pixels).expect("pixels packed in this process"), ..self.sheet.clone() }
+    }
+}
+
+/// The frames of one sheet as sheets of their own, and the one drawn last.
+struct SingleFrames {
+    frames: Vec<PackedSheet>,
+    drawn: Option<(u32, SheetRef)>,
+}
+
+impl SingleFrames {
+    fn of(sheet: &Sheet) -> Self {
+        let frames = (0..sheet.frames.max(1)).map(|f| {
+            let [x, y, w, h] = sheet.frame_rect(f);
+            let row = |r: u32| {
+                let at = (((y + r) * sheet.strip_w + x) * 4) as usize;
+                &sheet.rgba[at..at + w as usize * 4]
+            };
+            let rgba = (0..h).flat_map(row).copied().collect();
+            PackedSheet::of(Sheet::from_rgba_atlas(format!("{}#{f}", sheet.name), w, h, rgba))
+        }).collect();
+        Self { frames, drawn: None }
+    }
+}
+
+/// The copy of `sheet` another [`Assets`] of the process holds, else `sheet`. The character screen and the game window each
+/// have their own, and the loading panel alone is 66 MB of pixels and as much again on the graphics card.
+fn shared(sheet: Sheet) -> SheetRef {
+    static HELD: Mutex<Vec<std::sync::Weak<Sheet>>> = Mutex::new(Vec::new());
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|s| s.strong_count() > 0);
+    if let Some(same) = held.iter().filter_map(std::sync::Weak::upgrade).find(|s| **s == sheet) {
+        return same;
+    }
+    let sheet = Arc::new(sheet);
+    held.push(Arc::downgrade(&sheet));
+    sheet
 }
 
 /// Embedded options overlays. Use [`Assets::layout`] to resolve the selected fields
@@ -468,7 +528,13 @@ pub struct Assets {
     /// Cached resolved lower HUD layout + sheets (`D2R_UI_HUD_CACHE=0` off).
     pub(crate) lower_hud: RefCell<Option<Arc<crate::playtest_hud::LowerHudCache>>>,
     /// Sheets read and decoded by the prefetch helper, moved into `sheets` at their first use.
-    prefetched: Arc<Mutex<HashMap<String, Arc<Sheet>>>>,
+    prefetched: Arc<Mutex<HashMap<String, PackedSheet>>>,
+    /// The panels to read ahead once the world shows ([`Assets::prefetch_after_loading`]).
+    after_loading: RefCell<Vec<String>>,
+    /// Sheets drawn one frame at a time ([`Assets::frame_sheet`]).
+    single: RefCell<HashMap<String, SingleFrames>>,
+    /// Frames of them that are no longer drawn.
+    single_done: RefCell<Vec<SheetRef>>,
     pub strings: HashMap<String, String>,
     /// One parsed font per [`Face`] (`FontArc` shares its bytes: every [`crate::text::Fonts`] clones the handle).
     fonts: Vec<FontArc>,
@@ -487,11 +553,36 @@ pub type SheetRef = Arc<Sheet>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Face {
     /// also a style without `fontFace` (HYPOTHESIS: the HD default; `StyleSettingsNumeric` names it `Exocet`).
-    Exocet = 0,
+    Exocet,
     /// `"fontFace": "Formal"` (Controls list, character stats, speech).
-    Formal = 1,
+    Formal,
     /// `"fontFace": "BlizzardGlobal"` (message log, chat, lobby, game lists, credits).
-    BlizzardGlobal = 2,
+    BlizzardGlobal,
+    /// A font a mod adds to the font folder, named by its file.
+    Mod(u8),
+}
+
+/// The font files the mods add, by their name in the layouts. The place in the list is the number of the face.
+static MOD_FONTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn mod_fonts() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    MOD_FONTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The fonts among `paths` that the game itself does not have, as name and file.
+fn added_fonts<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<(String, String)> {
+    let mut fonts: Vec<_> = paths
+        .map(|path| path.replace('\\', "/").to_ascii_lowercase())
+        .filter(|path| !FONT_FILES.iter().any(|(_, file)| file == path))
+        .filter_map(|path| {
+            let file = path.strip_prefix("data/hd/ui/fonts/")?;
+            let name = file.strip_suffix(".ttf").or_else(|| file.strip_suffix(".otf")).filter(|name| !name.contains('/'))?;
+            Some((name.to_owned(), path.clone()))
+        })
+        .collect();
+    fonts.sort_unstable();
+    fonts.dedup_by(|a, b| a.0 == b.0);
+    fonts
 }
 
 impl Face {
@@ -504,13 +595,24 @@ impl Face {
             Face::Exocet => "Exocet",
             Face::Formal => "Formal",
             Face::BlizzardGlobal => "BlizzardGlobal",
+            Face::Mod(_) => "a font of a mod",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Face::Exocet => 0,
+            Face::Formal => 1,
+            Face::BlizzardGlobal => 2,
+            Face::Mod(n) => Self::COUNT + usize::from(n),
         }
     }
 
     /// A layout `fontFace`; none = Exocet. An unknown name draws in Exocet and is logged once per name.
     pub fn of(name: Option<&str>) -> Face {
         let Some(name) = name else { return Face::Exocet };
-        match Face::ALL.into_iter().find(|f| f.name().eq_ignore_ascii_case(name)) {
+        let of_a_mod = || mod_fonts().iter().position(|(font, _)| font.eq_ignore_ascii_case(name)).map(|n| Face::Mod(n as u8));
+        match Face::ALL.into_iter().find(|f| f.name().eq_ignore_ascii_case(name)).or_else(of_a_mod) {
             Some(f) => f,
             None => {
                 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -636,12 +738,24 @@ impl Assets {
         if let Err(e) = &global {
             eprintln!("906 ui WARNING {GLOBAL_DATA}: {e}; every face draws with its own font");
         }
-        let font_names = font_names(global.as_ref().ok().and_then(remapper_of), FONT_LANGUAGE);
+        let font_names = font_names(global.as_ref().ok().and_then(remapper_of), d2r_assets::language::font_language());
         let bytes = font_names
             .iter()
             .map(|n| font_file(n).ok_or_else(|| format!("no installed file for font {n:?}")).and_then(|path| files.read(path)))
             .collect();
-        let fonts = parse_faces(bytes, &font_names, &mut missing).ok_or_else(|| format!("font Exocet ({}): unreadable", font_names[0]))?;
+        let mut fonts = parse_faces(bytes, &font_names, &mut missing).ok_or_else(|| format!("font Exocet ({}): unreadable", font_names[0]))?;
+        let added = files.mod_fonts();
+        for (name, file) in added.iter().take(usize::from(u8::MAX)) {
+            // A broken file keeps its number and draws with the first font.
+            let font = files.read(file).and_then(|b| FontArc::try_from_vec(b).map_err(|e| e.to_string()));
+            fonts.push(font.unwrap_or_else(|e| {
+                missing.push(format!("font {name} ({file}): {e}"));
+                fonts[0].clone()
+            }));
+        }
+        if !added.is_empty() {
+            *mod_fonts() = added;
+        }
         for m in &missing {
             eprintln!("906 ui WARNING {m}");
         }
@@ -659,6 +773,9 @@ impl Assets {
             raw_sheets: RefCell::new(HashMap::new()),
             lower_hud: RefCell::new(None),
             prefetched: Default::default(),
+            after_loading: Default::default(),
+            single: Default::default(),
+            single_done: Default::default(),
             strings,
             fonts,
             font_names,
@@ -832,6 +949,7 @@ impl Assets {
             return s.clone();
         }
         if let Some(s) = self.prefetched.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
+            let s = shared(s.unpack());
             self.sheets.borrow_mut().insert(key, Some(s.clone()));
             if fast {
                 self.raw_sheets.borrow_mut().insert(name.to_string(), Some(s.clone()));
@@ -839,7 +957,7 @@ impl Assets {
             return Some(s);
         }
         let s = match self.files.read(&key).and_then(|b| Sheet::decode(&key, &b)) {
-            Ok(s) => Some(Arc::new(s)),
+            Ok(s) => Some(shared(s)),
             Err(e) => {
                 self.missing.borrow_mut().push(format!("sprite {name}: {e}"));
                 None
@@ -852,12 +970,44 @@ impl Assets {
         s
     }
 
+    /// Frame `frame` of the layout sprite `name` as a sheet of one frame. The loading panel shows one of its ten pictures
+    /// at a time, while the world, the largest load of all, needs the other 60 MB here and on the graphics card.
+    pub fn frame_sheet(&self, name: &str, frame: u32) -> Option<SheetRef> {
+        let key = sprite_path(name);
+        let mut single = self.single.borrow_mut();
+        if !single.contains_key(&key) {
+            let sheet = self.files.read(&key).and_then(|b| Sheet::decode(&key, &b))
+                .map_err(|e| self.missing.borrow_mut().push(format!("sprite {name}: {e}"))).ok()?;
+            single.insert(key.clone(), SingleFrames::of(&sheet));
+        }
+        let held = single.get_mut(&key)?;
+        let frame = frame.min(held.frames.len() as u32 - 1);
+        if held.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != frame) {
+            let sheet = Arc::new(held.frames[frame as usize].unpack());
+            self.single_done.borrow_mut().extend(held.drawn.replace((frame, sheet)).map(|(_, old)| old));
+        }
+        held.drawn.as_ref().map(|(_, sheet)| sheet.clone())
+    }
+
+    /// The number of frames of a sheet [`Assets::frame_sheet`] holds.
+    pub fn frame_count(&self, name: &str) -> u32 {
+        self.single.borrow().get(&sprite_path(name)).map_or(0, |s| s.frames.len() as u32)
+    }
+
+    /// The single frames drawn before the current ones, for the renderer to forget.
+    pub fn take_done_frames(&self) -> Vec<SheetRef> {
+        std::mem::take(&mut self.single_done.borrow_mut())
+    }
+
     /// Takes the decoded sheet of the layout sprite `name` out of the cache, so
     /// its pixels are freed once the renderer drops its texture too (`gpu::Renderer::forget_sheet`). A later
     /// [`Assets::sheet`] reads it again.
     pub fn forget_sheet(&self, name: &str) -> Option<SheetRef> {
         self.raw_sheets.borrow_mut().clear();
         *self.lower_hud.borrow_mut() = None;
+        if let Some(SingleFrames { drawn: Some((_, sheet)), .. }) = self.single.borrow_mut().remove(&sprite_path(name)) {
+            return Some(sheet);
+        }
         self.sheets.borrow_mut().remove(&sprite_path(name)).flatten()
     }
 
@@ -874,10 +1024,23 @@ impl Assets {
         std::thread::Builder::new().name("ui sheet prefetch".into()).spawn(move || {
             for key in keys {
                 if let Ok(sheet) = games.read(&key).map_err(|e| e.0).and_then(|bytes| Sheet::decode(&key, &bytes)) {
-                    into.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Arc::new(sheet));
+                    into.lock().unwrap_or_else(|e| e.into_inner()).insert(key, PackedSheet::of(sheet));
                 }
             }
         }).ok()
+    }
+
+    /// [`Assets::prefetch_sheets`] of `names` at the next [`Assets::loading_ended`]. Nobody opens a panel before.
+    pub fn prefetch_after_loading(&self, names: Vec<String>) {
+        *self.after_loading.borrow_mut() = names;
+    }
+
+    /// The world shows.
+    pub fn loading_ended(&self) {
+        let names = std::mem::take(&mut *self.after_loading.borrow_mut());
+        if !names.is_empty() {
+            self.prefetch_sheets(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        }
     }
 
     /// Inserts a sheet directly (tests).
@@ -944,12 +1107,17 @@ impl Assets {
 
     /// The parsed font drawing face `f` (a shared handle); None for synthetic assets without fonts.
     pub fn font(&self, f: Face) -> Option<FontArc> {
-        self.fonts.get(f as usize).cloned()
+        self.fonts.get(f.index()).cloned()
+    }
+
+    /// The faces the mods added to these assets.
+    pub fn mod_faces(&self) -> impl Iterator<Item = Face> + '_ {
+        (Face::COUNT..self.fonts.len()).map(|i| Face::Mod((i - Face::COUNT) as u8))
     }
 
     /// The `fontLoadingInfo` font name drawing face `f`.
     pub fn font_name(&self, f: Face) -> &str {
-        &self.font_names[f as usize]
+        self.font_names.get(f.index()).map_or("a font of a mod", String::as_str)
     }
 
     /// Diagnostics (`ui-font-faces --legacy`): the mapping before uifont, every face but Formal drawn with the
@@ -958,8 +1126,8 @@ impl Assets {
     pub fn legacy_faces(&mut self) {
         if let Some(exocet) = self.fonts.first().cloned() {
             for f in Face::ALL.into_iter().filter(|f| *f != Face::Formal) {
-                self.fonts[f as usize] = exocet.clone();
-                self.font_names[f as usize] = Face::Exocet.name().to_string();
+                self.fonts[f.index()] = exocet.clone();
+                self.font_names[f.index()] = Face::Exocet.name().to_string();
             }
         }
     }
@@ -986,6 +1154,9 @@ impl Assets {
             raw_sheets: RefCell::new(HashMap::new()),
             lower_hud: RefCell::new(None),
             prefetched: Default::default(),
+            after_loading: Default::default(),
+            single: Default::default(),
+            single_done: Default::default(),
             strings,
             fonts: if fonts.is_empty() {
                 Vec::new()
@@ -1091,6 +1262,49 @@ mod tests {
         fn namespaced_strings(&self) -> Vec<String> {
             d2r_assets::item_catalog::namespaced_string_files(self.0.keys().copied())
         }
+    }
+
+    #[test]
+    #[ignore = "requires the installed D2R UI assets"]
+    fn a_single_frame_holds_the_pixels_of_that_frame_only() {
+        let mut strip = Sheet::solid("panel", 2, 2, 3, [0; 4]);
+        for (i, px) in strip.rgba.chunks_exact_mut(4).enumerate() {
+            px.fill((i % 6 / 2) as u8);
+        }
+        let assets = installed();
+        assets.single.borrow_mut().insert(sprite_path("panel"), SingleFrames::of(&strip));
+        assert_eq!(assets.frame_count("panel"), 3);
+        let first = assets.frame_sheet("panel", 0).unwrap();
+        assert!(Arc::ptr_eq(&first, &assets.frame_sheet("panel", 0).unwrap()) && assets.take_done_frames().is_empty());
+        let last = assets.frame_sheet("panel", 9).unwrap();
+        assert_eq!((last.frame_w, last.h, last.frames, &last.rgba), (2, 2, 1, &vec![2; 16]));
+        assert!(Arc::ptr_eq(&first, &assets.take_done_frames()[0]), "the renderer drops the frame before");
+        assert!(Arc::ptr_eq(&last, &assets.forget_sheet("panel").unwrap()) && assets.frame_count("panel") == 0);
+    }
+
+    #[test]
+    fn two_overlays_share_equal_sheets_only() {
+        let sheet = |v: u8| Sheet::solid("shared test", 8, 8, 1, [v; 4]);
+        let first = shared(sheet(1));
+        assert!(Arc::ptr_eq(&first, &shared(sheet(1))));
+        assert!(!Arc::ptr_eq(&first, &shared(sheet(2))), "a changed file is another sheet");
+    }
+
+    #[test]
+    #[ignore = "requires the installed D2R UI assets"]
+    fn a_prefetched_sheet_is_packed_until_its_first_draw() {
+        let assets = installed();
+        let plain = Sheet::solid("panel", 64, 32, 2, [1, 2, 3, 255]);
+        let packed = PackedSheet::of(plain.clone());
+        assert!(packed.sheet.rgba.is_empty() && packed.pixels.capacity() * 20 < plain.rgba.len());
+        assets.prefetched.lock().unwrap().insert(sprite_path("panel/test"), packed);
+        assert_eq!(*assets.sheet("panel/test").expect("the prefetched sheet"), plain);
+        assert!(assets.prefetched.lock().unwrap().is_empty());
+    }
+
+    /// The faces and the profile come from the game; the sheets of the tests are their own.
+    fn installed() -> Assets {
+        Assets::load(Box::new(GameReader::new().unwrap())).unwrap()
     }
 
     fn table(rows: &[(&str, &str)]) -> Vec<u8> {
@@ -1393,6 +1607,30 @@ mod tests {
 
     /// Installed check. English draws each face with its own installed font, the
     /// BlizzardGlobal face is not the Exocet font, and every installed `fontLoadingInfo` font has its file.
+    /// A mod's own font file is a face under its file name.
+    #[test]
+    fn a_font_file_of_a_mod_is_a_face_by_its_name() {
+        let files = ["data/hd/ui/fonts/formal436bt.ttf", r"Data\HD\ui\fonts\My Runes.otf", "data/hd/ui/fonts/readme.txt", "data/hd/ui/fonts/more/x.ttf"];
+        assert_eq!(added_fonts(files.into_iter()), [("my runes".to_owned(), "data/hd/ui/fonts/my runes.otf".to_owned())]);
+        struct WithFont(GameReader);
+        impl Files for WithFont {
+            fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
+                self.0.read(if rel == "data/hd/ui/fonts/my runes.otf" { FONT_FORMAL } else { rel })
+            }
+            fn mod_fonts(&self) -> Vec<(String, String)> {
+                vec![("my runes".into(), "data/hd/ui/fonts/my runes.otf".into())]
+            }
+        }
+        let assets = Assets::load(Box::new(WithFont(GameReader::new().expect("the installed game files")))).unwrap();
+        let face = Face::of(Some("My Runes"));
+        assert_eq!(face, Face::Mod(0));
+        let fonts = crate::text::Fonts::new(&assets).unwrap();
+        let width = |face| fonts.measure(face, 30., 1., "Rune");
+        let (own, formal, exocet) = (width(face), width(Face::Formal), width(Face::Exocet));
+        assert!(own == formal && own != exocet, "{own} {formal} {exocet}");
+        mod_fonts().clear();
+    }
+
     #[test]
     fn installed_faces_load_their_own_fonts() {
         let reader = GameReader::new().expect("the installed game files");
@@ -1404,6 +1642,10 @@ mod tests {
             assert!(reader.read(file).is_ok_and(|b| FontArc::try_from_vec(b).is_ok()), "{name}: {file}");
         }
         assert_eq!(font_names(Some(remapper), "Russian")[1], "Philosopher");
+        for row in remapper["fontRemapping"].as_array().unwrap() {
+            let name = row["inLanguage"].as_str().unwrap();
+            assert!(d2r_assets::language::LANGUAGES.iter().any(|(_, known)| *known == name), "no language {name}: {row}");
+        }
         let a = Assets::load(Box::new(reader)).unwrap();
         assert_eq!(Face::ALL.map(|f| a.font_name(f).to_string()), ["Exocet", "Formal", "BlizzardGlobal"]);
         assert!(a.missing.borrow().iter().all(|m| !m.starts_with("font ")), "{:?}", a.missing.borrow());

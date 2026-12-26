@@ -963,7 +963,9 @@ impl RequirementTables for Tables<'_> {
     fn rolls(&self, item: &LiveItem, affixes: Option<&LevelAffixes>) -> Option<crate::roll_ranges::ItemRolls> {
         let flags = item.flags.filter(|f| f.identified() && !f.compact())?;
         let runeword = if flags.has(ItemFlags::RUNEWORD) { Some(item.runeword?) } else { None };
-        self.levels.rolls.of(item.quality, item.quality_row, runeword, affixes)
+        let code = item.code.as_ref()?.as_str();
+        let is = |kind: &str| code.trim_end() == kind || self.rules.is_type(code, kind) == Some(true);
+        self.levels.rolls.of(item.quality, item.quality_row, runeword, affixes, &is)
     }
 }
 

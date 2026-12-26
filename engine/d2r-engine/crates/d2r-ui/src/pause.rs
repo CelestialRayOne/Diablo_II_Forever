@@ -45,12 +45,17 @@ pub enum GardenAction {
     LootFilter,
     Chronicle,
     Mods,
+    /// The host starts another game with the same players.
+    NewGame,
 }
+
+const NEW_GAME_MESSAGE: &str = "NewGame:SamePlayers";
 
 fn garden_action(message: &str) -> Option<GardenAction> {
     match message {
         "PausePanelMessage:OpenLootFilter" => Some(GardenAction::LootFilter),
         "PanelManager:OpenPanel:ChroniclePanel" => Some(GardenAction::Chronicle),
+        NEW_GAME_MESSAGE => Some(GardenAction::NewGame),
         m if m == crate::mods_panel::OPEN_MESSAGE => Some(GardenAction::Mods),
         _ => None,
     }
@@ -131,13 +136,20 @@ pub fn set_bestiary_row(on: bool) {
     BESTIARY_ROW.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+static NEW_GAME_ROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Show the row that starts another game with the same players (process wide; default hidden).
+pub fn set_new_game_row(on: bool) {
+    NEW_GAME_ROW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn all_rows(ui: &Ui) -> Vec<Row> {
     let mut v = rows(ui, layout_name(ui), "PauseTable");
     if let Some(host) = GARDEN.get() {
         v.extend(rows(ui, GARDEN_LAYOUT, "PauseTableExtra").into_iter().filter(|row| match garden_action(&row.message) {
             Some(GardenAction::LootFilter) => host.loot,
             Some(GardenAction::Chronicle) => host.chronicle,
-            Some(GardenAction::Mods) | None => false,
+            Some(GardenAction::Mods | GardenAction::NewGame) | None => false,
         }));
     }
     if BESTIARY_ROW.load(std::sync::atomic::Ordering::Relaxed) {
@@ -158,6 +170,14 @@ pub fn all_rows(ui: &Ui) -> Vec<Row> {
                 m.insert("onClickMessage".into(), Value::from(crate::mods_panel::OPEN_MESSAGE));
             }
             v.push(Row { name: "Mods".into(), message: crate::mods_panel::OPEN_MESSAGE.into(), fields });
+        }
+        if NEW_GAME_ROW.load(std::sync::atomic::Ordering::Relaxed) && let Some(first) = v.first() {
+            let mut fields = first.fields.clone();
+            if let Some(m) = fields.as_object_mut() {
+                m.insert("textString".into(), Value::from("New Map"));
+                m.insert("onClickMessage".into(), Value::from(NEW_GAME_MESSAGE));
+            }
+            v.push(Row { name: "NewGame".into(), message: NEW_GAME_MESSAGE.into(), fields });
         }
     }
     v

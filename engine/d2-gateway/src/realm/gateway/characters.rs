@@ -809,14 +809,14 @@ mod tests {
         assert!(native_header(&image, DEFAULT_VERSION).is_none());
         assert!(native_header(&image[..403], DEFAULT_VERSION).is_none());
         // Keep a valid envelope on both sides of the byte limit.
-        for len in [1_048_575usize, 1_048_576] {
+        for len in [8_388_607usize, 8_388_608] {
             image.resize(len, 0);
             image[8..12].copy_from_slice(&(len as u32).to_le_bytes());
             let sum = checksum(&image);
             image[12..16].copy_from_slice(&sum.to_le_bytes());
             assert_eq!(
                 native_header(&image, DEFAULT_VERSION).is_some(),
-                len == 1_048_575
+                len == 8_388_607
             );
         }
 

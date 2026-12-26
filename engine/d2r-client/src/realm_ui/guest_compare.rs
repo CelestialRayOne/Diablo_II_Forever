@@ -205,6 +205,7 @@ fn two_normal_leaves_reuse_the_seat_without_billing_the_guest_to_the_worker() {
         done: false,
     };
     let mut worker = Tcpip {
+        program: "none.exe".into(),
         warm: Warm::new(Mock(Some((pipe, rx))), WAIT),
         saves: Saves::In(vec![dir.clone()]),
         listed: vec![],
@@ -254,6 +255,7 @@ fn two_normal_leaves_reuse_the_seat_without_billing_the_guest_to_the_worker() {
                 sink: sink.clone(),
                 selected,
                 hosted: Some(HostedRun {
+                    _watch: None,
                     id: id.clone(),
                     plan: StopPlan::PUBLIC,
                     character: "Hero".into(),

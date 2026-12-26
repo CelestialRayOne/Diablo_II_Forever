@@ -294,7 +294,7 @@ fn stash_preserves_chronicle_padding_gold_and_stack_counts() {
     stash.pages[4].gold = 2_500_000;
     let mut r = Record::default();
     r.item.flags = 0x200010;
-    r.item.stored = Some(item::StoredPos { body_loc: 0, page: 5, x: 2, y: 3 });
+    r.item.stored = Some(item::StoredPos { body_loc: 0, page: 5, x: 2, y: 3, further: None });
     r.item.compact = Some(item::CompactBody {
         coded: Some(item::CompactCoded { code: u32::from_le_bytes(*b"r01 "), ..Default::default() }),
         ..Default::default()

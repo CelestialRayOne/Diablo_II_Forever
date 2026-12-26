@@ -684,6 +684,7 @@ fn read_offline_item(r: &mut Reader<'_>, tables: &dyn SaveTables) -> Result<D2rI
                 x: r.bits(4)? as u8,
                 y: r.bits(4)? as u8,
                 page: r.bits(3)? as u8,
+                further: None,
             }),
         )
     };

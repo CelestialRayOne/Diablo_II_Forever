@@ -524,7 +524,7 @@ pub fn decode_appearance(items: &Items, class: &str, appearance: &[u8; COMPONENT
 
 /// The select spec of a decoded hero.
 pub fn spec_from_appearance(class: &str, a: &Appearance) -> HeroSpec {
-    HeroSpec { class: class.to_string(), variants: a.variants.clone(), held: a.held.clone(), pose: Pose::Select { family: a.family.clone() } }
+    HeroSpec { class: class.to_string(), variants: a.variants.clone(), held: a.held.clone(), pose: Pose::Select { family: a.family.clone() }, unit: None }
 }
 
 /// Decodes one 1.14d statstring appearance color byte (`PALETTE_GetItemPalette(bTransform, color)` + 1,

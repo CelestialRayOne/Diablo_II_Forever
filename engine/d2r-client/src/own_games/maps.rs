@@ -76,7 +76,7 @@ fn next(mode: &str, save: &Path, bytes: &[u8], difficulty: u8) -> u32 {
     kept.maps[usize::from(difficulty.min(2))] = Some(map);
     kept.last = Some(difficulty.min(2));
     if written != Some(kept) && let Err(e) = std::fs::write(&file, kept.text()) {
-        eprintln!("own-games: the map was not kept in {}: {e}", file.display());
+        crate::notices::tell(crate::notices::Level::Warning, format!("The map was not kept in {}: {e}", file.display()));
     }
     map
 }

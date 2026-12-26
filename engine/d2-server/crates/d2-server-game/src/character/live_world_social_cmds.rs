@@ -188,7 +188,8 @@ impl LiveWorld {
         if !is_whisper
             && (self.try_players_chat_command(index, message)
                 || self.try_mod_chat_command(index, message)
-                || self.try_dev_chat_command(index, message))
+                || self.try_dev_chat_command(index, message)
+                || self.try_plugin_chat_command(index, message))
         {
             return Status::Ok;
         }
@@ -394,6 +395,10 @@ impl LiveWorld {
         if let Some(choice) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/cheats ")) && self.cheats_command(index, choice) {
             return true;
         }
+        if command.eq_ignore_ascii_case(b"/newgame") && self.area.st.rules.data_profile().is_d2rloader() {
+            self.announce_new_game(index);
+            return true;
+        }
         if command.eq_ignore_ascii_case(b"/stance") && self.area.st.rules.data_profile().is_d2rloader() {
             if let Some(player) = self.area.st.units.iter().find(|u| u.client == Some(index)).map(|u| u.id) {
                 self.area.with_ctx(|ctx| ctx.next_stance(player));
@@ -411,6 +416,39 @@ impl LiveWorld {
             return true;
         }
         false
+    }
+
+    fn try_plugin_chat_command(&mut self, index: usize, raw: &[u8]) -> bool {
+        let Ok(line) = std::str::from_utf8(raw.trim_ascii()) else { return false };
+        let Some(client) = self.game.clients.get(index) else { return false };
+        let name = String::from_utf8_lossy(c_str_bytes(&client.char_name)).into_owned();
+        let Some(reply) = crate::mods::run_chat_command(client.guid, &name, line) else { return false };
+        // One chat message holds 255 bytes.
+        for line in reply.lines().filter(|line| !line.is_empty()) {
+            for part in line.as_bytes().chunks(255) {
+                self.send_system_chat(Some(index), part);
+            }
+        }
+        true
+    }
+
+    /// The clients do the rest: the host's leaves and hosts again, the others ask their players to follow.
+    fn announce_new_game(&mut self, index: usize) {
+        let sender = self.game.clients.get(index).map(|client| client.guid);
+        if sender.is_none() || self.seated_host() != sender {
+            self.send_system_chat(Some(index), b"Only the host can start a new game.");
+            return;
+        }
+        self.send_system_chat(None, b"The host starts a new game.");
+        for (other, slot) in self.slots.iter().enumerate() {
+            if slot.as_ref().is_some_and(|slot| slot.native_items)
+                && let Some(client) = self.game.clients.get_mut(other)
+                && client.connection_state == STATE_IN_GAME
+                && let Ok(bytes) = (d2_gs::d2r::Event::NewGame { yours: other == index }).encode()
+            {
+                client.queue_packet(&bytes);
+            }
+        }
     }
 
     fn try_dev_chat_command(&mut self, index: usize, raw: &[u8]) -> bool {
@@ -1420,7 +1458,7 @@ mod tests {
             hireling_items: Vec::new(),
             waypoints: [0x0102, 1, 0, 0, 0, 0, 0, 0],
             created: false,
-            skill_spends: Default::default(),
+            skill_spends: Default::default(), mod_data: Default::default(),
             corpse: None,
         };
         (client, player)

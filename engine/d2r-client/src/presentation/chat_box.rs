@@ -360,8 +360,10 @@ impl ChatBox {
                 {
                     match cmd {
                         ClientCommand::ToggleFps
+                        | ClientCommand::ToggleDetails
                         | ClientCommand::ToggleNoPickup
                         | ClientCommand::Help
+                        | ClientCommand::HeroModel(_)
                         | ClientCommand::SetPlayers(_) => {
                             return ChatOutcome::Client(cmd);
                         }
@@ -560,6 +562,7 @@ mod tests {
         // /fps, /nopickup, /help return ClientCommand
         for (cmd, want) in [
             ("/fps", ClientCommand::ToggleFps),
+            ("/details", ClientCommand::ToggleDetails),
             ("/nopickup", ClientCommand::ToggleNoPickup),
             ("/help", ClientCommand::Help),
         ] {

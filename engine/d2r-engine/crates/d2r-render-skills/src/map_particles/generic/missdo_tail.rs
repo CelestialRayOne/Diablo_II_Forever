@@ -488,7 +488,7 @@ impl Run<'_> {
         let (mut out, mut life, mut end) = (Vec::new(), 0.0, site.at);
         let handled_by_caller = if let Some(i) = kid.motion {
             let Bound::MissDo(h, l) = &self.layer.children[i] else { return Err(format!("sub-missile {}: handler slot is not a pCltDoFunc layer", kid.name)) };
-            out = h.spawn(l, self.plan, self.cast, &Launch { index: 0, anchor: site.at, dir: site.dir, delay_s: site.delay_s })?;
+            out = h.spawn(l, self.plan, self.cast, &Launch { index: 0, anchor: site.at, dir: site.dir, delay_s: site.delay_s, spiral: false })?;
             life = out.iter().map(|u| u.life_s).fold(0.0, f32::max);
             out.iter().any(|u| {
                 u.missile_frames.is_some()
@@ -845,7 +845,7 @@ mod tests {
         let layer = TAIL.plan(&cx, func, row)?;
         let base = create::table_plan(&read, 900, 1)?;
         let gp = GenericPlan { skill: 900, name: "testskill".into(), lvl: 1, base, create: &create::TABLE_CREATE, layers: Vec::new() };
-        let launch = Launch { index: 0, anchor, dir: [1.0, 0.0, 0.0], delay_s: 0.0 };
+        let launch = Launch { index: 0, anchor, dir: [1.0, 0.0, 0.0], delay_s: 0.0, spiral: false };
         let units = TAIL.spawn(&layer, &gp, &cast(), &launch)?;
         Ok((layer, units))
     }

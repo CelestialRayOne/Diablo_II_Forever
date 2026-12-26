@@ -59,6 +59,10 @@ types:
       - id: page
         type: b3
         doc: 'The store page plus one (0: none).'
+      - id: further
+        type: b8
+        if: page == 7 and body_loc == 15
+        doc: Added to `body_loc` to name an extra character page far behind the game's own.
   ear:
     seq:
       - id: class

@@ -105,7 +105,7 @@ impl StateRows {
                     &bytes,
                     super::state_overlays::OverlayRows::installed(),
                     files.read("data/global/excel/itemstatcost.txt").ok().as_deref(),
-                )),
+                ).with_shapes(files.read(crate::casts::SKILLS).ok().as_deref().unwrap_or_default())),
                 Err(e) => {
                     eprintln!("clientwire: state sounds silent: {e}");
                     None
@@ -122,6 +122,18 @@ impl StateRows {
         let stat_id = |name: &str| stats.rows.iter().find(|r| !name.is_empty() && stats.get(r, "Stat").trim().eq_ignore_ascii_case(name)).and_then(|r| stats.get(r, "*ID").trim().parse().ok());
         for (row, cells) in self.0.iter_mut().zip(&t.rows) {
             row.overlay = std::mem::take(&mut row.overlay).with_progress(&t, cells, overlays, stat_id);
+        }
+        self
+    }
+
+    /// The shape changes: start function 45 shows one overlay when the skill's state comes and one when it goes.
+    pub fn with_shapes(mut self, skills: &[u8]) -> Self {
+        let t = d2r_audio::tables::Tsv::parse(skills);
+        for skill in t.rows.iter().filter(|r| t.get(r, "cltstfunc").trim() == "45") {
+            let [state, into, undo] = ["aurastate", "cltoverlaya", "cltoverlayb"].map(|column| t.get(skill, column).trim());
+            if let Some(row) = self.0.iter_mut().find(|row| !state.is_empty() && row.name == state) {
+                row.overlay.shape = Some([into.to_owned(), undo.to_owned()]);
+            }
         }
         self
     }

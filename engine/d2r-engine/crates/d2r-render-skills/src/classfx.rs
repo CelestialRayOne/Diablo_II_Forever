@@ -35,6 +35,26 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+/// The monsters that skills of pettype demon summon. A mod may add its own to the Warlock's three.
+fn demons(skills: &[BTreeMap<String, String>]) -> Vec<String> {
+    let is_demon = |row: &&BTreeMap<String, String>| row.get("pettype").is_some_and(|v| v.eq_ignore_ascii_case("demon"));
+    skills.iter().filter(is_demon).filter_map(|row| row.get("summon")).filter(|v| !v.is_empty()).cloned().collect()
+}
+
+fn is_warlock_demon(monstats: &str) -> bool {
+    static INSTALLED: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let table = d2r_assets::gamefiles::active().and_then(|files| files.read(SKILLS_TXT).ok());
+        table.map_or_else(|| ["wargoatman", "warbighead", "warputriddefiler"].map(String::from).to_vec(), |bytes| demons(&tsv_rows(&bytes)))
+    });
+    INSTALLED.iter().any(|k| monstats.eq_ignore_ascii_case(k))
+}
+
+/// How many sigils of one kind a Warlock keeps (calc3).
+fn sigil_limit(skill: u32) -> usize {
+    let level = u32::from(war_cry_presentation::local_level(skill).unwrap_or(1).max(1));
+    crate::map_particles::castapi::skill_formula(skill, level, "calc3").map_or(1, |n| n.max(1) as usize)
+}
+
 mod aura;
 pub mod paladin_aura;
 #[cfg(feature = "map-viewer")]
@@ -2303,6 +2323,17 @@ mod tests {
 
     fn row(kv: &[(&str, &str)]) -> BTreeMap<String, String> {
         kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn every_summon_of_pettype_demon_is_a_demon() {
+        let skills = [
+            row(&[("pettype", "demon"), ("summon", "wargoatman")]),
+            row(&[("pettype", "demon"), ("summon", "")]),
+            row(&[("pettype", "Demon"), ("summon", "warabyssknight")]),
+            row(&[("pettype", "golem"), ("summon", "claygolem")]),
+        ];
+        assert_eq!(demons(&skills), ["wargoatman", "warabyssknight"]);
     }
 
     #[test]

@@ -112,6 +112,8 @@ pub enum JoinState {
 pub enum JoinEvent {
     /// Ok or Enter with this address text
     Join(String),
+    /// Show the public games of a list.
+    Browse,
     /// Cancel, the close button or Escape in the entry
     Cancel,
     /// OK on the failure message: back to the entry
@@ -123,13 +125,19 @@ pub enum JoinEvent {
 pub struct JoinPanel {
     pub input: TextInput,
     pub state: JoinState,
+    /// The panel offers the public games.
+    pub browse: bool,
 }
+
+/// The size of the button for the public games, and its top below the middle of the screen.
+const BROWSE: [f32; 2] = [420., 72.];
+const BROWSE_Y: f32 = 436.;
 
 impl JoinPanel {
     pub fn new(address: &str) -> Self {
         let mut input = TextInput::new(ADDRESS_MAX, false);
         input.set_text(address);
-        Self { input, state: JoinState::Entry }
+        Self { input, state: JoinState::Entry, browse: false }
     }
 
     /// Draws the panel over the screen; blocks the pointer below it.
@@ -217,11 +225,28 @@ impl JoinPanel {
                 }
             }
         }
+        if self.browse && self.state == JoinState::Entry && browse_button(ui) {
+            out = Some(JoinEvent::Browse);
+        }
         if ui.input.pressed {
             ui.consumed = true;
         }
         out
     }
+}
+
+/// Opens the list of public games, below the address entry.
+fn browse_button(ui: &mut Ui<'_>) -> bool {
+    let at = ui.anchored([0.5, 0.5], [-BROWSE[0] / 2., BROWSE_Y]);
+    let place = Rect::new(at[0], at[1], ui.px(BROWSE[0]), ui.px(BROWSE[1]));
+    let resp = ui.interact(crate::ui::id(&["frontend/tcpip/browse"]), place, true);
+    ui.fill(place, [0.36, 0.46, 0.50, 1.]);
+    let edge = ui.px(2.);
+    let inner = Rect::new(place.x + edge, place.y + edge, place.w - edge * 2., place.h - edge * 2.);
+    ui.fill(inner, if resp.hovered { [0.14, 0.20, 0.23, 1.] } else { [0.05, 0.07, 0.09, 1.] });
+    let style = crate::text::Style::new(crate::assets::Face::Formal, 30., [0.86, 0.90, 0.91, 1.]).align(HAlign::Center, VAlign::Center);
+    ui.text("Public games", &style, place);
+    resp.clicked
 }
 
 fn submit(input: &TextInput) -> Option<JoinEvent> {
@@ -284,6 +309,15 @@ mod tests {
         let list = frames(&assets, &mut fonts, &mut st, &[idle()], w, h, |ui, _| got.extend(panel.draw(ui, &l, &[TextKey::Enter])));
         assert_eq!(got, vec![JoinEvent::Join("192.0.2.5:4000".into())]);
         drop(list);
+        // The public games, where the panel offers them.
+        let browse = [w as f32 / 2., h as f32 / 2. + (BROWSE_Y + BROWSE[1] / 2.) * h as f32 / 2160.];
+        for (offered, events) in [(false, vec![]), (true, vec![JoinEvent::Browse])] {
+            panel.browse = offered;
+            got.clear();
+            let list = frames(&assets, &mut fonts, &mut st, &click(browse), w, h, |ui, _| got.extend(panel.draw(ui, &l, &[])));
+            assert_eq!(got, events);
+            dump("tcpip-join-browse.png", &list, &fonts, w, h);
+        }
         // the close button (tcpippanelhd Cancel) cancels
         let scale = h as f32 / 2160.;
         let close = l.tcpip.as_ref().unwrap().get("Cancel").unwrap();

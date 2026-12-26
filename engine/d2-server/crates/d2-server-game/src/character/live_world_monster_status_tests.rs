@@ -143,6 +143,10 @@ fn native_d2r_sunder_and_conviction_follow_combat_through_removal_and_reuse() {
                 world.flush(peer, false);
             }
         }
+        // As their first step would: who has just arrived cannot harm anybody.
+        for index in 0..2 {
+            world.area.clear_arrival_protection(index);
+        }
         let (_, (x, y), room, _) = world.area.npc_player(0).unwrap();
         let (_, _, other_room, _) = world.area.npc_player(1).unwrap();
         assert_eq!(world.room_level(room.unwrap() as usize), Some(3));

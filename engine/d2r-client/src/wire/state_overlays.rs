@@ -48,6 +48,8 @@ pub struct OverlayColumns {
     pub removal: Option<String>,
     /// `setfunc` 1: the stat that counts the charges and the overlay of each count, `pgsvoverlay` and the two rows after it.
     pub progress: Option<(u16, [String; 3])>,
+    /// The overlays of turning into the shape of this state and back (skills.txt `cltoverlaya`, `cltoverlayb`).
+    pub shape: Option<[String; 2]>,
 }
 
 impl OverlayColumns {
@@ -60,6 +62,7 @@ impl OverlayColumns {
             holds: ["overlay1", "overlay2"].into_iter().filter_map(cell).collect(),
             removal: cell("removerlay"),
             progress: None,
+            shape: None,
         }
     }
 
@@ -107,16 +110,22 @@ fn progressive_state_spec(state: u16, cols: &OverlayColumns) -> Option<(u16, [St
 const MAUL_TIERS: [&str; 5] = ["maul1", "maul2", "maul3", "maul4", "maul5"];
 const FERAL_RAGE_TIERS: [&str; 5] = ["feralrage1", "feralrage2", "feralrage3", "feralrage4", "feralrage5"];
 
+/// `setfunc` 16: the orb of `charges` when `full` of them fill the five; none for a skill without a full count.
+fn orbs(charges: i32, full: i32) -> Option<usize> {
+    let tier = if full > 0 { (charges.min(5) - 1) * 5 / full.min(5) + 1 } else { 0 };
+    usize::try_from(tier).ok().filter(|tier| (1..=5).contains(tier))
+}
+
 /// Infer Maul (117) or Feral Rage (120) charge tier (1..=5) from confirmed 0xA8/0xAA stats
 /// (`skills.txt` 232 `lifedrainmindam` stat 60 = `4 * charges` / `progressive_steal` stat 319;
 /// `skills.txt` 233 `damagepercent` stat 25 = `30 * charges` / `attackrate` stat 68 = `3 * charges` / `progressive_damage` stat 318).
-pub fn druid_charge_tier(state: u16, stats: Option<&[d2_gs::unit_states::StateStat]>) -> usize {
-    let Some(list) = stats else { return 1 };
+pub fn druid_charge_tier(state: u16, stats: Option<&[d2_gs::unit_states::StateStat]>) -> Option<usize> {
+    let Some(list) = stats else { return Some(1) };
     let val = |stat_id: u16| list.iter().find(|s| s.stat == stat_id).map(|s| s.value);
     // `skill_frenzy` counts the charges; the skill's calc2 is how many fill the five orbs.
-    if let (Some(charges), Some(skill), Some(level)) = (val(169), val(350), val(351)) {
+    if let (Some(skill), Some(level)) = (val(350), val(351)) {
         if let Some(full) = most_charges(skill as u32, level as u32) {
-            return if full > 0 { (charges.clamp(1, 5) - 1) * 5 / full.min(5) + 1 } else { 1 }.clamp(1, 5) as usize;
+            return orbs(val(169).unwrap_or(0), full);
         }
     }
     let raw = match state {
@@ -129,12 +138,12 @@ pub fn druid_charge_tier(state: u16, stats: Option<&[d2_gs::unit_states::StateSt
             .unwrap_or(1),
         _ => 1,
     };
-    raw.clamp(1, 5) as usize
+    Some(raw.clamp(1, 5) as usize)
 }
 
 #[cfg(feature = "world")]
 fn most_charges(skill: u32, level: u32) -> Option<i32> {
-    d2r_render::map_particles::castapi::skill_formula(skill, level, "calc2")
+    d2r_render::map_particles::castapi::skill_formula(d2r_assets::skill_identity::look(skill), level, "calc2")
 }
 #[cfg(not(feature = "world"))]
 fn most_charges(_: u32, _: u32) -> Option<i32> {
@@ -226,7 +235,9 @@ fn on_set_for_rules(
     }
     if matches!(state, 117 | 120) {
         let tiers = if state == 117 { &MAUL_TIERS } else { &FERAL_RAGE_TIERS };
-        let tier = druid_charge_tier(state, stats);
+        let Some(tier) = druid_charge_tier(state, stats) else {
+            return vec![StateOverlay::Off { unit, state, removal: None, ends: tiers.map(str::to_owned).into() }];
+        };
         let active = tiers[tier - 1];
         let ends: Vec<String> = tiers.iter().filter(|&&name| name != active).map(|&name| name.to_owned()).collect();
         return vec![
@@ -234,13 +245,9 @@ fn on_set_for_rules(
             StateOverlay::Set { unit, state, cast: None, holds: vec![active.to_owned()], linked: cols.aura },
         ];
     }
-    // Werewolf (223) and Werebear (228) states 139 and 140 play `wolf_into` and `bear_into`
-    // (`overlay.txt` *ID 198/200 -> `vfx_druidmorph.particles`). Local hero dedupes against `Morph` in `unit_overlay_visual`.
-    if state == 139 {
-        return vec![StateOverlay::Set { unit, state, cast: Some("wolf_into".to_owned()), holds: Vec::new(), linked: false }];
-    }
-    if state == 140 {
-        return vec![StateOverlay::Set { unit, state, cast: Some("bear_into".to_owned()), holds: Vec::new(), linked: false }];
+    // The local hero dedupes against `Morph` in `unit_overlay_visual`.
+    if let Some([into, _]) = &cols.shape {
+        return vec![StateOverlay::Set { unit, state, cast: Some(into.clone()), holds: Vec::new(), linked: false }];
     }
     if state == 31 {
         return vec![StateOverlay::Set { unit, state, cast: Some("venomclaws".to_owned()), holds: Vec::new(), linked: false }];
@@ -272,12 +279,8 @@ pub fn on_off(unit: (u8, u32), state: u16, cols: &OverlayColumns) -> Option<Stat
             ends: custom.iter().map(|s| (*s).to_owned()).collect(),
         });
     }
-    // Removing states 139 and 140 plays `wolf_undo` and `bear_undo` respectively.
-    if state == 139 {
-        return Some(StateOverlay::Off { unit, state, removal: Some("wolf_undo".to_owned()), ends: Vec::new() });
-    }
-    if state == 140 {
-        return Some(StateOverlay::Off { unit, state, removal: Some("bear_undo".to_owned()), ends: Vec::new() });
+    if let Some([_, undo]) = &cols.shape {
+        return Some(StateOverlay::Off { unit, state, removal: Some(undo.clone()), ends: Vec::new() });
     }
     (cols.removal.is_some() || !cols.holds.is_empty()).then(|| StateOverlay::Off { unit, state, removal: cols.removal.clone(), ends: cols.holds.clone() })
 }

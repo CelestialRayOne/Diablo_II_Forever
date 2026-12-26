@@ -454,6 +454,12 @@ impl World<'_> {
         if self.interact_info(context.client).is_some() || context.trade_busy || (context.hand_item && class != STASH_CLASS) {
             return Ok(outcome);
         }
+        let asked = crate::mod_hooks::ask(crate::mod_hooks::OBJECT_USED, || {
+            serde_json::json!({ "player": context.player_guid, "object": guid, "class": class })
+        });
+        if asked.is_none() {
+            return Ok(outcome);
+        }
         if object.shape.operate >= OPERATE_TABLE_SIZE {
             let fn_id = object.shape.operate;
             return Err(io::Error::other(format!("InteractWithObject: operate function {fn_id} of class {class} past the table (halt 0xcf8)")));

@@ -911,6 +911,7 @@ fn hosted_game_ends_with_its_last_player() {
         edition: 3,
         terror_zones: false,
         terror_creator: None,
+        wide_item_drop: false,
     };
     let server = Server::start(Some(hosted), 2);
 

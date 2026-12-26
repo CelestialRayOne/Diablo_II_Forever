@@ -56,6 +56,7 @@ mod equip; // Skill actions on a drawn unit
 #[path = "others_whirlwind.rs"]
 mod whirlwind;
 mod world_trophy;
+pub(crate) use equip::leap_landing_s;
 pub use equip::prepare_equip;
 #[path = "others_cast.rs"]
 mod cast; // Other players' casts (pose and read-only anchors)
@@ -229,24 +230,51 @@ impl Loader {
     }
 
     /// The first stage: the look with its locomotion, death and dead clips (drawable; actions follow).
+    /// Another model that cannot be shown leaves the class's own.
     fn load_loco(&mut self, class: u8, worn: &[(String, String)]) -> (Result<Arc<Look>, String>, Vec<(String, Result<ModelInstances, String>, usize)>) {
+        let (look, mut models) = self.load_body(class, worn);
+        let own: Vec<_> = worn.iter().filter(|(_, place)| place != d2_mod::hero_models::WORN_AS).cloned().collect();
+        let Err(why) = &look else { return (look, models) };
+        if own.len() == worn.len() {
+            return (look, models);
+        }
+        eprintln!("world other player: another hero model is not shown: {why}");
+        let (look, more) = self.load_body(class, &own);
+        models.extend(more);
+        (look, models)
+    }
+
+    fn load_body(&mut self, class: u8, worn: &[(String, String)]) -> (Result<Arc<Look>, String>, Vec<(String, Result<ModelInstances, String>, usize)>) {
         let mut models = Vec::new();
         let started = std::time::Instant::now();
         let look = (|| -> Result<Arc<Look>, String> {
             let row = self.classes.get(usize::from(class)).ok_or_else(|| format!("installed class row {class} unavailable"))?.clone();
+            let model = d2_mod::hero_models::worn_model(worn, &row.name);
+            let worn: Vec<_> = worn.iter().filter(|(_, place)| place != d2_mod::hero_models::WORN_AS).cloned().collect();
+            let worn = &worn[..];
             let mut a = decode_worn_resilient(&self.items, &row.name, worn)?;
+            if let Some(model) = &model {
+                crate::equip::hide_for_model(model, &mut a);
+            }
+            let unit = model.as_ref().and_then(|m| m.unit(&row.name, false)).map(str::to_owned);
             let base_wclass = self.items.base_wclass
                 .get(&row.name.to_ascii_lowercase())
                 .cloned()
                 .unwrap_or_else(|| "hth".to_string());
             let keys_for = |a: &crate::frontend_hero::gfx::Appearance| {
                 let head_key = a.head.as_ref().filter(|_| crate::equip::helm_on());
-                let body_key = format!("{} {:?} {:?}", row.name, a.variants, head_key);
+                let mut body_key = format!("{} {:?} {:?}", row.name, a.variants, head_key);
                 let trophy = world_trophy::confirmed(class, &self.items, worn, &a.held);
                 let mut key = format!("{} {:?} {:?} {} {:?}", row.name, a.variants, a.held, a.family, head_key);
                 // A confirmed attachment must not share a cached look or rig with a graphic alias.
                 if trophy {
                     key.push_str(" trophy@6");
+                }
+                if let Some(model) = &model {
+                    // The parts shown depend on the worn things, so they are in the key too.
+                    let part = format!(" model {} {:?}", model.id, if model.parts.is_empty() { &[][..] } else { worn });
+                    body_key.push_str(&part);
+                    key.push_str(&part);
                 }
                 (body_key, trophy, key)
             };
@@ -254,7 +282,7 @@ impl Loader {
             if let Some(l) = self.looks.get(&key) {
                 return Ok(l.clone());
             }
-            let spec = spec_from_appearance(&row.name, &a);
+            let spec = crate::frontend_hero::HeroSpec { unit: unit.clone(), ..spec_from_appearance(&row.name, &a) };
             let mut hero = match resolve_hero(&mut self.source, &self.classes, &spec) {
                 Ok(h) => h,
                 Err(e) if !a.held.is_empty() || a.family != base_wclass => {
@@ -266,11 +294,15 @@ impl Loader {
                     if let Some(l) = self.looks.get(&key) {
                         return Ok(l.clone());
                     }
-                    resolve_hero(&mut self.source, &self.classes, &spec_from_appearance(&row.name, &a))?
+                    let spec = crate::frontend_hero::HeroSpec { unit: unit.clone(), ..spec_from_appearance(&row.name, &a) };
+                    resolve_hero(&mut self.source, &self.classes, &spec)?
                 }
                 Err(e) => return Err(e),
             };
             let dress = if crate::equip::helm_on() { crate::equip::dress(&mut self.source, &mut hero, a.head.as_deref()) } else { vec![] };
+            if let Some(model) = &model {
+                crate::equip::layers_for_model(model, worn, &mut hero);
+            }
             let machine = self.source.read(&hero.definition.state_machine).map_err(|e| format!("{}: {e}", hero.definition.state_machine))?;
             let states: Value = serde_json::from_slice(machine.bytes()).map_err(|e| e.to_string())?;
             let mut clips = family_clips(&states, &self.plrmode, &a.family);

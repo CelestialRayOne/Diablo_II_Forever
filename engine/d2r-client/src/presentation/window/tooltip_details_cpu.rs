@@ -128,7 +128,11 @@ fn ordinary_cards(check_toggle: bool) {
             }
         }
         while let Some(action) = actions.try_recv() {
-            assert!(matches!(action, Action::Wire(crate::wire::commands::WireCommand::TradeUiFacts(_))), "hover {id} sent {action:?}");
+            // The first frame also tells the game the saved attack option.
+            assert!(
+                matches!(action, Action::Wire(crate::wire::commands::WireCommand::TradeUiFacts(_)) | Action::SetContinuousMeleeAttack(_)),
+                "hover {id} sent {action:?}"
+            );
         }
     }
 }

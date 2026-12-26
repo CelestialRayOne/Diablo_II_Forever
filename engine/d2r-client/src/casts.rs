@@ -65,7 +65,7 @@ pub fn all_caster_fcr_cadence_on() -> bool {
     *ON.get_or_init(|| std::env::var("D2R_ALL_CASTER_FCR_CADENCE").map_or(true, |v| v.trim() != "0"))
 }
 
-/// Continuous held RMB for ALL non-passive/non-aura/non-repeat right-hand skills
+/// Continuous held RMB for ALL non-passive/non-aura right-hand skills
 /// plus generic cast/attack animation cycle lock on rapid presses. `D2R_ALL_SKILLS_HOLD=0`: off.
 pub fn all_skills_hold_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -371,6 +371,8 @@ pub struct CostRow {
     pub passive: bool,
     /// skills.txt `repeat` = 1: a held skill whose held commands refresh one channel (Inferno 41).
     pub repeat: bool,
+    /// skills.txt `ClearSelectedOnHold` or `ContinueCastUnselected`: a hold is not tied to the monster it began at.
+    pub free_hold: bool,
     /// skills.txt `InTown` = 1: usable in a town level ([`town_level`]). A missing column reads 0.
     pub intown: bool,
     /// Installed TargetCorpse flag. The game server applies the skill-specific SelectProc check.
@@ -851,6 +853,7 @@ impl SkillCosts {
         let (id, mana, lvlmana, shift, minmana, left, passive) =
             (col("*Id")?, col("mana")?, col("lvlmana")?, col("manashift")?, col("minmana")?, col("leftskill")?, col("passive")?);
         let repeat = col("repeat")?;
+        let free_hold = ["ClearSelectedOnHold", "ContinueCastUnselected"].map(|name| col(name).ok());
         let startmana_col = col("startmana").ok();
         let intown = col("InTown").ok();
         let target_corpse = col("TargetCorpse").ok();
@@ -909,7 +912,7 @@ impl SkillCosts {
             let srvdofunc_val = srvdofunc.and_then(|c| cell(c).parse::<u16>().ok()).unwrap_or(0);
             let target_friendly = target_ally.and_then(|c| num(c).ok()) == Some(1)
                 || target_pet.and_then(|c| num(c).ok()) == Some(1);
-            table.rows.insert(skill, CostRow { mana: num(mana)?, lvlmana: num(lvlmana)?, manashift, minmana: num(minmana)?, startmana: startmana_col.and_then(|c| num(c).ok()).unwrap_or(0), leftskill: num(left)? == 1, passive: num(passive)? == 1, repeat: num(repeat)? == 1, intown: intown.map(num).transpose()?.is_some_and(|v| v == 1), target_corpse: target_corpse.map(num).transpose()?.is_some_and(|v| v == 1), target_item: target_item.map(num).transpose()?.is_some_and(|v| v == 1), targetable_only: targetable_only.and_then(|column| num(column).ok()) != Some(0), param1: param1.and_then(|c| num(c).ok()).unwrap_or(0), param2: param2.and_then(|c| num(c).ok()).unwrap_or(0), melee: range_cell == "h2h", range_both: range_cell == "both", srvdofunc: srvdofunc_val, target_friendly, scroll: scroll.and_then(|c| num(c).ok()) == Some(1), aura: aura.map(num).transpose()?.is_some_and(|v| v == 1), has_delay: non_zero_delay(delay) || non_zero_delay(localdelay), delay_ticks, weapon });
+            table.rows.insert(skill, CostRow { mana: num(mana)?, lvlmana: num(lvlmana)?, manashift, minmana: num(minmana)?, startmana: startmana_col.and_then(|c| num(c).ok()).unwrap_or(0), leftskill: num(left)? == 1, passive: num(passive)? == 1, repeat: num(repeat)? == 1, free_hold: free_hold.iter().flatten().any(|&c| num(c).ok() == Some(1)), intown: intown.map(num).transpose()?.is_some_and(|v| v == 1), target_corpse: target_corpse.map(num).transpose()?.is_some_and(|v| v == 1), target_item: target_item.map(num).transpose()?.is_some_and(|v| v == 1), targetable_only: targetable_only.and_then(|column| num(column).ok()) != Some(0), param1: param1.and_then(|c| num(c).ok()).unwrap_or(0), param2: param2.and_then(|c| num(c).ok()).unwrap_or(0), melee: range_cell == "h2h", range_both: range_cell == "both", srvdofunc: srvdofunc_val, target_friendly, scroll: scroll.and_then(|c| num(c).ok()) == Some(1), aura: aura.map(num).transpose()?.is_some_and(|v| v == 1), has_delay: non_zero_delay(delay) || non_zero_delay(localdelay), delay_ticks, weapon });
         }
         Ok(table)
     }
@@ -1023,9 +1026,9 @@ pub enum PointerHoldKind {
     /// Continuous Charge (107) while RMB or LMB is held down.
     RightCharge,
     LeftCharge,
-    /// Continuous right-button hold for ANY non-passive, non-aura, non-repeat skill.
+    /// Continuous right-button hold for ANY non-passive, non-aura skill.
     RightGeneric { skill: u16 },
-    /// Continuous left-button hold for ANY non-passive, non-aura, non-repeat skill
+    /// Continuous left-button hold for ANY non-passive, non-aura skill
     /// or regular attack (holding LMB on a monster tracks that monster; holding Shift+LMB aims continuously at cursor).
     LeftGeneric { skill: u16, target: Option<crate::monster_view::ActorKey>, stand: bool },
 }
@@ -1041,6 +1044,11 @@ pub fn is_whirlwind(skill: u16) -> bool {
 /// Whether a held `skill` spins on and follows the cursor.
 pub fn steered_spin(skill: u16) -> bool {
     crate::native_profile::data_profile().is_d2rloader() && is_whirlwind(skill)
+}
+
+/// Whether a hold of `skill` goes where the cursor points instead of staying on the monster it began at.
+pub fn follows_cursor(skill: u16) -> bool {
+    steered_spin(skill) || active_skill_costs().and_then(|costs| costs.row(skill)).is_some_and(|row| row.free_hold)
 }
 
 /// The skills with a hold of their own.
@@ -1075,7 +1083,7 @@ impl PointerHoldKind {
             (CastHand::Left, Some(CHARGE)) => Some(Self::LeftCharge),
             (CastHand::Right, Some(skill)) if all_skills_hold => {
                 if let Some(row) = active_skill_costs().and_then(|c| c.row(skill)) {
-                    if row.passive || row.aura || row.repeat {
+                    if row.passive || row.aura {
                         return None;
                     }
                 }
@@ -1083,7 +1091,7 @@ impl PointerHoldKind {
             }
             (CastHand::Left, Some(skill)) if all_skills_hold && (cast.stand || cast.target.is_some()) => {
                 if let Some(row) = active_skill_costs().and_then(|c| c.row(skill)) {
-                    if row.passive || row.aura || row.repeat {
+                    if row.passive || row.aura {
                         return None;
                     }
                 }
@@ -2468,6 +2476,10 @@ mod tests {
         assert_eq!(c.cost256(54, 30), Some(256), "never below minmana 1");
         assert!(c.row(36).unwrap().leftskill && !c.row(54).unwrap().leftskill && c.row(37).unwrap().passive);
         assert!(c.row(41).unwrap().repeat && !c.row(36).unwrap().repeat, "Inferno is the repeat skill");
+        let text = "skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\tClearSelectedOnHold\tContinueCastUnselected\n\
+            a\t0\t\t\t\t\t\t\t1\t1\t\nb\t1\t\t\t\t\t\t\t1\t\t1\nc\t2\t\t\t\t\t\t\t1\t\t\n";
+        let holds = SkillCosts::parse(text).unwrap();
+        assert_eq!([0, 1, 2].map(|skill| holds.row(skill).unwrap().free_hold), [true, true, false]);
         let text = "skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\taura\nAttack\t0\t1\t\t\t\t\t\t\t\nMight\t1\t1\t\t\t\t\t\t\t1\nMove Only\t2\t1\t\t\t\t\t\t\t\n";
         let walks = |auras, name| {
             let costs = SkillCosts::parse(text).unwrap().with_walks(text, auras, name);

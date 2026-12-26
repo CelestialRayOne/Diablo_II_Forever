@@ -111,6 +111,7 @@ fn teleport_blocks_orb_allocations_but_keeps_movement_spread_and_completion() {
 }
 
 #[test]
+#[ignore = "requires a local Legacy Diablo II install via D2_SERVER_TEST_DATA"]
 fn orb_hit_checks_the_child_then_countdown_then_owner() {
     let row = MissileRow { srv_hit_func: 29, hit_sub_missile: [1, -1, -1, -1], hit_par1: 16, range: 10, ..Default::default() };
     let mut area = field(CombatRules { missiles: vec![row, MissileRow::default()], ..Default::default() });
@@ -133,6 +134,7 @@ fn orb_hit_checks_the_child_then_countdown_then_owner() {
 }
 
 #[test]
+#[ignore = "requires a local Legacy Diablo II install via D2_SERVER_TEST_DATA"]
 fn owner_and_child_checks_precede_movement_and_orb_intervals() {
     for function in [6, 12, 15, 31] {
         for missing_owner in [false, true] {
@@ -160,6 +162,7 @@ fn owner_and_child_checks_precede_movement_and_orb_intervals() {
 }
 
 #[test]
+#[ignore = "requires a local Legacy Diablo II install via D2_SERVER_TEST_DATA"]
 fn missing_wave_owner_respects_collide_kill_without_forcing_an_explosion() {
     for collide_kill in [false, true] {
         let row = MissileRow {

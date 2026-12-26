@@ -1,3 +1,4 @@
+mod games;
 mod host;
 mod native;
 mod realm;
@@ -30,6 +31,7 @@ use realm::{
 const HELP: &str = "\
 Usage: d2-gateway [serve-gateway] --database PATH [OPTIONS]
        d2-gateway [serve-gateway] --postgres --db-host HOST --db-user USER --db-name NAME [OPTIONS]
+       d2-gateway game-list [--bind ADDR:PORT]
        d2-gateway migrate-redb-to-pg --database PATH --postgres --db-host HOST --db-user USER --db-name NAME [--db-port PORT] [--db-password-file PATH] [--dry-run] [--overwrite]
 
 Host the account and realm lobby. Point serve-realm at the loopback store.
@@ -127,6 +129,12 @@ Live-only admin commands (Linux; run as the gateway's user, no database options 
   d2-gateway maintenance pause|resume|status (--socket <path> | --link-journal-dir <dir>)
         Pause or resume new game creation on the running gateway, or inspect its current state.
 
+Public game list (a service of its own, without a realm or a store):
+  d2-gateway game-list [--bind ADDR:PORT]
+        Keep a list of hosted games and tell a host whether its game can be reached from outside. It listens on
+        127.0.0.1:6114 unless --bind names another address (TCP; 0.0.0.0:6114 serves everyone). A game is listed
+        only after this service reached it, at the address its host came from, and leaves when it is not renewed.
+
 Use a dedicated store and matching game hosts for each profile.
 Run the loopback store and game hosts on the same trusted machine. Use a private
 network for PostgreSQL (no TLS). Never pass passwords on the command line.
@@ -137,6 +145,7 @@ enum Command {
     Help,
     Version,
     Admin(Box<AdminDispatch>),
+    GameList(SocketAddr),
     Migrate(Box<native::migrate::MigrateOptions>),
     Serve {
         config: Box<Config>,
@@ -269,6 +278,12 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Command, Box<dyn E
     if args.peek().and_then(|s| s.to_str()) == Some("migrate-redb-to-pg") {
         args.next();
         return parse_migrate(args);
+    }
+    if args.next_if(|arg| arg == "game-list").is_some() {
+        return match args.peek().and_then(|s| s.to_str()) {
+            Some("-h" | "--help") => Ok(Command::Help),
+            _ => Ok(Command::GameList(games::bind_address(args)?)),
+        };
     }
     args.next_if(|arg| arg == "serve-gateway");
 
@@ -491,6 +506,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         Command::Help => println!("{HELP}"),
         Command::Version => println!("d2-gateway {}", env!("CARGO_PKG_VERSION")),
         Command::Admin(job) => cli::run_admin_dispatch(*job)?,
+        Command::GameList(bind) => {
+            let stop = StopHandle::default();
+            let interrupted = stop.clone();
+            ctrlc::set_handler(move || interrupted.request_stop())?;
+            let listener = std::net::TcpListener::bind(bind)?;
+            eprintln!("game list on {}", listener.local_addr()?);
+            games::serve(listener, games::Limits::default(), &stop)?;
+        }
         Command::Migrate(options) => {
             let report = native::migrate::migrate_redb_to_pg(&options)?;
             println!("{}", report.format_summary());

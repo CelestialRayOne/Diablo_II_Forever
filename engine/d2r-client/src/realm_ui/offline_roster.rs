@@ -30,7 +30,8 @@ impl LocalCharacter {
     /// Read identity and progression from one image. Callers still validate
     /// the complete native body before trusting any of its fields.
     pub(super) fn native(path: PathBuf, bytes: &[u8]) -> Option<Self> {
-        let (row, progression, edition, birth, baal) = native_row(bytes)?;
+        let (mut row, progression, edition, birth, baal) = native_row(bytes)?;
+        row.mods = crate::own_games::origin::mark(&path);
         Some(Self { row, path, progression, native_edition: Some(edition), native_birth: Some(birth), baal })
     }
 
@@ -566,6 +567,7 @@ fn row(
         expansion,
         ladder,
         title: d2r_ui::frontend::title_key(class, expansion, hardcore, progression).map(str::to_string),
+        mods: Default::default(),
     }, progression))
 }
 
@@ -1055,7 +1057,7 @@ mod tests {
         let root = Scratch::new("limit");
         let path = root.0.join("limit.d2s");
         let mut bytes = native(b"Scout", 1, EXPANSION);
-        bytes.resize(1_048_575, 0);
+        bytes.resize(8_388_607, 0);
         seal(&mut bytes);
         fs::write(&path, &bytes).unwrap();
         assert_eq!(NATIVE.scan([root.0.clone()]).len(), 1);

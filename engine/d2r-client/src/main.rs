@@ -640,6 +640,7 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             d2r_client_core::allocator_trim::trim_on_helper_force,
         );
         d2r_client_core::allocator_trim::start(); // Opt in with D2R_ALLOC_TRIM=2000 for a two-second period.
+        memcensus::start();
     }
     if test_drivers {
         if args.first().is_some_and(|arg| arg == "realm") {
@@ -690,7 +691,11 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
         // cinema: the Bestiary backdrop stage child (spawned by the render view, viewer child arguments)
         std::process::exit(d2r_bestiary_view::stage::child_main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("new-mod") {
+        return mods::new_mod::command(mods_config.effective_dir(), &args[1..]).map(|()| false).map_err(Into::into);
+    }
     mods::initialize(&mods_config)?;
+    ui::boot::choose_language();
     mods_ui::configure_runtime(&mods_config);
     // The preset reads the enabled mods and must be known before the first QUIC activation, which the process keeps
     realm_ui::online_preset::initialize(realm_preset)?;

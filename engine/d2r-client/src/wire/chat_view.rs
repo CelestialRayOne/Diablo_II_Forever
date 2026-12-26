@@ -249,6 +249,9 @@ impl MessageLog {
             return false;
         }
         let message = text(&chat.message);
+        if d2_tables::logs::on(d2_tables::logs::Subject::Chat) {
+            eprintln!("chat: type {} from {name:?}: {message}", chat.chat_type);
+        }
         let short = name.len() < 15;
         let now = facts.now_ms;
         let s = |id: u16| self.strings().get(id).map(str::to_owned);

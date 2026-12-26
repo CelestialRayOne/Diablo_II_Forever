@@ -41,6 +41,7 @@ impl Window {
                 self.filter.open();
             }
             GardenAction::Mods => self.mods.open(),
+            GardenAction::NewGame => {}
         }
     }
 
@@ -184,12 +185,19 @@ impl Window {
         #[cfg(d2r_world_host)] loot: &mut crate::loot::Runtime,
     ) -> (FrameOut, Option<Action>) {
         if !self.is_open() {
+            let own = d2_mod::ModWorldBridge::session_policy(&*crate::play::mod_packets_bridge::global_world_bridge()).is_player_owned();
+            d2r_ui::pause::set_new_game_row(own && crate::native_profile::data_profile().is_d2rloader());
             let (menu, selected) = garden_frame_with_mods(
                 cfg!(d2r_world_host),
                 view.is_some(),
                 true,
                 || overlay.frame(input, w, h),
             );
+            if selected == Some(GardenAction::NewGame) {
+                // The server's answer makes the window leave the game.
+                overlay.screen = Screen::Closed;
+                return (menu, crate::wire::chat_input::server_command("/newgame").map(Action::Wire));
+            }
             if overlay.screen == Screen::Pause && let Some(action) = selected {
                 self.open(action);
             }

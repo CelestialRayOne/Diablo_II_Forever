@@ -223,6 +223,8 @@ pub(crate) mod flag {
     pub(crate) const OBJ_COL: u32 = 18;
     /// MonStats2 `deadCol` (flag dword bit 19).
     pub(crate) const DEAD_COL: u32 = 19;
+    /// MonStats2 `limitCorpses`: only the latest corpses of these classes stay.
+    pub(crate) const LIMIT_CORPSES: u32 = 21;
 }
 
 pub(crate) struct MonClassTable {

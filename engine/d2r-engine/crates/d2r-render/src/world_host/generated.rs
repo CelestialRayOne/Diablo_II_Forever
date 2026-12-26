@@ -787,8 +787,8 @@ fn ramp_producers_from(v: Option<&str>) -> Option<usize> {
 /// BIND_GATE_FLOOR). Nearest-first order is unchanged: the gate only delays the next pop.
 /// D2R_BIND_GATE=0 = off (catalogue cap only); D2R_BIND_GATE_FRAMES / D2R_BIND_GATE_FLOOR override.
 pub const BIND_GATE_FRAMES: u64 = 240;
-/// Two producer threads, two windows each.
-pub const BIND_GATE_FLOOR: usize = 4;
+/// One window uploads while the next one is made. Four of them held 2 GB on their way.
+pub const BIND_GATE_FLOOR: usize = 2;
 /// A window unbound this many gate windows after its admission no
 /// longer counts (a window that never binds must not close production for good).
 pub const BIND_GATE_STUCK: u64 = 4;

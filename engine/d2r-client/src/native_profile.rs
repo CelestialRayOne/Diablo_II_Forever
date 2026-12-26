@@ -24,6 +24,12 @@ pub fn set_data_profile(profile: DataProfile) -> Result<(), String> {
             if profile.is_d2rloader() {
                 d2r_game::missile_collision::set_esr_rules();
             }
+            let fury = profile.settings().plugin_int("lf-caster-priority", "lf-calc6", "calc6_clthitfunc");
+            d2r_render::map_particles::castapi::set_calc6_fury(fury.and_then(|func| u32::try_from(func).ok()));
+            let synced = profile.settings().plugin("lf-caster-priority", "lf-bolt-sync").and_then(|t| t.get("sync_bolts")?.as_bool()) == Some(true);
+            let calc6 = profile.settings().plugin_int("lf-caster-priority", "lf-calc6", "calc6_srvhitfunc").and_then(|func| u32::try_from(func).ok());
+            let synced: Vec<u32> = [Some(20), calc6].into_iter().flatten().filter(|_| synced).collect();
+            d2r_render::map_particles::castapi::sync_bolts(&synced);
             let gold = profile.gold();
             d2r_ui::stash_panel::set_gold_limits(gold.per_level as u32, gold.stash as u32);
             Ok(())

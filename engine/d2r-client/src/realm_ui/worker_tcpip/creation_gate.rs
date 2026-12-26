@@ -104,6 +104,7 @@ fn target(dirs: &[PathBuf]) -> Tcpip {
         realm_proof_tls: Default::default(),
     };
     Tcpip {
+        program: std::path::PathBuf::new(),
         warm: Warm::new(Spawner(config), Duration::from_secs(1)),
         saves: Saves::In(dirs.to_vec()),
         listed: vec![],
@@ -186,6 +187,7 @@ impl Panel {
             name,
             class,
             edition,
+            ..
         }) = f.outbox.pop()
         else {
             panic!("expected exactly one native command");

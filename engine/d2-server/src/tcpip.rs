@@ -88,6 +88,8 @@ pub struct HostedGame {
     pub edition: u8,
     /// Whether to check for an eligible native creator. Classic ignores both settings.
     pub terror_zones: bool,
+    /// Dropped items keep a cell apart. Ignored in non-native modes.
+    pub wide_item_drop: bool,
     /// Optional character selected by a native launcher before accepting connections.
     pub terror_creator: Option<Vec<u8>>,
 }
@@ -634,6 +636,8 @@ struct TcpIpApplication<'a> {
     game_frame: u32,
     /// At least one loaded character has left this game.
     departed_player: bool,
+    /// The host's option "wider item drops".
+    wide_item_drop: bool,
     catalogue: Arc<Mutex<Option<s2c::GameListEntry>>>,
 }
 
@@ -978,6 +982,7 @@ fn serve_profile(
             game_frame: 0,
             departed_player: false,
             catalogue: Arc::new(Mutex::new(None)),
+            wide_item_drop: session.hosted.as_ref().is_some_and(|hosted| hosted.wide_item_drop),
         };
         if let Some(hosted) = session.hosted {
             let flags = hosted_flags(&hosted);
@@ -1856,6 +1861,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         let world = self.live.install(&self.next_unit_id)?;
         world.set_open_host(true);
         if native && let Some(game) = &self.game {
+            world.set_wide_drops(self.wide_item_drop);
             match &game.zones {
                 ZoneChoice::Off => world.configure_terror_zones(false, None),
                 ZoneChoice::AwaitingLogin(_) => world.configure_terror_zones(true, None),
@@ -2087,7 +2093,7 @@ mod tests {
             live: LiveRealm::new(sync_channel(1).1),
             next_unit_id: Arc::new(AtomicU32::new(1)),
             game_frame: 0,
-            departed_player: false,
+            departed_player: false, wide_item_drop: false,
             catalogue: Arc::default(),
         };
         app.seat_client(ConnectionId(1), SEAT_IDENTITIES[0], b"Alpha", 0)
@@ -2148,7 +2154,7 @@ mod tests {
                 live: LiveRealm::new(sync_channel(1).1),
                 next_unit_id: Arc::new(AtomicU32::new(3)),
                 game_frame: 0,
-                departed_player: false,
+                departed_player: false, wide_item_drop: false,
                 catalogue: Arc::default(),
             };
             for (index, name) in [b"Alpha", b"Bravo"].into_iter().enumerate() {
@@ -2240,7 +2246,7 @@ mod tests {
             expansion: true,
             hardcore: true,
             edition: 3,
-            terror_zones: true,
+            terror_zones: true, wide_item_drop: false,
             terror_creator: None,
         });
         assert_eq!(flags & KEPT_ARENA_FLAGS, flags);

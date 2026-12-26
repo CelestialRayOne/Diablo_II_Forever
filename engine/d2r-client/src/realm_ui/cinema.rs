@@ -253,6 +253,7 @@ mod tests {
                 expansion: true,
                 ladder: false,
                 title: None,
+                mods: Default::default(),
             })
             .collect();
         front.rows = rows.iter().cloned().map(|r| (r, 0)).collect();

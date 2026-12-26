@@ -1120,7 +1120,7 @@ fn desc_damage_accessor_covers_all_modes_and_pet_damage() {
     let combo = table.desc_damage(&inputs, 1, 1).unwrap();
     assert_eq!(combo.descdam, 18);
     assert_eq!(combo.ddam_calc, [Some(50), Some(5)]);
-    assert_eq!((combo.phys_min, combo.phys_max), (20, 35));
+    assert_eq!((combo.phys_min, combo.phys_max), (10, 20), "the two formulas raise the weapon's damage");
     assert_eq!(combo.pet_damage, vec![
         ("ltng".into(), 5, 15),
         ("fire".into(), 10, 20),

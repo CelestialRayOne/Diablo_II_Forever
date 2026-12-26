@@ -1,0 +1,13 @@
+doc = """Server-to-client frame after the rule parts (0xEF) when CAP_D2RLOADER is negotiated: who may join. The client
+answers with DoorKey before its ModHandshake (0xEA)."""
+seq = [
+  { id = "opcode", contents = [0xf0] },
+  { id = "locked", type = "u1", valid = { max = 1 }, doc = "The game asks for a password." },
+  { id = "salt", size = 16 },
+  { id = "description_len", type = "u1" },
+  { id = "description", size = "description_len" },
+]
+
+[meta]
+id = "d2r_door"
+endian = "le"

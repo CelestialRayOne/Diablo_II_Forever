@@ -84,7 +84,7 @@ pub fn before_game(save: &Path, stash: Option<&Path>) {
     let count = store::get_i64(extras::ids::BACKUPS).unwrap_or(10).clamp(0, extras::BACKUPS_MAX) as usize;
     for file in std::iter::once(save).chain(stash) {
         if let Err(e) = keep(file, count) {
-            eprintln!("own-games: no copy of {}: {e}", file.display());
+            crate::notices::tell(crate::notices::Level::Error, format!("No backup copy of {}: {e}", file.display()));
         }
     }
 }

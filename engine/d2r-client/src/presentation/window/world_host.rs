@@ -352,6 +352,7 @@ fn feed_units<'a>(
                 owner: wall.owner,
                 ground_xz: centre_hd(wall.subtile),
                 first_point_xz: wall.first_point.map(centre_hd),
+                bolt: wall.bolt.map(|(skill, level)| d2r_render::world_frame::Bolt { skill, level }),
                 received: wall.received,
                 expires: wall.expires,
             })),

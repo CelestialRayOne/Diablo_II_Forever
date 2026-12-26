@@ -14,6 +14,7 @@ wgpu = { workspace = true, optional = true }
 d2r-assets = { path = "../d2r-assets" }
 d2r-audio = { path = "../d2r-audio" }
 d2r-ui = { path = "../d2r-ui" }
+lz4_flex = "0.12.3"
 # Open-source decoders (crates.io): WebM / Matroska demuxing (Zlib OR MIT OR Apache-2.0) and a pure-Rust VP8
 # decoder (Apache-2.0; RFC 6386, checked bit-exact against FFmpeg's libavcodec vp8 on the installed credits movie).
 matroska-demuxer = "=0.8.1"

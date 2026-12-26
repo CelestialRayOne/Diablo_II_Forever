@@ -12,8 +12,9 @@
 //! section 9.7 / 9.8: golden and altref are refreshed by a key frame), so the stream is cut at key frames into
 //! segments that decode independently: a demux thread cuts them, [`WORKERS`] threads decode one segment each with
 //! their own decoder, and the presenter takes the frames in segment order. Memory is bounded by [`FRAME_BUDGET`]
-//! decoded frames (3.1 MB each at 1080p); the segment being presented may always decode, so the budget cannot
-//! stall the playback. A late frame overtaken by a newer due frame is dropped (as the start-up movie, logo).
+//! decoded frames (3.1 MB each at 1080p, but packed while they wait), once for the segment being presented and once
+//! for all later ones; the presented segment never waits for the others, so the budget cannot stall the playback.
+//! A late frame overtaken by a newer due frame is dropped (as the start-up movie, logo).
 
 use crate::source::Bytes;
 use oximedia_codec::traits::{DecoderConfig, VideoDecoder};
@@ -29,7 +30,7 @@ static NEXT_FRAME_SERIAL: AtomicU64 = AtomicU64::new(1);
 /// Decoder threads per movie (AUTHORED: three decoders at about 20 frames per second each keep a 30 fps movie fed with
 /// head room for a busy CPU).
 pub const WORKERS: usize = 3;
-/// Decoded frames held at most beyond the segment being presented (AUTHORED: about 300 MB at 1080p).
+/// Decoded frames held at most beyond the segment being presented (AUTHORED: about 300 MB at 1080p before [`Packed`]).
 pub const FRAME_BUDGET: usize = 96;
 /// Compressed segments waiting for a decoder at most (AUTHORED).
 const JOBS_AHEAD: usize = WORKERS + 1;
@@ -57,6 +58,28 @@ impl Frame {
     }
 }
 
+/// A decoded frame waiting for its time. The start-up logo and the loading loop, mostly black, waited in 370 MB of plain
+/// pixels while the scenes loaded; packing takes 1 to 3 ms of the 51 ms a frame needs.
+struct Packed {
+    pts_ms: u64,
+    w: u32,
+    h: u32,
+    yuv: Vec<u8>,
+}
+
+impl Packed {
+    fn of(f: Frame) -> Self {
+        let mut yuv = lz4_flex::compress_prepend_size(&f.yuv);
+        yuv.shrink_to_fit();
+        Self { pts_ms: f.pts_ms, w: f.w, h: f.h, yuv }
+    }
+
+    fn unpack(self) -> Frame {
+        let yuv = lz4_flex::decompress_size_prepended(&self.yuv).expect("a frame packed in this process");
+        Frame { pts_ms: self.pts_ms, w: self.w, h: self.h, yuv }
+    }
+}
+
 /// True when a VP8 frame is a key frame (RFC 6386 section 9.1: bit 0 of the frame tag is 0 for a key frame).
 pub fn vp8_keyframe(packet: &[u8]) -> bool {
     packet.first().is_some_and(|b| b & 1 == 0)
@@ -80,7 +103,7 @@ struct Segment {
 
 #[derive(Default)]
 struct Out {
-    frames: VecDeque<Frame>,
+    frames: VecDeque<Packed>,
     done: bool,
 }
 
@@ -100,6 +123,14 @@ struct State {
     header: Option<Header>,
     /// the end of the movie in ms (last pts + one frame) once the demuxer reached it (per pass for a loop)
     end_ms: Option<u64>,
+}
+
+impl State {
+    /// Whether segment `index` may decode another frame now.
+    fn has_room(&self, index: u64) -> bool {
+        let held = if index == self.head { self.out.get(&index).map_or(0, |o| o.frames.len()) } else { self.buffered };
+        held < FRAME_BUDGET
+    }
 }
 
 struct Shared {
@@ -185,12 +216,15 @@ impl Movie {
             let mut advanced = false;
             let mut taken = false;
             if let Some(o) = s.out.get_mut(&head) {
+                let mut due = None;
                 while o.frames.front().is_some_and(|f| f.pts_ms <= t_ms) {
-                    let f = o.frames.pop_front().expect("front");
-                    if self.shown.is_some() && taken {
+                    if due.is_some() {
                         self.dropped += 1;
                     }
-                    self.shown = Some(f);
+                    due = o.frames.pop_front();
+                }
+                if let Some(f) = due {
+                    self.shown = Some(f.unpack());
                     taken = true;
                 }
                 if taken {
@@ -341,9 +375,8 @@ fn decode_segment(shared: &Shared, seg: Segment) -> Result<(), String> {
     let mut dec = Vp8Decoder::new(DecoderConfig::default()).map_err(|e| format!("VP8: {e}"))?;
     for (pts, data) in seg.packets {
         {
-            // the budget: frames beyond the presented segment wait; the presented segment always decodes
             let mut s = shared.lock();
-            while !s.stop && seg.index != s.head && s.buffered >= FRAME_BUDGET {
+            while !s.stop && !s.has_room(seg.index) {
                 s = shared.cv.wait(s).unwrap_or_else(|p| p.into_inner());
             }
             if s.stop {
@@ -358,7 +391,7 @@ fn decode_segment(shared: &Shared, seg: Segment) -> Result<(), String> {
                     yuv.extend_from_slice(&p.data[row * p.stride..row * p.stride + p.width as usize]);
                 }
             }
-            let f = Frame { pts_ms: pts, w: v.width, h: v.height, yuv };
+            let f = Packed::of(Frame { pts_ms: pts, w: v.width, h: v.height, yuv });
             let mut s = shared.lock();
             if s.stop {
                 return Ok(());
@@ -445,6 +478,31 @@ mod tests {
         assert_eq!(yuv_to_rgb(235, 128, 128), [255, 255, 255]);
         let r = yuv_to_rgb(81, 90, 240);
         assert!(r[0] > 250 && r[1] < 5 && r[2] < 5, "{r:?}");
+    }
+
+    /// A key frame every 9 s made the presented segment hold 270 frames (840 MB) when only the later ones had a budget.
+    #[test]
+    fn every_segment_waits_at_its_budget_and_the_presented_one_only_for_itself() {
+        let frame = || Packed { pts_ms: 0, w: 0, h: 0, yuv: Vec::new() };
+        let out = |n: usize| Out { frames: (0..n).map(|_| frame()).collect(), done: false };
+        let mut s = State { buffered: FRAME_BUDGET, ..Default::default() };
+        s.out.insert(0, out(FRAME_BUDGET - 1));
+        s.out.insert(1, out(FRAME_BUDGET));
+        assert!(s.has_room(0), "full later segments do not stop the presented one");
+        assert!(!s.has_room(1) && !s.has_room(2));
+        s.out.insert(0, out(FRAME_BUDGET));
+        assert!(!s.has_room(0), "the presented segment has a budget too");
+        s.out.get_mut(&0).unwrap().frames.pop_front();
+        assert!(s.has_room(0), "each shown frame makes room for one");
+    }
+
+    #[test]
+    fn a_waiting_frame_is_packed_without_loss() {
+        let mut f = Frame { pts_ms: 7, w: 640, h: 360, yuv: vec![16; 640 * 360 * 3 / 2] };
+        f.yuv[1000..1100].fill(200);
+        let packed = Packed::of(f.clone());
+        assert!(packed.yuv.capacity() * 50 < f.yuv.len());
+        assert_eq!(packed.unpack(), f);
     }
 
     #[test]
