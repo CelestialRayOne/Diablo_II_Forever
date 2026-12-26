@@ -4764,7 +4764,7 @@ impl<'t> MoorPopulation<'t> {
                     }
                     // The linked end on the Colossal Summit receives its destination from the pair.
                     137 if mode == 2 && self.has_preset_spawn(137, 11) => 0,
-                    2..=37 | 40..=73 | 75..=102 | 103..=110 | 120 | 133..=136 => 0,
+                    2..=37 | 40..=73 | 75..=102 | 103..=110 | 120 | 133..=136 | 138.. => 0,
                     other => return Err(unsupported(format!("permanent portal in level {other}"))),
                 };
             }
