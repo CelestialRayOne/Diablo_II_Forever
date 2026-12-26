@@ -1,7 +1,8 @@
 """Starts the ESR server and the graphical client on this PC, plays a scripted route and keeps screenshots.
 usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_CAP=seconds in the game] [ESR_LAG=ping,jitter,loss%] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
 The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home.
-Its private memory is written to memory.csv; above STOP_MB it is ended, so that it cannot take the machine down."""
+Its memory and the machine's are written to memory.csv; past one of the STOP limits it is ended, so that it cannot take
+the machine down. ESR_STOP_LOAD=percent lowers the machine limit, to see it work."""
 import ctypes,json,os,subprocess,sys,threading,time
 from pathlib import Path
 R=Path("E:/diablo 2 forever"); LANE=os.environ.get("LANE"); W=R/"lanes"/LANE if LANE else R; sys.path.insert(0,str(R/"engine/d2r-client/scripts"))
@@ -33,20 +34,31 @@ class Server(ServeControl):
         subprocess.Popen=popen
         try: super().__init__(*a,**k)
         finally: subprocess.Popen=real
-STOP_MB=6000
+STOP_MB=8192                                             # private memory of the client
+STOP_LOAD=min(88,int(os.environ.get("ESR_STOP_LOAD","88")))  # percent of the physical memory in use
+STOP_FREE_MB=6144                                        # memory the machine can still promise (RAM and page file)
+class Machine(ctypes.Structure): _fields_=[("size",ctypes.c_uint32),("load",ctypes.c_uint32)]+[(n,ctypes.c_uint64) for n in "ram ram_free all all_free c d e".split()]
 class Counters(ctypes.Structure): _fields_=[("size",ctypes.c_uint32),("faults",ctypes.c_uint32)]+[(n,ctypes.c_size_t) for n in "peak_resident resident a b c d private peak_private".split()]
 def end(process):
     """The client's own warm server goes with it."""
     subprocess.run(["taskkill","/T","/F","/PID",str(process.pid)],capture_output=True); process.wait()
+def past(private,load,free):
+    """The limit that is passed, in words, or None."""
+    if private>STOP_MB: return f"it took {private} MB, the limit is {STOP_MB}"
+    if load>STOP_LOAD: return f"{load} % of the machine's memory is in use, the limit is {STOP_LOAD}"
+    if free<STOP_FREE_MB: return f"the machine can promise only {free} MB more, the limit is {STOP_FREE_MB}"
 def watch(process,path):
-    c=Counters(); c.size=ctypes.sizeof(c); read=ctypes.windll.kernel32.K32GetProcessMemoryInfo; read.argtypes=[ctypes.c_void_p,ctypes.c_void_p,ctypes.c_uint32]
+    c=Counters(); c.size=ctypes.sizeof(c); m=Machine(); m.size=ctypes.sizeof(m); row=0
+    kernel=ctypes.windll.kernel32; read=kernel.K32GetProcessMemoryInfo; read.argtypes=[ctypes.c_void_p,ctypes.c_void_p,ctypes.c_uint32]
     with open(path,"w") as f:
-        f.write("second,private MB,resident MB\n")
+        f.write("second,private MB,resident MB,machine load %,machine free commit MB\n")
         while process.poll() is None:
-            if read(int(process._handle),ctypes.byref(c),c.size):
-                f.write(f"{time.time()-t0:.0f},{c.private>>20},{c.resident>>20}\n"); f.flush()
-                if c.private>>20>STOP_MB: end(process); say("the client took",c.private>>20,"MB and was ended")
-            time.sleep(1)
+            read(int(process._handle),ctypes.byref(c),c.size); kernel.GlobalMemoryStatusEx(ctypes.byref(m))
+            now=time.time()-t0; why=past(c.private>>20,m.load,m.all_free>>20)
+            if why: end(process)
+            if why or now>=row: f.write(f"{now:.0f},{c.private>>20},{c.resident>>20},{m.load},{m.all_free>>20}\n"); f.flush(); row=now+1
+            if why: say("the client was ended:",why)
+            time.sleep(0.25)
 sys.path.insert(0,str(R/"tools"))
 from lag_proxy import Lag
 LAG=[float(x) for x in os.environ["ESR_LAG"].split(",")] if os.environ.get("ESR_LAG") else None; join=port+(100 if LAG else 0); lag=None
