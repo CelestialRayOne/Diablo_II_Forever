@@ -230,6 +230,8 @@ pub struct InstanceText {
     /// The line under the name; `None` when there is none, or when it is unresolved (then the reason is in
     /// `unresolved`).
     pub descriptor: Option<String>,
+    /// The words of the descriptor alone, each with its modifier; a minion has them here too.
+    pub modifiers: Vec<(u8, String)>,
     /// UNRESOLVED reasons (name and descriptor).
     pub unresolved: Vec<String>,
 }
@@ -472,7 +474,12 @@ impl MonsterCatalog {
             unresolved.push(why);
             None
         });
-        InstanceText { name, descriptor, unresolved }
+        let listed = !t.no_words.contains(&class) && (flags.unique || flags.minion);
+        let modifiers = umods.iter().take(9).filter(|_| listed).filter_map(|&m| {
+            let &id = DESCRIPTOR_STRINGS.get(usize::from(m)).filter(|&&id| id != 0)?;
+            Some((m, t.piece(id).ok()?.to_owned()))
+        }).collect();
+        InstanceText { name, descriptor, modifiers, unresolved }
     }
 }
 

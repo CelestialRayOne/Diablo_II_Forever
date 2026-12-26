@@ -6,7 +6,7 @@
 //! normally discards them.
 
 use super::{Area, Unit, UnitId, mode, stat, UNIT_MONSTER, UNIT_PLAYER};
-use super::combat::{colossal::Encounter, summon::uflag, umod::UmodInit};
+use super::combat::{colossal::Encounter, summon::uflag};
 use crate::unit_timers::TimerFamily;
 
 /// Vacant unit type. Keep the slot because unit IDs index the vector.
@@ -546,6 +546,18 @@ impl Area {
         {
             self.with_ctx(|ctx| ctx.place_dead_monster(index as UnitId));
         }
+        if let Some(name) = record.terror.and_then(|terror| terror.herald?.live_name) {
+            // It comes back as an ordinary monster, so it still needs its rank and its modifiers.
+            let id = index as UnitId;
+            self.st.units[index].terror = record.terror;
+            let modifiers: Vec<u8> = record.umods.iter().copied().take_while(|&id| id != 0).collect();
+            self.st.combat.summon.umods.insert(id, modifiers.clone());
+            self.with_ctx(|ctx| {
+                ctx.set_monster_data_flags(id, 1 | super::combat::summon::montype::UNIQUE, true);
+                ctx.st.combat.monskill.name_seed.insert(id, name);
+                ctx.init_herald_umods(id, &modifiers, name);
+            });
+        }
         let unit = &mut self.st.units[index];
         // Mark the monster as restored and initialized.
         unit.resurrect = true;
@@ -564,35 +576,16 @@ impl Area {
             if let Some(herald) = record.terror.and_then(|terror| terror.herald) {
                 // Life was saved after all modifiers. Restore the other tier
                 // effects without looking up the current zone or boosting again.
-                unit.states.set(&self.st.rules.states, super::HERALD, true);
                 unit.set(crate::item::tc::native::HERALD_TIER, herald.tier);
-                if let Some(name) = herald.live_name {
-                    unit.summoner = true;
-                    unit.set(stat::HPREGEN, 0);
-                    let id = unit.id;
-                    self.st.combat.monskill.name_seed.insert(id, name);
-                    self.st.combat.summon.mon_type.insert(id, 1 | super::combat::summon::montype::UNIQUE);
-                    let modifiers: Vec<u8> = record.umods.iter().copied().take_while(|&id| id != 0).collect();
-                    self.st.combat.summon.umods.insert(id, modifiers.clone());
-                    // Nothing else gives this unit the effects of its rolled modifiers.
-                    self.with_ctx(|ctx| {
-                        for umod in modifiers.into_iter().filter(|&umod| umod > 4) {
-                            ctx.umod_init(id, UmodInit { umod, apply: true, ..Default::default() }, false);
-                        }
-                    });
-                }
-                let unit = &mut self.st.units[index];
-                unit.set(stat::MAXHP, record.max_hp);
-                unit.set(stat::HITPOINTS, hp);
-                for id in super::MONSTER_DAMAGE {
-                    unit.set(id, herald.damage_boost);
-                }
                 unit.set(super::combat::cstat::DAMAGEPERCENT, herald.damage_percent);
-            }
-            let unit = &mut self.st.units[index];
-            if let Some(bonus) = record.terror.map(|terror| terror.minion_damage).filter(|&bonus| bonus != 0) {
-                unit.boost_monster_damage(bonus);
-                unit.set(stat::HPREGEN, 0);
+                for mastery in super::ELEMENT_MASTERIES {
+                    unit.set(mastery, unit.stat(mastery).saturating_add(herald.boost));
+                }
+                if !herald.follower {
+                    unit.states.set(&self.st.rules.states, super::HERALD, true);
+                    unit.set(stat::HPREGEN, 0);
+                }
+                unit.summoner |= herald.live_name.is_some();
             }
             unit.set(stat::LEVEL, record.level);
             unit.set(stat::EXPERIENCE, record.experience);

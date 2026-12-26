@@ -135,6 +135,25 @@ pub fn embedded_rigid_binding(
     binding.ok_or_else(|| crate::Error("No original model binds this mesh".into()))
 }
 
+/// Models copied from another folder, whose texture paths still name that folder: (copy, original folder, copy's folder).
+/// ESR ships them for its model-texture-remap plugin.
+const COPIED: [(&str, &str, &str); 1] = [("data/hd/character/enemy/automaton/", "skeleton1/", "automaton/")];
+
+/// [`read_model`] of the file `path`, with the texture paths of a copied model led to its own folder.
+pub fn read_model_of(path: &str, r: &mut Reader) -> Result<Model> {
+    let mut model = read_model(r)?;
+    let maps = model.meshes.iter_mut().flat_map(|mesh| &mut mesh.groups).flat_map(|group| group.texture_maps.values_mut());
+    maps.for_each(|texture| *texture = copied_texture(path, texture));
+    Ok(model)
+}
+
+fn copied_texture(model: &str, texture: &str) -> String {
+    match COPIED.iter().find(|(copy, ..)| model.to_ascii_lowercase().contains(copy)) {
+        Some((_, from, to)) => texture.replace('\\', "/").to_ascii_lowercase().replace(from, to),
+        None => texture.to_owned(),
+    }
+}
+
 pub fn read_model(r: &mut Reader) -> Result<Model> {
     let mut meshes = Vec::new();
     for node in array(r, r.root(), "Meshes")? {
@@ -426,5 +445,13 @@ mod proxy_audit {
         }
         println!("proxy-audit: {proxies} shadow-proxy models");
         assert!(!picked.is_empty());
+    }
+
+    #[test]
+    fn a_copied_model_takes_the_textures_of_its_own_folder() {
+        let texture = "data/hd/character/enemy/skeleton1/textures/Skeleton1_body_alb.texture";
+        let of = |folder: &str| copied_texture(&format!("data/hd/character/enemy/{folder}/base_body_lod0.model"), texture);
+        assert_eq!(of("automaton"), "data/hd/character/enemy/automaton/textures/skeleton1_body_alb.texture");
+        assert_eq!(of("skeleton1"), texture);
     }
 }

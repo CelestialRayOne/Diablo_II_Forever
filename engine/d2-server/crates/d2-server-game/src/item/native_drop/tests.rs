@@ -49,6 +49,8 @@ fn tables() -> ItemTables {
         bases: vec![Condition::Always],
         uniques: vec![Condition::Always, Condition::Always, Condition::Disabled, Condition::Hell],
         sets: vec![],
+        unlisted_uniques: vec![],
+        unlisted_sets: vec![],
     });
     tables
 }

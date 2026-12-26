@@ -26,6 +26,7 @@ pub(crate) struct DropConditions<'a> {
     pub(crate) item_find: bool,
     pub(crate) desecrated: bool,
     pub(crate) boss_row: Option<usize>,
+    pub(crate) herald: bool,
     pub(crate) herald_tier: i32,
     pub(crate) herald_treasure_level: i32,
     pub(crate) open_host: bool,

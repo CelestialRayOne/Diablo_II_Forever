@@ -322,7 +322,14 @@ impl Ctx<'_> {
         let mut hit = self.missile_set_damage(&mut flight.clone(), None);
         hit.result_flags |= row.result_flags as u16;
         hit.hit_flags |= row.hit_flags as i32;
-        self.teleport_to(owner, at);
+        // The level where the missile ends decides. Rule 0 only keeps the owner in place.
+        let rule = self.teleport_rule(flight.room.map(|room| room as u32).or(self.u(owner).room));
+        if rule == 2 && self.teleport_blocked(owner, at) {
+            return Some(1);
+        }
+        if rule != 0 {
+            self.relocate_player(owner, at);
+        }
         self.apply_area_damage(owner, at, radius, &hit);
         Some(1)
     }

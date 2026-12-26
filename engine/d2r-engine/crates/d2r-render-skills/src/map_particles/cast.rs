@@ -380,6 +380,9 @@ impl MissilePlan {
         if entries.is_empty() || unit.program != self.program {
             return vec![unit];
         }
+        if entries.iter().any(|vfx| vfx.variant) {
+            unit.host_ints.push(("__a_ColorVariantIndex".to_owned(), 0.0, 2));
+        }
         if let [vfx] = entries && vfx.scale == 1.0 {
             return vec![unit];
         }
@@ -4845,7 +4848,43 @@ pub fn holy_bolt_overlay_counts() -> [u64; 2] {
     holy_bolt_overlay::counts()
 }
 
+/// The weapon state of each player, for the cast overlays that take the colour of its hex, and who the local one is.
+static WEAPON_STATES: std::sync::Mutex<(Option<u32>, BTreeMap<u32, u32>)> = std::sync::Mutex::new((None, BTreeMap::new()));
+
+pub fn note_weapon_states(local: Option<u32>, states: BTreeMap<u32, u32>) {
+    if let Ok(mut known) = WEAPON_STATES.lock() {
+        *known = (local, states);
+    }
+}
+
+fn weapon_state(owner: Option<u32>) -> Option<i32> {
+    let known = WEAPON_STATES.lock().ok()?;
+    known.1.get(&owner.or(known.0)?).map(|&state| state as i32)
+}
+
+/// The weapon states an overlay reacts to (overlay.txt `WeaponStateFlags`, 0 = all).
+fn weapon_state_flags(overlay: &str) -> i32 {
+    static FLAGS: std::sync::OnceLock<BTreeMap<String, i32>> = std::sync::OnceLock::new();
+    let Some(game) = d2r_assets::gamefiles::active() else { return -1 };
+    let flags = FLAGS.get_or_init(|| flags_of(&game.read(super::castapi::castoverlay::OVERLAY_TXT).unwrap_or_default()));
+    flags.get(&overlay.to_ascii_lowercase()).copied().unwrap_or(-1)
+}
+
+fn flags_of(overlays: &[u8]) -> BTreeMap<String, i32> {
+    let rows = tsv_rows(overlays);
+    rows.iter().filter_map(|r| Some((r.get("overlay")?.to_ascii_lowercase(), int(r, "WeaponStateFlags").filter(|f| *f != 0)?))).collect()
+}
+
 fn caster_fx(state: &mut State, plan: &MissilePlan, c: &PendingCast, owner: Option<u32>, life_s: f32, clip: &str, count: usize) -> Result<Vec<CastFx>> {
+    let mut layers = caster_layers(state, plan, c, owner, life_s, clip, count)?;
+    if let (Some(caster), Some(state)) = (&plan.caster, weapon_state(owner)) {
+        let weapon = state & weapon_state_flags(&caster.overlay);
+        layers.iter_mut().for_each(|fx| fx.host_ints.push(("__a_WeaponState".to_owned(), 0.0, weapon)));
+    }
+    Ok(layers)
+}
+
+fn caster_layers(state: &mut State, plan: &MissilePlan, c: &PendingCast, owner: Option<u32>, life_s: f32, clip: &str, count: usize) -> Result<Vec<CastFx>> {
     let Some(caster) = plan.caster.as_ref() else { return Ok(Vec::new()) };
     let started = holy_bolt_overlay::start_for(owner, plan.skill, caster, life_s, |life| {
         let aim = [c.origin, c.target];
@@ -4865,6 +4904,26 @@ fn caster_fx(state: &mut State, plan: &MissilePlan, c: &PendingCast, owner: Opti
         Ok(Some(out))
     })?;
     Ok(started.unwrap_or_default())
+}
+
+/// The cast overlay of a skill without a hand-coded presenter on the drawn unit `unit`, for the length of its clip.
+pub fn attach_caster_overlay(s: &mut ParticleStreamer, skill: u32, unit: u32, aim: [[f32; 3]; 2], clip: &str, clip_s: f32) -> bool {
+    let Ok(mut guard) = STATE.lock() else { return false };
+    let Some(state) = guard.as_mut() else { return false };
+    let Some(Ok(plan)) = state.plans.get(&skill).cloned() else { return false };
+    let c = PendingCast { avatar: AvatarId::Sorceress, skill, origin: aim[0], target: aim[1], release_delay_s: 0. };
+    match caster_fx(state, &plan, &c, Some(unit), clip_s, clip, 1) {
+        Ok(mut layers) => {
+            for fx in &mut layers { fx.other = Some(unit); }
+            let any = !layers.is_empty();
+            s.casts.extend(layers);
+            any
+        }
+        Err(e) => {
+            println!("906 cast skill {skill} caster overlay WITHHELD ({e})");
+            false
+        }
+    }
 }
 
 fn caster_fx_at(state: &mut State, plan: &MissilePlan, aim: [[f32; 3]; 2], life_s: f32, stage: &str, count: usize) -> Result<Option<CastFx>> {
@@ -6513,6 +6572,14 @@ pub use player_caster::{attach_other, release_due_other, set_other_roots, Caster
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overlay_without_weapon_flags_takes_every_state() {
+        let flags = flags_of(b"overlay\tWeaponStateFlags\nPlain\t\nWarlock_No_Hex\t1\n");
+        assert_eq!((flags.get("plain"), flags.get("warlock_no_hex")), (None, Some(&1)));
+        note_weapon_states(Some(7), BTreeMap::from([(7, 8), (9, 5)]));
+        assert_eq!((weapon_state(None), weapon_state(Some(9)), weapon_state(Some(4))), (Some(8), Some(5), None));
+    }
 
     #[test]
     fn json_memoizes_inside_load_scope() {

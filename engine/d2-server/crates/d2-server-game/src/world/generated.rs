@@ -1980,14 +1980,9 @@ impl<'a> World<'a> {
         Ok((guid, spawns))
     }
 
-    /// The levels whose rooms fill as part of the terror zone.
-    pub(crate) fn set_terror_levels(&mut self, levels: &[u32], boosts: &[crate::terror_zone::UmodBoost]) {
-        if self.population.terror_boosts != boosts {
-            self.population.terror_boosts = boosts.to_vec();
-        }
-        if self.population.terror_levels != levels {
-            self.population.terror_levels = levels.to_vec();
-        }
+    /// The terror zone that rooms fill as part of, and the modifier its monsters share.
+    pub(crate) fn set_terror_zone(&mut self, terror: Option<(Arc<crate::terror_zone::ActiveZone>, u8)>) {
+        self.population.terror = terror;
     }
 
     fn populate(

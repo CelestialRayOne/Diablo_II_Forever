@@ -1170,10 +1170,11 @@ impl Ctx<'_> {
         }
         let (mut hp, max) = (self.u(unit).stat(stat::HITPOINTS), self.u(unit).stat(stat::MAXHP));
         let mut added = amount;
-        hp = hp.wrapping_add(amount);
-        if hp > max {
-            added += max - hp;
+        if amount > max - hp {
+            added = max - hp;
             hp = max;
+        } else {
+            hp += amount;
         }
         self.um(unit).set(stat::HITPOINTS, hp);
         added
@@ -1276,7 +1277,7 @@ impl Ctx<'_> {
         if hp <= 0 || max <= 0 {
             return 0;
         }
-        hp = hp.wrapping_add(heal).max(1).min(max);
+        hp = hp.saturating_add(heal).max(1).min(max);
         self.um(target).set(stat::HITPOINTS, hp);
         if row.prgoverlay > 0 {
             self.set_unit_overlay(target, row.prgoverlay);
@@ -1399,7 +1400,7 @@ impl Ctx<'_> {
     }
 
     /// Transfer `param[3]` percent of Blood Golem damage to the owner, leaving at least one life.
-    fn blood_golem_share_damage(&mut self, unit: UnitId, damage: Option<&mut Damage>) -> i32 {
+    pub(super) fn blood_golem_share_damage(&mut self, unit: UnitId, damage: Option<&mut Damage>) -> i32 {
         let Some(damage) = damage else { return 0 };
         if self.u(unit).kind != UNIT_MONSTER || damage.dmg_total <= 0 {
             return 0;
@@ -1415,7 +1416,9 @@ impl Ctx<'_> {
         let Some(skill) = self.st.class_rules(unit).class.skills.first().copied().filter(|&s| s >= 0) else { return 0 };
         let param = self.skill_row(i32::from(skill)).param[3];
         let leech = apply_percent(damage.dmg_total, param, 100);
-        self.um(owner).set(stat::HITPOINTS, (hp - leech).max(0x100));
+        if !self.invincible(owner) {
+            self.um(owner).set(stat::HITPOINTS, (hp - leech).max(0x100));
+        }
         damage.dmg_total = (damage.dmg_total - leech).max(0);
         1
     }

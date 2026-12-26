@@ -81,9 +81,17 @@ pub(crate) struct ExtraPage {
     cols: u8,
     rows: u8,
     charm_rects: Vec<GridRect>,
+    /// Items come here only by the player's hand, never because the backpack is full.
+    by_hand: bool,
 }
 
 impl ExtraPage {
+    /// D2RLoader's charm inventory: charms in every cell.
+    pub(crate) fn charm_inventory((cols, rows): (u8, u8)) -> Result<Self, ExtraPageError> {
+        let page = Self::new(d2_tables::charm_page::PAGE, cols, rows, vec![GridRect::new(0, 0, cols, rows)])?;
+        Ok(Self { by_hand: true, ..page })
+    }
+
     pub(crate) fn new(page_id: u8, cols: u8, rows: u8, charm_rects: Vec<GridRect>) -> Result<Self, ExtraPageError> {
         if !EXTRA_PAGE_IDS.contains(&page_id) {
             return Err(ExtraPageError::ReservedPage(page_id));
@@ -91,7 +99,7 @@ impl ExtraPage {
         if !(1..=EXTRA_PAGE_MAX_EDGE).contains(&cols) || !(1..=EXTRA_PAGE_MAX_EDGE).contains(&rows) {
             return Err(ExtraPageError::BadSize { page: page_id });
         }
-        let page = Self { page_id, cols, rows, charm_rects };
+        let page = Self { page_id, cols, rows, charm_rects, by_hand: false };
         for (index, rect) in page.charm_rects.iter().enumerate() {
             if !rect.placed() || !GridRect::new(0, 0, cols, rows).contains(rect.x.into(), rect.y.into(), rect.w.into(), rect.h.into()) {
                 return Err(ExtraPageError::BadCharmRect { page: page_id, index });
@@ -105,6 +113,10 @@ impl ExtraPage {
 
     pub(crate) fn page_id(&self) -> u8 {
         self.page_id
+    }
+
+    pub(crate) fn takes_overflow(&self) -> bool {
+        !self.by_hand
     }
 
     pub(crate) fn dimensions(&self) -> (u8, u8) {
@@ -184,6 +196,8 @@ pub(crate) struct InventoryGrids {
     layout: Layout,
     rows: Vec<(u8, u8)>,
     extra_pages: Vec<ExtraPage>,
+    /// Charms of the backpack give nothing, because they have a page of their own.
+    idle_backpack_charms: bool,
 }
 
 impl InventoryGrids {
@@ -208,7 +222,7 @@ impl InventoryGrids {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid inventory.bin count or stride"));
         }
         let rows = bytes[4..].chunks_exact(STRIDE).map(|row| (row[0x10], row[0x11])).collect();
-        Ok(Self { layout, rows, extra_pages: Vec::new() })
+        Ok(Self { layout, rows, extra_pages: Vec::new(), idle_backpack_charms: false })
     }
 
     pub(crate) fn from_table(table: &Table, layout: Layout) -> Self {
@@ -220,7 +234,7 @@ impl InventoryGrids {
             let dimension = |name| table.get(row, name).trim().parse::<u8>().unwrap_or(0);
             (dimension("gridX"), dimension("gridY"))
         }).collect();
-        Self { layout, rows, extra_pages: Vec::new() }
+        Self { layout, rows, extra_pages: Vec::new(), idle_backpack_charms: false }
     }
 
     /// Replace the extra player pages with a mod package's configuration. No page id repeats.
@@ -230,6 +244,16 @@ impl InventoryGrids {
         }
         self.extra_pages = pages;
         Ok(self)
+    }
+
+    pub(crate) fn with_idle_backpack_charms(mut self, idle: bool) -> Self {
+        self.idle_backpack_charms = idle;
+        self
+    }
+
+    /// Whether a charm with this footprint lies where charms work.
+    pub(crate) fn charm_works_at(&self, page: u8, x: i32, y: i32, w: i32, h: i32) -> bool {
+        if page == super::pickup::PAGE_INVENTORY { !self.idle_backpack_charms } else { self.in_charm_rect(page, x, y, w, h) }
     }
 
     /// Configured extra pages in configuration order, which is also the auto-place order.
@@ -491,6 +515,31 @@ pub(crate) mod extra_page_tests {
         fill_page(&mut loot, 1000, 0, 10, 4);
         assert_eq!(pick(&mut loot, 1, CHARM), (6, (0, 0)));
         assert_eq!(pick(&mut loot, 2, CHARM), (6, (1, 0)));
+    }
+
+    /// D2RLoader's charm inventory takes charms from the cursor and nothing from a full backpack.
+    #[test]
+    fn the_charm_inventory_is_filled_by_hand_with_charms() {
+        let mut loot = extra_loot(vec![ExtraPage::charm_inventory((8, 8)).unwrap()]);
+        for (guid, code, at, result) in [
+            (20, CHARM, (7, 7), Status::Ok),
+            (21, CHARM, (7, 7), Status::BadParams),
+            (21, CHARM, (8, 0), Status::BadParams),
+            (22, PLAIN, (0, 0), Status::BadParams),
+        ] {
+            loot.inventory(0).items.retain(|i| i.mode != mode::CURSOR);
+            let item = make_item(&loot.data.tables, guid, code, mode::CURSOR, PAGE_NONE, 0);
+            loot.inventory(0).items.push(item);
+            let mut packet = vec![0x18];
+            for word in [guid, at.0, at.1, 6] {
+                packet.extend_from_slice(&u32::to_le_bytes(word));
+            }
+            assert_eq!(loot.item_to_inventory(0, 1, 7, &packet, false), result, "{guid} at {at:?}");
+        }
+        assert_eq!(loot.inventory(0).items.iter().find(|i| i.guid == 20).map(|i| (i.page, i.pos)), Some((6, (7, 7))));
+        let data = loot.data.clone();
+        let class = data.tables.class_from_code(u32::from_le_bytes(*CHARM)).unwrap();
+        assert_eq!(loot.inventory(0).auto_place_extra(&data.tables, class), None);
     }
 
     #[test]

@@ -293,6 +293,7 @@ impl Loot {
         inventory.upsert(container_guid, Update::UnitEx(action::UPDATE_STATS));
         if let Some(item) = replenish_container {
             self.refresh_item_replenish(&item, self.current_frame);
+            self.discovered(client, &item);
         }
         (true, false)
     }

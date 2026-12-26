@@ -20,7 +20,6 @@ mod id {
     pub(super) const TELEPORT: u8 = 26;
     pub(super) const SPECTRAL: u8 = 27;
     pub(super) const STONE_SKIN: u8 = 28;
-    pub(super) const AURA_ENCHANTED: u8 = 30;
 }
 
 const LEVEL: u32 = 12;
@@ -73,10 +72,10 @@ fn scaled(value: i32, percent: i32, levels: i32) -> i32 {
     (i64::from(value) * share / 100).min(i64::from(i32::MAX)) as i32
 }
 
-/// The skill and level of an aura from a list of `{ skill, divisor, .. }`, for a random value.
-fn pick_aura(list: &[d2_tables::settings::Value], roll: u32, level: i32) -> Option<(i32, i32)> {
+/// The skill and level of an aura other than `without` from a list of `{ skill, divisor, .. }`, for a random value.
+fn pick_aura(list: &[d2_tables::settings::Value], roll: u32, level: i32, without: i32) -> Option<(i32, i32)> {
     let field = |row: &d2_tables::settings::Value, key: &str, default: i64| row.get(key).and_then(|v| v.as_integer()).unwrap_or(default);
-    let open = || list.iter().filter(|row| field(row, "min_level", 0) <= i64::from(level) && field(row, "weight", 1) > 0);
+    let open = || list.iter().filter(|row| field(row, "skill", -1) != i64::from(without) && field(row, "min_level", 0) <= i64::from(level) && field(row, "weight", 1) > 0);
     let total: i64 = open().map(|row| field(row, "weight", 1)).sum();
     let mut left = i64::from(roll).checked_rem(total)?;
     let row = open().find(|row| {
@@ -294,7 +293,7 @@ impl Ctx<'_> {
     }
 
     /// The aura of an Aura Enchanted monster, with its level.
-    pub(super) fn affix_aura(&self, unit: UnitId, level: i32, name_seed: u16, boss_no: i16) -> Option<(i32, i32)> {
+    pub(crate) fn affix_aura(&self, unit: UnitId, level: i32, name_seed: u16, boss_no: i16) -> Option<(i32, i32)> {
         let settings = self.affix_settings()?;
         if self.u(unit).class_id == UBER_MEPHISTO {
             return Some((skill(settings, "uber_mephisto_aura_skill")?, number(settings, "uber_mephisto_aura_level")));
@@ -304,28 +303,20 @@ impl Ctx<'_> {
             let divisor = number(settings, "lord_de_seis_aura_divisor").max(1);
             return Some((skill(settings, "lord_de_seis_aura_skill")?, (level / divisor).clamp(1, 99)));
         }
-        pick_aura(settings.get("aura_enchanted_skills")?.as_array()?, self.aura_roll(unit, name_seed), level)
+        pick_aura(settings.get("aura_enchanted_skills")?.as_array()?, self.aura_seed(unit, name_seed).draw(), level, -1)
     }
 
-    fn aura_roll(&self, unit: UnitId, name_seed: u16) -> u32 {
-        // A monster without a name seed would get the same aura each time.
-        let seed = if name_seed != 0 { u32::from(name_seed) } else { self.u(unit).guid.wrapping_mul(0x9E37_79B9) };
-        Seed::from_initial(seed).draw()
+    /// The second aura of a Herald, another than its `first`.
+    pub(crate) fn affix_herald_aura(&self, unit: UnitId, level: i32, name_seed: u16, first: i32) -> Option<(i32, i32)> {
+        let settings = self.affix_settings().filter(|_| self.herald_leader(unit))?;
+        let mut seed = self.aura_seed(unit, name_seed);
+        seed.draw();
+        pick_aura(settings.get("herald_aura_skills")?.as_array()?, seed.draw(), level.max(1), first)
     }
 
-    /// An Aura Enchanted Herald gets one more aura, the way an item gives one. Both come from the same roll.
-    pub(crate) fn herald_aura(&mut self, unit: UnitId) {
-        if !self.affixes(unit).contains(&id::AURA_ENCHANTED) || self.u(unit).class_id == UBER_MEPHISTO {
-            return;
-        }
-        let name_seed = self.st.combat.monskill.name_seed.get(&unit).copied().unwrap_or(0);
-        let level = self.u(unit).stat(stat::LEVEL).max(1);
-        let list = self.affix_settings().and_then(|settings| settings.get("herald_aura_skills")?.as_array());
-        let picked = list.and_then(|list| pick_aura(list, self.aura_roll(unit, name_seed), level));
-        if let Some((skill, level)) = picked.filter(|&(skill, _)| skill >= 0) {
-            self.um(unit).set(StatKey::new(super::aura::STAT_ITEM_AURA, skill as u32), level);
-            self.sync_item_auras(unit, &std::collections::BTreeMap::new());
-        }
+    /// A monster without a name seed would get the same aura each time.
+    fn aura_seed(&self, unit: UnitId, name_seed: u16) -> Seed {
+        Seed::from_initial(if name_seed != 0 { u32::from(name_seed) } else { self.u(unit).guid.wrapping_mul(0x9E37_79B9) })
     }
 
     /// Extra Fast monsters of a high level need fewer frames for an action. Returns the faster animation speed.

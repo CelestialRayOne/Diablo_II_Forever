@@ -340,6 +340,7 @@ pub fn row_plan(u: &BlizzardMissile) -> MissilePlan {
             scale: u.scale,
             track: None,
             hard_kill: false,
+            variant: false,
         }],
         track_transition: None,
         subs: Vec::new(),

@@ -525,7 +525,10 @@ impl ActorSync {
             },
         };
         let speed = u.class.velocity.zip(u.velocity_percent).map(|(v, pct)| motion::subtiles_per_second(v, pct));
-        let step = motion::Step { from, mode: u.mode, target, speed, chase };
+        let mut step = motion::Step { from, mode: u.mode, target, speed, chase };
+        if let Some(bonus) = charge_bonus(u) {
+            step = self.charge(step, u, bonus, registry, now_ms);
+        }
         let mut path = motion::next(step, now_ms);
         // realm-live 1211: a `0x67` walk goes around what its straight line would cross (module note in
         // `monster_motion`, "Route around obstacles").
@@ -550,6 +553,20 @@ impl ActorSync {
             p.corners = corners;
         }
         (path, from)
+    }
+
+    /// A charging monster runs at its target until the server says it arrived.
+    fn charge(&self, step: crate::monster_motion::Step, u: &MonsterUnit, bonus: i16, registry: &MonsterRegistry, now_ms: u64) -> crate::monster_motion::Step {
+        use crate::monster_motion as motion;
+        let Some(Aim::Unit(t)) = u.aim else { return step };
+        let target = (t.unit_type, t.id.0);
+        motion::Step {
+            mode: d2_gs::monsters::mode::RUN,
+            target: self.chase_point(target, registry, now_ms),
+            speed: u.class.run.map(|run| motion::subtiles_per_second(run, u.velocity_percent.unwrap_or(100).max(50).saturating_add(bonus))),
+            chase: self.chase_size(t, registry).zip(u.class.size_x).map(|sizes| motion::Chase { target, step_num: 0, sizes, aimed: step.from }),
+            ..step
+        }
     }
 
     /// Where a chase target is drawn now: a monster on its drawn path (else its registry
@@ -963,6 +980,12 @@ pub fn target_view(actors: &ActorSync, hovered: Option<ActorKey>) -> Option<Targ
         corpse: a.corpse(),
         descriptor,
         immunity_masks,
+        bar: crate::presentation::BarFacts {
+            boss: a.class.prime_evil,
+            kind: a.class.type_word.clone(),
+            description: a.class.description.clone(),
+            modifiers: a.instance.modifiers().to_vec(),
+        },
     })
 }
 
@@ -1024,6 +1047,13 @@ pub fn native_hover_status(key: ActorKey, wire: &crate::wire::WireView, caps: u3
     Some((status.level, mask))
 }
 
+/// The bar's numbers and the level of the current spawn, on a session that sends them.
+pub fn native_hover_details(key: ActorKey, wire: &crate::wire::WireView, caps: u32) -> Option<(&d2_gs::d2r::MonsterDetails, u8)> {
+    let (level, _) = native_hover_status(key, wire, caps)?;
+    let (spawn, details) = wire.native.monster_details.get(&key.id.0)?;
+    (*spawn == key.spawn).then_some((details, level))
+}
+
 /// Return the observer's native base+gear hireling speeds for the exact spawn when `CAP_HIRELING_SPEEDS` is active.
 pub fn native_hireling_speeds(
     key: ActorKey,
@@ -1054,6 +1084,16 @@ fn target_rank(rank: MonsterRank) -> TargetRank {
         MonsterRank::SuperUnique => TargetRank::SuperUnique,
         MonsterRank::Minion => TargetRank::Minion,
     }
+}
+
+/// The speed a charge (srvdofunc 67) adds in percent. Under ESR's rules it lasts until the monster hits.
+fn charge_bonus(u: &MonsterUnit) -> Option<i16> {
+    const CHARGE: u16 = 67;
+    if u.mode != d2_gs::monsters::mode::SEQUENCE || !crate::native_profile::data_profile().is_d2rloader() {
+        return None;
+    }
+    let row = crate::casts::active_skill_costs()?.row(u.cast?.0)?;
+    (row.srvdofunc == CHARGE).then(|| i16::try_from(row.param1).unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -1333,7 +1373,7 @@ mod tests {
             key, depth: 0., hoverable: true, corpse, allied_pet: false, owned_pet_assignment: None, pet: false, interact: false,
             title: Some(TargetView {
                 name: "Fallen".into(), rank: TargetRank::Normal, life: if corpse { 0. } else { 1. },
-                corpse, descriptor: None, immunity_masks: [0; 3],
+                corpse, descriptor: None, immunity_masks: [0; 3], bar: Default::default(),
             }),
         };
         let mut pointer = PointerSnapshot { units: vec![unit(live, false), unit(corpse, true)], ..Default::default() };
@@ -1710,6 +1750,25 @@ mod tests {
         let fzo = ortho_zoom.project(far_zoom, 0.).unwrap();
         let fzp = persp_zoom.project(far_zoom, 0.).unwrap();
         assert!(fzp[0] > fzo[0] && fzp[1] > fzo[1], "zoomed far-left: ortho={fzo:?} persp={fzp:?}");
+    }
+
+    #[test]
+    fn a_charging_monster_runs_until_it_reaches_its_target() {
+        use d2_gs::monsters::UnitRef;
+        let mut reg = registry();
+        let mut sync = ActorSync::new();
+        feed(&mut reg, &assign(1, 338, 4000, 5000, 128, mode::NEUTRAL));
+        feed(&mut reg, &assign(2, 338, 4020, 5000, 128, mode::NEUTRAL));
+        sync.sync(&reg, 100);
+        let mut unit = reg.get(ServerUnitId(1)).unwrap().clone();
+        unit.mode = mode::SEQUENCE;
+        unit.aim = Some(Aim::Unit(UnitRef { unit_type: UNIT_MONSTER, id: ServerUnitId(2) }));
+        unit.class = Arc::new(MonsterClassView { run: Some(12), size_x: Some(2), ..(*unit.class).clone() });
+        let stand = crate::monster_motion::Step { from: [4000., 5000.], mode: unit.mode, target: None, speed: None, chase: None };
+        assert_eq!(crate::monster_motion::next(stand, 100), None);
+        let path = crate::monster_motion::next(sync.charge(stand, &unit, 150, &reg, 100), 100).expect("it runs");
+        assert_eq!(path.speed, crate::monster_motion::subtiles_per_second(12, 250));
+        assert!(path.at(10_000)[0] > 4010., "all the way: {:?}", path.at(10_000));
     }
 
     /// An explicit `0x15` reassign followed in the same batch by a `0x68`

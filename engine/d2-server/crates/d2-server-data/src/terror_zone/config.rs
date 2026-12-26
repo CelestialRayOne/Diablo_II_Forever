@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use serde::Deserialize;
 
-use super::{Calendar, HeraldCurve, HeraldLevel, HeraldTier, Rules, Schedule, UmodBoost};
+use super::{AlwaysUmod, Calendar, HeraldCurve, HeraldLevel, HeraldTier, LevelRules, Rules, Schedule, UmodBoost};
 
 #[derive(Deserialize)]
 struct Document {
@@ -43,6 +43,35 @@ pub(super) struct Level {
     pub level_id: u32,
     zone_data_id: Option<String>,
     zone_completion_weight: Option<f64>,
+    #[serde(default)]
+    difficulties: LevelDifficulties,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct LevelDifficulties {
+    #[serde(default)]
+    expansion: LevelEdition,
+    #[serde(default)]
+    rotw: LevelEdition,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct LevelEdition {
+    normal: Option<LevelDifficulty>,
+    nightmare: Option<LevelDifficulty>,
+    hell: Option<LevelDifficulty>,
+}
+
+/// A level names only what differs from the difficulty's defaults.
+#[derive(Debug, Deserialize)]
+struct LevelDifficulty {
+    bound_incl_min: Option<i32>,
+    bound_incl_max: Option<i32>,
+    boost_level: Option<i32>,
+    boost_experience_percent: Option<i32>,
+    difficulty_scale: Option<i32>,
+    herald_tiers: Option<Vec<HeraldTier>>,
+    unique_mod_chance_boosts: Option<Vec<UmodBoost>>,
 }
 
 impl Level {
@@ -51,6 +80,23 @@ impl Level {
             level_id: self.level_id,
             zone_data_id: self.zone_data_id.clone()?,
             zone_completion_weight: self.zone_completion_weight?,
+        })
+    }
+
+    pub(super) fn rules(&self, edition: &str, difficulty: u8, zone: Rules, row: &Difficulty, defaults: &Defaults) -> Option<LevelRules> {
+        let version = if edition == "rotw" { &self.difficulties.rotw } else { &self.difficulties.expansion };
+        let own = [&version.normal, &version.nightmare, &version.hell][usize::from(difficulty)].as_ref()?;
+        Some(LevelRules {
+            level_id: self.level_id,
+            rules: Rules {
+                min: own.bound_incl_min.unwrap_or(zone.min),
+                max: own.bound_incl_max.unwrap_or(zone.max),
+                boost_level: own.boost_level.unwrap_or(zone.boost_level),
+                boost_experience_percent: own.boost_experience_percent.unwrap_or(zone.boost_experience_percent),
+                difficulty_scale: own.difficulty_scale.unwrap_or(zone.difficulty_scale),
+            },
+            herald_tiers: row.tiers(own.herald_tiers.as_ref().unwrap_or(&defaults.herald_tiers)),
+            umod_boosts: own.unique_mod_chance_boosts.as_ref().unwrap_or(&defaults.unique_mod_chance_boosts).clone(),
         })
     }
 }
@@ -93,28 +139,36 @@ struct Edition {
 }
 
 #[derive(Debug, Deserialize)]
-struct Difficulty {
+pub(super) struct Difficulty {
     #[serde(default)]
     ladder_enabled: bool,
     #[serde(default)]
     non_ladder_enabled: bool,
     #[serde(default)]
     max_herald_tiers: usize,
+    #[serde(default)]
+    pub always_unique_mod_pool: Vec<AlwaysUmod>,
     defaults: Option<Defaults>,
 }
 
+impl Difficulty {
+    pub(super) fn tiers(&self, tiers: &[HeraldTier]) -> Vec<HeraldTier> {
+        tiers.iter().take(self.max_herald_tiers).cloned().collect()
+    }
+}
+
 #[derive(Debug, Deserialize)]
-struct Defaults {
+pub(super) struct Defaults {
     #[serde(flatten)]
-    rules: Rules,
+    pub rules: Rules,
     #[serde(default)]
-    herald_tiers: Vec<HeraldTier>,
+    pub herald_tiers: Vec<HeraldTier>,
     #[serde(default)]
-    unique_mod_chance_boosts: Vec<UmodBoost>,
+    pub unique_mod_chance_boosts: Vec<UmodBoost>,
 }
 
 impl Difficulties {
-    pub(super) fn rules(&self, edition: &str, difficulty: u8, ladder: bool) -> Option<(Rules, &[HeraldTier], &[UmodBoost])> {
+    pub(super) fn rules(&self, edition: &str, difficulty: u8, ladder: bool) -> Option<(&Difficulty, &Defaults)> {
         let version = match edition {
             "expansion" => self.expansion.as_ref()?,
             "rotw" => self.rotw.as_ref()?,
@@ -128,7 +182,7 @@ impl Difficulties {
         };
         let enabled = if ladder { row.ladder_enabled } else { row.non_ladder_enabled };
         let defaults = row.defaults.as_ref()?;
-        enabled.then(|| (defaults.rules, &defaults.herald_tiers[..row.max_herald_tiers], &defaults.unique_mod_chance_boosts[..]))
+        enabled.then_some((row, defaults))
     }
 
     fn validate(&self) -> Result<(), String> {

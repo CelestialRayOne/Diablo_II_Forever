@@ -845,7 +845,7 @@ This is a longer test line that wraps at the width of the message of the day tex
             assert!(rows.iter().any(Vec::is_empty), "the blank paragraph stays a blank row: {rows:?}");
             let rows = motd_rows(ui, "ÿc;first\r\nÿcUsecond|r", &style, ui.px(800.));
             let purple = [174. / 255., 0., 1., 1.];
-            assert_eq!(rows, vec![vec![("first".to_string(), purple)], vec![("second".to_string(), purple)]]);
+            assert_eq!(rows, vec![vec![("first".to_string(), purple)], vec![("second".to_string(), [130. / 255., 197. / 255., 1., 1.])]]);
             checked = true;
         });
         assert!(checked);

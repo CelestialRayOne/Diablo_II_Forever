@@ -14,7 +14,8 @@
 //!   calc5..calc10, `pst6`..`ps14` = passivecalc6..14, `m1nm`..`m3xm` = elemental damage min/max for
 //!   `descmissile1..3` with elemental mastery, `miss.rad` = missile `Radius` formula, `pnma`/`pxma`
 //!   "Physical Damage Min/Max (Skill Only)", `pnms`/`pxms` in 256ths.
-//! - Line functions: classic 1..=73 (except monster-table codes 13, 34, 39, 45) plus D2R 74..=79.
+//! - Line functions: classic 1..=73 (except monster-table codes 34, 39, 45) plus D2R 74..=79. A 74 of 0 and a 75
+//!   of 0 to 0 have no line.
 //! - The tree and bar show desc and dsc2 lines in reverse file order and dsc3 lines in file order. For example,
 //!   Blizzard shows Casting Delay before Duration and Cold Damage before Mana Cost. Fractions display one decimal.
 //!
@@ -25,7 +26,7 @@
 //!   (skilldesc3) at base rank zero. Use red at maximum rank or below `reqlevel`, white otherwise.
 //! - Charged skills show StrSkill117 "(item)" with their charge rank. Truncate fractions to one decimal.
 //!
-//! UNRESOLVED (the line is left out, never guessed): monster-table line functions (13, 34, 39, 45), unknown
+//! UNRESOLVED (the line is left out, never guessed): monster-table line functions (34, 39, 45), unknown
 //! line functions, `rand`, a kick skill's physical damage, `sctk`, an unbalanced formula in the installed data
 //! (Inferno Sentry, Summon Defiler), or an unknown rank, stat, or mastery input.
 
@@ -49,6 +50,8 @@ use d2_gs::skill_packets::{Effective, HardRank, LocalSkills};
 pub const SKILLS: &str = "data/global/excel/skills.txt";
 pub const SKILLDESC: &str = "data/global/excel/skilldesc.txt";
 pub const MISSILES: &str = "data/global/excel/missiles.txt";
+const MONSTATS: &str = "data/global/excel/monstats.txt";
+const MONLVL: &str = "data/global/excel/monlvl.txt";
 pub const SKILL_STRINGS: &str = "data/local/lng/strings/skills.json";
 pub const UI_STRINGS: &str = "data/local/lng/strings/ui.json";
 pub const MODIFIER_STRINGS: &str = "data/local/lng/strings/item-modifiers.json";
@@ -95,6 +98,8 @@ pub struct SkillDescInputs {
     /// The character level (stat 12); None = unknown.
     pub level: Option<u32>,
     pub stats: SkillDescStats,
+    /// 0 Normal, 1 Nightmare, 2 Hell: a summon's life follows it.
+    pub difficulty: u8,
 }
 
 impl SkillDescInputs {
@@ -115,7 +120,7 @@ impl SkillDescInputs {
             };
             (id, DescRank { hard, effective })
         }).collect();
-        Some(Self { ranks, mastery, level, stats: SkillDescStats::default() })
+        Some(Self { ranks, mastery, level, ..Self::default() })
     }
 
     pub fn with_stats(mut self, stats: SkillDescStats) -> Self {
@@ -239,6 +244,8 @@ pub(super) struct SkillRow {
     /// passivestat1..14 name and passivecalc1..14
     pub(super) passives: Vec<(String, Option<Expr>)>,
     pub(super) petmax: Option<Expr>,
+    /// The `summon` monster's average life by difficulty.
+    pub(super) summon_life: Option<[i64; 3]>,
     pub(super) skpoints: Option<Expr>,
 }
 
@@ -360,12 +367,44 @@ impl SkillDescTable {
             strings.entry(key).or_insert(value);
         }
         super::tables::overlay_namespaced_strings(&mut strings, files);
-        Ok(Self::parse(
-            &Tsv::parse(text(SKILLS)?.as_bytes()),
+        let skills = Tsv::parse(text(SKILLS)?.as_bytes());
+        let mut table = Self::parse(
+            &skills,
             &Tsv::parse(text(SKILLDESC)?.as_bytes()),
             &Tsv::parse(text(MISSILES)?.as_bytes()),
             strings,
-        ))
+        );
+        if let (Ok(monstats), Ok(monlvl)) = (text(MONSTATS), text(MONLVL)) {
+            table.read_summons(&skills, &Tsv::parse(monstats.as_bytes()), &Tsv::parse(monlvl.as_bytes()));
+        }
+        Ok(table)
+    }
+
+    /// The life of each skill's `summon` monster: monstats life, times monlvl's percent of the monster's own level
+    /// unless the monster has `noRatio`.
+    fn read_summons(&mut self, skills: &Tsv, monstats: &Tsv, monlvl: &Tsv) {
+        const COLUMNS: [[&str; 4]; 3] = [
+            ["minHP", "maxHP", "Level", "HP"],
+            ["MinHP(N)", "MaxHP(N)", "Level(N)", "HP(N)"],
+            ["MinHP(H)", "MaxHP(H)", "Level(H)", "HP(H)"],
+        ];
+        let monsters: HashMap<String, &Vec<String>> =
+            monstats.rows.iter().map(|row| (monstats.get(row, "Id").to_ascii_lowercase(), row)).collect();
+        for row in &skills.rows {
+            let skill = self.by_name.get(&skills.get(row, "skill").to_ascii_lowercase());
+            let monster = monsters.get(&skills.get(row, "summon").to_ascii_lowercase());
+            let (Some(&skill), Some(monster)) = (skill, monster) else { continue };
+            let fixed = num(monstats.get(monster, "noRatio")) != 0;
+            self.skills[skill].summon_life = Some(COLUMNS.map(|[min, max, level, percent]| {
+                let level = num(monstats.get(monster, level)).max(0) as usize;
+                let scale = monlvl.rows.get(level.min(monlvl.rows.len().saturating_sub(1))).map_or(100, |row| num(monlvl.get(row, percent)));
+                let life = |column| {
+                    let life = num(monstats.get(monster, column));
+                    if fixed { life } else { life * scale / 100 }
+                };
+                (life(min) + life(max)) / 2
+            }));
+        }
     }
 
     pub(crate) fn parse(skills: &Tsv, desc: &Tsv, missiles: &Tsv, strings: HashMap<String, String>) -> Self {
@@ -451,7 +490,8 @@ impl SkillDescTable {
             let id_cell = if id_cell.is_empty() { skills.get(row, "Id") } else { id_cell };
             let Ok(id) = id_cell.parse::<u16>() else { continue };
             let name = skills.get(row, "skill");
-            if id == FIRE_WALL {
+            // A mod may have another skill under this number.
+            if id == FIRE_WALL && name.eq_ignore_ascii_case("Fire Wall") {
                 t.fire_wall_synergy = fire_wall_synergy(skills, row);
             }
             let params = std::array::from_fn(|i| num(skills.get(row, &format!("Param{}", i + 1))));
@@ -491,6 +531,7 @@ impl SkillDescTable {
                 aura_stats,
                 passives,
                 petmax: expr(skills, row, "petmax"),
+                summon_life: None,
                 skpoints: expr(skills, row, "skpoints"),
             };
             if !name.is_empty() {
@@ -536,6 +577,42 @@ impl SkillDescTable {
         let skill = *self.by_id.get(&id)?;
         let eval = Eval { t: self, inputs, depth: 0 };
         damage::desc_damage_eval(&eval, skill, level).ok().flatten()
+    }
+
+    /// The sheet damage of a skill that hits with its own damage alone, at the level the character has: descdam 5, and
+    /// the per-second kinds 8, 9 and 27. `None` for damage that takes the weapon's, and for poison, whose damage runs
+    /// over its length.
+    pub fn spell_range(&self, inputs: &SkillDescInputs, id: u16) -> Option<[u32; 2]> {
+        let level = inputs.effective(id).ok().filter(|&level| level > 0)?;
+        let spec = self.desc_damage(inputs, id, level)?;
+        if !matches!(spec.descdam, 5 | 8 | 9 | 27) || spec.srcdam != 0 || spec.elem_type == "pois" {
+            return None;
+        }
+        let bounds = [spec.phys_min + spec.elem_min, spec.phys_max + spec.elem_max];
+        (bounds[1] > 0).then_some(bounds.map(|v| u32::try_from(v).unwrap_or(0)))
+    }
+
+    /// The sheet damage of a skill that hits with the weapon (`SrcDam` in 128ths), from the server's numbers for
+    /// it. Smite hits with the shield and has its percentage in them.
+    pub fn weapon_range(&self, inputs: &SkillDescInputs, id: u16, hand: &d2_gs::d2r::SheetHand, elements: [u32; 2]) -> Option<[u32; 2]> {
+        let &skill = self.by_id.get(&id)?;
+        // Attack and Throw have no level of their own.
+        let level = inputs.effective(id).unwrap_or(0).max(1);
+        let spec = self.desc_damage(inputs, id, level)?;
+        let smite = spec.descdam == 10;
+        if (spec.srcdam == 0 && !smite) || self.skills[skill].kick {
+            return None;
+        }
+        let weapon = matches!(spec.descdam, 1 | 7 | 17..=20);
+        let percent = spec.ddam_calc[0].filter(|_| weapon).unwrap_or(0);
+        let poison = spec.elem_type == "pois";
+        let own = [spec.phys_min + if poison { 0 } else { spec.elem_min }, spec.phys_max + if poison { 0 } else { spec.elem_max }];
+        Some(std::array::from_fn(|i| {
+            let bound = i64::from(hand.physical[i]);
+            let physical = bound + bound * (i64::from(hand.percent[i]) + percent).max(-90) / 100;
+            let hit = (physical >> 8) + i64::from(elements[i]);
+            u32::try_from((hit * if smite { 128 } else { spec.srcdam } / 128 + own[i]).max(0)).unwrap_or(u32::MAX)
+        }))
     }
 
     /// The installed maximum base rank (`maxlvl`) of a skill.
@@ -598,7 +675,7 @@ impl SkillDescTable {
                     push(&mut out, fill(s, &[Arg::Num(row.reqlevel as f64)]), body);
                 }
                 let level = effective.unwrap_or(0);
-                let dsc2 = self.block(&eval, skill, level, &desc.dsc2, true, kind, body);
+                let dsc2 = self.block(&eval, skill, level.max(1), &desc.dsc2, true, kind, body);
                 if !dsc2.is_empty() {
                     blank(&mut out);
                     out.extend(dsc2);
@@ -624,7 +701,7 @@ impl SkillDescTable {
                     let next = self.block(&eval, skill, e + 1, &desc.desc, true, kind, body);
                     if !next.is_empty() {
                         blank(&mut out);
-                        if let Some(s) = self.text("StrSkill1") {
+                        if let Some(s) = self.text(if e == 0 { "StrSkill17" } else { "StrSkill1" }) {
                             push(&mut out, s.to_owned(), body);
                         }
                         out.extend(next);
@@ -668,7 +745,7 @@ impl SkillDescTable {
                     {
                         continue;
                     }
-                    if id == 59 && kind == TipKind::Bar && line.func == 75
+                    if crate::fixed_skills::base(id) == 59 && kind == TipKind::Bar && line.func == 75
                         && line.texta == "StrSkill6" && inputs.effective(id).is_err()
                     {
                         // Blizzard's owned damage range needs a confirmed effective rank.
@@ -728,27 +805,27 @@ impl SkillDescTable {
             let (text, tint) = match line.func {
                 18 => match self.text(&line.texta) {
                     Some("") => return Some(LineOutcome::Hidden),
-                    Some(s) => (s.to_owned(), tint),
+                    Some(s) => (s.to_owned(), coloured(value(&line.calca)?, tint)),
                     None => return if line.texta.is_empty() { Some(LineOutcome::Hidden) } else { None },
                 },
                 40 => {
-                    let colour = value(&line.calca).unwrap_or(0);
-                    let tint = u32::try_from(colour).ok().and_then(|c| char::from_digit(c, 10)).and_then(code_tint).unwrap_or(Tint::Default);
+                    let tint = coloured(value(&line.calca).unwrap_or(0), tint);
                     (fill(text(&line.texta)?, &[Arg::Text(text(&line.textb).unwrap_or(""))]), tint)
                 }
                 74 => {
                     let tmpl = text(&line.texta)?;
                     let a = required(&line.calca)?;
-                    // Threshold-gated lines without a format specifier (e.g. Bind Demon affixes, Skeleton Mastery Magi)
-                    // are hidden while their condition evaluates to zero.
-                    if a == 0 && !tmpl.contains('%') {
+                    if a == 0 {
                         return Some(LineOutcome::Hidden);
                     }
                     (fill(tmpl, &[Arg::Num(a as f64)]), tint)
                 }
                 75 if self.skills[skill].id == FIRE_WALL && line.texta == FIRE_WALL_DPS && line.calcb.is_none() => return None,
                 // An empty calcb is 0 (Engorge / Levitate: one `%d` in the template; HYPOTHESIS, an absent formula = 0).
-                75 => (fill(text(&line.texta)?, &[Arg::Num(required(&line.calca)? as f64), Arg::Num(value(&line.calcb)? as f64)]), tint),
+                75 => match (required(&line.calca)?, value(&line.calcb)?) {
+                    (0, 0) => return Some(LineOutcome::Hidden),
+                    (a, b) => (fill(text(&line.texta)?, &[Arg::Num(a as f64), Arg::Num(b as f64)]), tint),
+                },
                 76 => {
                     let amount = match line.decimal_a.as_deref() {
                         Some(literal) => Arg::Decimal(literal),
@@ -821,6 +898,11 @@ impl SkillDescTable {
         }
         .or_else(|| Some(format!("unresolved func {}", line.func)))
     }
+}
+
+/// The colour a line's number asks for: a colour code counted from `0`, or none.
+fn coloured(code: i64, tint: Tint) -> Tint {
+    u32::try_from(code).ok().filter(|&c| c > 0).and_then(|c| char::from_u32(u32::from('0') + c)).and_then(code_tint).unwrap_or(tint)
 }
 
 fn advance_tint(line: &str, mut active: Tint) -> Tint {
@@ -1149,6 +1231,17 @@ impl Eval<'_> {
         }
     }
 
+    /// The percent the character's mastery adds to the damage of an element.
+    fn mastery(&self, etype: &str) -> Result<i64, Unresolved> {
+        if let Some(i) = mastery_index(etype) {
+            return self.inputs.mastery[i].map(i64::from).ok_or(Unresolved::Mastery(i));
+        }
+        match etype {
+            "mag" if self.inputs.stats.stat_ids.contains_key("passive_mag_mastery") => self.inputs.stat("passive_mag_mastery", "accr"),
+            _ => Ok(0),
+        }
+    }
+
     pub(super) fn elemental(&self, skill: usize, level: i64, max: bool, mastery: bool) -> Result<i64, Unresolved> {
         let row = &self.t.skills[skill];
         let e = &row.elem;
@@ -1170,9 +1263,8 @@ impl Eval<'_> {
             let b = self.expr(sym, skill, level)?;
             n += apply_ratio(n, b, 100);
         }
-        if mastery && let Some(i) = mastery_index(&e.etype) {
-            let m = self.inputs.mastery[i].ok_or(Unresolved::Mastery(i))?;
-            n += apply_ratio(n, i64::from(m), 100);
+        if mastery {
+            n += apply_ratio(n, self.mastery(&e.etype)?, 100);
         }
         Ok(n)
     }
@@ -1332,10 +1424,7 @@ impl Eval<'_> {
             "enma" => self.elemental(s, l, false, true)? >> 8,
             // mael (D2R, guide: "Elemental Damage Mastery"): HYPOTHESIS, the confirmed mastery percent of the skill's
             // own EType (0 for an element without a mastery stat); used as `(mael+100)/100` on descmissile damage.
-            "mael" => match mastery_index(&row.elem.etype) {
-                Some(i) => i64::from(self.inputs.mastery[i].ok_or(Unresolved::Mastery(i))?),
-                None => 0,
-            },
+            "mael" => self.mastery(&row.elem.etype)?,
             "exma" => self.elemental(s, l, true, true)? >> 8,
             "enms" => self.elemental(s, l, false, true)?,
             "exms" => self.elemental(s, l, true, true)?,
@@ -1376,9 +1465,8 @@ impl Eval<'_> {
             let b = self.eval(sym, Target::Missile(m), owner, level)?;
             n += apply_ratio(n, b, 100);
         }
-        if mastery && let Some(i) = mastery_index(&e.etype) {
-            let m = self.inputs.mastery[i].ok_or(Unresolved::Mastery(i))?;
-            n += apply_ratio(n, i64::from(m), 100);
+        if mastery {
+            n += apply_ratio(n, self.mastery(&e.etype)?, 100);
         }
         Ok(n)
     }

@@ -145,7 +145,7 @@ pub(crate) fn check_if_boss_needs_to_teleport<H: AiHost>(h: &mut H, m: &mut AiMo
         let mut heal = h.call(B::StatsGetCurrentStat, &[me, UNITSTAT_LEVEL, 0]).wrapping_shl(8);
         let current = h.call(B::StatsGetCurrentStat, &[me, UNITSTAT_HITPOINTS, 0]);
         let max = h.call(B::StatListGetMaxLifeFromUnit, &[me]);
-        if current.wrapping_add(heal) > max {
+        if current.saturating_add(heal) > max {
             heal = max.wrapping_sub(current);
         }
         h.call(B::StatListAddUnitStat, &[me, UNITSTAT_HITPOINTS, heal, 0]);

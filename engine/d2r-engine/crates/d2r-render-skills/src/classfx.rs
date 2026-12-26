@@ -2244,6 +2244,7 @@ fn resolve_class_plan(
         cast::plan(r, id)
     } else {
         crate::map_particles::castapi::GenericCast::resolve(r, id).map(|gc| gc.pack_plan())
+            .and_then(|p| if p.missile.is_empty() && p.subs.is_empty() { Err("no missile".to_owned()) } else { Ok(p) })
     };
     match resolved {
         Ok(mut p) => {

@@ -251,6 +251,8 @@ pub struct Rule<'a> {
     weapon_skills: Option<crate::casts::WeaponSkillAvailability>,
     /// Cooldown from the skill delay state or local timer.
     skill_delay: bool,
+    /// Skills whose own or shared cooldown runs.
+    cooling: &'a [u16],
 }
 
 impl<'a> Rule<'a> {
@@ -267,13 +269,14 @@ impl<'a> Rule<'a> {
         Self {
             weapon_skills: snapshot.weapon_skills,
             skill_delay: snapshot.skill_delay_active,
+            cooling: &snapshot.cooling_skills,
             ..Self::with(table(), in_town_at(snapshot, drawn), snapshot.skills.as_deref(), snapshot.hud.mana)
         }
     }
 
     /// The rule with given inputs (tests, frame dumps).
     pub fn with(table: Option<&'a UseTable>, in_town: bool, view: Option<&'a SkillsView>, mana: Option<u32>) -> Self {
-        Self { table, in_town, view, mana, weapon_skills: None, skill_delay: false }
+        Self { table, in_town, view, mana, weapon_skills: None, skill_delay: false, cooling: &[] }
     }
 
     /// The confirmed inputs of `skill` owned by `source` (None: own skill).
@@ -304,6 +307,9 @@ impl<'a> Rule<'a> {
             return true;
         }
         let Some(row) = self.table.and_then(|t| t.row(skill)) else { return false };
+        if self.cooling.contains(&skill) {
+            return true;
+        }
         if self.skill_delay && row.has_delay && crate::casts::skill_delay_on() {
             return UseState::Blocked.red();
         }

@@ -137,15 +137,30 @@ impl LiveWorld {
         }
     }
 
+    /// The unit GUID of a living player whose belt can change.
+    fn belt_owner(&self, client: usize) -> Option<u32> {
+        self.slots.get(client).filter(|slot| slot.is_some())?;
+        let unit = self.player_unit_id(client)?;
+        self.area.st.units.get(unit as usize).filter(|u| !u.dead()).map(|u| u.guid)
+    }
+
     /// Potions of the backpack take the empty cells of the belt.
     pub(super) fn refill_belts(&mut self) {
         let Some(mut loot) = self.area.st.loot.take() else { return };
-        let packets = loot.refill_belts(|client| {
-            self.slots.get(client).filter(|slot| slot.is_some())?;
-            let unit = self.player_unit_id(client)?;
-            self.area.st.units.get(unit as usize).filter(|u| !u.dead()).map(|u| u.guid)
-        });
+        let packets = loot.refill_belts(|client| self.belt_owner(client));
         self.area.st.loot = Some(loot);
+        self.send_belt_packets(packets);
+    }
+
+    /// The Refill Belt and Snapshot Belt Columns keys.
+    pub(super) fn belt_key(&mut self, client: usize, key: crate::item::belt_refill::BeltKey) {
+        let Some(player) = self.belt_owner(client) else { return };
+        let Some(loot) = self.area.st.loot.as_mut() else { return };
+        let packets = loot.belt_key(client, player, key);
+        self.send_belt_packets(packets);
+    }
+
+    fn send_belt_packets(&mut self, packets: Vec<(usize, Vec<u8>)>) {
         if !packets.is_empty() {
             self.area.st.combat.direct.extend(packets);
             crate::monster::live::combat::flush_direct(&mut self.area.st, &mut self.game);

@@ -100,6 +100,8 @@ pub struct MonsterClassView {
     pub unresolved: Option<String>,
     /// Installed monstats `Velocity` (`monster_motion`); `None` when unresolved.
     pub velocity: Option<i32>,
+    /// Installed monstats `Run`, the speed of a charge.
+    pub run: Option<i32>,
     /// Installed monstats2 `SizeX` (`monster_motion` chase range); `None` when unresolved.
     pub size_x: Option<i32>,
     /// Installed monstats2 `mWL` (the class walks) and the class of monstats `BaseId`, for the classic
@@ -117,6 +119,10 @@ pub struct MonsterClassView {
     pub type_word: Option<String>,
     /// True for Act Bosses, Prime Evils, Ubers, Diablo/Baal Clones, and Colossal Ancients.
     pub is_boss: bool,
+    /// monstats `primeevil` alone.
+    pub prime_evil: bool,
+    /// What the class is known for (`MonsterEntry::description`).
+    pub description: Option<String>,
     /// Installed `monstats.txt` base resistances per difficulty (`[Normal, Nightmare, Hell]`)
     /// in `[Fire, Cold, Lightning, Poison, Physical, Magic]` order.
     pub resists: [[i16; 6]; 3],
@@ -148,6 +154,7 @@ impl MonsterClassView {
                 selectable: true,
                 unresolved: Some("UNRESOLVED: no installed monster catalog".into()),
                 velocity: None,
+                run: None,
                 size_x: None,
                 pet_presence: false,
                 walk_mode: false,
@@ -156,6 +163,8 @@ impl MonsterClassView {
                 hidedead: false,
                 type_word: None,
                 is_boss: false,
+                prime_evil: false,
+                description: None,
                 resists: [[0; 6]; 3],
             };
         };
@@ -177,6 +186,7 @@ impl MonsterClassView {
                     selectable: true,
                     unresolved: Some(e.to_string()),
                     velocity: None,
+                    run: None,
                     size_x: None,
                     pet_presence: false,
                     walk_mode: false,
@@ -185,6 +195,8 @@ impl MonsterClassView {
                     hidedead: false,
                     type_word: None,
                     is_boss: false,
+                    prime_evil: false,
+                    description: None,
                     resists: [[0; 6]; 3],
                 };
             }
@@ -216,6 +228,7 @@ impl MonsterClassView {
             selectable: entry.selectable || monstats2_missing,
             unresolved: (!problems.is_empty()).then(|| problems.join("; ")),
             velocity: entry.velocity,
+            run: entry.run,
             size_x: entry.size_x,
             pet_presence: entry.pet_presence,
             walk_mode: entry.walk_mode,
@@ -224,6 +237,8 @@ impl MonsterClassView {
             hidedead: entry.hidedead,
             type_word: catalog.titles().type_descriptor(key).ok().flatten().map(str::to_owned),
             is_boss: entry.prime_evil || catalog.titles().is_boss(key),
+            prime_evil: entry.prime_evil,
+            description: entry.description.clone(),
             resists: entry.resists,
         }
     }
@@ -448,6 +463,19 @@ pub fn compute_hireling_anim_rates(
         attack_rate_pct,
         cast_rate_pct,
     }
+}
+
+/// The speeds of a mod's monster: its own attack and cast rates (68, 105) and the frames an Extra Fast one saves (1029).
+fn affix_anim_rates(stats: &[SentStat], state_attack_rate: i32) -> Option<HirelingAnimRates> {
+    // An action keeps at least 5 frames, a third of an ordinary one.
+    const MOST_FEWER: i32 = 67;
+    let sent = |stat: u16| stats.iter().find(|s| s.stat == stat).map(|s| i32::from(s.value as u16 as i16));
+    let (attack, cast, fewer) = (sent(68).unwrap_or(100) + state_attack_rate, sent(105).unwrap_or(0), sent(1029).unwrap_or(0));
+    if (attack, cast, fewer) == (100, 0, 0) {
+        return None;
+    }
+    let shorter = |rate: u32| rate * 100 / (100 - fewer.clamp(0, MOST_FEWER)) as u32;
+    Some(HirelingAnimRates { attack_rate_pct: shorter(attack.clamp(15, 175) as u32), cast_rate_pct: shorter(crate::cast_sounds::rate_percent(100, cast.max(0))) })
 }
 
 /// One live monster unit: the row UI and rendering read.
@@ -695,6 +723,14 @@ impl MonsterInstance {
     }
 
     /// Unique modifiers (`umods`) carried by this monster instance.
+    /// The modifier words of the unit (`InstanceText::modifiers`).
+    pub fn modifiers(&self) -> &[(u8, String)] {
+        match self {
+            MonsterInstance::Special { text, .. } => &text.modifiers,
+            _ => &[],
+        }
+    }
+
     pub fn umods(&self) -> &[u8] {
         match self {
             MonsterInstance::Special { info, .. } => &info.umods,
@@ -717,7 +753,7 @@ fn instance_text(catalog: Option<&MonsterCatalog>, class: MonsterClassId, info: 
             } else {
                 InstanceName::Unresolved("UNRESOLVED: no installed monster catalog".into())
             };
-            InstanceText { name, descriptor: None, unresolved: Vec::new() }
+            InstanceText { name, descriptor: None, modifiers: Vec::new(), unresolved: Vec::new() }
         }
     }
 }
@@ -1107,6 +1143,8 @@ impl MonsterRegistry {
                 hireling_anim_rates: None,
                 had_hireling_anim_rates: false,
             };
+            let mut unit = unit;
+            Self::recompute_hireling_anim_rates(&mut unit);
             let reused = self.units.insert(id, unit).is_some();
             self.resolve_riders_of(id);
             return MonsterChange::Spawned { id, reused };
@@ -1380,6 +1418,10 @@ impl MonsterRegistry {
                 .fold(0i32, i32::saturating_add);
             compute_hireling_anim_rates(base, d_ar)
         });
+        let next = next.or_else(|| {
+            let states = unit.speed_state_deltas.values().copied().fold(0i32, i32::saturating_add);
+            crate::native_profile::data_profile().is_d2rloader().then(|| affix_anim_rates(&unit.sent_stats, states))?
+        });
         if unit.hireling_anim_rates != next {
             unit.hireling_anim_rates = next;
             unit.had_hireling_anim_rates |= next.is_some();
@@ -1587,6 +1629,19 @@ impl MonsterRegistry {
     }
     pub fn catalog_arc(&self) -> Option<Arc<MonsterCatalog>> {
         self.catalog.clone()
+    }
+}
+
+#[cfg(test)]
+mod affix_rate_tests {
+    use super::*;
+
+    #[test]
+    fn an_extra_fast_monster_is_drawn_with_fewer_frames() {
+        let stat = |stat, value| SentStat { stat, param: 0, value };
+        assert_eq!(affix_anim_rates(&[stat(68, 100)], 0), None);
+        assert_eq!(affix_anim_rates(&[stat(68, 125), stat(1029, 50)], 0), Some(HirelingAnimRates { attack_rate_pct: 250, cast_rate_pct: 200 }));
+        assert_eq!(affix_anim_rates(&[stat(68, 100)], -50), Some(HirelingAnimRates { attack_rate_pct: 50, cast_rate_pct: 100 }));
     }
 }
 

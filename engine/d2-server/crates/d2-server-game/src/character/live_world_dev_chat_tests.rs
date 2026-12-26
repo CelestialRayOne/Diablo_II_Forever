@@ -171,6 +171,7 @@ fn synthetic_world() -> LiveWorld {
             stash_source: None,
             shared_gold: 0,
             shared_gold_spent: 0,
+            orb_press: None,
             corpse_live: false,
             hotkeys: live_world_cmds::LiveHotkeys::default(),
             cutscene_pending: false,

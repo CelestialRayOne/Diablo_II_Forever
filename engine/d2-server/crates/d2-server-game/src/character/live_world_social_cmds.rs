@@ -380,7 +380,14 @@ impl LiveWorld {
         if let Some(stat) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/perk ")) && self.perk_command(index, stat) {
             return true;
         }
+        if let Some(choices) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/store-orb ")) && settings.orb_store.is_some() && self.orb_command(index, choices) {
+            return true;
+        }
         if let Some(choice) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/ascend ")) && self.ascendancy_command(index, choice) {
+            return true;
+        }
+        if let Some(key) = crate::item::belt_refill::BeltKey::from_command(command) && self.area.st.rules.data_profile().is_d2rloader() {
+            self.belt_key(index, key);
             return true;
         }
         if command.eq_ignore_ascii_case(b"/stance") && self.area.st.rules.data_profile().is_d2rloader() {

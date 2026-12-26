@@ -971,7 +971,7 @@ impl Ctx<'_> {
     }
 
     /// Assign the minion's AI owner and boss transfer flags.
-    pub(in crate::monster) fn assign_minion_owner(&mut self, unit: UnitId, owner: Option<UnitId>, param: bool, transfer_boss: bool) {
+    pub(crate) fn assign_minion_owner(&mut self, unit: UnitId, owner: Option<UnitId>, param: bool, transfer_boss: bool) {
         let (guid, kind) = owner.map_or((NO_OWNER, 6), |o| (self.u(o).guid, self.u(o).kind));
         self.assign_minion_owner_by_guid(unit, guid, kind, param, transfer_boss);
     }
@@ -1101,7 +1101,7 @@ impl Ctx<'_> {
     // Monster minion lists.
 
     /// Prepend the minion GUID to its monster owner's list.
-    pub(in crate::monster) fn add_minion_to_list(&mut self, unit: UnitId, minion: Option<UnitId>) {
+    pub(crate) fn add_minion_to_list(&mut self, unit: UnitId, minion: Option<UnitId>) {
         if self.u(unit).kind != UNIT_MONSTER || self.u(unit).ai.is_none() {
             return;
         }
@@ -1329,6 +1329,7 @@ impl Ctx<'_> {
         let spec = SpawnSpec { guid: self.next_monster_guid(), x: at.0, y: at.1, seed: seed.words(), room, class: Some(class), creation_level: None };
         let monster = push_live_monster(self.st, &spec, flags);
         let created = self.finish_monster_init(monster);
+        self.add_zone_umod(created, flags);
         attach_monster_path(self.st, created as usize);
         if anim_mode != mode::NEUTRAL {
             let change = ModeChange { mode: anim_mode, target: None, x: at.0, y: at.1, path_type: None };

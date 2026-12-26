@@ -171,6 +171,7 @@ impl Area {
             u.revealed.clear();
         }
         self.st.map = map;
+        self.st.map.void_targets = rules.data_profile().is_d2rloader();
         self.st.rules = rules;
         self.st.classes = classes;
         self.st.region = region;

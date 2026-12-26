@@ -48,6 +48,7 @@ pub mod skill_requirements;
 pub mod quest_view;
 pub mod stash_view;
 pub mod cube_view; // ui: Horadric Cube published view
+pub mod charm_actions;
 pub mod cube_actions; // ui: Horadric Cube item moves on page 3, the shared planner's shape
 pub mod trade_actions; // Item moves into, out of and inside our trade grid (page 2)
 pub mod object_labels;
@@ -91,6 +92,7 @@ pub mod wire; // Consumers of the typed 1.14d server messages (HOOK)
 pub mod attack_miss;
 pub mod fixed_skills; // Skills with rules of their own, on tables that moved them
 pub mod casts; // Local player skill casts (guard, skills.txt costs, presentation feed)
+pub mod skill_cooldowns; // Per-skill and shared cooldowns of a mod
 pub mod server_delay; // cast-guard 1212: the 1.14d skills.txt `delay` the server refuses by (state 121)
 pub mod cast_sounds; // Cast start sounds of the local hero, every class
 pub mod cast_script; // Unattended live cast run (D2R_CLIENT_CAST_SCRIPT)

@@ -10,8 +10,10 @@ fn zone() -> ActiveZone {
         expires_at: 3600,
         rules: ZoneRules { min: 1, max: 45, boost_level: 2, boost_experience_percent: 25, difficulty_scale: 1 },
         herald_tiers: Vec::new(),
-        umod_boosts: Vec::new(),
         herald_levels: Vec::new(),
+        umod_boosts: Vec::new(),
+        always_umods: Vec::new(),
+        level_rules: Vec::new(),
     }
 }
 

@@ -1096,7 +1096,7 @@ impl Ctx<'_> {
         if pct > 0 {
             let hp = self.u(unit).stat(stat::HITPOINTS);
             let max_hp = self.u(unit).stat(stat::MAXHP);
-            let new_hp = hp.wrapping_add(apply_percent(hp, pct, 100)).min(max_hp);
+            let new_hp = hp.saturating_add(apply_percent(hp, pct, 100)).min(max_hp);
             self.um(unit).set(stat::HITPOINTS, new_hp);
         }
         true
@@ -1209,7 +1209,7 @@ impl Ctx<'_> {
         let pct = if range > 0 { self.um(unit).seed.draw_below(range) as i32 + min_pct } else { min_pct };
         let max_hp = self.u(target).stat(stat::MAXHP);
         let cur_hp = self.u(target).stat(stat::HITPOINTS);
-        let new_hp = cur_hp.wrapping_add(apply_percent(max_hp, pct, 100)).clamp(1, max_hp.max(1));
+        let new_hp = cur_hp.saturating_add(apply_percent(max_hp, pct, 100)).clamp(1, max_hp.max(1));
         self.um(target).set(stat::HITPOINTS, new_hp);
         true
     }
@@ -2296,6 +2296,11 @@ impl Ctx<'_> {
         add_skill(self.st, unit, skill, skill_level);
         let previous = self.st.combat.right_skill.insert(unit, skill);
         self.select_right_aura(unit, previous, skill);
+        // A Herald carries its second aura the way an item gives one.
+        if let Some((skill, skill_level)) = self.affix_herald_aura(unit, level, name_seed, skill) {
+            self.um(unit).set(StatKey::new(super::aura::STAT_ITEM_AURA, skill as u32), skill_level);
+            self.process_periodic_aura_tick(unit, skill, skill, skill_level);
+        }
     }
 }
 
@@ -3381,7 +3386,7 @@ impl Ctx<'_> {
         damage.result_flags = 1;
         let pct = self.skill_calc_value(unit, row.calc[2], skill, level);
         let heal = apply_percent(damage.phys, pct, 100);
-        let hp = self.u(unit).stat(stat::HITPOINTS).wrapping_add(heal).min(self.u(unit).stat(stat::MAXHP));
+        let hp = self.u(unit).stat(stat::HITPOINTS).saturating_add(heal).min(self.u(unit).stat(stat::MAXHP));
         self.um(unit).set(stat::HITPOINTS, hp);
         self.apply_damage_to_unit(unit, t, &mut damage, true);
         if self.u(t).stat(stat::HITPOINTS) == 0 {
@@ -3411,7 +3416,7 @@ impl Ctx<'_> {
         let max = self.u(unit).stat(stat::MAXHP);
         if target_max > 0 {
             let pct = self.skill_calc_value(unit, self.skill_row(skill).calc[0], skill, level);
-            let new = hp.wrapping_add(apply_percent(target_max, pct, 100));
+            let new = hp.saturating_add(apply_percent(target_max, pct, 100));
             let value = if new.max(1) < max { new.max(1) } else { max };
             self.um(unit).set(stat::HITPOINTS, value);
         }
@@ -3451,7 +3456,7 @@ impl Ctx<'_> {
             let max = self.u(owner).stat(stat::MAXHP);
             let dealt = entry.phys.min(self.u(t).stat(stat::HITPOINTS));
             let pct = self.skill_calc_value(unit, self.skill_row(skill).calc[0], skill, level);
-            let new = hp.wrapping_add(apply_percent(dealt, pct, 100));
+            let new = hp.saturating_add(apply_percent(dealt, pct, 100));
             let value = if new.max(1) < max { new.max(1) } else { max };
             self.um(owner).set(stat::HITPOINTS, value);
         }

@@ -272,6 +272,34 @@ impl SkillStats<'_> {
     }
 }
 
+/// The player against the monster last pointed at, in percent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fight<'a> {
+    pub monster: &'a str,
+    /// Left and right skill, as [`SkillStats::rating`].
+    pub to_hit: [Measured<i32>; 2],
+    pub hits_you: i32,
+    pub block: i32,
+}
+
+impl Fight<'_> {
+    /// What the tooltip of a rating or defense value says; `None` for the other values.
+    fn tip(&self, path: &str, text: &dyn Fn(&str) -> String) -> Option<String> {
+        if path == "ArmorClass" {
+            let (key, mut args) = if self.block > 0 { ("@charmontohit2X", vec![self.block.to_string()]) } else { ("@charmontohit1X", vec![]) };
+            args.extend([self.monster.to_owned(), self.hits_you.to_string()]);
+            return Some(format_string(&text(key), &args));
+        }
+        let (side, value) = path.split_once("SkillStats/Rating/AttackRatingStat")?;
+        let chance = match (self.to_hit[usize::from(side == "Right")], value) {
+            (Measured::One(chance), "") | (Measured::Two(chance, _), "Top") | (Measured::Two(_, chance), "Bottom") => chance,
+            _ => return None,
+        };
+        let line = format_string(&text("@charmonsterX"), &[self.monster.to_owned(), chance.to_string()]);
+        Some(format!("{}\n{line}", text("@charavghit")))
+    }
+}
+
 /// What the product knows about the character. `None` stays visible as the installed blank value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CharacterSheet<'a> {
@@ -303,6 +331,11 @@ pub struct CharacterSheet<'a> {
     pub resistance_caps: [Option<i32>; 4],
     /// Totals of stats 36, 37 and 38 (physical, magic, maximum magic resistance); `None` = unknown ([`resistance::DamageRow`]).
     pub damage_resists: [Option<i32>; 3],
+    /// What a mod's stat adds to the ceiling of the physical resistance.
+    pub max_physical: i32,
+    /// The number a mod's spend button tooltip asks for (`%d`).
+    pub respecs: u32,
+    pub fight: Option<Fight<'a>>,
     /// In [`MOD_WINDOWS`] order.
     pub mod_buttons: [ModButton; 2],
     pub left: SkillStats<'a>,
@@ -695,7 +728,7 @@ fn content(path: &str, sheet: &CharacterSheet<'_>, layout: &CharacterPanelLayout
     };
     if let Some((physical, box_tone)) = damage_box(rest) {
         let [physical_total, magic, max_magic] = sheet.damage_resists;
-        let row = if physical { DamageRow::physical(physical_total) } else { DamageRow::magic(magic, max_magic) };
+        let row = if physical { DamageRow::physical(physical_total, sheet.max_physical) } else { DamageRow::magic(magic, max_magic) };
         let wanted = match row.map(DamageRow::tone) {
             None | Some(resistance::Tone::Normal) => "",
             Some(resistance::Tone::Capped) => "Capped",
@@ -1190,7 +1223,8 @@ impl CharacterPanel {
                         {
                             let sibling = layout.widget(sibling_path);
                             let key = sibling.and_then(|s| s.str("tooltipString")).unwrap_or(fallback_key);
-                            let resolved = assets.text(key);
+                            let fight = sheet.fight.and_then(|f| f.tip(w.base_path(), &|key| assets.text(key)));
+                            let resolved = fight.unwrap_or_else(|| assets.text(key));
                             if !resolved.is_empty() && resolved != key && !resolved.starts_with('@') {
                                 let fields = sibling.map_or(Value::Null, |s| s.fields.clone());
                                 value_tips.push((format!("{}/ValueTip", w.path), r, resolved, fields));
@@ -1249,7 +1283,11 @@ impl CharacterPanel {
                     if enabled {
                         let tip = w.str("tooltipString").or_else(|| (w.base_path() == "SbTabsToggle").then_some("Tabs: Top / Side"));
                         if let Some(t) = tip {
-                            tips.push((w.path.clone(), r, assets.text(t), w.fields.clone()));
+                            let mut text = assets.text(t);
+                            if stat.is_some() {
+                                text = text.replacen("%d", &sheet.respecs.to_string(), 1);
+                            }
+                            tips.push((w.path.clone(), r, text, w.fields.clone()));
                         }
                     }
                     if resp.clicked {
@@ -1478,6 +1516,24 @@ mod tests {
         let dex = l.widget("LevelUpInfo/DexPointButton").unwrap();
         assert_eq!((dex.frames_for(4).hovered, dex.frames_for(4).pressed, dex.num("statsIndex")), (1, 2, Some(1.)));
         assert_eq!(l.widget("CloseButton").unwrap().frames_for(4).hovered, 3);
+    }
+
+    #[test]
+    fn rating_and_defense_values_tell_the_chances_against_the_last_monster() {
+        let text = |key: &str| match key {
+            "@charavghit" => "to hit",
+            "@charmonsterX" => "%s: %d%%",
+            "@charmontohit1X" => "%s hits you: %d%%",
+            "@charmontohit2X" => "block %d%% %s hits you: %d%%",
+            _ => key,
+        }.to_owned();
+        let fight = Fight { monster: "Fallen", to_hit: [Measured::One(0), Measured::Two(60, 70)], hits_you: 40, block: 0 };
+        let tip = |path: &str| fight.tip(path, &text);
+        assert_eq!(tip("LeftSkillStats/Rating/AttackRatingStat").as_deref(), Some("to hit\nFallen: 0%"));
+        assert_eq!(tip("RightSkillStats/Rating/AttackRatingStatBottom").as_deref(), Some("to hit\nFallen: 70%"));
+        assert_eq!(tip("ArmorClass").as_deref(), Some("Fallen hits you: 40%"));
+        assert_eq!(Fight { block: 25, ..fight }.tip("ArmorClass", &text).as_deref(), Some("block 25% Fallen hits you: 40%"));
+        assert_eq!((tip("StrengthStat"), tip("LeftSkillStats/Damage/AttackDamageStat")), (None, None));
     }
 
     #[test]
@@ -1889,6 +1945,9 @@ mod tests {
             resistances: [Some(26), Some(75), Some(75), Some(74)],
             resistance_caps: [Some(75), Some(75), Some(75), Some(75)],
             damage_resists: [None; 3],
+            max_physical: 0,
+            respecs: 0,
+            fight: None,
             mod_buttons: Default::default(),
             left: SkillStats { skill: Some("B. Hammer"), damage: Measured::One([826, 837]), rating_row: Some(false), ..Default::default() },
             right: SkillStats { skill: Some("Attack"), damage: Measured::Two([4, 8], [2, 3]), rating: Measured::Two(30, 60), ..Default::default() },

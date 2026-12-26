@@ -113,7 +113,7 @@ mod tests {
             hoverable: true, corpse: false, allied_pet: false,
             owned_pet_assignment: None, pet: false,
             interact,
-            title: Some(TargetView { name: name.into(), life: 1., rank: TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3] }),
+            title: Some(TargetView { name: name.into(), life: 1., rank: TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3], bar: Default::default() }),
         };
         let pointer = PointerSnapshot { player: None, units: vec![unit(200, "Gheed", true), unit(201, "Fallen", false), unit(202, "Rogue", false)], objects: Vec::new(), ..Default::default() };
         let menu = d2_gs::npc_menu::menu_of(147).unwrap();
@@ -178,7 +178,7 @@ mod tests {
                     hoverable: true, corpse: false, allied_pet: false,
                     owned_pet_assignment: None, pet: false,
                     interact: false,
-                    title: Some(TargetView { name: "Fallen".into(), life: 1., rank: TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3] }),
+                    title: Some(TargetView { name: "Fallen".into(), life: 1., rank: TargetRank::Normal, corpse: false, descriptor: None, immunity_masks: [0; 3], bar: Default::default() }),
                 }],
                 objects: Vec::new(),
                 ..Default::default()

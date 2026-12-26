@@ -41,7 +41,7 @@ impl Maker {
     }
 }
 
-pub(super) fn is_a(tables: &ItemTables, class: i32, code: &str) -> bool {
+pub(crate) fn is_a(tables: &ItemTables, class: i32, code: &str) -> bool {
     let mut padded = *b"    ";
     let Some(text) = padded.get_mut(..code.len()) else { return false };
     text.copy_from_slice(code.as_bytes());

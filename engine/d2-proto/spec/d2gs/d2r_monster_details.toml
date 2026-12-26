@@ -1,0 +1,34 @@
+doc = """Server event for sessions with CAP_D2RLOADER: the numbers of one monster as this observer's hits meet them. Sent
+on monster assignment and whenever a value changes."""
+seq = [
+  { id = "header", type = "header" },
+  { id = "auras", type = "aura", repeat = "expr", repeat-expr = "header.count" },
+]
+
+[meta]
+id = "d2r_monster_details"
+endian = "le"
+
+[types.header]
+seq = [
+  { id = "opcode", contents = [0xe4] },
+  { id = "unit_id", type = "u4" },
+  { id = "life", type = "u4", doc = "Whole life points." },
+  { id = "max_life", type = "u4" },
+  { id = "fire", type = "s2" },
+  { id = "lightning", type = "s2" },
+  { id = "cold", type = "s2" },
+  { id = "poison", type = "s2" },
+  { id = "magic", type = "s2" },
+  { id = "physical", type = "s2" },
+  { id = "defense", type = "u4", doc = "What the observer's melee attack rating is measured against." },
+  { id = "hits_you", type = "u1", doc = "The monster's chance to hit the observer, in percent." },
+  { id = "block", type = "u1", doc = "The observer's chance to block, with a shield or with weapons." },
+  { id = "count", type = "u1", valid = { max = 4 } },
+]
+
+[types.aura]
+seq = [
+  { id = "skill", type = "u2" },
+  { id = "level", type = "u1" },
+]

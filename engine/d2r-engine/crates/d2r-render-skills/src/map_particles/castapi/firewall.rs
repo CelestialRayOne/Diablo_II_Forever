@@ -219,6 +219,7 @@ pub fn flame_plan(skill: u32, name: &str, t: &FireWallTables) -> MissilePlan {
             scale: t.scale,
             track: None,
             hard_kill: false,
+            variant: false,
         }],
         track_transition: None,
         subs: Vec::new(),

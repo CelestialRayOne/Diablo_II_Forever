@@ -30,7 +30,7 @@ pub type Row = BTreeMap<String, String>;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rows(Arc<Vec<Row>>);
 impl Rows {
-    fn new(rows: Vec<Row>) -> Self {
+    pub(crate) fn new(rows: Vec<Row>) -> Self {
         Self(Arc::new(rows))
     }
     /// The same parse (one `Arc`).

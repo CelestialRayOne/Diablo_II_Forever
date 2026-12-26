@@ -515,6 +515,8 @@ struct MonAttackRow {
     miss_s3: Option<String>,
     miss_s4: Option<String>,
     chain_offset: i32,
+    /// Skill name -> the mode the monster casts it in.
+    skill_modes: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -573,6 +575,7 @@ impl MonsterTables {
                     miss_s3: opt("MissS3"),
                     miss_s4: opt("MissS4"),
                     chain_offset,
+                    skill_modes: (1..=16).filter_map(|n| Some((opt(&format!("Skill{n}"))?, opt(&format!("Sk{n}mode"))?))).collect(),
                 },
             );
         }
@@ -821,6 +824,21 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                     continue;
                 }
                 let Some(sk) = tables.skills.get(&skill) else { continue };
+                // A mod's own skill runs its row's client functions, as a player's cast of it does.
+                if !retail
+                    && let Some(cast) = super::generic_cast_at(skill, Some(u32::from(level)), false)
+                    && cast.gaps().is_empty()
+                {
+                    let mode = tables.monstats.get(&mon_lower).and_then(|m| m.skill_modes.get(&sk.name.to_ascii_lowercase()));
+                    let ticks = mode.and_then(|mode| tables.action_ticks(&mon_lower, mode)).unwrap_or(0);
+                    let release = super::super::cast::Release { time: ticks as f32 / CLASSIC_HZ, bone: String::new(), offset: [0.0; 3] };
+                    let input = super::CastInput { origin, target: aim, facing: dir, release, release_rel: None, clip: String::new(), clip_s: 0.0, caster: None, grid: super::collision() };
+                    match super::start_generic(s, root_path, &cast, &input) {
+                        Ok(n) => line(0x10000 + skill, || format!("monster {} ({}) skill {skill} {}: {n} units", c.monster, c.monstats, cast.name())),
+                        Err(e) => line(0x10000 + skill, || format!("monster {} ({}) skill {skill} {} not drawn: {e}", c.monster, c.monstats, cast.name())),
+                    }
+                    continue;
+                }
                 let chain_offset = tables.monstats.get(&mon_lower).map_or(0, |m| m.chain_offset);
                 let pick_missile = || -> Option<String> {
                     // druid-skills3: srvdofunc 132 (`SKILLS_SrvDo132_ImpFireMissile`, D2MOO SkillDruid.cpp, public legacy

@@ -96,6 +96,8 @@ pub enum StoragePage {
     Trade = 2,
     Cube = 3,
     Stash = 4,
+    /// D2RLoader's charm inventory, which needs no open window.
+    Charms = 6,
 }
 
 /// Body locations 1..10 (the range the server accepts).
@@ -265,6 +267,7 @@ impl ItemCommand {
                     2 => StoragePage::Trade,
                     3 => StoragePage::Cube,
                     4 => StoragePage::Stash,
+                    6 => StoragePage::Charms,
                     _ => return None,
                 };
                 Self::PlaceCursorItem { item: g(0), cell: cell(1), page }
@@ -944,7 +947,7 @@ impl ItemInteraction {
             ItemCommand::PlaceCursorItem { item, page, .. } => {
                 self.on_cursor(item)?;
                 let open = match page {
-                    StoragePage::Inventory => true,
+                    StoragePage::Inventory | StoragePage::Charms => true,
                     StoragePage::Stash => self.in_town && self.open_page == Some(page),
                     StoragePage::Cube | StoragePage::Trade => self.open_page == Some(page),
                 };

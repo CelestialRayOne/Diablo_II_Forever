@@ -960,7 +960,7 @@ fn apply_warping_shrine(world: &mut World<'_>, area: &mut Area, player_unit: Uni
     let (difficulty, expansion) = (area.st.rules.difficulty, world.population.expansion);
     let tables = world.population.shared_tables();
     let terror = area.st.units[target as usize].desecrated();
-    let boosts = if terror { area.terror_boosts().to_vec() } else { Vec::new() };
+    let boosts = if terror { area.terror_boosts(level).to_vec() } else { Vec::new() };
     let population = &mut world.population;
     area.promote_monster_to_unique(
         target,

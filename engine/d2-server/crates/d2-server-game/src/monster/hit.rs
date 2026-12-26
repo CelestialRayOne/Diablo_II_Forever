@@ -260,6 +260,31 @@ pub(crate) fn roll_attack_hit(
     ranged: bool,
 ) -> bool {
     let defender_level = host.current_stat(defender, stat::LEVEL);
+    let attacker_level = host.current_stat(attacker, stat::LEVEL);
+    let (rating, armor) = attack_numbers(host, attacker, defender, tohit_extra, ranged);
+
+    let divisor = rating.wrapping_add(armor);
+    let factor = if divisor != 0 {
+        rating.wrapping_mul(100).wrapping_div(divisor)
+    } else {
+        100
+    };
+    // The level sum must be nonzero for this division.
+    let chance = (2 * attacker_level)
+        .wrapping_mul(factor)
+        .wrapping_div(defender_level.wrapping_add(attacker_level))
+        .clamp(host.limits().hit_chance.0, host.limits().hit_chance.1.max(host.limits().hit_chance.0));
+    let chance = host.modded_hit_chance(attacker, defender, rating, armor).unwrap_or(chance);
+    let roll = (host.seed_mut(attacker).draw() % 100) as i32;
+    if roll < chance {
+        check_prevent_heal_and_set_state(host, defender, attacker);
+        return true;
+    }
+    false
+}
+
+/// The attack rating and the defense that meet in a hit roll, neither below zero.
+pub(crate) fn attack_numbers(host: &mut impl HitHost, attacker: UnitId, defender: UnitId, tohit_extra: i32, ranged: bool) -> (i32, i32) {
     let mut armor = host.defense(defender);
     let kept = host.limits().running_defense;
     if !ranged && (1..100).contains(&kept) && host.unit_type(defender) == UNIT_PLAYER && host.unit_mode(defender) == PLAYER_RUN {
@@ -271,7 +296,6 @@ pub(crate) fn roll_attack_hit(
         stat::ARMORCLASS_VS_HTH
     };
     armor = armor.wrapping_add(host.current_stat(defender, vs));
-    let attacker_level = host.current_stat(attacker, stat::LEVEL);
 
     let mut rating;
     let mut bonus = 0i32;
@@ -316,25 +340,7 @@ pub(crate) fn roll_attack_hit(
     if armor < 0 {
         armor = 0;
     }
-
-    let divisor = rating.wrapping_add(armor);
-    let factor = if divisor != 0 {
-        rating.wrapping_mul(100).wrapping_div(divisor)
-    } else {
-        100
-    };
-    // The level sum must be nonzero for this division.
-    let chance = (2 * attacker_level)
-        .wrapping_mul(factor)
-        .wrapping_div(defender_level.wrapping_add(attacker_level))
-        .clamp(host.limits().hit_chance.0, host.limits().hit_chance.1.max(host.limits().hit_chance.0));
-    let chance = host.modded_hit_chance(attacker, defender, rating, armor).unwrap_or(chance);
-    let roll = (host.seed_mut(attacker).draw() % 100) as i32;
-    if roll < chance {
-        check_prevent_heal_and_set_state(host, defender, attacker);
-        return true;
-    }
-    false
+    (rating, armor)
 }
 
 /// Apply ignored defense and fractional armor reduction.

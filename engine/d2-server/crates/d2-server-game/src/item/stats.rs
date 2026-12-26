@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::affix::ModList;
 use super::equip::{Wearer, check_equip_requirements};
 use super::generate::{Item, flag, mode};
-use super::pickup::{Inventory, PAGE_INVENTORY, item_footprint};
+use super::pickup::{Inventory, item_footprint};
 use super::skill_select::{OWN, equipment_skills};
 use super::statlist::{Env, Graph, StatCost, UnitRef, unit_type};
 use super::tables::{ItemTables, Property, i16_at, item_type};
@@ -296,12 +296,12 @@ fn add_stats_list(g: &mut Graph, tables: &ItemTables, items: &[Item], player: Un
     attach_stats_list(g, tables, player, item, active);
 }
 
-/// Only usable charms in the backpack or an extra page's charm rectangle that meet the wearer's
-/// requirements grant bonuses.
+/// Only usable charms in the backpack (without a charm inventory) or an extra page's charm rectangle that meet the
+/// wearer's requirements grant bonuses.
 pub(crate) fn active_charm(tables: &ItemTables, item: &Item, wearer: &Wearer) -> bool {
     let (w, h) = item_footprint(tables, item.class_id).unwrap_or((1, 1));
     item.mode == mode::CONTAINER
-        && (item.page == PAGE_INVENTORY || tables.inventory_grids.in_charm_rect(item.page, item.pos.0, item.pos.1, w, h))
+        && tables.inventory_grids.charm_works_at(item.page, item.pos.0, item.pos.1, w, h)
         && usable(item)
         && tables.is_charm(item.class_id)
         && check_equip_requirements(tables, item, &item.socketed, wearer, false)
@@ -836,7 +836,7 @@ const LEVEL: u32 = 12;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::item::pickup::Inventory;
+    use crate::item::pickup::{Inventory, PAGE_INVENTORY};
 
     fn installed() -> std::sync::Arc<crate::item::ground::LootData> {
         let root = std::path::PathBuf::from(std::env::var_os("D2_SERVER_TEST_DATA").expect("set D2_SERVER_TEST_DATA"));
@@ -1058,6 +1058,7 @@ mod carry1_tests {
             drop::quality,
             inventory_grid::extra_page_tests::{CHARM, extra_config, extra_grids},
             item_save_replenish_tests::make_item,
+            pickup::PAGE_INVENTORY,
             statlist::build_stat_costs,
             tables::{ITEMS_STRIDE, ITEMTYPES_STRIDE, ItemRow, ItemTypeRow, NamedItem},
         },
@@ -1124,6 +1125,15 @@ mod carry1_tests {
         let mut dropped = rect;
         dropped.mode = mode::GROUND;
         assert_eq!(bonus(&tables, &[backpack, dropped]), 3, "the rect copy dropped");
+    }
+
+    #[test]
+    fn a_charm_inventory_can_silence_the_backpack() {
+        let mut tables = tables(RuntimeProfile::legacy_114d());
+        let items = [copy(&tables, 1, PAGE_INVENTORY, (0, 0), 3), copy(&tables, 2, CHARM_PAGE, (5, 3), 7)];
+        assert_eq!(bonus(&tables, &items), 10);
+        tables.inventory_grids = std::mem::take(&mut tables.inventory_grids).with_idle_backpack_charms(true);
+        assert_eq!(bonus(&tables, &items), 7);
     }
 
     #[test]

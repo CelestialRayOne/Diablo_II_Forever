@@ -1101,6 +1101,8 @@ pub(crate) struct CombatState {
     pub(crate) cooldown_resets: BTreeSet<UnitId>,
     /// ESR: the life regeneration each monster had when it was last looked at.
     pub(crate) last_regen: BTreeMap<UnitId, i32>,
+    /// ESR: the last Miasma Chains missiles each unit sent out, oldest first.
+    miasma_chains: BTreeMap<UnitId, Vec<u32>>,
     /// ESR: the frame and the life per frame that Energy Shield paid for in mana.
     pub(crate) shielded_drains: BTreeMap<UnitId, (u32, i32)>,
     /// ESR: which members of each boss set are dead.
@@ -1375,6 +1377,7 @@ impl Default for CombatState {
             subskills: BTreeSet::new(),
             cooldown_resets: BTreeSet::new(),
             last_regen: BTreeMap::new(),
+            miasma_chains: BTreeMap::new(),
             shielded_drains: BTreeMap::new(),
             boss_set_deaths: [[false; 3]; 2],
             ascendancies: None,
@@ -4744,7 +4747,7 @@ impl Ctx<'_> {
         }
         let max = u.stat(stat::MAXHP);
         let current = u.stat(stat::HITPOINTS);
-        let value = if current + amount < max { current + amount } else { max };
+        let value = current.saturating_add(amount).min(max);
         self.um(unit).set(stat::HITPOINTS, value);
         if value != max { amount } else { max - current }
     }
@@ -4756,7 +4759,7 @@ impl Ctx<'_> {
         }
         let max = self.u(unit).stat(cstat::MAXMANA);
         let current = self.u(unit).stat(cstat::MANA);
-        let value = if current + amount < max { current + amount } else { max };
+        let value = current.saturating_add(amount).min(max);
         self.um(unit).set(cstat::MANA, value);
         if value != max { amount } else { max - current }
     }
