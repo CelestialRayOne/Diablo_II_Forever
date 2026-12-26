@@ -198,6 +198,9 @@ pub fn cover(overlay: &mut Overlay, renderer: &d2r_ui::gpu::Renderer, list: &mut
         }
         let travel = act_travel_pending(world_drawn);
         let loading = !world_drawn || crate::ui::spawn_waiting() || travel;
+        if !loading {
+            overlay.assets.loading_ended();
+        }
         if !loading || !on(&overlay.options.store) {
             if let Some(t) = st.since.take() {
                 let mut freed = 0;
@@ -220,6 +223,9 @@ pub fn cover(overlay: &mut Overlay, renderer: &d2r_ui::gpu::Renderer, list: &mut
         let mut names = Vec::new();
         let out = overlay.custom(&Input::default(), w, h, |ui| names = draw(ui, p));
         list.quads.extend(out.list.quads);
+        for s in overlay.assets.take_done_frames() {
+            renderer.forget_sheet(&s);
+        }
         if first {
             st.sheets = names;
             println!("d2r-client loadscreen: the loading screen shows ({LAYOUT}; first frame drawn in {:.0} ms){}", t0.elapsed().as_secs_f64() * 1e3, vram());
@@ -263,8 +269,10 @@ pub fn draw(ui: &mut Ui, progress: f32) -> Vec<String> {
     if let Some(name) = panel.get("englishFilename").and_then(Value::as_str) {
         let r = rect_of(image.get("rect"));
         let at = ui.anchored(xy_of(image.get("anchor")), [r.x, r.y]);
-        if let Some(s) = ui.sheet(name) {
-            ui.image(name, frame_of(s.frames, progress), at, [1.; 4]);
+        // The first call reads the sheet, the frame then follows from its length.
+        if let Some(s) = assets.frame_sheet(name, frame_of(assets.frame_count(name), progress)) {
+            let size = [ui.px(s.frame_w as f32), ui.px(s.h as f32)];
+            ui.image_in(&s, 0, Rect::new(at[0], at[1], size[0], size[1]), [1.; 4]);
             names.push(name.to_string());
         }
     }
@@ -390,12 +398,12 @@ pub fn check(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         readback.unmap();
         let name = format!("loadscreen-{:03}.png", (p * 100.0).round() as u32);
         d2r_cinema::save_png(&dir.join(&name), &rgba, w, h)?;
-        let frames = names.first().and_then(|n| overlay.assets.sheet(n)).map_or(0, |s| s.frames);
+        let frames = names.first().map_or(0, |n| overlay.assets.frame_count(n));
         log.push(format!("progress {p:.2}: image frame {} of {frames}, {} quads, list built in {cpu:.0} ms{}, {name}", frame_of(frames, p), out.list.quads.len(), if i == 0 { " (first draw: reads and decodes the sheets)" } else { "" }));
     }
     for n in &names {
-        if let Some(s) = overlay.assets.sheet(n) {
-            log.push(format!("sheet {n}: {} frames of {} x {}, {:.1} MB RGBA", s.frames, s.frame_w, s.h, s.rgba.len() as f64 / 1e6));
+        if let Some(s) = overlay.assets.frame_sheet(n, 0) {
+            log.push(format!("sheet {n}: {} frames of {} x {}, {:.1} MB RGBA each", overlay.assets.frame_count(n), s.frame_w, s.h, s.rgba.len() as f64 / 1e6));
         }
     }
     log.push(format!("after the draws: {}", vram().trim_start_matches("; ")));

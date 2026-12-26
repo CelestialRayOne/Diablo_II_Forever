@@ -306,6 +306,25 @@ fn actual_original_packets_build_complete_bounded_upload_plan()->std::result::Re
 fn equal_numeric_labels_cannot_forge_device_domain_ownership(){let actual=Arc::new((1u64,1u64));let lease=actual.clone();let foreign=Arc::new((1u64,1u64));assert!(same_owner(&actual,&lease).is_ok());assert!(same_owner(&actual,&foreign).is_err());}
 
 /// 900c: arena chunk free list: best fit, split, coalescing on return.
+/// A small scene must not take the full 64 MiB for each buffer usage; a large one soon gets full chunks.
+/// An offset of 256 made wgpu keep a 64 KiB buffer per copy.
+#[test]
+fn copies_in_a_staging_page_start_where_d3d12_reads_a_texture() {
+    let mut at = 0;
+    for bytes in [16, 256, 512, 700, 4096] {
+        let next = next_in_page(at, bytes).unwrap();
+        assert!(next >= at + bytes && next % 512 == 0, "{next} after {bytes} bytes at {at}");
+        at = next;
+    }
+}
+
+#[test]
+fn arena_chunks_start_small_and_grow(){
+    let mib=1<<20;
+    assert_eq!([0,1,2,3].map(|n|super::next_chunk(n,64*mib,mib)),[16*mib,32*mib,64*mib,64*mib]);
+    assert_eq!(super::next_chunk(0,64*mib,20*mib+1),21*mib,"a larger range gets its room");
+    assert_eq!(super::next_chunk(9,8*mib,mib),8*mib,"never above the arena's own chunk size");
+}
 #[test]
 fn arena_free_list_best_fit_and_coalescing(){
     let mut f=FreeList::new(4096);

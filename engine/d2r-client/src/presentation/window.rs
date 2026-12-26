@@ -1904,8 +1904,7 @@ impl UiState {
             self.quest_layout.as_ref(),
             self.stash_layout.as_ref(),
         );
-        let refs: Vec<&str> = prefetch.iter().map(String::as_str).collect();
-        let _ = self.overlay.assets.prefetch_sheets(&refs);
+        prefetch_ui_sheets(&self.overlay.assets, prefetch);
         self.gold_layout = GoldDropLayout::load(&self.overlay.assets).ok();
         self.hireling.reload_layouts(&self.overlay.assets);
         self.ui.pets.reload_layout();
@@ -3761,6 +3760,15 @@ fn collect_ui_prefetch_sheets(
     merge_prefetch_sheet_lists(all)
 }
 
+/// Reads the HUD and the belt now, for the first frame of the world, and the panels once it shows.
+fn prefetch_ui_sheets(assets: &d2r_ui::assets::Assets, mut sheets: Vec<String>) {
+    let first = [d2r_ui::playtest_hud::Panel::sheet_files(assets), d2r_ui::belt_panel::sheet_files(assets)];
+    let first = merge_prefetch_sheet_lists(first.iter().map(|list| list.iter().map(String::as_str)));
+    let panels = sheets.split_off(first.len().min(sheets.len()));
+    let _ = assets.prefetch_sheets(&sheets.iter().map(String::as_str).collect::<Vec<_>>());
+    assets.prefetch_after_loading(panels);
+}
+
 #[cfg(all(windows, feature = "world"))]
 pub(crate) fn fit_initial_window(window: &Window) {
     initial_placement::fit_window(window);
@@ -4657,8 +4665,7 @@ impl App {
             quest_layout.as_ref(),
             stash_layout.as_ref(),
         );
-        let refs: Vec<&str> = prefetch.iter().map(String::as_str).collect();
-        let _ = overlay.assets.prefetch_sheets(&refs);
+        prefetch_ui_sheets(&overlay.assets, prefetch);
         crate::play::spawn_bin_table_prewarm();
         let gold_layout = GoldDropLayout::load(&overlay.assets)
             .map_err(|e| eprintln!("d2r-client presentation: drop gold layout not read: {e}"))

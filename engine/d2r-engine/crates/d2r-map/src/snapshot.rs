@@ -35,6 +35,40 @@ enum Backing {
     /// allocations (its own written bytes and the source rows and constant blocks it repeats).
     /// Chunked reads borrow every range; contiguous bytes are materialized once only on request.
     Rope(Arc<Rope>),
+    /// A range of a file that is read again when its bytes are asked for.
+    File(Arc<FileRange>),
+}
+
+/// The bytes of a loaded file.
+pub(crate) type FileBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+/// Reads a file again: a payload of its bytes then needs no memory while nobody uses them.
+pub(crate) trait Reread: Send + Sync {
+    fn reread(&self) -> Option<FileBytes>;
+}
+struct FileRange {
+    file: Arc<dyn Reread>,
+    range: Range<usize>,
+    /// The length the range was checked against.
+    file_len: usize,
+    /// The bytes while somebody uses them.
+    loaded: std::sync::Mutex<std::sync::Weak<dyn AsRef<[u8]> + Send + Sync>>,
+    contiguous: OnceLock<Box<[u8]>>,
+}
+impl std::fmt::Debug for FileRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FileRange({:?})", self.range)
+    }
+}
+impl FileRange {
+    fn load(&self) -> Option<FileBytes> {
+        let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bytes) = loaded.upgrade() {
+            return Some(bytes);
+        }
+        let bytes = self.file.reread().filter(|b| (**b).as_ref().len() == self.file_len)?;
+        *loaded = Arc::downgrade(&bytes);
+        Some(bytes)
+    }
 }
 
 /// perfb PF3: the pieces of a [`Backing::Rope`] in stream order and where each starts.
@@ -123,18 +157,20 @@ pub(crate) fn ranged_pair_materialized_bytes() -> u64 {
 pub(crate) enum SharedOwner {
     Bytes(Arc<[u8]>),
     Owner(Arc<dyn AsRef<[u8]> + Send + Sync>),
+    /// A loaded file and how to load it again: a payload of it does not keep it.
+    File(FileBytes, Arc<dyn Reread>),
 }
 impl SharedOwner {
     pub(crate) fn all(&self) -> &[u8] {
         match self {
             Self::Bytes(bytes) => bytes,
-            Self::Owner(owner) => (**owner).as_ref(),
+            Self::Owner(owner) | Self::File(owner, _) => (**owner).as_ref(),
         }
     }
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Bytes(a), Self::Bytes(b)) => Arc::ptr_eq(a, b),
-            (Self::Owner(a), Self::Owner(b)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),
+            (Self::Owner(a) | Self::File(a, _), Self::Owner(b) | Self::File(b, _)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),
             _ => false,
         }
     }
@@ -224,7 +260,17 @@ impl Snapshot {
         if range.start > range.end || range.end > owner.all().len() || len > bound {
             return Err(Error::Snapshot { path: provenance.to_string(), got: len, expected: len, bound, sha: "unchecked" });
         }
-        Ok(Self { backing: Backing::Ranged(owner, range), sha, provenance })
+        let backing = match owner {
+            SharedOwner::File(bytes, file) => Backing::File(Arc::new(FileRange {
+                file,
+                range,
+                file_len: (*bytes).as_ref().len(),
+                loaded: std::sync::Mutex::new(Arc::downgrade(&bytes)),
+                contiguous: OnceLock::new(),
+            })),
+            owner => Backing::Ranged(owner, range),
+        };
+        Ok(Self { backing, sha, provenance })
     }
 
     /// perfb PF3: [`Self::hashed_in_process_range`] for bytes that lie in two ranges of two
@@ -426,6 +472,10 @@ impl Snapshot {
                 bytes.into_boxed_slice()
             }),
             Backing::Ranged(owner, range) => &owner.all()[range.clone()],
+            Backing::File(file) => file.contiguous.get_or_init(|| {
+                let bytes = file.load().expect("a source file that was read before is gone");
+                (*bytes).as_ref()[file.range.clone()].into()
+            }),
             Backing::RangedPair(pair) => pair.contiguous.get_or_init(|| {
                 PAIR_MATERIALIZED.fetch_add(pair.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 [pair.part(0), pair.part(1)].concat().into_boxed_slice()
@@ -472,6 +522,7 @@ impl Snapshot {
                     &parts.suffix[start.saturating_sub(split)..end.saturating_sub(split)],
                 )
             }
+            Backing::File(_) => (&self.bytes()[start..end], &[][..]),
             Backing::Rope(_) => unreachable!("handled above"),
         };
         Some(Chunks::Two([first, second], 0))
@@ -479,15 +530,33 @@ impl Snapshot {
 
     /// Reads a checked logical range without materializing. Leaves `out` alone on failure.
     pub fn read_exact_at(&self, offset: u64, out: &mut [u8]) -> bool {
-        let Some(chunks) = self.chunks(offset, out.len() as u64) else {
-            return false;
-        };
         let mut at = 0;
-        for bytes in chunks {
+        self.with_chunks(offset, out.len() as u64, |bytes| {
             out[at..at + bytes.len()].copy_from_slice(bytes);
             at += bytes.len();
+        })
+    }
+
+    /// Calls `f` with the slices of a checked logical range, in order. The bytes of a file are loaded for the call
+    /// only. `false`, and no call, past the end or when the file cannot be read.
+    pub fn with_chunks(&self, offset: u64, length: u64, mut f: impl FnMut(&[u8])) -> bool {
+        if let Backing::File(file) = &self.backing {
+            let Some(end) = offset.checked_add(length).filter(|end| *end <= self.len()) else { return false };
+            let Some(bytes) = file.load() else { return false };
+            f(&(*bytes).as_ref()[file.range.clone()][offset as usize..end as usize]);
+            return true;
         }
+        let Some(chunks) = self.chunks(offset, length) else { return false };
+        chunks.for_each(f);
         true
+    }
+
+    /// Keeps the bytes of a file loaded while the result lives, so that several reads load it once.
+    pub fn hold(&self) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {
+        match &self.backing {
+            Backing::File(file) => file.load(),
+            _ => None,
+        }
     }
 
     pub fn len(&self) -> u64 {
@@ -495,6 +564,7 @@ impl Snapshot {
             Backing::Contiguous(bytes) => bytes.len() as u64,
             Backing::Segmented(parts) => parts.len as u64,
             Backing::Ranged(_, range) => range.len() as u64,
+            Backing::File(file) => file.range.len() as u64,
             Backing::RangedPair(pair) => pair.len() as u64,
             Backing::Rope(rope) => rope.len as u64,
         }
@@ -519,13 +589,14 @@ impl Snapshot {
             (Backing::Ranged(a, ra), Backing::Ranged(b, rb)) => a.same(b) && ra == rb,
             (Backing::RangedPair(a), Backing::RangedPair(b)) => Arc::ptr_eq(a, b),
             (Backing::Rope(a), Backing::Rope(b)) => Arc::ptr_eq(a, b),
+            (Backing::File(a), Backing::File(b)) => Arc::ptr_eq(&a.file, &b.file) && a.range == b.range,
             _ => false,
         }
     }
 
     pub(crate) fn suffix(&self) -> Option<&Arc<[u8]>> {
         match &self.backing {
-            Backing::Contiguous(_) | Backing::Ranged(..) | Backing::RangedPair(_) | Backing::Rope(_) => None,
+            Backing::Contiguous(_) | Backing::Ranged(..) | Backing::RangedPair(_) | Backing::Rope(_) | Backing::File(_) => None,
             Backing::Segmented(parts) => Some(&parts.suffix),
         }
     }
@@ -554,6 +625,7 @@ impl Snapshot {
         match &self.backing {
             Backing::Contiguous(_) | Backing::Ranged(..) => 0,
             Backing::RangedPair(pair) => pair.contiguous.get().map_or(0, |bytes| bytes.len() as u64),
+            Backing::File(file) => file.contiguous.get().map_or(0, |bytes| bytes.len() as u64),
             Backing::Segmented(parts) => parts.contiguous.get().map_or(0, |bytes| bytes.len() as u64),
             Backing::Rope(rope) => rope.contiguous.get().map_or(0, |bytes| bytes.len() as u64),
         }
@@ -776,6 +848,37 @@ mod ranged_snapshot_tests {
         for (range, bound) in [(60..70, 64), (0..64, 63)] {
             assert!(Snapshot::hashed_in_process_range("bad", owner.clone(), range, [0; 32], bound).is_err());
         }
+    }
+
+    /// A payload of a file holds no byte of it, reads it once for several reads that are held together, and never
+    /// answers from a file that changed its length.
+    #[test]
+    fn a_file_payload_keeps_no_bytes_and_reads_them_again() {
+        struct Disk(std::sync::Mutex<(usize, Vec<u8>)>);
+        impl Reread for Disk {
+            fn reread(&self) -> Option<FileBytes> {
+                let mut disk = self.0.lock().unwrap();
+                disk.0 += 1;
+                Some(Arc::new(File(disk.1.clone())))
+            }
+        }
+        let bytes: Vec<u8> = (0..64).collect();
+        let disk = Arc::new(Disk(std::sync::Mutex::new((0, bytes.clone()))));
+        let loaded: FileBytes = Arc::new(File(bytes.clone()));
+        let snap = Snapshot::hashed_in_process_range("t", SharedOwner::File(loaded.clone(), disk.clone()), 8..40, [1; 32], 64).unwrap();
+        assert_eq!(Arc::strong_count(&loaded), 1, "the payload does not keep the file");
+        let mut out = [0; 4];
+        assert!(snap.read_exact_at(28, &mut out) && out == [36, 37, 38, 39]);
+        assert_eq!(disk.0.lock().unwrap().0, 0, "the loaded bytes serve while they live");
+        drop(loaded);
+        let held = snap.hold().unwrap();
+        assert!(snap.read_exact_at(0, &mut out) && snap.read_exact_at(4, &mut out) && out == [12, 13, 14, 15]);
+        assert_eq!(disk.0.lock().unwrap().0, 1);
+        drop(held);
+        assert!(!snap.read_exact_at(30, &mut out), "past the end");
+        disk.0.lock().unwrap().1.push(0);
+        assert!(!snap.read_exact_at(0, &mut out), "another file");
+        assert_eq!((snap.len(), snap.materialized_bytes()), (32, 0));
     }
 
     /// perfb PF3: a two-range snapshot reads both ranges in order without a copy (chunks and

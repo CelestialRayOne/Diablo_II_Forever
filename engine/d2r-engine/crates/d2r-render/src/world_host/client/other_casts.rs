@@ -421,7 +421,7 @@ impl OtherCasts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map_particles::castapi::Straight;
+    use crate::map_particles::castapi::{modelmissile, EffectUnit, Straight};
     use crate::map_particles::Catalogue;
     use std::path::Path;
     use std::sync::{Arc, Mutex};

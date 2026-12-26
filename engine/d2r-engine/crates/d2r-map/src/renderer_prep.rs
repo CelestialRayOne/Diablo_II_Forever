@@ -124,9 +124,7 @@ impl ByteView {
         }
         VIEW_CONTENT_HASHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut h = Sha256::new();
-        for b in self.chunks()? {
-            h.update(b);
-        }
+        self.slices_at(0, self.length, |b| h.update(b))?;
         let sha: [u8; 32] = h.finalize().into();
         if let Some(m) = memo {
             let _ = m.set(sha);
@@ -193,6 +191,10 @@ impl ByteView {
         }
         Ok(())
     }
+    /// Keeps the files behind the view loaded while the result lives ([`Snapshot::hold`]).
+    pub fn hold(&self) -> Vec<Arc<dyn AsRef<[u8]> + Send + Sync>> {
+        self.parts.iter().filter_map(|p| p.data.hold()).collect()
+    }
     /// loadperf build 14: the bytes `at..at + len` as borrowed slices, in order, without a copy (the staging
     /// of an upload writes them straight into mapped memory).
     pub fn slices_at(&self, at: u64, len: u64, mut f: impl FnMut(&[u8])) -> Result<()> {
@@ -208,9 +210,7 @@ impl ByteView {
                 continue;
             }
             let n = left.min(p.length - skip);
-            for c in p.data.chunks(p.offset + skip, n).ok_or(Error::Invalid("view read bounds"))? {
-                f(c);
-            }
+            require(p.data.with_chunks(p.offset + skip, n, &mut f), "view read bounds")?;
             left -= n;
             skip = 0;
         }

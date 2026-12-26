@@ -204,6 +204,11 @@ pub struct Snapshot {
     pub stacks: Vec<StackLive>,
 }
 
+/// Bytes of the live heap (0 without the census).
+pub fn live() -> usize {
+    TOTAL.load(Relaxed) as usize
+}
+
 /// The live heap now. Allocations of other threads continue meanwhile; each shard is read under its lock.
 pub fn snapshot() -> Snapshot {
     let mut s = Snapshot { interval: INTERVAL.load(Relaxed), total: TOTAL.load(Relaxed), peak: PEAK.load(Relaxed), ..Default::default() };

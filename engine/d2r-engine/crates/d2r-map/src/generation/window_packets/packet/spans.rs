@@ -32,7 +32,11 @@ impl Level {
             Self::Arena(bytes, range) => Some((SharedOwner::Bytes(bytes.clone()), range.clone(), false)),
             Self::Texture(texture, index) => {
                 let (start, len) = *texture.levels.get(*index)?;
-                Some((SharedOwner::Owner(texture.clone()), start..start + len, true))
+                let owner = match &texture.file {
+                    Some(file) => SharedOwner::File(texture.clone(), file.clone()),
+                    None => SharedOwner::Owner(texture.clone()),
+                };
+                Some((owner, start..start + len, true))
             }
             Self::Static(_) => None,
         }
@@ -698,7 +702,7 @@ mod share_tests {
             bytes.extend_from_slice(&l);
             bytes.extend(std::iter::repeat_n(0xdd, gap));
         }
-        Arc::new(TextureFile { bytes, tag: 0, width: 4, height: 4, levels: table, omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new() })
+        Arc::new(TextureFile { bytes, tag: 0, width: 4, height: 4, levels: table, omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new(), file: None })
     }
     fn inside(bytes: &[u8], owner: &[u8]) -> bool {
         owner.as_ptr_range().contains(&bytes.as_ptr()) && bytes.as_ptr_range().end <= owner.as_ptr_range().end

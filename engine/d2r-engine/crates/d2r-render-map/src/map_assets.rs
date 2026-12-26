@@ -36,6 +36,9 @@ pub const STAGING_CHUNKS: usize = 4;
 pub const VERTEX_ALIGN: u64 = 256;
 const ROW_ALIGN: u64 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
 const MAP_ALIGN: u64 = wgpu::MAP_ALIGNMENT;
+/// D3D12 copies into a texture from offsets of 512 only. For any other, wgpu copies the bytes into a buffer of its own
+/// first (64 KiB at least) and keeps it with the pooled command encoder: 1500 of them, 125 MB.
+pub(crate) const TEXTURE_OFFSET_ALIGN: u64 = 512;
 const WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
@@ -289,13 +292,13 @@ impl Upload<'_> {
         }
         let mut r0 = 0usize;
         while r0 < rows {
-            let mut room = self.room(ROW_ALIGN)?;
+            let mut room = self.room(TEXTURE_OFFSET_ALIGN)?;
             if room < pitch {
                 self.flush()?;
-                room = self.room(ROW_ALIGN)?;
+                room = self.room(TEXTURE_OFFSET_ALIGN)?;
             }
             let n = ((room / pitch) as usize).min(rows - r0);
-            let at = align(self.used, ROW_ALIGN);
+            let at = align(self.used, TEXTURE_OFFSET_ALIGN);
             let chunk = self.chunk.clone().expect("open chunk");
             {
                 let mut view = chunk.slice(at..at + n as u64 * pitch).get_mapped_range_mut().map_err(|e| AssetError(format!("{STAGING_LABEL} mapping: {e}")))?;
