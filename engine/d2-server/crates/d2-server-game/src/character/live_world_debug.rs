@@ -381,6 +381,7 @@ impl LiveWorld {
             ("y", number(y)),
             ("life", number(life)),
             ("max_life", number(max_life)),
+            ("mode", number(player.map_or(0, |unit| unit.mode))),
         ])
     }
 

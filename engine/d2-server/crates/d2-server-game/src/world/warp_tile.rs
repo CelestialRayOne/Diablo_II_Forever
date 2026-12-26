@@ -188,7 +188,8 @@ pub(crate) fn stairs_quest_gate_blocked(
 #[derive(Clone, Debug)]
 pub(crate) enum StairsOutcome {
     /// Warp GUID missing, unlinked, or no collision-free landing coordinate near the exit warp.
-    Missing,
+    /// Says which.
+    Missing(&'static str),
     /// Quest progress blocks relocation.
     Blocked {
         #[allow(dead_code)]
@@ -210,13 +211,13 @@ pub(crate) fn take_stairs_with_quests(
     unit_level: Option<i32>,
 ) -> io::Result<StairsOutcome> {
     let Some(src_warp) = world.warp(warp_guid) else {
-        return Ok(StairsOutcome::Missing);
+        return Ok(StairsOutcome::Missing("the way out is gone"));
     };
     let source_level = world.rooms[src_warp.room].level;
     let Some((dst_room, dst_warp_class)) =
         resolve_warp_destination(world, src_warp.room, src_warp.class)
     else {
-        return Ok(StairsOutcome::Missing);
+        return Ok(StairsOutcome::Missing("it leads nowhere"));
     };
 
     // Allocate the destination if it has no live room.
@@ -235,7 +236,7 @@ pub(crate) fn take_stairs_with_quests(
         .copied()
         .find(|w| w.room == dst_room && w.class == dst_warp_class)
     else {
-        return Ok(StairsOutcome::Missing);
+        return Ok(StairsOutcome::Missing("there is no way back"));
     };
 
     let mut point = dst_warp.position;
@@ -247,7 +248,7 @@ pub(crate) fn take_stairs_with_quests(
         WARP_FREE_MASK,
         true,
     ) else {
-        return Ok(StairsOutcome::Missing);
+        return Ok(StairsOutcome::Missing("there is no free place"));
     };
 
     let dest_level = world.rooms[free_room].level;
@@ -278,7 +279,11 @@ pub(crate) fn take_stairs(
 ) -> io::Result<Option<StairsLanding>> {
     match take_stairs_with_quests(world, map, warp_guid, unit_size, None, None)? {
         StairsOutcome::Landed(landing) => Ok(Some(landing)),
-        StairsOutcome::Missing | StairsOutcome::Blocked { .. } => Ok(None),
+        StairsOutcome::Missing(reason) => {
+            eprintln!("live world: stairs {warp_guid} refused: {reason}");
+            Ok(None)
+        }
+        StairsOutcome::Blocked { .. } => Ok(None),
     }
 }
 

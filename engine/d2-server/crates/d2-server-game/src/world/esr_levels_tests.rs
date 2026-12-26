@@ -1,6 +1,6 @@
 //! ESR's added levels, built from its real tables.
 
-use crate::{item::esr_data_tests::source, live_handoff::LiveGame, preset_resources::act45::COLOSSAL_SUMMIT};
+use crate::{data_source::DataSource, item::esr_data_tests::source, live_handoff::LiveGame, preset_resources::act45::COLOSSAL_SUMMIT};
 
 use super::{generated::{World, WorldSource}, tests::start, warp_tile::{resolve_warp_destination, take_stairs}};
 
@@ -25,7 +25,14 @@ fn esr_data_act_five_has_every_added_level() {
 #[ignore = "needs D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_data_every_added_level_can_be_entered_and_left() {
     let mut data = source();
-    let (source, stage) = WorldSource::generate_act5_for_difficulty(&mut data, 20, 2).unwrap();
+    for seed in [1, 20, 4711, 0x7fff_0001] {
+        let wrong = wrong_ways(&mut data, seed);
+        assert!(wrong.is_empty(), "seed {seed}: {wrong:?}");
+    }
+}
+
+fn wrong_ways(data: &mut DataSource, seed: u32) -> Vec<String> {
+    let (source, stage) = WorldSource::generate_act5_for_difficulty(data, seed, 2).unwrap();
     let game = LiveGame { difficulty: 2, expansion: true, multiplayer: true };
     let mut world = World::new(&source, stage, start(), game).unwrap();
     let mut map = world.map.take().unwrap();
@@ -73,5 +80,5 @@ fn esr_data_every_added_level_can_be_entered_and_left() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{wrong:?}");
+    wrong
 }
