@@ -1116,7 +1116,7 @@ mod tests {
             hireling_items: Vec::new(),
             waypoints: crate::world::object_ops::new_waypoints(),
             created: false,
-            skill_spends: Default::default(),
+            skill_spends: Default::default(), mod_data: Default::default(),
             corpse: None,
         };
         let mut world = LiveWorld::create(&crate::data_source::DataRoot::legacy(&data), &player, 1).unwrap();
@@ -1447,7 +1447,7 @@ mod tests {
             hireling_items: Vec::new(),
             waypoints: crate::world::object_ops::new_waypoints(),
             created: false,
-            skill_spends: Default::default(),
+            skill_spends: Default::default(), mod_data: Default::default(),
             corpse: None,
         };
         let mut world = LiveWorld::create(&crate::data_source::DataRoot::legacy(data_path), &player, 1).unwrap();
@@ -1708,7 +1708,7 @@ mod tests {
                 hireling_items: Vec::new(),
                 waypoints: crate::world::object_ops::new_waypoints(),
                 created: false,
-                skill_spends: Default::default(),
+                skill_spends: Default::default(), mod_data: Default::default(),
                 corpse: None,
             };
             (client, player)
@@ -2052,7 +2052,7 @@ mod tests {
                 hireling_items: Vec::new(),
                 waypoints: crate::world::object_ops::new_waypoints(),
                 created: false,
-                skill_spends: Default::default(),
+                skill_spends: Default::default(), mod_data: Default::default(),
                 corpse: None,
             };
             (client, player)
@@ -2277,7 +2277,7 @@ mod tests {
                 hireling_items: Vec::new(),
                 waypoints: crate::world::object_ops::new_waypoints(),
                 created: false,
-                skill_spends: Default::default(),
+                skill_spends: Default::default(), mod_data: Default::default(),
                 corpse: None,
             };
             (client, player)
@@ -2367,7 +2367,7 @@ mod tests {
             hireling_items: Vec::new(),
             waypoints: crate::world::object_ops::new_waypoints(),
             created: false,
-            skill_spends: Default::default(),
+            skill_spends: Default::default(), mod_data: Default::default(),
             corpse: None,
         }
     }
@@ -2727,7 +2727,7 @@ mod tests {
                 hireling_items: Vec::new(),
                 waypoints: crate::world::object_ops::new_waypoints(),
                 created: false,
-                skill_spends: Default::default(),
+                skill_spends: Default::default(), mod_data: Default::default(),
                 corpse: None,
             };
             (client, player)
@@ -2811,7 +2811,7 @@ mod tests {
                 hireling_items: Vec::new(),
                 waypoints: crate::world::object_ops::new_waypoints(),
                 created: false,
-                skill_spends: Default::default(),
+                skill_spends: Default::default(), mod_data: Default::default(),
                 corpse: None,
             };
             (client, player)
@@ -3022,7 +3022,7 @@ mod tests {
                 hireling_items: Vec::new(),
                 waypoints: crate::world::object_ops::new_waypoints(),
                 created: false,
-                skill_spends: Default::default(),
+                skill_spends: Default::default(), mod_data: Default::default(),
                 corpse: None,
             };
             let mut world = LiveWorld::create(&crate::data_source::DataRoot::legacy(data), &player, 1).unwrap();

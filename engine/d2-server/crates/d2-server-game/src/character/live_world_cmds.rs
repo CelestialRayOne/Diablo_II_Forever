@@ -1001,6 +1001,9 @@ mod tests {
         let rows: Vec<_> = keys.bootstrap_messages_with(420, |i| Some(hotkey_item_guid(&items, i))).collect();
         assert!(matches!(&rows[0], ServerMessage::SkillHotkey(key)
             if (key.slot, key.skill, key.hand, key.item_id) == (1, 36, 8, 101)));
+        // A mod with more skills than a save of 1.14 can name.
+        let wide: Vec<_> = keys.bootstrap_messages_with(20_000, |i| Some(hotkey_item_guid(&items, i))).collect();
+        assert!(matches!(&wide[0], ServerMessage::SkillHotkey(key) if (key.slot, key.skill, key.hand) == (0, 0x3024, 8)));
         assert_eq!(live.to_saved_image(&items), Some(image));
         items.reverse();
         assert_eq!(&live.to_saved_image(&items).unwrap()[..12], &[36, 0xb0, 1, 0, 36, 0x80, 2, 0, 0xff, 0xff, 0, 0]);
@@ -1112,7 +1115,7 @@ mod tests {
                 hireling_items: Vec::new(),
                 waypoints: [0x0102, 1, 0, 0, 0, 0, 0, 0],
                 created: false,
-                skill_spends: Default::default(),
+                skill_spends: Default::default(), mod_data: Default::default(),
                 corpse: None,
             };
             (client, player)
@@ -1501,7 +1504,7 @@ mod tests {
             hireling_items: Vec::new(),
             waypoints: [0x0102, 1, 0, 0, 0, 0, 0, 0],
             created: false,
-            skill_spends: Default::default(),
+            skill_spends: Default::default(), mod_data: Default::default(),
             corpse: None,
         };
 

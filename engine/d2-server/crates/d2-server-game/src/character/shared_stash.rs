@@ -1350,7 +1350,7 @@ mod tests {
         use d2_items::layout::d2r_item::{CompactBody, CompactCoded, StoredPos};
         let mut r = Record::default();
         r.item.flags = 0x200010;
-        r.item.stored = Some(StoredPos { body_loc: 0, page, x, y: 0 });
+        r.item.stored = Some(StoredPos { page, x, ..Default::default() });
         r.item.compact =
             Some(CompactBody { coded: Some(CompactCoded { code: u32::from_le_bytes(*code), ..Default::default() }), ..Default::default() });
         set_stack_count(&mut r.item, (code == b"r01 ").then_some(0)).unwrap();

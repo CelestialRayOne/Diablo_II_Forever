@@ -24,6 +24,8 @@ pub mod ids {
     pub const MAPS: &str = "extras.maps";
     /// How many play sessions of each hero and shared stash are kept as backups. 0: none.
     pub const BACKUPS: &str = "extras.backups";
+    /// The language of the texts ([`super::LANGUAGES`]). It counts from the next start on.
+    pub const LANGUAGE: &str = "extras.language";
     /// Ask the router to let players in while a public game runs.
     pub const PORT_MAPPING: &str = "extras.port_mapping";
 }
@@ -32,6 +34,8 @@ pub mod ids {
 pub const ITEM_ROLLS: &[&str] = &["hold", "always", "off"];
 /// The map of the difficulty played last, one map for each difficulty, a new map each game.
 pub const MAPS: &[&str] = &["last", "each", "new"];
+/// What the mod asks for, or one language.
+pub const LANGUAGES: &[&str] = &["mod", "enUS", "deDE", "esES", "esMX", "frFR", "itIT", "jaJP", "koKR", "plPL", "ptBR", "ruRU", "zhCN", "zhTW"];
 pub const BACKUPS_MAX: i64 = 500;
 
 pub fn defs() -> Vec<Def> {
@@ -50,6 +54,7 @@ pub fn defs() -> Vec<Def> {
         Def { id: ids::MAPS, kind: Kind::Word(MAPS), default: json!("last"), env: None },
         Def { id: ids::BACKUPS, kind: Kind::Int { min: 0, max: BACKUPS_MAX }, default: json!(10), env: None },
         flag(ids::PORT_MAPPING, true),
+        Def { id: ids::LANGUAGE, kind: Kind::Word(LANGUAGES), default: json!("mod"), env: None },
     ]
 }
 

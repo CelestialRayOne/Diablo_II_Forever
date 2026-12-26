@@ -89,12 +89,13 @@ impl<'a> ReturnScan<'a> {
                     look(save)
                 })
                 .collect();
+            let looks = super::with_models(&self.saves, looks);
             return (self.saves, looks);
         }
 
         #[cfg(not(d2r_world_host))]
         let _ = previous;
-        let looks = super::returned_looks(&self.saves, self.finished);
+        let looks = super::with_models(&self.saves, super::returned_looks(&self.saves, self.finished));
         (self.saves, looks)
     }
 }
@@ -720,6 +721,7 @@ mod tests {
                 realm_proof_tls: Default::default(),
             };
             let mut worker = Tcpip {
+                program: std::path::PathBuf::new(),
                 warm: Warm::new(Spawner(config), Duration::ZERO),
                 saves: self.clone(),
                 listed: previous.to_vec(),
@@ -973,6 +975,7 @@ mod tests {
             expansion: true,
             ladder: true,
             title: None,
+            mods: Default::default(),
         };
         let mut bytes = [0; 403];
         bytes[..4].copy_from_slice(&d2_save::save_header::MAGIC);
@@ -1051,7 +1054,7 @@ mod tests {
             assert_eq!((look.appearance, look.colors), ([0xff; 11], [0xff; 11]));
         }
         assert!(super::read_preview(&save, &bytes[..402], NATIVE_SIZE, true).is_none());
-        for size in [833u32, 1_048_576] {
+        for size in [833u32, 8_388_608] {
             let mut other = bytes;
             other[8..12].copy_from_slice(&size.to_le_bytes());
             assert!(super::read_preview(&save, other.as_slice(), size.into(), true).is_none());
@@ -1375,6 +1378,7 @@ mod tests {
             realm_proof_tls: Default::default(),
         };
         let mut worker = Tcpip {
+            program: std::path::PathBuf::new(),
             warm: Warm::new(Spawner(config), Duration::ZERO),
             saves: Saves::In(vec![dir.clone()]),
             listed: Vec::new(),

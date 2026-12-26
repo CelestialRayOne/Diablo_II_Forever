@@ -104,6 +104,7 @@ mod item_parity;
 pub(crate) use d2r_client_core::play::movement;
 pub(crate) use d2r_client_core::play::taunt_chat; // Monster taunt chat line ("Andariel says: Die, maggot!")
 pub(crate) use d2r_client_core::play::owner_whirlwind;
+mod held_channel;
 mod held_spin;
 mod swap_queue;
 pub(crate) use swap_queue::on as swap_queue_on;
@@ -1066,7 +1067,7 @@ impl Network {
     #[cfg(feature = "world")]
     fn delay_frames(&self, skill: u16, column: &str) -> u64 {
         let level = crate::casts::exact_level(&self.world.skills, skill).map_or(1, u32::from);
-        d2r_render::map_particles::castapi::skill_formula(u32::from(skill), level, column).map_or(0, |v| v.max(0) as u64)
+        d2r_render::map_particles::castapi::skill_formula(d2r_assets::skill_identity::look(u32::from(skill)), level, column).map_or(0, |v| v.max(0) as u64)
     }
 
     #[cfg(not(feature = "world"))]
@@ -1081,7 +1082,7 @@ impl Network {
             let world = &self.world;
             let ranks: Vec<_> = world.skills.skills().filter_map(|(id, s)| {
                 let d2_gs::skill_packets::HardRank::Known(rank) = s.hard else { return None };
-                Some((u32::from(id), i32::from(rank), i32::from(crate::casts::exact_level(&world.skills, id).unwrap_or(rank))))
+                Some((d2r_assets::skill_identity::look(u32::from(id)), i32::from(rank), i32::from(crate::casts::exact_level(&world.skills, id).unwrap_or(rank))))
             }).collect();
             let stats = world.resistance.stat_totals(&world.hud.attributes, &world.items, world.hud.class);
             d2r_render::map_particles::castapi::note_local_caster(&ranks, &stats);
@@ -1632,6 +1633,8 @@ struct Network {
     fire_bolt_hold: Option<crate::casts::ActiveFireBoltHold>,
     /// The local player's ESR Whirlwind, steered by the held button.
     held_spin: held_spin::HeldSpin,
+    /// A held `repeat` skill has its channel shown ([`held_channel`]).
+    channelling: bool,
     /// state-overlays 1211: the state cues' loops in classic order (`unit_overlay_visual::state_holds`).
     #[cfg(feature = "world")]
     state_holds: crate::wire::unit_overlay_visual::StateHolds,
@@ -4283,7 +4286,7 @@ impl Network {
                     }
                 }
             }
-            Action::CastHeld(step) => self.cast_held(step, now),
+            Action::CastHeld(step) => _ = self.cast_held(step, now),
             Action::BindHotkey { slot, side, skill, source } => {
                 let granted = source.is_none() && self.item_granted_any(skill);
                 let bound = Self::bind_hotkey(
@@ -4839,7 +4842,7 @@ impl Network {
     }
 
     fn pointer_hold_context(&self, gesture: crate::casts::PointerHoldGesture) -> bool {
-        use crate::casts::{PointerHoldKind, hero_in_town_at, hero_level_at, os_button_down, os_key_down, town_level};
+        use crate::casts::{PointerHoldKind, hero_in_town_at, hero_level_at, town_level};
         let hud = &self.world.hud;
         let drawn = self.movement.request_focus(self.now_ms());
         let teleport = gesture.kind == PointerHoldKind::RightTeleport;
@@ -4864,8 +4867,8 @@ impl Network {
                 if stand && gesture.quick_vk.is_none() && os_key_down(0x10) == Some(false) {
                     return false;
                 }
-                // A spin goes on when the monster it started at is gone.
-                if let Some(key) = target.filter(|_| !stand && !crate::casts::steered_spin(skill))
+                // A spin or channel goes on when the monster it started at is gone.
+                if let Some(key) = target.filter(|_| !stand && !crate::casts::follows_cursor(skill))
                     && self.pointer.cast_position(&self.world, key, false).is_none()
                 {
                     return false;
@@ -4992,6 +4995,7 @@ impl Network {
             return;
         }
         let Some(mut hold) = self.fire_bolt_hold.take() else {
+            self.release_channel();
             self.held_spin_released(now);
             return;
         };
@@ -5003,7 +5007,7 @@ impl Network {
             self.melee.cancel_hold_repeat(hold.gesture.kind.hand());
             return;
         }
-        if self.steer_held_spin(hold.gesture, now) {
+        if self.steer_held_spin(hold.gesture, now) || self.hold_channel(&mut hold, now) {
             self.fire_bolt_hold = Some(hold);
             return;
         }
@@ -5109,7 +5113,7 @@ impl Network {
             } else if let Some((last_ground, last_run)) = self.melee.rmb_ground_walk()
                 && self.melee.continuous_melee_attack()
                 && kind.hand() == CastHand::Right
-                && crate::casts::os_key_down(0x10) != Some(true)
+                && os_key_down(0x10) != Some(true)
                 && self.is_rmb_melee_walk_skill(kind.skill())
                 && !crate::casts::hero_in_town_at(&self.world, self.movement.request_focus(now))
             {
@@ -5146,8 +5150,8 @@ impl Network {
     fn left_ground_context(&self, gesture: crate::casts::LeftGroundGesture) -> bool {
         let hud = &self.world.hud;
         self.movement.life == movement::LifeState::Alive
-            && crate::casts::os_button_down(false) != Some(false)
-            && crate::casts::os_key_down(0x10) != Some(false)
+            && os_button_down(false) != Some(false)
+            && os_key_down(0x10) != Some(false)
             && self.pointer.identity() == Some(gesture.world)
             && self.world.current_level() == gesture.level
             && self.movement.is_current_placement(gesture.placement_epoch)
@@ -5177,7 +5181,7 @@ impl Network {
             return;
         }
         match self.cast_feed.as_ref().and_then(|feed| feed.take_left_ground_sample(gesture)) {
-            Some(Some(sample)) => self.cast_held(HeldStep::Hold {
+            Some(Some(sample)) => _ = self.cast_held(HeldStep::Hold {
                 hand: CastHand::Left,
                 aim: sample.ground.map(|p| CastAim::Point { x: p.x, y: p.y }),
                 stand: true,
@@ -5324,7 +5328,8 @@ impl Network {
 
     /// One frame of a held cast button (`casts` step 5): the held command through
     /// `CastGuard::plan_held`; a repeat skill keeps the feed's held channel, any other skill presents a new cast.
-    fn cast_held(&mut self, step: crate::casts::HeldStep, now: u64) {
+    /// False when the held command was refused.
+    fn cast_held(&mut self, step: crate::casts::HeldStep, now: u64) -> bool {
         use crate::casts::{HeldPlan, HeldStep};
         let step = match step {
             HeldStep::Hold { hand, .. } if self.swap_queue.waits() => HeldStep::Release { hand },
@@ -5347,7 +5352,7 @@ impl Network {
                 if sent > 0 || self.script.is_some() {
                     eprintln!("casts: held {hand:?} cast released at {now} ms after {sent} held command(s)");
                 }
-                return;
+                return true;
             }
         };
         self.casts.set_bolts(self.ready_bolts());
@@ -5384,6 +5389,7 @@ impl Network {
                 }
                 eprintln!("casts: held {hand:?} cast at {aim:?} not sent: {why:?}");
                 self.refusal_voice(&why);
+                return false;
             }
             HeldPlan::Send { planned, .. } if self.check_cast_equipment(planned).is_err() => {}
             HeldPlan::Send { planned, .. } if self.melee_gate(&planned, now) => {}
@@ -5438,6 +5444,7 @@ impl Network {
                 }
             }
         }
+        true
     }
 
     /// Bind, move, or toggle-unbind server hotkey `slot` (0x51) and mirror accepted writes locally.
@@ -9400,6 +9407,7 @@ impl Network {
                             kind,
                             target: m.target,
                             aim_delta_xz: m.aim_delta.map(hd),
+                            components: monsters.get(d2_gs::monsters::ServerUnitId(m.monster)).and_then(|u| u.components).unwrap_or_default(),
                         },
                     );
                 }
@@ -10172,6 +10180,7 @@ impl PlayNetwork {
                 cast_feed: world_casts,
                 fire_bolt_hold: None,
                 held_spin: Default::default(),
+                channelling: false,
                 #[cfg(feature = "world")]
                 state_holds: Default::default(),
                 teleport_lock_until: 0,
@@ -10900,10 +10909,11 @@ impl PlayNetwork {
                 let ping_ms = net.movement.round_trip_ms();
                 let (corrections, silent_s) = (net.movement.corrections(), net.movement.silent_s(net.started.elapsed().as_millis() as u64));
                 let cooling = net.item_cooldowns.items(&world.items, |stat| world.hud.attributes.get(&stat).copied().unwrap_or(0), Instant::now());
+                let open_page = crate::mods::player_pages_handle().open_page();
                 let key = (
                     (resistance_totals, (stat_totals.clone(), cooling.clone()), defense_total, vital_maxima, vital_max_stamina_q8, attack_ratings, (attack_damages, sheet_hands)),
                     (hud.clone(), fury_form.as_ref().map(|form| form.ordinal), requirement_totals),
-                    (world.items.revision(), confirmed_cursor, net.inventory.targeting(), net.inventory.targeting_cursor(), player_states.clone()), // + states + R51 targeting key
+                    ((world.items.revision(), open_page), confirmed_cursor, net.inventory.targeting(), net.inventory.targeting_cursor(), player_states.clone()), // + states + R51 targeting key
                     (weapon_set, weapon_skills),
                     (max_gold_drop, stat_point_offers),
                     skills.clone(),
@@ -10924,7 +10934,7 @@ impl PlayNetwork {
                         crate::inventory_actions::BagBirth::read(player, item)
                     }).collect());
                     let belt = world.items.belt_view();
-                    let extra_pages = Some(world.items.extra_page_views()).filter(|pages| !pages.is_empty()).map(Arc::from);
+                    let extra_pages = open_page.map(|page| (page, Arc::from(world.items.extra_page_views(page))));
                     // The change key covers the hud, item revision, stat totals and active hireling;
                     // the price wire's header facts (affixes, item format) change with the same item packets.
                     let item_requirements = net.requirement_views.publish_with_totals(
@@ -11081,7 +11091,11 @@ impl PlayNetwork {
                         })),
                         movement: Some(net.movement.with_settlement_observation(movement_view)),
                         others: Some(others_view),
-                        local_worn: world.player_id.map(|id| movement::others::worn_of(&world.items, id)),
+                        local_worn: world.player_id.map(|id| {
+                            let mut worn = movement::others::worn_of(&world.items, id);
+                            crate::mods::hero_models::dress(&mut worn, crate::mods::hero_models::own());
+                            worn
+                        }),
                         item_requirements,
                         // Identified town NPCs for the non-combat pointer path (`crate::npc_pick`); empty outside town.
                         town_npcs,
@@ -11728,6 +11742,15 @@ fn npc_plan_spot(name: &str) -> Option<(u16, u16)> {
     }
 }
 
+/// What the user holds down right now. Unknown in tests: they must not depend on the real mouse and keyboard.
+fn os_key_down(vk: u16) -> Option<bool> {
+    if cfg!(test) { None } else { crate::casts::os_key_down(vk) }
+}
+
+fn os_button_down(right: bool) -> Option<bool> {
+    if cfg!(test) { None } else { crate::casts::os_button_down(right) }
+}
+
 #[cfg(all(test, feature = "world"))]
 mod melee_hold_tests {
     use super::*;
@@ -11769,6 +11792,8 @@ mod melee_hold_tests {
         }
     }
 
+    const INFERNO: u16 = 41;
+
     fn skill_costs() -> SkillCosts {
         let mut tsv = String::from(
             "skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\tInTown\trange\tsrvdofunc\taura\tTargetCorpse\tTargetItem\tTargetAlly\tTargetPet\tscroll\n"
@@ -11789,7 +11814,8 @@ mod melee_hold_tests {
         ].into_iter().collect();
         for id in 0..=275u16 {
             let (range, df, intown, aura) = rows.get(&id).copied().unwrap_or(("none", "", 0, 0));
-            tsv.push_str(&format!("s{id}\t{id}\t1\t0\t8\t0\t0\t0\t0\t{intown}\t{range}\t{df}\t{aura}\t0\t0\t0\t0\t0\n"));
+            let repeat = u8::from(id == INFERNO);
+            tsv.push_str(&format!("s{id}\t{id}\t1\t0\t8\t0\t0\t0\t{repeat}\t{intown}\t{range}\t{df}\t{aura}\t0\t0\t0\t0\t0\n"));
         }
         SkillCosts::parse(&tsv).unwrap()
     }
@@ -11845,7 +11871,7 @@ mod melee_hold_tests {
             world.apply(&WorldEvent::Attribute { id: 8, raw: 100 << 8 });
             let list_bytes = SkillPacket::List {
                 unit_id: HERO,
-                entries: [0, 2, FIRE_BALL, TELEPORT, 98, ZEAL, CHARGE, 130, LEAP, LEAP_ATTACK, WHIRLWIND, DRAGON_FLIGHT]
+                entries: [0, 2, INFERNO, FIRE_BALL, TELEPORT, 98, ZEAL, CHARGE, 130, LEAP, LEAP_ATTACK, WHIRLWIND, DRAGON_FLIGHT]
                     .into_iter()
                     .map(|skill| SkillEntry { skill, hard: 1 })
                     .collect(),
@@ -11942,6 +11968,7 @@ mod melee_hold_tests {
                 cast_feed: Some(feed.clone()),
                 fire_bolt_hold: None,
                 held_spin: Default::default(),
+                channelling: false,
                 state_holds: Default::default(),
                 teleport_lock_until: 0,
                 weapon_swap: Default::default(),
@@ -12138,6 +12165,40 @@ mod melee_hold_tests {
         h.net.tick_melee(now);
         assert_eq!(h.drain_opcodes(), vec![0x06]);
         assert!(h.net.fire_bolt_hold.is_none());
+    }
+
+    #[test]
+    fn a_held_repeat_skill_keeps_its_channel_until_the_button_goes_up() {
+        let mut h = Harness::new(false);
+        h.net.world.hud.right_skill = Some(INFERNO);
+        let g = h.gesture(PointerHoldKind::RightGeneric { skill: INFERNO }, 1);
+        let at = |x| Some(Position { x, y: 5000 });
+        let press = h.press(CastHand::Right, INFERNO, None, at(5010), false, Some(g));
+        assert_eq!(PointerHoldKind::from_press_with(&press, true), Some(g.kind));
+        h.feed.publish_fire_bolt_hold(Some(FireBoltHoldInput { gesture: g, aim: Some(press) }));
+        assert!(h.net.on_action(Action::PointerCast(press)).unwrap());
+        assert_eq!(h.drain_opcodes(), vec![0x0c]);
+        assert!(h.feed.held().is_none(), "the press is a cast of its own");
+
+        // The aim follows the cursor, one command a game frame and long before the cast's own cycle ends.
+        for x in [5011, 5012] {
+            let aim = h.press(CastHand::Right, INFERNO, None, at(x), false, None);
+            h.feed.publish_fire_bolt_hold(Some(FireBoltHoldInput { gesture: g, aim: Some(aim) }));
+            h.advance_ms(700);
+            let now = h.net.now_ms();
+            h.net.tick_fire_bolt(now);
+            assert_eq!(h.drain_opcodes(), vec![0x0f]);
+            h.net.tick_fire_bolt(now + 1);
+            assert!(h.drain_opcodes().is_empty(), "not twice in one frame");
+            assert_eq!(h.feed.held().unwrap().target_subtile[0] as u16, x);
+        }
+
+        h.feed.publish_fire_bolt_hold(None);
+        for _ in 0..2 {
+            let now = h.net.now_ms();
+            h.net.tick_fire_bolt(now);
+        }
+        assert!(h.drain_opcodes().is_empty() && h.feed.held().is_none(), "the channel ends with the button");
     }
 
     #[test]

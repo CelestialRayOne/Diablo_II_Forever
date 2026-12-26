@@ -18,6 +18,8 @@ pub(crate) mod misshit;
 pub(crate) mod missdo;
 pub(crate) mod missdo_tail;
 #[cfg(test)]
+mod census_tests;
+#[cfg(test)]
 mod coverage_tests;
 
 pub(crate) use super::shared_tsv::Row;
@@ -61,6 +63,47 @@ thread_local! {
     static GAPS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
     /// While a plan is recorded: the missiles.txt rows it read.
     static TOUCHED: RefCell<Option<BTreeSet<String>>> = const { RefCell::new(None) };
+    /// While a monster casts: its body parts, for the functions that pick a missile by one.
+    static BODY: std::cell::Cell<[u8; 16]> = const { std::cell::Cell::new([0; 16]) };
+}
+
+/// The client hit function that is Lightning Fury's with its count in calc6 (lf-caster-priority.toml), 0 without one.
+static CALC6_FURY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_calc6_fury(func: Option<u32>) {
+    CALC6_FURY.store(func.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The server hit functions whose bolts the server sends to every client (sync_bolts of the same file), a bit each.
+static SYNCED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn sync_bolts(server_functions: &[u32]) {
+    SYNCED.store(bits_of(server_functions), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn bits_of(functions: &[u32]) -> u64 {
+    functions.iter().fold(0, |bits, func| bits | 1u64.checked_shl(*func).unwrap_or(0))
+}
+
+fn bolts_are_synced(row: &Row) -> bool {
+    sent_by_the_server(row, SYNCED.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn sent_by_the_server(row: &Row, synced: u64) -> bool {
+    let func = int(row, "pSrvHitFunc").and_then(|func| u32::try_from(func).ok()).map_or(0, |func| bits_of(&[func]));
+    synced & func != 0 && row.get("HitSubMissile1").is_some_and(|v| !v.trim().is_empty())
+}
+
+fn calc6_fury(func: u32) -> bool {
+    CALC6_FURY.load(std::sync::atomic::Ordering::Relaxed) == func
+}
+
+/// Runs `cast` as a monster with the body parts `components`.
+pub(crate) fn with_body<T>(components: [u8; 16], cast: impl FnOnce() -> T) -> T {
+    BODY.set(components);
+    let done = cast();
+    BODY.set([0; 16]);
+    done
 }
 
 /// A missing client function leaves its missile without that behaviour while a plan tolerates gaps, else it is an error.
@@ -347,6 +390,8 @@ pub(crate) struct Launch {
     pub(crate) anchor: [f32; 3],
     pub(crate) dir: [f32; 3],
     pub(crate) delay_s: f32,
+    /// Flies the outward spiral of Blessed Hammer (path type 14) instead of along `dir`.
+    pub(crate) spiral: bool,
 }
 
 /// One missile contact handed to the hit handlers; `delay_s` counts from the cast start.
@@ -919,6 +964,15 @@ fn plan_row(read: Read, tables: &Tables, row: &Row, skill: u32, lvl: u32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_server_sends_the_bolts_of_its_fury_functions() {
+        let row = |func: &str, bolt: &str| Row::from([("pSrvHitFunc", func), ("HitSubMissile1", bolt)].map(|(k, v)| (k.to_owned(), v.to_owned())));
+        let synced = bits_of(&[20, 61]);
+        assert!(sent_by_the_server(&row("20", "bolt"), synced) && sent_by_the_server(&row("61", "bolt"), synced));
+        assert!(!sent_by_the_server(&row("20", ""), synced) && !sent_by_the_server(&row("25", "bolt"), synced) && !sent_by_the_server(&row("", "bolt"), synced));
+        assert!(!sent_by_the_server(&row("20", "bolt"), 0));
+    }
 
     #[test]
     fn a_formula_reads_the_cells_of_a_named_skill() {

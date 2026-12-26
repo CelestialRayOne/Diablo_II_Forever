@@ -401,6 +401,15 @@ fn extended_profiles_negotiate_end_to_end_with_the_mod_protocol() {
         assert_eq!(p.shared_stash(), matches!(caps, EXTENDED_STASH_CAPABILITIES | D2RLOADER_STASH_CAPABILITIES));
         let hello = p.hello().unwrap();
         assert_eq!(&hello[16..20], &caps.to_le_bytes());
+        if p.supports(CAP_D2RLOADER) {
+            // The rules and the door of the game follow the manifest, with a new salt each time.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let guest = std::thread::spawn(move || negotiate_client(&mut std::net::TcpStream::connect(address).unwrap(), p));
+            negotiate_server(&mut listener.accept().unwrap().0, p).unwrap();
+            guest.join().unwrap().unwrap();
+            continue;
+        }
         let select = p.select(&hello).unwrap();
         let mut server_input = select.to_vec();
         server_input.extend(ModHandshake::default().encode().unwrap());
@@ -448,4 +457,28 @@ fn vanilla_and_extended_endpoints_fail_fast_with_a_capability_mismatch() {
             assert!(conn.output.is_empty());
         }
     }
+}
+
+#[test]
+fn a_guest_with_other_mod_files_learns_which_ones_and_does_not_join() {
+    let part = |name: &str, digest| Part { name: name.into(), digest };
+    let host = [part("skills", 1), part("whirlwind.toml", 2)];
+    let join = |ours: Vec<Part>| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let guest = std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(address).unwrap();
+            let profile = Profile::new(95032, D2RLOADER_CAPABILITIES);
+            negotiate_client_mod_blocks(&mut stream, profile, &ours, |_| ModHandshake::default())
+        });
+        let mut stream = listener.accept().unwrap().0;
+        let profile = Profile::new(95032, D2RLOADER_CAPABILITIES);
+        let joined = negotiate_server_mod_blocks(&mut stream, profile, &ModManifest::default(), &host).is_ok();
+        (joined, guest.join().unwrap())
+    };
+    assert!(matches!(join(host.to_vec()), (true, Ok(_))));
+    let (joined, answer) = join(vec![part("skills", 3), part("whirlwind.toml", 2)]);
+    assert!(!joined);
+    let Err(ModNegotiationError::Rejected(reject)) = answer else { panic!("{answer:?}") };
+    assert!(reject.message.ends_with("Tables: skills"), "{}", reject.message);
 }

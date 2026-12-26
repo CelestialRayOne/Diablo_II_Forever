@@ -69,6 +69,10 @@ pub(crate) trait HitHost {
     fn modded_hit_chance(&self, _attacker: UnitId, _defender: UnitId, _rating: i32, _armor: i32) -> Option<i32> {
         None
     }
+    /// The chance after the mods that listen changed it.
+    fn hit_chance_of_mods(&self, _attacker: UnitId, _defender: UnitId, chance: i32) -> i32 {
+        chance
+    }
     /// Whether monsters, hirelings and summons use their own percentage off the target's defense.
     fn monsters_lower_defense(&self) -> bool {
         false
@@ -269,12 +273,17 @@ pub(crate) fn roll_attack_hit(
     } else {
         100
     };
-    // The level sum must be nonzero for this division.
+    // Two units of level 0 get the lowest chance.
+    let levels = match defender_level.wrapping_add(attacker_level) {
+        0 => 1,
+        levels => levels,
+    };
     let chance = (2 * attacker_level)
         .wrapping_mul(factor)
-        .wrapping_div(defender_level.wrapping_add(attacker_level))
+        .wrapping_div(levels)
         .clamp(host.limits().hit_chance.0, host.limits().hit_chance.1.max(host.limits().hit_chance.0));
     let chance = host.modded_hit_chance(attacker, defender, rating, armor).unwrap_or(chance);
+    let chance = host.hit_chance_of_mods(attacker, defender, chance);
     let roll = (host.seed_mut(attacker).draw() % 100) as i32;
     if roll < chance {
         check_prevent_heal_and_set_state(host, defender, attacker);

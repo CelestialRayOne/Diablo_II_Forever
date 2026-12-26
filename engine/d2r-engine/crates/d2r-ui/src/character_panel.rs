@@ -1821,7 +1821,7 @@ mod tests {
             assert_eq!(get(&format!("LeftSkillStats/{path}"), &s), Content::Hidden, "{path}");
         }
 
-        // Unknown gate (D2R-only descdam 25, or no skilldesc row) and unknown value: the blank value.
+        // No skilldesc row, or no value for descdam 25: the blank value.
         for desc in [Some(&d2r_only), None] {
             let s = side(SkillStats { skill: Some("Holy Fire"), ..Default::default() }.gated(desc));
             assert_eq!(get("LeftSkillStats/Damage/AttackDamageStat", &s), Content::Text(blank.into(), None));

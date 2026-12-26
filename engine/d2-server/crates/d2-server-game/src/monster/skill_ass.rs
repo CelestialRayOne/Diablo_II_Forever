@@ -31,6 +31,8 @@ const STAT_ITEM_CHARGE_NOCONSUME: u32 = 200;
 pub(crate) const STAT_PROGRESSIVE_TOHIT: u32 = 325;
 const STAT_PASSIVE_FIRE_MASTERY: u32 = 329;
 
+/// skills.txt `srvstfunc` of Dragon Tail.
+const DRAGON_TAIL_START: i32 = 27;
 const STATE_INFERNO: u32 = 12;
 const STATE_CONVERSION: u32 = 53;
 const STATE_CONVERSION_SAVE: u32 = 109;
@@ -480,6 +482,19 @@ impl Ctx<'_> {
         if damage.result_flags & 1 == 0 {
             return;
         }
+        for (bonus, overlay) in self.charged_percents(unit) {
+            damage.en_dmg_pct = damage.en_dmg_pct.wrapping_add(bonus);
+            if let Some(target) = self.get_target_ex(unit)
+                && overlay > 0
+            {
+                self.set_unit_overlay(target, overlay);
+            }
+        }
+    }
+
+    /// The percent damage of the charges held, each with the overlay of its hit.
+    fn charged_percents(&mut self, unit: UnitId) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
         for (state, prgdam) in self.active_charges(unit) {
             if prgdam != 1 {
                 continue;
@@ -488,13 +503,27 @@ impl Ctx<'_> {
             let list = self.u(unit).states.lists[index].clone();
             let Some((skill, level, charges, row)) = self.charge_of(unit, &list) else { continue };
             let bonus = self.skill_calc_value(unit, row.calc[0], skill, level);
-            damage.en_dmg_pct = damage.en_dmg_pct.wrapping_add(bonus.wrapping_mul(charges));
-            if let Some(target) = self.get_target_ex(unit)
-                && row.tgtoverlay > 0
-            {
-                self.set_unit_overlay(target, row.tgtoverlay);
-            }
+            out.push((bonus.wrapping_mul(charges), row.tgtoverlay));
         }
+        out
+    }
+
+    /// What the character panel shows for a kick: the boots with the charges held. Dragon Talon adds its parameters,
+    /// Dragon Tail raises the whole by its first formula, the fire it deals around.
+    pub(super) fn kick_sheet_bounds(&mut self, player: UnitId, skill_id: i32, level: i32) -> Option<damage::PhysicalBounds> {
+        let row = self.skill_row(skill_id);
+        if !row.kick() {
+            return None;
+        }
+        let (min, max, boots) = self.kick_damage_bounds(player);
+        let charged = self.charged_percents(player).iter().fold(boots, |sum, (bonus, _)| sum.wrapping_add(*bonus));
+        let bounds = |own: i32| [min, max].map(|bound| plus_percent(bound << 8, charged.wrapping_add(own)));
+        let ([min, max], percent) = if row.srvstfunc == DRAGON_TAIL_START {
+            (bounds(0), self.skill_calc_value(player, row.calc[0], skill_id, level))
+        } else {
+            (bounds(skill_range(&row, level)), 0)
+        };
+        Some(damage::PhysicalBounds { min, max, percent, min_percent: 0, max_percent: 0 })
     }
 
     /// On hit, type 2 leeches life and mana. Type 3 adds event damage and freezes at two or three
@@ -700,7 +729,7 @@ impl Ctx<'_> {
             24 => self.dragon_talon_start(player, skill_id, level, &row),
             25 => self.u(player).target.is_some(),
             26 => self.blade_fury_start(player, skill_id, level, &row),
-            27 => self.dragon_tail_start(player, skill_id, level, &row),
+            DRAGON_TAIL_START => self.dragon_tail_start(player, skill_id, level, &row),
             28 => self.blade_shield_start(player, skill_id, level, &row),
             _ => false,
         };
@@ -1250,7 +1279,9 @@ impl Ctx<'_> {
         let mut cells = Vec::new();
         for point in points {
             let args = missile_args(missile, skill_id, level, None, point);
-            if self.creating_missile(player, &args).is_some() {
+            if let Some(guid) = self.creating_missile(player, &args) {
+                // Flags 0x420: it lands on the point.
+                self.create_missile_from_unit_frames(guid, point);
                 cells.push(point);
             }
         }

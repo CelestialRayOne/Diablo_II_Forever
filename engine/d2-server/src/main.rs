@@ -1806,6 +1806,7 @@ fn parse_tcpip_config(
             hardcore,
             edition: resolved_edition,
             terror_zones: terror_zones.unwrap_or(true),
+            wide_item_drop: false,
             terror_creator: None,
         }),
         None if difficulty.is_some() || hardcore || classic => {

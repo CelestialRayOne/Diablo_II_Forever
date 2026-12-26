@@ -143,6 +143,9 @@ impl LootData {
             tables.load_native_items(&read(crate::properties::PROPERTY_GROUPS_MEMBER)?)?;
             tables.load_native_stash_flags(&mut read)?;
             tables.load_property_names(&mut read)?;
+            tables.merc_wear = super::hireling::merc_wear(
+                &read(native::MONSTATS_EXT)?, &read(crate::monster::live::combat::merc_load::HIRELING_MEMBER)?,
+            )?;
             super::runeword::load_native_crafting(&mut tables.runes, &read(super::runeword::RUNES_EXT)?)?;
         }
         tbl::parse_gems_and_sets(&mut tables, &read(tbl::GEMS_MEMBER)?, &read(tbl::SETS_MEMBER)?)?;
@@ -168,6 +171,9 @@ impl LootData {
         data.cube_recipes = super::cube::parse_cubemain(&read(super::cube::CUBEMAIN_MEMBER)?)?;
         let charstats = read(tbl::CHARSTATS_MEMBER)?;
         data.charstats = crate::preset_resources::table_records(&charstats, "charstats.bin", 0xC4)?.1.to_vec();
+        if data.tables.uses_d2r_schema() {
+            data.tables.two_handed_off_hand = data.charstats.chunks_exact(0xC4).map(|r| i16::from_le_bytes([r[0x4A], r[0x4B]])).collect();
+        }
         data.field = match archives.read(EXPFIELD_MEMBER).map_err(std::io::Error::other)? {
             Some(member) => Some(ExpField::parse(&member.bytes)?),
             None => None,
@@ -261,6 +267,8 @@ pub(crate) struct Loot {
     pub(crate) unique_spawn: Vec<u32>,
     /// Whom the items being made are for.
     pub(crate) maker: Maker,
+    /// The host's option "wider item drops".
+    pub(crate) wide_drops: bool,
     /// What vendors pay, for drops that are sold at once.
     pub(crate) npc_tables: Option<Arc<crate::npc::NpcTables>>,
     /// Walks queued by `Loot::interact` for the area.
@@ -419,6 +427,7 @@ impl Loot {
             discoveries: Vec::new(),
             casts_scroll: false,
             maker: Default::default(),
+            wide_drops: false,
             npc_tables: None,
             current_frame: 0,
             inactive_items: std::collections::BTreeMap::new(),
@@ -498,7 +507,8 @@ impl Loot {
     /// containing the unit's cell.
     pub(crate) fn find_best_spot(&self, map: &CollisionMap, room: Option<u32>, at: (i32, i32)) -> Option<(u32, (i32, i32))> {
         let unit = unit_room(map, room, at);
-        drop_spot::find_best_spot_to_spawn_item(map, self.data.field.as_ref(), unit, at).map(|(found, pos)| (spot_room_id(map, room, at, found), pos))
+        let search = if self.wide_drops { drop_spot::find_wide_spot } else { drop_spot::find_best_spot_to_spawn_item };
+        search(map, self.data.field.as_ref(), unit, at).map(|(found, pos)| (spot_room_id(map, room, at, found), pos))
     }
 
     /// Mark the item's cell with 0x200 before adding it to the area's ground items.

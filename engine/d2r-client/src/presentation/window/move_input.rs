@@ -384,6 +384,8 @@ pub enum GroundWriteResult {
 #[derive(Debug)]
 pub struct MoveInput {
     pub run_lock: bool,
+    /// The left stick of a gamepad holds Force Move.
+    pub pad_walk: bool,
     /// Outcome of the last frame evaluation, consumed only by private input tracing.
     pub frame_reason: &'static str,
     held: HashSet<u16>,
@@ -522,7 +524,7 @@ impl Default for MoveInput {
 
 impl MoveInput {
     pub fn new(run_lock: bool) -> Self {
-        Self { run_lock, frame_reason: "idle", held: HashSet::new(), mouse_held: HashSet::new(), mouse_walk: false, select_lock: hold_select_lock_on(), unit_gone_walk: hold_unit_gone_walk_on(), stand_release_walk: false,
+        Self { run_lock, pad_walk: false, frame_reason: "idle", held: HashSet::new(), mouse_held: HashSet::new(), mouse_walk: false, select_lock: hold_select_lock_on(), unit_gone_walk: hold_unit_gone_walk_on(), stand_release_walk: false,
             ground_press: None, ground_route: None,
             ground_serial: 0, last_attempt: None, force_refusal: ForceRefusal::None,
             last_endpoint: None, denied_streak: 0, missing_ground: false, run_held: false,
@@ -640,6 +642,7 @@ impl MoveInput {
     /// `run_held` is preserved so the next frame sends `Action::RunKey { down: false }` if Run was held.
     pub fn clear(&mut self) {
         self.held.clear();
+        self.pad_walk = false;
         self.mouse_held.clear();
         self.mouse_walk = false;
         self.stand_release_walk = false;
@@ -779,6 +782,7 @@ impl MoveInput {
     fn holding(&self, keys: &GameKeys, id: u32, f: &MoveFrame) -> bool {
         bound_keys(keys, id).iter().any(|vk| self.held.contains(vk) || (*vk == 0x11 && f.ctrl) || (*vk == 0x10 && f.shift))
             || bound_mouse_buttons(keys, id).iter().any(|b| self.mouse_held.contains(b))
+            || (id == FORCE_MOVE && self.pad_walk)
     }
 
     /// Force Move is held; a left press then never attacks
@@ -1024,7 +1028,7 @@ impl MoveInput {
 
     /// A held walk or a held key / mouse binding may need a request without an input event: the window keeps drawing.
     pub fn wants_frames(&self) -> bool {
-        self.mouse_walk || !self.held.is_empty() || !self.mouse_held.is_empty()
+        self.mouse_walk || self.pad_walk || !self.held.is_empty() || !self.mouse_held.is_empty()
     }
 
     /// The Esc key: resurrect while the server published the player dead (`MovementView::can_resurrect`).

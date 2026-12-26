@@ -344,7 +344,7 @@ fn shorter_action(length: i64, speed: i32, percent: i32, least: i32) -> i32 {
     let rate = i64::from(speed);
     let now = (length + rate - 1) / rate - 1;
     let wanted = (now * i64::from(100 - percent) / 100).max(i64::from(least));
-    if wanted >= now { speed } else { ((length + wanted) / (wanted + 1)).clamp(rate, 0x7FFF) as i32 }
+    if wanted >= now { speed } else { ((length + wanted) / (wanted + 1)).clamp(rate, rate.max(0x7FFF)) as i32 }
 }
 
 /// The same for a sequence, which keeps every one of its hits.

@@ -95,7 +95,7 @@ fn visible_join_panel_round_trip() {
         // Ok sends the join and holds the panel in Wait; Escape and the close button cannot leave it.
         click(&mut draw, &mut front, &idle, ok);
         assert!(
-            matches!(front.outbox.as_slice(), [Cmd::JoinTcpip { character, address }]
+            matches!(front.outbox.as_slice(), [Cmd::JoinTcpip { character, address, wait: false }]
                 if character == "Second" && address == "127.0.0.1:4100"),
             "public {public}: {:?}",
             front.outbox
@@ -117,13 +117,13 @@ fn visible_join_panel_round_trip() {
 
         // A typed address that is not one fails in the panel without a request.
         let mut keys = vec![Backspace; "127.0.0.1:4100".len()];
-        keys.extend(typed("a b"));
+        keys.extend(typed("a/b"));
         frame(&mut draw, &mut front, &idle, &keys);
         frame(&mut draw, &mut front, &idle, &[Enter]);
-        assert_eq!(panel(&front).0, &JoinState::Failed("a b is not an address.".into()));
+        assert_eq!(panel(&front).0, &JoinState::Failed("a/b is not an address.".into()));
         assert!(front.outbox.is_empty() && front.private_play.is_none());
         frame(&mut draw, &mut front, &idle, &[Escape]);
-        assert_eq!(panel(&front), (&JoinState::Entry, "a b"));
+        assert_eq!(panel(&front), (&JoinState::Entry, "a/b"));
 
         // Escape and the close button leave the entry without leaving character select.
         frame(&mut draw, &mut front, &idle, &[Escape]);

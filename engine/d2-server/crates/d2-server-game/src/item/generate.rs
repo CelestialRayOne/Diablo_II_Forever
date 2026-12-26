@@ -157,6 +157,14 @@ pub(crate) struct Named {
 }
 
 impl Item {
+    /// The body location and page field of the item's record.
+    pub(crate) fn stored_fields(&self) -> (u8, u8) {
+        match self.mode {
+            mode::CONTAINER => d2_tables::extra_pages::stored_fields(self.page, self.body_loc),
+            _ => (self.body_loc, self.page.wrapping_add(1).min(7)),
+        }
+    }
+
     pub(crate) fn stat(&self, id: u32) -> i32 {
         self.stats.get(&id).copied().unwrap_or(0)
     }

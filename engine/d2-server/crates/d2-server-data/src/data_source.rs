@@ -921,6 +921,9 @@ impl DataSource {
                     if in_shared_folder {
                         shared.push(table.to_owned());
                     }
+                    if d2_tables::logs::on(d2_tables::logs::Subject::Tables) {
+                        eprintln!("table read: {table}, {} bytes from {}", found.bytes.len(), found.archive);
+                    }
                     origins.insert(table.to_owned(), found.archive);
                     Some(found.bytes)
                 }

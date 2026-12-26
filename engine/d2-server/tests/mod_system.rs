@@ -1,6 +1,6 @@
 //! End-to-end verification of the `d2-mod` 3-tier modular mod system in `d2-server`.
 //!
-//! Tests run serialized with `--test-threads=1` because `d2_mod::global_hooks()` is process-wide.
+//! `d2_mod::global_hooks()` is process-wide, so the tests take turns ([`alone`]).
 
 use std::env;
 use std::fs;
@@ -60,6 +60,12 @@ impl ModPlugin for RustMinDamPlugin {
 }
 
 /// Encodes an unsigned LEB128 integer for a minimal valid Core Wasm module.
+/// The active mods belong to the whole process, so the tests of this file take turns.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn push_leb_u32(out: &mut Vec<u8>, mut v: u32) {
     loop {
         let mut b = (v & 0x7f) as u8;
@@ -180,6 +186,7 @@ fn build_cancel_xp_wasm() -> Vec<u8> {
 
 #[test]
 fn data_patch_and_rust_plugin_merge_on_server_excel_table_and_teardown_cleanly() {
+    let _alone = alone();
     assert!(!d2_mod::has_global_hooks(), "global hooks start empty");
 
     let dir = tempfile::tempdir().unwrap();
@@ -248,6 +255,7 @@ value = "77"
 
 #[test]
 fn server_gameplay_hooks_compose_rust_and_wasm_and_support_cancel() {
+    let _alone = alone();
     assert!(!d2_mod::has_global_hooks(), "global hooks start empty");
     assert!(SERVER_HOOK_IDS.contains(&"server.drop.roll"));
     assert!(SERVER_HOOK_IDS.contains(&"server.combat.hit"));
@@ -396,6 +404,7 @@ fn server_gameplay_hooks_compose_rust_and_wasm_and_support_cancel() {
 #[test]
 #[ignore = "requires an installed Legacy Diablo II directory in D2_SERVER_TEST_DATA"]
 fn installed_legacy_data_source_compiles_mod_patched_weapons_bin() {
+    let _alone = alone();
     assert!(!d2_mod::has_global_hooks());
     let install = PathBuf::from(env::var_os("D2_SERVER_TEST_DATA").expect("set D2_SERVER_TEST_DATA"));
 
@@ -453,6 +462,7 @@ value = "77"
 
 #[test]
 fn server_mods_skips_client_only_mods_negotiates_and_routes_mod_messages_over_tcp() {
+    let _alone = alone();
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
@@ -800,6 +810,7 @@ number = 1
 
 #[test]
 fn on_demand_decoded_packet_hooks_block_mutate_and_inject_over_tcp() {
+    let _alone = alone();
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Mutex;
@@ -1126,6 +1137,7 @@ fn on_demand_decoded_packet_hooks_block_mutate_and_inject_over_tcp() {
 
 #[test]
 fn bitstream_packet_hooks_decode_and_reencode_items_npc_and_states() {
+    let _alone = alone();
     use d2_gs::d2gs_messages::{s2c, ServerMessage};
     use d2_gs::mod_packets::{
         self, DecodedItem, DecodedItemPosition, DecodedItemStat, DecodedQualityData,
@@ -1426,6 +1438,7 @@ fn combat_hit_payload_without_owner_field_deserializes_with_zero_owner() {
 
 #[test]
 fn belt_refill_enabled_from_a_directory_package_reaches_the_world_bridge_bound_later_per_frame() {
+    let _alone = alone();
     use std::sync::Mutex;
 
     use d2_mod::net::builtin_wire::belt_refill::{encode_request, Request};

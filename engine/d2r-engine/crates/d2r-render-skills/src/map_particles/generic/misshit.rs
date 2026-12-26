@@ -85,8 +85,9 @@ enum Op {
     Offset { child: usize, radius: i32 },
     /// sCreateFlyingRockDebris rocks: `count` flights toward random points around the contact.
     Rocks { child: usize, count: i32, speed: f32 },
-    /// One unit on each live hostile unit within `range` (world units), at most `limit`.
-    Fury { child: usize, range: f32, limit: usize },
+    /// One flight toward each live hostile unit within `range` (world units), at most `limit`. `back`: only when a unit was
+    /// hit, and the flight of that unit goes to the caster instead.
+    Fury { child: usize, range: f32, limit: usize, back: bool },
     /// An overlay on the target (at the contact) or on the owner (at the caster).
     Overlay { child: usize, owner: bool },
     /// One child picked from `children`; `gate` rolls limited by it must give 0 first.
@@ -241,7 +242,7 @@ fn ops_of(cx: &Ctx, func: u32, row: &Row, b: &mut Build) -> Result<(Vec<Op>, &'s
         }
         // Empty table entries, and functions that create nothing: 5 filters the hit, 34 hides the owner, 61 stops the screen shake,
         // 65 remembers the unit it hit.
-        5..=8 | 11 | 15 | 17 | 20..=23 | 27 | 34 | 35 | 45 | 49 | 58 | 59 | 61 | 65 | 66 => "creates nothing",
+        5..=8 | 11 | 15 | 17 | 20..=23 | 27 | 34 | 35 | 45 | 49 | 58 | 59 | 61 | 65 => "creates nothing",
         // Holy Bolt: a fixed row at the contact, when the row names a hit missile at all.
         9 => {
             if s1.is_some() {
@@ -287,7 +288,8 @@ fn ops_of(cx: &Ctx, func: u32, row: &Row, b: &mut Build) -> Result<(Vec<Op>, &'s
                     let radius = if p1 > 0 { p1 } else { skill_calc(cx, "calc1")?.max(1) };
                     let mut life = missile_calc(cx, row, "SHitCalc1")?;
                     if life <= 0 {
-                        life = missile_calc(cx, row, "Range")? + par(row, "LevRange") * (lvl - 1);
+                        // The game works Range out one level lower here.
+                        life = missile_calc(&Ctx { lvl: cx.lvl.saturating_sub(1), ..*cx }, row, "Range")?;
                     }
                     (radius, life, p2)
                 } else {
@@ -350,14 +352,24 @@ fn ops_of(cx: &Ctx, func: u32, row: &Row, b: &mut Build) -> Result<(Vec<Op>, &'s
             }
             "CltHitSubMissile1 (55: 1..3) at the contact with the hit heading (unit contact for 24, ground contact for 44 / 54 / 55 / 56)"
         }
-        // CltHitFuncLightningFury: CltHitSubMissile1 on up to cHitPar2 hostile units within cHitPar1 subtiles.
-        25 | 26 => {
-            if let Some(child) = s1 {
+        // CltHitFuncLightningFury: CltHitSubMissile1 toward up to cHitPar2 hostile units within cHitPar1 subtiles. 26 needs a unit
+        // that was hit, and names its missile as the server does. A plugin adds 66: 25 with its count in calc6.
+        25 | 26 | 66 => {
+            let count = match func {
+                25 => Some("calc1"),
+                26 => Some("calc4"),
+                _ => super::calc6_fury(func).then_some("calc6"),
+            };
+            let named = func != 26 || row.get("HitSubMissile1").is_some_and(|v| !v.trim().is_empty());
+            if let (Some(child), Some(count)) = (s1.filter(|_| named), count) {
                 let range = if p1 > 0 { p1 } else { skill_calc(cx, "aurarangecalc")?.max(1) };
-                let limit = if p2 > 0 { p2 } else { skill_calc(cx, if func == 25 { "calc1" } else { "calc4" })?.max(1) };
-                ops.push(Op::Fury { child, range: 2.0 * range as f32, limit: limit as usize });
+                let limit = if p2 > 0 { p2 } else { skill_calc(cx, count)?.max(1) };
+                // The bolts of a synced row arrive from the server. The child stays planned for its program.
+                if func == 26 || !super::bolts_are_synced(row) {
+                    ops.push(Op::Fury { child, range: 2.0 * range as f32, limit: limit as usize, back: func == 26 });
+                }
             }
-            "CltHitFuncLightningFury: CltHitSubMissile1 on hostile live units within cHitPar1 subtiles, nearest first (the order is HYPOTHESIS)"
+            "CltHitFuncLightningFury: CltHitSubMissile1 toward hostile live units within cHitPar1 subtiles, nearest first (the game takes them in the order of its room lists)"
         }
         // Create8DirectionalClient: 8 compass launches of sub1 every cHitPar1, velocity Param1 << 7.
         28 => {
@@ -533,7 +545,7 @@ impl MissHit for Hits {
                     })
                 }).flatten();
                 if let Some((h, l)) = motion {
-                    let launch = super::Launch { index: placed_index, anchor: p.at, dir: p.dir, delay_s: launch_delay_s };
+                    let launch = super::Launch { index: placed_index, anchor: p.at, dir: p.dir, delay_s: launch_delay_s, spiral: false };
                     placed_index += 1;
                     let mut spawned = h.spawn(l, plan, hit.cast, &launch)?;
                     if out.is_empty() && !spawned.is_empty() {
@@ -645,7 +657,10 @@ fn place(op: &Op, hit: &Hit, plans: &[MissilePlan], seed: &mut D2Seed) -> Vec<Pl
             }
             out
         }
-        Op::Fury { child, range, limit } => fury_places(hit.pos, &live_targets(), *range, *limit).into_iter().map(|at| stand(*child, at, hit.dir)).collect(),
+        Op::Fury { child, range, limit, back } => {
+            let targets = fury_places(hit.pos, &live_targets(), *range, *limit);
+            fury_flights(hit.pos, hit.cast.origin, &targets, *back).into_iter().map(|toward| stand(*child, hit.pos, floor_heading(hit.pos, toward, hit.dir))).collect()
+        }
         Op::Overlay { child, owner } => {
             let at = if *owner { hit.cast.origin } else { hit.pos };
             vec![Placed { overlay: true, ..stand(*child, at, hit.dir) }]
@@ -669,6 +684,27 @@ fn fury_places(at: [f32; 3], candidates: &[[f32; 3]], range: f32, limit: usize) 
     let mut near: Vec<(f32, [f32; 3])> = candidates.iter().map(|p| ((p[0] - at[0]).hypot(p[2] - at[2]), *p)).filter(|(d, _)| *d <= range).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     near.into_iter().take(limit).map(|(_, p)| p).collect()
+}
+
+/// Where the flights of a hit at `at` go: to every target, or with `back` to the caster for the target that was hit. Then a hit
+/// on no unit sends none.
+fn fury_flights(at: [f32; 3], caster: [f32; 3], targets: &[[f32; 3]], back: bool) -> Vec<[f32; 3]> {
+    /// A missile hits a unit within about this distance of its middle (world units).
+    const TOUCH: f32 = 4.0;
+    let mut out = targets.to_vec();
+    if back {
+        match out.first_mut().filter(|t| (t[0] - at[0]).hypot(t[2] - at[2]) <= TOUCH) {
+            Some(hit) => *hit = caster,
+            None => out.clear(),
+        }
+    }
+    out
+}
+
+fn floor_heading(from: [f32; 3], to: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    let d = [to[0] - from[0], to[2] - from[2]];
+    let l = d[0].hypot(d[1]);
+    if l > 1e-4 { [d[0] / l, 0.0, d[1] / l] } else { fallback }
 }
 
 /// Live hostile units of the viewer registries (the filters of the Lightning Fury split).
@@ -910,6 +946,12 @@ mod tests {
         let all = [[10.0, 0.0, 0.0], [3.0, 0.0, 0.0], [50.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
         assert_eq!(fury_places(at, &all, 20.0, 2), vec![[3.0, 0.0, 0.0], [5.0, 0.0, 0.0]]);
         assert!(fury_places(at, &all, 20.0, 9).len() == 3);
+        // The bolts fly from the hit. 26 sends the bolt of the unit it hit back to the caster, and none after a hit on nothing.
+        let caster = [-9.0, 0.0, 0.0];
+        assert_eq!(fury_flights(at, caster, &all[1..], false), all[1..]);
+        assert_eq!(fury_flights(at, caster, &all[1..], true), [caster, all[2], all[3]]);
+        assert!(fury_flights(at, caster, &all[2..], true).is_empty());
+        assert_eq!(floor_heading(at, all[1], [0.0, 0.0, 1.0]), [1.0, 0.0, 0.0]);
         let spikes = run(&[case(25, [40, 1, 0], ["subone", "", "", ""])]).unwrap();
         assert!(spikes.len() <= 1, "at most cHitPar2 spikes, none without live units");
     }
@@ -1184,7 +1226,7 @@ mod tests {
         assert!(units[0].is_visible() && units[0].program.ends_with("spark.particles"));
 
         assert_eq!(super::super::plan(&read, 927, 1).unwrap_err(), "data/hd/missiles/null.json: no program");
-        assert_eq!(super::super::plan(&read, 928, 1).unwrap_err(), "data/hd/missiles/death_sentry.json: no program");
+        assert_eq!(super::super::plan(&read, 928, 1).unwrap_err(), "data/hd/missiles/null.json: no program");
     }
 
     #[test]

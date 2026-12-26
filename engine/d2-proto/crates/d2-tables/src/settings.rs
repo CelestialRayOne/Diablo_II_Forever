@@ -8,9 +8,9 @@ pub use toml::{Table, Value};
 use crate::{DataProfile, GoldLimits};
 
 /// The file of D2RLoader itself. Every other file belongs to one plugin.
-const LOADER_FILE: &str = "d2rloader";
+pub(crate) const LOADER_FILE: &str = "d2rloader";
 /// Plugin files start with their author's name, which the settings leave out.
-const AUTHOR: &str = "celestialrayone.";
+pub(crate) const AUTHOR: &str = "celestialrayone.";
 
 /// Which release of the game a rule follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +141,9 @@ impl FormulaStats {
     const NONE: Self = Self { mode: -1, sequence_skill: -1 };
 }
 
+/// The name mods already use for this.
+pub const NO_CHEATS: &str = ".DISABLE_DEBUG";
+
 /// Every setting the engine uses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameSettings {
@@ -154,6 +157,11 @@ pub struct GameSettings {
     pub monster_hud: bool,
     /// The in-game console, and the cheats it can turn on in an own game.
     pub console: bool,
+    /// False: the mod forbids cheats and debug tools with an empty file [`NO_CHEATS`] in its folder.
+    pub cheats: bool,
+    pub logs: crate::logs::Logs,
+    /// The language of the texts a mod asks for, as `deDE`.
+    pub language: Option<String>,
     pub gold_pickup: Option<GoldPickup>,
     pub formula_stats: FormulaStats,
     /// Items that need a perk (ESR).
@@ -226,6 +234,9 @@ impl GameSettings {
         stash: VANILLA_STASH,
         monster_hud: false,
         console: false,
+        cheats: true,
+        logs: crate::logs::Logs::NONE,
+        language: None,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
         unusable_items: None,
@@ -256,6 +267,9 @@ impl GameSettings {
         stash: StashSettings { shared_gold_pays: true, ..VANILLA_STASH },
         monster_hud: false,
         console: true,
+        cheats: true,
+        logs: crate::logs::Logs::NONE,
+        language: None,
         gold_pickup: None,
         formula_stats: FormulaStats::NONE,
         unusable_items: None,
@@ -292,6 +306,7 @@ impl GameSettings {
         let (mut settings, problems) = Self::parse(files)?;
         let table = std::fs::read_to_string(package.join(crate::charm_page::TABLE)).ok();
         settings.charm_page = crate::charm_page::read(&settings, table.as_deref());
+        settings.cheats = !package.join(NO_CHEATS).exists();
         settings.decide();
         Ok(Some((settings, problems)))
     }
@@ -450,6 +465,11 @@ impl GameSettings {
         section("monster_hud", &mut |s| s.bool("enabled", &mut self.monster_hud));
         let developer = file.table.get("d2rloader").and_then(|t| t.get("developer")).and_then(Value::as_table).unwrap_or(&none);
         Section { file: LOADER_FILE, name: "developer", table: developer, problems: file.problems }.bool("enable_console", &mut self.console);
+        let (logs, wrong) = crate::logs::Logs::read(developer.get("logs").and_then(Value::as_table).unwrap_or(&none));
+        self.logs = logs;
+        file.problems.extend(wrong);
+        let language = file.table.get("d2rloader").and_then(|t| t.get("text_locale")).and_then(Value::as_str);
+        self.language = language.filter(|l| !l.is_empty()).map(str::to_owned);
     }
 
     /// Plugins that set the same limits as D2RLoader have the last word.
@@ -562,6 +582,10 @@ impl Section<'_> {
 
 static INSTALLED: OnceLock<GameSettings> = OnceLock::new();
 
+pub(crate) fn installed() -> Option<&'static GameSettings> {
+    INSTALLED.get()
+}
+
 /// Make `settings` those of [`DataProfile::D2rLoader`] for the rest of the process. The first call wins; a later one
 /// with other settings is an error.
 pub fn install(settings: GameSettings) -> Result<(), String> {
@@ -607,6 +631,17 @@ mod tests {
         let (settings, problems) = parse(&[]);
         assert_eq!((settings, problems), (GameSettings::D2RLOADER, vec![]));
         assert_eq!(GameSettings::read(Path::new("no such mod")), Ok(None));
+    }
+
+    #[test]
+    fn a_marker_file_of_the_mod_forbids_cheats() {
+        let package = std::env::temp_dir().join(format!("d2-tables-cheats-{}", std::process::id()));
+        std::fs::create_dir_all(package.join("d2rloader").join("config")).unwrap();
+        let cheats = || GameSettings::read(&package).unwrap().unwrap().0.cheats;
+        assert!(cheats());
+        std::fs::write(package.join(NO_CHEATS), "").unwrap();
+        assert!(!cheats());
+        std::fs::remove_dir_all(&package).unwrap();
     }
 
     #[test]

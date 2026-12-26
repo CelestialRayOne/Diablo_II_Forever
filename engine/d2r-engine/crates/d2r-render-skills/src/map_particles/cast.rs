@@ -268,11 +268,22 @@ pub fn caster_plan(read: Read, s: &BTreeMap<String, String>) -> std::result::Res
 }
 
 pub(crate) fn caster_programs(read: Read, s: &BTreeMap<String, String>) -> std::result::Result<Option<(CasterPlan, Vec<EntityVfx>)>, String> {
-    let Some(overlay) = s.get("castoverlay").filter(|v| !v.is_empty()).cloned() else { return Ok(None) };
+    s.get("castoverlay").filter(|v| !v.is_empty()).map(|overlay| overlay_on_caster(read, s, overlay)).transpose()
+}
+
+/// The overlay `overlay` on the caster of the row `s`.
+pub(crate) fn overlay_on_caster(read: Read, s: &BTreeMap<String, String>, overlay: &str) -> std::result::Result<(CasterPlan, Vec<EntityVfx>), String> {
+    let overlay = overlay.to_owned();
     let class = s.get("charclass").map(String::as_str).unwrap_or("");
-    let dir = overlay_class(class).ok_or(format!("castoverlay {overlay}: charclass {class:?} overlay folder not ported"))?;
-    // First readable of the druid / common candidates (Sorceress: the one path as before).
-    let candidates = overlay_paths(dir, &overlay);
+    // First readable of the druid / common candidates (Sorceress: the one path as before), then the folder overlay.txt
+    // names: a mod gives any class the overlay of another.
+    let mut candidates = overlay_class(class).map_or_else(Vec::new, |dir| overlay_paths(dir, &overlay));
+    if let Some(folder) = overlay_folder(read, &overlay) {
+        candidates.push(format!("data/hd/overlays/{folder}/{}.json", overlay.to_ascii_lowercase()));
+    }
+    if candidates.is_empty() {
+        return Err(format!("castoverlay {overlay}: charclass {class:?} overlay folder not ported"));
+    }
     let (definition, def) = candidates.iter().find_map(|p| json_of(read, p).ok().map(|d| (p.clone(), d))).ok_or_else(|| match json_of(read, &candidates[0]) {
         Err(e) => e,
         Ok(_) => format!("{}: unreadable", candidates[0]),
@@ -282,9 +293,16 @@ pub(crate) fn caster_programs(read: Read, s: &BTreeMap<String, String>) -> std::
         super::castapi::state::note_hard_kill(&vfx.program, vfx.hard_kill);
     }
     let vfx = &programs[0];
-    Ok(Some((CasterPlan {
+    Ok((CasterPlan {
         overlay, definition, program: vfx.program.clone(), offset: vfx.offset, hard_kill_on_destroy: vfx.hard_kill,
-    }, programs)))
+    }, programs))
+}
+
+/// The folder of an overlay's definition: its overlay.txt `Character`.
+fn overlay_folder(read: Read, overlay: &str) -> Option<String> {
+    let rows = tsv_rows(&read(super::castapi::castoverlay::OVERLAY_TXT).ok()?);
+    let row = rows.iter().find(|r| r.get("overlay").is_some_and(|v| v.eq_ignore_ascii_case(overlay)))?;
+    row.get("Character").map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty())
 }
 
 pub(crate) struct TableMotion {
@@ -5368,7 +5386,7 @@ fn attach_stamped_part(
             }
             // Frozen Armor ends its running state at the paid release, not at the press.
             let ends_now = crate::classfx::ends_running_now(c.skill, &part);
-            if let Some(why) = super::castapi::lookup_skill(c.skill).and_then(|k| k.replaces_running()).filter(|_| ends_now) { // At the press only
+            if let Some((why, limit)) = super::castapi::lookup_skill(c.skill).and_then(|k| Some((k.replaces_running()?, k.running_limit()))).filter(|_| ends_now) { // At the press only
                 let skill = all[0].report.skill.trim_end_matches(" caster").to_string();
                 // A Thunder Storm recast while the state is up keeps the running foot ring, its life to the refreshed state's end.
                 let keep = super::castapi::casteronly::storm_recast(c.skill, now, all.iter().find_map(|f| f.report.release.as_ref().map(|r| r.time)).unwrap_or(0.0));
@@ -5378,7 +5396,7 @@ fn attach_stamped_part(
                     println!("906 cast {name} recast keeps the running foot ring {} (life to {:.2} s of unit age; {})", f.report.program, f.range_s, super::castapi::casteronly::STORM_RING_RULE);
                 }
                 // At a release build the running caster overlay is this cast's own (started at the press).
-                let n = end_running(s.casts.iter_mut().filter(|f| f.other == caster.other && !keep.as_ref().is_some_and(|k| k.keeps(&f.report.program)) && !(part.release() && f.overlay)).map(|f| &mut f.report), &skill);
+                let n = end_running(s.casts.iter_mut().filter(|f| f.other == caster.other && !keep.as_ref().is_some_and(|k| k.keeps(&f.report.program)) && !(part.release() && f.overlay)).map(|f| &mut f.report), &skill, limit.saturating_sub(1));
                 if n > 0 {
                     println!("906 cast {name} recast ends {n} running instance(s) ({why})");
                 }
@@ -5519,7 +5537,7 @@ fn end_scoped_state(s: &mut ParticleStreamer, skill: u32, owner: Option<u32>) ->
         }
     }
     let name = name?;
-    let instances = end_running(s.casts.iter_mut().filter(|f| matches(f.other)).map(|f| &mut f.report), &name);
+    let instances = end_running(s.casts.iter_mut().filter(|f| matches(f.other)).map(|f| &mut f.report), &name, 0);
     let storm = retail(skill) && skill == 57 && super::castapi::casteronly::reset_run();
     (instances + tickers > 0 || storm).then(|| {
         format!("906 cast {name}: the server ended its state: {instances} running instance(s) and {tickers} ticker(s) ended{}", if storm { ", Thunder Storm state clock down" } else { "" })
@@ -5778,11 +5796,14 @@ pub(super) fn run_tickers(casts: &mut Vec<CastFx>, now: f64, idle_oak: Option<u6
 
 /// castapi `replaces_running`: mark every unfinished instance of `skill` (its units and its caster overlay
 /// "<skill> caster") finished; the next `select` sends their End event (`lifecycle`) and drops them.
-/// Returns how many were ended.
-fn end_running<'a>(reports: impl Iterator<Item = &'a mut CastReport>, skill: &str) -> usize {
+/// The `keep` youngest units stay, and then the caster overlays too. Returns how many were ended.
+fn end_running<'a>(reports: impl Iterator<Item = &'a mut CastReport>, skill: &str, keep: usize) -> usize {
     use super::castapi::state::{end_mode, EndMode, SOFT_STOP_ENV, SOFT_STOP_RULE};
+    let running = |r: &&'a mut CastReport| !r.finished && !r.ended_by_cast && (r.skill == skill || (keep == 0 && r.skill.strip_suffix(" caster") == Some(skill)));
+    let mut running: Vec<_> = reports.filter(running).collect();
+    running.truncate(running.len().saturating_sub(keep));
     let mut n = 0;
-    for r in reports.filter(|r| !r.finished && !r.ended_by_cast && (r.skill == skill || r.skill.strip_suffix(" caster") == Some(skill))) {
+    for r in running {
         // HardKillOnDestroy false = soft stop, else released at once.
         match end_mode(&r.program) {
             EndMode::SoftStop => {
@@ -5818,7 +5839,7 @@ fn end_others<'a>(reports: impl Iterator<Item = &'a mut CastReport>, others: &[S
     others
         .iter()
         .filter_map(|o| {
-            let n = end_running(reports.iter_mut().map(|r| &mut **r), o);
+            let n = end_running(reports.iter_mut().map(|r| &mut **r), o, 0);
             (n > 0).then(|| (o.clone(), n))
         })
         .collect()
@@ -6172,7 +6193,7 @@ fn step_one(fx: &mut CastFx, view: &M4, projection: &M4, now: f64, allow_paralle
     if fx.standard_stage_at == Some(now) { return; }
     if !fx.equipment && !fx.report.finished && !fx.report.ended_by_cast && fx.report.aura.is_some_and(|id| id != crate::classfx::selected_aura()) {
         let skill = fx.report.skill.clone();
-        end_running(std::iter::once(&mut fx.report), &skill);
+        end_running(std::iter::once(&mut fx.report), &skill, 0);
     }
     if let Err(e) = fx.step_projected_with(view, Some(projection), now, allow_parallel) {
         println!("906 cast {} effect stopped ({e})", fx.report.skill);
@@ -7536,9 +7557,12 @@ mod tests {
     fn recast_ends_only_the_same_skill() {
         let r = |skill: &str, finished: bool| CastReport { skill: skill.into(), finished, ..Default::default() };
         let mut v = vec![r("Frozen Armor", false), r("Frozen Armor caster", false), r("Frozen Armor", true), r("Fire Bolt", false), r("Frozen Armor x", false)];
-        assert_eq!(end_running(v.iter_mut(), "Frozen Armor"), 2);
+        assert_eq!(end_running(v.iter_mut(), "Frozen Armor", 0), 2);
         assert_eq!(v.iter().map(|r| r.finished).collect::<Vec<_>>(), vec![true, true, true, false, false]);
-        assert_eq!(end_running(v.iter_mut(), "Frozen Armor"), 0);
+        assert_eq!(end_running(v.iter_mut(), "Frozen Armor", 0), 0);
+        let mut v = vec![r("Sigil Death", false), r("Sigil Death caster", false), r("Sigil Rancor", false), r("Sigil Death", false), r("Sigil Death", false)];
+        assert_eq!(end_running(v.iter_mut(), "Sigil Death", 2), 1, "the oldest sigil goes, two stay beside the new one");
+        assert_eq!(v.iter().map(|r| r.finished).collect::<Vec<_>>(), vec![true, false, false, false, false]);
     }
     /// A Shiver Armor cast ends the running Frozen Armor overlay units and caster overlay
     /// (castapi `ends_other_running`), nothing else.
@@ -7566,8 +7590,8 @@ mod tests {
         let mut v = vec![r("Frozen Armor", "t1153/armor_overlay.particles"), r("Frozen Armor caster", "t1153/unknown.particles"), r("Energy Shield", "t1153/es_overlay.particles")];
         assert_eq!(end_others(v.iter_mut(), &["Frozen Armor".to_string()]), vec![("Frozen Armor".to_string(), 2)]);
         assert_eq!(v.iter().map(|r| (r.finished, r.ended_by_cast)).collect::<Vec<_>>(), vec![(false, true), (true, false), (false, false)]);
-        assert_eq!(end_running(v.iter_mut(), "Frozen Armor"), 0, "already ending");
-        assert_eq!(end_running(v.iter_mut(), "Energy Shield"), 1);
+        assert_eq!(end_running(v.iter_mut(), "Frozen Armor", 0), 0, "already ending");
+        assert_eq!(end_running(v.iter_mut(), "Energy Shield", 0), 1);
         assert!(v[2].finished && !v[2].ended_by_cast, "hardKillOnDestroy true is released at once");
     }
     #[test]

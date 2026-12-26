@@ -79,7 +79,7 @@
 //! - descfunc 19 rows with param bits (including item_elemskill), and negative rows with distinct
 //!   templates whose signed behavior is still untraced. The hpregen sign is evidenced by Blizzard's Honor
 //!   and Malice listings and the installed ModStr2l / ModStr2w formats.
-//! - descfuncs 5, 11, 12, 22, 23 (value scaling / monster type / monstats names not traced).
+//! - descfuncs 5, 10, 11, 12, 22 outside D2R rules (value scaling / monster type names not traced).
 //! - descfunc 24 argument order current / maximum (HYPOTHESIS: the classic "(current/max Charges)").
 //! - `descstr2` is joined with one space (HYPOTHESIS).
 //! - With an incomplete list, every group or pair member becomes `ListIncomplete` (its partner may follow).
@@ -97,6 +97,7 @@ pub const PLAYERCLASS: &str = "data/global/excel/playerclass.txt";
 pub const CHARSTATS: &str = "data/global/excel/charstats.txt";
 pub const SKILL_STRINGS: &str = "data/local/lng/strings/skills.json";
 const MONSTATS: &str = "data/global/excel/monstats.txt";
+const MONTYPE: &str = "data/global/excel/montype.txt";
 const MONSTER_STRINGS: &str = "data/local/lng/strings/monsters.json";
 
 /// Damage stat pairs whose combined wording is not traced (module note).
@@ -340,6 +341,8 @@ pub struct SkillNames {
     classes: Vec<ClassStrings>,
     /// monstats.txt row -> monster name.
     monsters: HashMap<u32, String>,
+    /// montype.txt row -> what the type is called.
+    monster_types: HashMap<u32, String>,
 }
 
 /// The names of monstats.txt by row number, in `strings`.
@@ -348,6 +351,13 @@ fn monster_names(monstats: &str, strings: &HashMap<String, String>) -> HashMap<u
     let col = |name: &str| head.iter().position(|h| h.eq_ignore_ascii_case(name));
     let (Some(id), Some(name)) = (col("*hcIdx"), col("NameStr")) else { return HashMap::new() };
     rows.filter_map(|row| Some((cell(&row, id).parse().ok()?, strings.get(cell(&row, name))?.clone()))).collect()
+}
+
+/// What montype.txt calls each type, by row number. A mod may leave the names out.
+fn monster_type_names(montype: &str, strings: &HashMap<String, String>) -> HashMap<u32, String> {
+    let (head, rows) = header(montype);
+    let Some(name) = head.iter().position(|h| h.eq_ignore_ascii_case("strplur")) else { return HashMap::new() };
+    (0..).zip(rows).filter_map(|(id, row)| Some((id, strings.get(cell(&row, name))?.clone()))).collect()
 }
 
 impl SkillNames {
@@ -373,6 +383,7 @@ impl SkillNames {
                 strings.entry(key).or_insert(text);
             }
             names.monsters = monster_names(&monstats, &strings);
+            names.monster_types = text(MONTYPE).map(|table| monster_type_names(&table, &strings)).unwrap_or_default();
         }
         Ok(names)
     }
@@ -408,7 +419,7 @@ impl SkillNames {
                 only: text(cell(&r, cols[4])),
             })
             .collect();
-        Ok(Self { skills, classes, monsters: HashMap::new() })
+        Ok(Self { skills, classes, monsters: HashMap::new(), monster_types: HashMap::new() })
     }
 
     pub fn skill(&self, id: u16) -> Option<&SkillName> {
@@ -1254,7 +1265,7 @@ fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, valu
             }
             format_classic(f, row.desc_val, template(true)?, int(value)?, &row.str2_key, row.str2.as_ref())
         }
-        Some(5) if extended => {
+        Some(5 | 10) if extended => {
             if row.param_bits > 0 {
                 return Err(Why::ParamNotWorded);
             }
@@ -1338,6 +1349,16 @@ fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, valu
         Some(23) => {
             let name = names.monsters.get(&param).ok_or(Why::NoName)?;
             positional(template(false)?, &[Arg::Int(value), Arg::Str(name)]).ok_or(Why::Template)
+        }
+        // "20% to Damage versus" and the monster type the parameter names.
+        Some(22) if extended => {
+            let (tmpl, value) = (template(false)?, int(value)?);
+            let name = names.monster_types.get(&param);
+            if let Some(line) = name.and_then(|name| sprintf(tmpl, &[Arg::Int(value.into()), Arg::Str(name)])) {
+                return Ok(line);
+            }
+            let line = format_descfunc_12(tmpl, value).ok_or(if name.is_none() { Why::NoName } else { Why::Template })?;
+            Ok(name.map_or(line.clone(), |name| format!("{line} {name}")))
         }
         Some(f) => Err(Why::Func(f)),
         None => Err(Why::Template),
@@ -2045,7 +2066,19 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
         assert_eq!(line(50), line(50), "min == max: one line");
     }
 
-    /// descfuncs 10, 22 and 23 are not worded (module note): never a blank or half-formatted line, the raw stat is kept.
+    #[test]
+    fn a_monster_type_line_names_the_type_and_ten_counts_in_128ths() {
+        let t = ranged_fixture();
+        let mut names = names();
+        let strings = HashMap::from([("Un".to_owned(), "Undead".to_owned())]);
+        names.monster_types = monster_type_names("type\tstrplur\t*eol\n\t\t0\nundead\tUn\t0\ndemon\t\t0\n", &strings);
+        let line = |id, param, value| snapshot(Some(&t), &property_lines_with_level(Some(&t), &names, &StatSource::Lists { stats: vec![s(id, param, value)], complete: true }, None));
+        assert_eq!(line(305, 1, 20), ["20% Fixture Type Undead"]);
+        assert_eq!(line(305, 2, 20), ["?fx_montype[2] 20 (NoName)"], "a text that needs the name");
+        assert_eq!(line(300, 0, 64), ["50% Fixture Ten"]);
+    }
+
+    /// Outside D2R rules descfuncs 10, 22 and 23 are not worded (module note): never a blank or half-formatted line.
     #[test]
     fn descfuncs_10_22_23_stay_unknown_never_blank() {
         let t = ranged_fixture();
@@ -2059,6 +2092,9 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
             (306, 12, 3, "?item_reanimate[12] 3 (NoName)"),
         ] {
             for extended in [false, true] {
+                if extended && id != 306 {
+                    continue;
+                }
                 let out = ranged_line(&t, s(id, param, value), extended);
                 assert_eq!(out, [expected], "stat {id} param {param} value {value} extended {extended}");
                 assert!(!out[0].trim().is_empty() && !out[0].contains("%d") && !out[0].contains("%s"));
@@ -2098,12 +2134,12 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
             [
                 "Hit Causes Monster to Flee 50%",
                 "Repairs 1 durability in 20 seconds",
-                "?fx_ten 5 (Func(10))",
+                "3% Fixture Ten",
                 "?fx_time17 5 (ByTime)",
                 "?fx_time18 5 (ByTime)",
                 "?fx_plain17 5 (Func(17))",
                 "?fx_plain18 5 (Func(18))",
-                "?fx_montype[1] 5 (Func(22))",
+                "?fx_montype[1] 5 (NoName)",
                 "?item_reanimate[1] 5 (NoName)",
             ]
         );

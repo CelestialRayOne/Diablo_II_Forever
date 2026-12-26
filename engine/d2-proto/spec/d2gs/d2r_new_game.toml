@@ -1,0 +1,10 @@
+doc = """The host starts another game with the same players. Server to client, only on a session with CAP_D2RLOADER.
+The host's client leaves and hosts again; the others are asked to follow once this game has ended."""
+seq = [
+  { id = "opcode", contents = [0xf2] },
+  { id = "yours", type = "u1", valid = { max = 1 }, doc = "1 = the recipient is the host" },
+]
+
+[meta]
+id = "d2r_new_game"
+endian = "le"

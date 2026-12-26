@@ -524,7 +524,7 @@ impl Loot {
             4 => return Status::BadParams,
             2 if self.inventory(client).interact_target == InteractTarget::Player => {}
             2 => return Status::BadParams,
-            5 | 6 if self.data.tables.inventory_grids.is_extra_page(buffer as u8) => {}
+            _ if u8::try_from(buffer).is_ok_and(|page| self.data.tables.inventory_grids.is_extra_page(page)) => {}
             _ => return Status::BadData,
         }
         let page = buffer as u8;

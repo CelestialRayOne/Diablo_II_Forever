@@ -1042,6 +1042,10 @@ pub fn copy_profile(profile: &Profile) -> Result<(), String> {
     clipboard::write(text)
 }
 
+pub fn copy_text(text: &str) -> Result<(), String> {
+    clipboard::write(text)
+}
+
 pub fn clipboard_text() -> Option<String> {
     clipboard::read().ok()
 }

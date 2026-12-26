@@ -290,6 +290,11 @@ struct ShapedGlyph {
     slot: GlyphSlot,
 }
 
+/// The font of a face. A face these fonts do not have draws with the first.
+fn face_of(faces: &[FontArc], face: Face) -> &FontArc {
+    faces.get(face.index()).unwrap_or(&faces[0])
+}
+
 pub struct Fonts {
     faces: Vec<FontArc>,
     pub atlas: Atlas,
@@ -299,7 +304,7 @@ pub struct Fonts {
 impl Fonts {
     pub fn new(assets: &Assets) -> Result<Self, String> {
         // shared handles: no font bytes are copied per Fonts (BlizzardGlobal is 8 MB)
-        let faces = Face::ALL.into_iter().map(|f| assets.font(f).ok_or_else(|| format!("font {f:?}: not loaded"))).collect::<Result<_, _>>()?;
+        let faces = Face::ALL.into_iter().chain(assets.mod_faces()).map(|f| assets.font(f).ok_or_else(|| format!("font {f:?}: not loaded"))).collect::<Result<_, _>>()?;
         Ok(Fonts { faces, atlas: Atlas::new(), shaped: Vec::new() })
     }
 
@@ -320,12 +325,12 @@ impl Fonts {
     }
 
     fn scale(&self, face: Face, em_px: f32) -> PxScale {
-        Self::scale_for_face(&self.faces[face as usize], em_px)
+        Self::scale_for_face(face_of(&self.faces, face), em_px)
     }
 
     /// Pixel width of `text` at `em_px` pixels per em.
     pub fn measure(&self, face: Face, em_px: f32, kerning: f32, text: &str) -> f32 {
-        let f = &self.faces[face as usize];
+        let f = face_of(&self.faces, face);
         let sf = f.as_scaled(self.scale(face, em_px));
         let mut w = 0.;
         let mut prev: Option<GlyphId> = None;
@@ -343,7 +348,7 @@ impl Fonts {
     /// Ink bounds `[x0, y0, x1, y1]` (pixels) of one line at `em_px`, relative to the pen on the baseline (y down),
     /// placed like [`Fonts::draw`] places the glyphs. None for a line without ink.
     pub fn ink(&self, face: Face, em_px: f32, kerning: f32, text: &str) -> Option<[f32; 4]> {
-        let f = &self.faces[face as usize];
+        let f = face_of(&self.faces, face);
         let scale = self.scale(face, em_px);
         let sf = f.as_scaled(scale);
         let mut x = 0.;
@@ -369,14 +374,14 @@ impl Fonts {
     /// rule): the face height (ascender - descender + line gap, font units, as FreeType reads it from `hhea` or, with
     /// `USE_TYPO_METRICS`, OS/2) scaled in 16.16 / 26.6 fixed point and rounded to a whole pixel (`FT_PIX_ROUND`).
     pub fn line_height(&self, face: Face, em: f32) -> f32 {
-        let f = &self.faces[face as usize];
+        let f = face_of(&self.faces, face);
         let units = f.ascent_unscaled() - f.descent_unscaled() + f.line_gap_unscaled();
         ft_height_px(units.round() as i64, f.units_per_em().unwrap_or(1000.) as i64, em)
     }
 
     /// Ascent / descent (pixels) at `em_px`.
     pub fn metrics(&self, face: Face, em_px: f32) -> (f32, f32) {
-        let sf = self.faces[face as usize].as_scaled(self.scale(face, em_px));
+        let sf = face_of(&self.faces, face).as_scaled(self.scale(face, em_px));
         (sf.ascent(), sf.descent())
     }
 
@@ -442,7 +447,7 @@ impl Fonts {
     pub fn draw_bounds(&mut self, list: &mut DrawList, text: &str, style: &Style, area: Rect, scale: f32) -> (f32, Option<Rect>) {
         let start = list.quads.len();
         let em = em_px(style.size, scale);
-        let f = &self.faces[style.face as usize];
+        let f = face_of(&self.faces, style.face);
         let sf = f.as_scaled(Self::scale_for_face(f, em));
         let (asc, desc) = (sf.ascent(), sf.descent());
         let size_key = (em * 4.).round() as u32;
@@ -526,7 +531,7 @@ mod point_size_tests {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{em_px, ATLAS_H, ATLAS_W, Atlas, Fonts, HAlign, Style, VAlign};
+    use super::{em_px, face_of, ATLAS_H, ATLAS_W, Atlas, Fonts, HAlign, Style, VAlign};
     use crate::assets::Face;
     use crate::draw::{raster, DrawList, Rect, Tex};
     use ab_glyph::{Font, FontArc, GlyphId, ScaleFont};
@@ -759,7 +764,7 @@ pub(crate) mod tests {
         };
         let baseline = top + asc;
         let emit_line = |fonts: &mut Fonts, list: &mut DrawList, pen: [f32; 2], color: [f32; 4]| {
-            let f = fonts.faces[style.face as usize].clone();
+            let f = face_of(&fonts.faces, style.face).clone();
             let sf = f.as_scaled(fonts.scale(style.face, em));
             let size_key = (em * 4.).round() as u32;
             let slot_scale = fonts.scale(style.face, size_key as f32 / 4.);

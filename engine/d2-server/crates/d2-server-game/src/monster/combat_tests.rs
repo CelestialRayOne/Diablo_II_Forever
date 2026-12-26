@@ -930,6 +930,7 @@ fn area_with_zombie() -> Area {
 }
 
 #[test]
+#[ignore = "requires a local Legacy Diablo II install via D2_SERVER_TEST_DATA"]
 fn sanctuary_cleanup_preserves_life_for_later_corpse_reveals() {
     let mut area = area_with_zombie();
     let victim = area.st.units.iter().find(|u| u.kind == UNIT_MONSTER && u.guid == ZOMBIE_GUID).unwrap().id;

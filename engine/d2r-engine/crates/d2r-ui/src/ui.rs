@@ -457,7 +457,7 @@ impl<'a> Ui<'a> {
         result
     }
 
-    fn over(&self, r: Rect) -> bool {
+    pub(crate) fn over(&self, r: Rect) -> bool {
         !self.blocked && r.contains(self.input.cursor) && self.list.clip().is_none_or(|c| c.contains(self.input.cursor))
     }
 

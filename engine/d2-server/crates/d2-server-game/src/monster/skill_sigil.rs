@@ -49,6 +49,11 @@ impl Ctx<'_> {
         true
     }
 
+    /// The `Radius` formula of missiles.txt.
+    pub(super) fn missile_radius(&mut self, owner: UnitId, seed: &mut Seed, missile: &MissileRow, level: i32) -> i32 {
+        missile.radius_calc.map_or(0, |offset| self.eval_missile_calc(owner, Some(seed), offset, missile, level).clamp(0, 0x7fff))
+    }
+
     pub(super) fn sigil_step(&mut self, guid: u32, flight: &mut Flight, missile: &MissileRow) {
         let at = cell(flight.fixed);
         if !self.missile_owner_present(flight.owner) || flight.level <= 0 {
@@ -59,7 +64,8 @@ impl Ctx<'_> {
         }
         if missile.srv_do_func == 39 {
             // Hit 11 creates the one-frame collapse. Both use the native
-            // radius and damage formulas.
+            // radius and damage formulas, the radius with the owner's skills of this moment.
+            flight.radius = self.missile_radius(flight.owner, &mut flight.seed, missile, flight.level);
             if flight.radius > 0 {
                 self.area_missile_pulse(guid, flight, missile, at);
             }

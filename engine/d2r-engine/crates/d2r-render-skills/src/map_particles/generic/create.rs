@@ -2,8 +2,9 @@
 use super::{Create, Ctx, Launch, Registry, Tables};
 use crate::map_particles::castapi::{modelmissile, CastInput};
 use crate::map_particles::cast::{
-    caster_programs, explosion_plan, hd_missile, int, missile_unit_plan_at, sorceress_hit_overlay_plan, wall_hit_missiles, Creation, MissilePlan, Read, SubPlan, SubRole, MISSILES_TXT, SKILLS_TXT,
+    caster_programs, explosion_plan, overlay_on_caster, hd_missile, int, missile_unit_plan_at, sorceress_hit_overlay_plan, wall_hit_missiles, CasterPlan, Creation, MissilePlan, Read, SubPlan, SubRole, MISSILES_TXT, SKILLS_TXT,
 };
+use crate::map_particles::entity_vfx::EntityVfx;
 use crate::map_particles::diablo::{classic_subtiles_per_frame, CLASSIC_HZ};
 use crate::skill_identity::retail;
 
@@ -100,7 +101,7 @@ fn chain(cx: &Ctx, creation: Creation, column: &'static str, extra_vel: i32, col
         let own = row.get("Missile").map_or(name, String::as_str);
         match cx.unit_plan(own) {
             Ok(unit) => plan.subs.push(SubPlan { role: SubRole::Unit, plan: unit }),
-            Err(e) if is_zero_program_error(row, &e) => {
+            Err(e) if is_zero_program_error(&e) => {
                 if try_register_model_missile(cx, own) {
                     let unit = empty_row_plan_mode(cx, row, Creation::Single, 0, None, true).map_err(|err| format!("{c} {name}: {err}"))?;
                     plan.subs.push(SubPlan { role: SubRole::Unit, plan: unit });
@@ -121,7 +122,7 @@ pub(crate) fn table_launches(plan: &MissilePlan, cast: &CastInput) -> Result<Vec
         Creation::Single => vec![cast.facing],
         Creation::Ring => (0..crate::map_particles::diablo::RING_X.len()).map(crate::map_particles::diablo::ring_dir).collect(),
     };
-    Ok(dirs.into_iter().enumerate().map(|(index, dir)| Launch { index, anchor: cast.origin, dir, delay_s: 0.0 }).collect())
+    Ok(dirs.into_iter().enumerate().map(|(index, dir)| Launch { index, anchor: cast.origin, dir, delay_s: 0.0, spiral: false }).collect())
 }
 
 /// The chain of `skill` from the installed tables (the old `cast::plan`); `Err` names the first missing link.
@@ -138,10 +139,9 @@ fn has_carrier_hooks(row: &super::Row) -> bool {
         || (int(row, "AlwaysExplode") == Some(1) && row.get("ExplosionMissile").is_some_and(|s| !s.trim().is_empty()))
 }
 
-fn is_zero_program_error(row: &super::Row, error: &str) -> bool {
-    error.ends_with(": no program")
-        || (error.contains(" has no entry for ")
-            && row.get("CelFile").is_some_and(|v| v.trim().eq_ignore_ascii_case("null")))
+/// A missile without an HD entry is not seen, whatever its CelFile names; its functions run all the same.
+fn is_zero_program_error(error: &str) -> bool {
+    error.ends_with(": no program") || error.contains(" has no entry for ")
 }
 
 fn resolved_with_range(cx: &Ctx, m: &super::Row, range_override: Option<i32>) -> Result<super::Row, String> {
@@ -222,7 +222,7 @@ pub(crate) fn row_plan_for_generic_at(
 ) -> Result<MissilePlan, String> {
     match row_plan_at(cx, m, creation, extra_vel, range_override) {
         Ok(plan) => Ok(plan),
-        Err(e) if is_zero_program_error(m, &e) => {
+        Err(e) if is_zero_program_error(&e) => {
             let missile = m.get("Missile").map(String::as_str).unwrap_or("");
             if try_register_model_missile(cx, missile) {
                 return empty_row_plan_mode(cx, m, creation, extra_vel, range_override, true);
@@ -241,10 +241,11 @@ pub(crate) fn row_plan_for_generic(cx: &Ctx, m: &super::Row, creation: Creation,
 }
 
 #[allow(dead_code)]
+/// The plan of a missile another one leaves; None when it is not seen and does nothing.
 pub(crate) fn child_row_plan(cx: &Ctx, m: &super::Row, range_override: Option<i32>) -> Result<Option<MissilePlan>, String> {
     match row_plan_for_generic_at(cx, m, Creation::Single, 0, range_override) {
         Ok(plan) => Ok(Some(plan)),
-        Err(e) if is_zero_program_error(m, &e) && m.get("CelFile").is_some_and(|c| c.trim().eq_ignore_ascii_case("null")) => Ok(None),
+        Err(e) if is_zero_program_error(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -267,6 +268,20 @@ fn row_plan(cx: &Ctx, m: &super::Row, creation: Creation, extra_vel: i32) -> Res
 /// Missile chain of the creation row `column`: hit radii, sub-missiles, wall hits, caster overlay.
 pub(crate) fn table_chain(cx: &Ctx, creation: Creation, column: &str, extra_vel: i32) -> Result<MissilePlan, String> {
     table_chain_with_options(cx, creation, column, extra_vel, false)
+}
+
+/// The overlays of a cast: start function 15 shows its prgoverlay along with the castoverlay.
+fn start_overlays(read: Read, s: &std::collections::BTreeMap<String, String>) -> Result<Option<(CasterPlan, Vec<EntityVfx>)>, String> {
+    let cast = caster_programs(read, s)?;
+    let Some(channel) = s.get("prgoverlay").filter(|v| !v.is_empty() && int(s, "cltstfunc") == Some(15)) else { return Ok(cast) };
+    let (caster, programs) = overlay_on_caster(read, s, channel)?;
+    Ok(Some(match cast {
+        Some((first, mut all)) => {
+            all.extend(programs);
+            (first, all)
+        }
+        None => (caster, programs),
+    }))
 }
 
 fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_vel: i32, allow_empty: bool) -> Result<MissilePlan, String> {
@@ -407,7 +422,8 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
             }
         }
     }
-    match caster_programs(read, s) {
+    let overlays = if retail(skill) { caster_programs(read, s) } else { start_overlays(read, s) };
+    match overlays {
         Ok(Some((caster, programs))) => {
             plan.caster = Some(caster);
             plan.add_caster_layers(programs);
@@ -496,6 +512,26 @@ mod tests {
     }
 
     #[test]
+    fn start_function_15_adds_its_overlay_to_the_overlay_of_the_cast() {
+        let mut files = files();
+        let entity = |name: &str| serde_json::json!({"entities": [{"name": "root", "components": [{"type": "VfxDefinitionComponent", "filename": name}]}]}).to_string().into_bytes();
+        files.insert(crate::map_particles::castapi::castoverlay::OVERLAY_TXT.into(), b"overlay\tCharacter\ncast\tcommon\nchannel\tcommon\n".to_vec());
+        files.insert("data/hd/overlays/common/cast.json".into(), entity("fx/cast.particles"));
+        files.insert("data/hd/overlays/common/channel.json".into(), entity("fx/channel.particles"));
+        let rows = "skill\t*Id\tsrvmissile\tcltstfunc\tcastoverlay\tprgoverlay\na\t901\tgenbolt\t15\tcast\tchannel\nb\t902\tgenbolt\t15\t\tchannel\nc\t903\tgenbolt\t1\tcast\tchannel\n";
+        files.insert(SKILLS_TXT.into(), rows.into());
+        let read = |rel: &str| files.get(rel).cloned().ok_or(format!("{rel}: missing"));
+        let tables = Tables::read(&read).unwrap();
+        let shown = |skill| {
+            let (_, programs) = start_overlays(&read, tables.skill(skill).unwrap()).unwrap().unwrap();
+            programs.into_iter().map(|vfx| vfx.program).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(901), ["fx/cast.particles", "fx/channel.particles"]);
+        assert_eq!(shown(902), ["fx/channel.particles"]);
+        assert_eq!(shown(903), ["fx/cast.particles"]);
+    }
+
+    #[test]
     fn ring_creation_adds_calc1_to_the_velocity() {
         let plan = plan_of(904).unwrap();
         assert_eq!((plan.creation, plan.missile.as_str(), plan.vel), (Creation::Ring, "genbolt", 16 + 8 + 5));
@@ -577,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn child_row_plan_skips_dead_null_but_keeps_broken_non_null_error() {
+    fn a_child_that_shows_nothing_is_left_out() {
         let mut files = files();
         let orig = String::from_utf8(files[MISSILES_TXT].clone()).unwrap();
         let mut lines: Vec<String> = orig.lines().enumerate().map(|(i, l)| if i == 0 { format!("CelFile\t{l}") } else { format!("\t{l}") }).collect();
@@ -587,7 +623,7 @@ mod tests {
         let tables = Tables::read(&read).unwrap();
         let cx = Ctx { read: &read, tables: &tables, skill: tables.skill(901).unwrap(), id: 901, name: "gen", lvl: 1 };
         assert!(child_row_plan(&cx, tables.missile("nullchild").unwrap(), Some(12)).unwrap().is_none());
-        assert_eq!(child_row_plan(&cx, tables.missile("deathstub").unwrap(), None).unwrap_err(), "data/hd/missiles/death_sentry.json: no program");
+        assert!(child_row_plan(&cx, tables.missile("deathstub").unwrap(), None).unwrap().is_none());
         let arrow = child_row_plan(&cx, tables.missile("GenArrow").unwrap(), Some(15)).unwrap().unwrap();
         assert!(arrow.model_missile && arrow.range_frames == 15.0);
     }
@@ -596,7 +632,7 @@ mod tests {
     fn launches_are_one_missile_or_the_64_ring() {
         let c = cast([4.0, 0.0, 6.0], [4.0, 0.0, 30.0]);
         let one = table_launches(&plan_of(901).unwrap(), &c).unwrap();
-        assert_eq!(one, [Launch { index: 0, anchor: [4.0, 0.0, 6.0], dir: [0.0, 0.0, 1.0], delay_s: 0.0 }]);
+        assert_eq!(one, [Launch { index: 0, anchor: [4.0, 0.0, 6.0], dir: [0.0, 0.0, 1.0], delay_s: 0.0, spiral: false }]);
         let ring = table_launches(&plan_of(904).unwrap(), &c).unwrap();
         assert_eq!(ring.len(), 64);
         assert_eq!(ring[0].dir, crate::map_particles::diablo::ring_dir(0));

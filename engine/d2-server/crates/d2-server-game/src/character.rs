@@ -3641,7 +3641,7 @@ impl CharacterAdmission {
             golem,
             hireling_items,
             waypoints,
-            skill_spends: Default::default(),
+            skill_spends: Default::default(), mod_data: Default::default(),
             created: self.slot.created,
             corpse,
             // JoinAct uses the act byte for the game's difficulty.

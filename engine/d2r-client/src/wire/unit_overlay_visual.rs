@@ -312,7 +312,7 @@ pub fn state_commands(
                 }
                 // The local Druid plays `wolf_into` (198) and `bear_into` (200) via `druid::Morph`
                 // on cast; remote Druids and non-Druid Beast/Wolfhowl users use `OVERLAY_ASSETS` here.
-                world.hud.class == Some(5) && matches!(id, 198 | 200) && std::env::var("D2R_MORPH").map_or(true, |v| v.trim() != "0")
+                world.hud.class == Some(5) && matches!(*state, 139 | 140) && matches!(id, 198 | 200) && std::env::var("D2R_MORPH").map_or(true, |v| v.trim() != "0")
             };
             let mut out = Vec::new();
             if let Some(asset) = cast_asset.filter(|asset| !owned_elsewhere(asset.id)) {

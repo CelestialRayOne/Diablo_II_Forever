@@ -2,7 +2,7 @@
 
 use super::*;
 use d2_gs::{
-    d2r::{self, ALL_CAPABILITIES, PROFILE_LEN, Profile, REQUIRED_CAPABILITIES},
+    d2r::{self, ALL_CAPABILITIES, ModHandshake, ModManifest, ModReject, PROFILE_LEN, Profile, REQUIRED_CAPABILITIES},
     open_game::{self, D2R_UPLOAD_LIMIT, PART_MAX},
 };
 use std::net::{Shutdown, SocketAddr};
@@ -203,6 +203,7 @@ fn pipelined_native_upload_and_join_act_cross_the_queue_and_return_on_stop() {
         let selection = PROFILE.select(&hello).unwrap();
         socket.write_all(&selection[..3]).unwrap();
         let mut burst = selection[3..].to_vec();
+        burst.extend(ModHandshake::default().encode().unwrap());
         burst.extend(logon());
         for part in open_game::upload_parts_d2r(&save).unwrap() {
             burst.extend(ClientMessage::SaveUpload(part).encode());
@@ -212,6 +213,8 @@ fn pipelined_native_upload_and_join_act_cross_the_queue_and_return_on_stop() {
         let mut result = [0; PROFILE_LEN];
         socket.read_exact(&mut result).unwrap();
         PROFILE.accepted(&result).unwrap();
+        expect_bytes(&mut socket, &ModManifest::default().encode().unwrap());
+        assert!(ModReject::read_from(&mut socket).unwrap().accepted);
         expect_bytes(&mut socket, &open_game::GREETING_RAW);
         expect_bytes(&mut socket, &readiness());
         expect_bytes(

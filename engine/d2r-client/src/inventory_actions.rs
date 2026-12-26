@@ -1847,6 +1847,7 @@ impl InventoryActions {
 
 pub const ITEMTYPES: &str = "data/global/excel/itemtypes.txt";
 pub const PLAYERCLASS: &str = "data/global/excel/playerclass.txt";
+pub const CHARSTATS: &str = "data/global/excel/charstats.txt";
 pub const BELTS: &str = "data/global/excel/belts.txt";
 
 /// Why an equip is kept local. Nothing was sent.
@@ -1943,6 +1944,8 @@ pub struct ItemRules {
     types: HashMap<String, TypeRow>,
     classes: Vec<String>,
     belts: Option<BeltTable>,
+    /// The item type the Warlock may hold beside a two-handed melee weapon; empty allows any.
+    levitation_off_hand: String,
     notes: Vec<String>,
 }
 
@@ -1997,7 +2000,15 @@ impl ItemRules {
         let mut rules = Self::parse([get(0), get(1), get(2)], get(3), get(4), get(5));
         notes.append(&mut rules.notes);
         rules.notes = notes;
+        rules.set_off_hand(&read(CHARSTATS).unwrap_or_default());
         rules
+    }
+
+    fn set_off_hand(&mut self, charstats: &str) {
+        let t = Tsv::parse(charstats);
+        let class = t.col("class");
+        self.levitation_off_hand = t.rows.iter().find(|row| cell(row, class).eq_ignore_ascii_case("warlock"))
+            .map(|row| cell(row, t.col("TwoHandedOffHandRestrictItemType")).to_ascii_lowercase()).unwrap_or_default();
     }
 
     /// Builds the rules from table texts (`None` = unreadable). `items` = weapons, armor, misc.
@@ -2151,7 +2162,7 @@ impl ItemRules {
 
     /// Legacy hand compatibility for `class`, with D2R parity unverified. Launchers pair with their
     /// own ammunition (`Shoots` in the other's type chain). Other quivers fail. Two-handed weapons
-    /// require both hands except `1or2handed` for Barbarians. Only Barbarians and Assassins with two
+    /// require both hands except `1or2handed` for Barbarians and the Warlock's melee weapons. Only Barbarians and Assassins with two
     /// `h2h` weapons can dual wield. Otherwise exactly one item must be a weapon. Missing facts give `None`.
     pub fn hands_compatible(&self, a: &LiveItem, b: &LiveItem, class: Option<u8>) -> Option<bool> {
         const BARBARIAN: u8 = 4;
@@ -2173,8 +2184,15 @@ impl ItemRules {
                 (true, true) => class? != BARBARIAN,
             })
         };
-        if two(base_a)? || two(base_b)? {
-            return Some(false);
+        // The Warlock levitates a two-handed melee weapon, which leaves a hand for the type his class row names.
+        const WARLOCK: u8 = 7;
+        for (base, chain, beside) in [(base_a, &chain_a, &chain_b), (base_b, &chain_b, &chain_a)] {
+            if two(base)? {
+                let only = &self.levitation_off_hand;
+                if class? != WARLOCK || !chain.contains("mele") || !(only.is_empty() || beside.contains(only)) {
+                    return Some(false);
+                }
+            }
         }
         let (weapon_a, weapon_b) = (chain_a.contains("weap"), chain_b.contains("weap"));
         Some(match (weapon_a, weapon_b) {
@@ -2754,6 +2772,16 @@ mod tests {
         assert_eq!(pair("sbw", "cqv", sorc), Some(false), "a bow with bolts");
         assert_eq!(pair("ssd", "aqv", sorc), Some(false), "arrows beside a sword");
         assert_eq!(pair("buc", "buc", sorc), Some(false), "two non-weapons");
+        let warlock = Some(7);
+        assert_eq!(pair("sst", "buc", warlock), Some(true), "the Warlock levitates a staff");
+        assert_eq!(pair("sst", "ssd", warlock), Some(false), "never two weapons");
+        assert_eq!(pair("sbw", "buc", warlock), Some(false), "a bow is no melee weapon");
+        let mut limited = r.clone();
+        limited.set_off_hand("class\tTwoHandedOffHandRestrictItemType\nSorceress\t\nWarlock\tgrim\n");
+        assert_eq!(limited.hands_compatible(&it("sst"), &it("buc"), warlock), Some(false), "only a grimoire");
+        assert_eq!(limited.hands_compatible(&it("ssd"), &it("buc"), warlock), Some(true), "a one-handed weapon goes with any shield");
+        limited.set_off_hand("class\tTwoHandedOffHandRestrictItemType\nWarlock\tshie\n");
+        assert_eq!(limited.hands_compatible(&it("buc"), &it("sst"), warlock), Some(true));
         // Installed weapons.txt writes a one-handed weapon's 0 as a blank cell (170 rows); a missing column is unknown.
         assert_eq!(pair("unk", "buc", sorc), Some(true), "a blank 2handed cell is one-handed");
         let no_columns = rules();

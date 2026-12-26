@@ -165,7 +165,7 @@ pub struct Snapshot {
     pub shared_negotiated: bool,
     pub shared_bank: Option<Arc<SharedBank>>,
     /// The local player's items on the `player-pages` extra pages, by page id, at bag cells; None: none known.
-    pub extra_pages: Option<Arc<[(u8, Vec<ItemView>)]>>,
+    pub extra_pages: Option<(u8, Arc<[ItemView]>)>,
     pub chronicle: Option<Arc<ChronicleView>>,
     pub stash_clicks: Option<Arc<[crate::inventory_actions::StashClick]>>,
     /// ui: the Horadric Cube, Some only while the game state owner holds the server's cube open (0x77 21,

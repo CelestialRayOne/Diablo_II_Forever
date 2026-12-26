@@ -355,7 +355,8 @@ impl LiveWorld {
                 seats.insert(client.guid, seat);
             }
         }
-        Arc::new(DeferredDevHost::new(self.seated_host(), players).with_seats(seats))
+        let seat = self.seated_host().filter(|_| self.area.st.rules.data_profile().settings().cheats);
+        Arc::new(DeferredDevHost::new(seat, players).with_seats(seats))
     }
 
     /// The session policy and the players with a bound shared stash.
@@ -623,7 +624,7 @@ impl LiveWorld {
     }
 
     /// Award `experience` through the level-up path, one class level per step.
-    fn grant_experience(&mut self, index: usize, experience: u64) {
+    pub(super) fn grant_experience(&mut self, index: usize, experience: u64) {
         let mut remaining = experience;
         while remaining > 0 {
             let before = self.area.st.units.iter().find(|unit| unit.client == Some(index)).map_or(0, |unit| unit.stat(STAT_EXPERIENCE));

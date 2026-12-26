@@ -52,9 +52,9 @@ pub(crate) trait SkillUnit {
     }
 }
 
-/// Scale from minimum to maximum with diminishing returns.
+/// Scale from minimum to maximum with diminishing returns. Level -6 has no value and gives the minimum.
 pub(crate) fn diminishing(level: i32, min: i32, max: i32) -> i32 {
-    let value = (level * 0x6E / (level + 6)).wrapping_mul(max - min) / 100 + min;
+    let value = (level * 0x6E).checked_div(level + 6).unwrap_or(0).wrapping_mul(max - min) / 100 + min;
     if value <= max { value } else { max }
 }
 

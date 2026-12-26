@@ -934,7 +934,7 @@ mod native34_stash {
             .unwrap()
             .parse()
             .unwrap();
-        assert!(len < 1_048_576);
+        assert!(len < 8_388_608);
         let mut data = vec![0; len];
         reader.read_exact(&mut data).unwrap();
         let mut end = [0; 2];

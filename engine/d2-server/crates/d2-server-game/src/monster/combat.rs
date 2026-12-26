@@ -3536,6 +3536,16 @@ impl Ctx<'_> {
     /// Point launch (flags 0x21) assigns a GUID and uses one game draw for the seed. Set velocity,
     /// range and activation before damage stats and pierce.
     pub(crate) fn creating_missile(&mut self, player: UnitId, args: &MissileArgs) -> Option<u32> {
+        let asked = crate::mod_hooks::ask(crate::mod_hooks::MISSILE_MADE, || {
+            serde_json::json!({ "owner": [self.u(player).kind, self.u(player).guid], "missile": args.id, "skill": args.skill, "level": args.level, "x": args.aim.0, "y": args.aim.1 })
+        })?;
+        let asked = |key, own| crate::mod_hooks::whole(&asked, key, own);
+        let args = &MissileArgs {
+            id: usize::try_from(asked("missile", args.id as i32)).unwrap_or(args.id),
+            level: asked("level", args.level),
+            aim: (asked("x", args.aim.0), asked("y", args.aim.1)),
+            ..*args
+        };
         self.in_cast(player, args.skill, Some(args.level), false, |ctx| ctx.create_missile(player, args))
     }
 
@@ -3616,9 +3626,7 @@ impl Ctx<'_> {
                 stats.insert(cstat::PIERCE_IDX.into(), count);
             }
         }
-        let radius = row.radius_calc.map_or(0, |offset| {
-            self.eval_missile_calc(player, Some(&mut seed), offset, &row, level).clamp(0, 0x7fff)
-        });
+        let radius = self.missile_radius(player, &mut seed, &row, level);
         let mut flight = Flight {
             owner: player,
             missile: id,
@@ -3886,6 +3894,32 @@ impl Ctx<'_> {
             if holds(room) && !old.is_some_and(holds) {
                 client.queue_packet(&bytes);
             }
+        }
+    }
+
+    /// Tells the clients that see the missile's room of a bolt flying to `aim`. The skill marks it as one that they draw whole.
+    pub(super) fn show_bolt(&mut self, guid: u32, aim: (i32, i32)) {
+        let Some(flight) = self.st.combat.flights.get(&guid) else { return };
+        let (Some(room), Some(owner)) = (flight.room, missile_owner(self.st, flight.owner)) else { return };
+        let (x, y) = cell(flight.fixed);
+        let packet = s2c::Missile {
+            zero_01: flight.skill as i32 + 1,
+            missile: flight.missile as u16,
+            x,
+            y,
+            first_x: aim.0,
+            first_y: aim.1,
+            current_frame: flight.remaining.clamp(1, 0x7fff) as i16,
+            unit_type: owner.kind as u8,
+            unit_id: owner.guid as i32,
+            level: flight.level.clamp(1, 255) as u8,
+            pierce: 0,
+        };
+        let Some(game) = self.game.as_deref_mut() else { return };
+        flush_direct(self.st, game);
+        let bytes = d2_gs::d2gs_messages::ServerMessage::Missile(packet).encode();
+        for client in game.clients.iter_mut().filter(|client| client.room == Some(room as u32) || client.adjacent_rooms.contains(&(room as u32))) {
+            client.queue_packet(&bytes);
         }
     }
 

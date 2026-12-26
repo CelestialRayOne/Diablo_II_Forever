@@ -198,6 +198,8 @@ pub(in crate::realm_ui) fn parse(line: &str) -> Result<Event, ParseError> {
 pub(in crate::realm_ui) struct NativeCreator {
     pub name: String,
     pub terror_zones: bool,
+    /// The option "wider item drops".
+    pub wide_item_drop: bool,
 }
 
 /// The game a `host` command creates (as `--game-name` does): it exists from the start.
@@ -268,6 +270,7 @@ impl Command {
                     if let Some(creator) = &g.native_creator {
                         game["creator"] = Value::String(creator.name.clone());
                         game["terror_zones"] = Value::Bool(creator.terror_zones);
+                        game["wide_item_drop"] = Value::Bool(creator.wide_item_drop);
                     }
                     game
                 }),

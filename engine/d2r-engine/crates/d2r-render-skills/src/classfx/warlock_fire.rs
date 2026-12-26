@@ -36,7 +36,6 @@ pub const APOCALYPSE: u32 = 401;
 
 const OFF_ENV: &str = "D2R_WARLOCK_FIRE";
 const ROOT: [f32; 4] = [0.0, 0.3826834, 0.0, 0.9238795];
-const WARLOCK_DEMONS: [&str; 3] = ["wargoatman", "warbighead", "warputriddefiler"];
 
 static BLOOD_BOIL_FX: BloodBoilFx = BloodBoilFx;
 static RING_OF_FIRE_FX: RingOfFireFx = RingOfFireFx;
@@ -585,7 +584,11 @@ impl CastSkill for SigilRancorFx {
     }
 
     fn replaces_running(&self) -> Option<&'static str> {
-        Some("skills.txt 396 calc3 = 1 active Sigil: Rancor limit")
+        Some("skills.txt 396 calc3 active Sigil: Rancor limit")
+    }
+
+    fn running_limit(&self) -> usize {
+        super::sigil_limit(SIGIL_RANCOR)
     }
 
     fn plan(&self, read: Read) -> Result<MissilePlan, String> {
@@ -660,10 +663,6 @@ impl CastSkill for SigilRancorFx {
     }
 }
 
-fn is_warlock_demon_monstats(monstats: &str) -> bool {
-    WARLOCK_DEMONS.iter().any(|k| monstats.eq_ignore_ascii_case(k))
-}
-
 struct BloodBoilFx;
 
 impl CastSkill for BloodBoilFx {
@@ -711,7 +710,7 @@ impl CastSkill for BloodBoilFx {
                     if matches!(u.mode, UnitMode::Death | UnitMode::Dead) {
                         return None;
                     }
-                    let is_demon = is_warlock_demon_monstats(&u.monstats);
+                    let is_demon = super::is_warlock_demon(&u.monstats);
                     (is_demon && u.pos.into_iter().all(f32::is_finite)).then_some(u.pos)
                 })
                 .collect()
@@ -811,11 +810,11 @@ mod tests {
         assert!((wave.speed_at(0.7) - 56.25).abs() < 1e-5);
         assert!((wave.path(1.64).0[2] - 56.25).abs() < 1e-4);
 
-        assert!(is_warlock_demon_monstats("wargoatman"));
-        assert!(is_warlock_demon_monstats("WarBigHead"));
-        assert!(is_warlock_demon_monstats("warputriddefiler"));
-        assert!(!is_warlock_demon_monstats("skeleton"));
-        assert!(!is_warlock_demon_monstats("fallen1"));
+        assert!(super::super::is_warlock_demon("wargoatman"));
+        assert!(super::super::is_warlock_demon("WarBigHead"));
+        assert!(super::super::is_warlock_demon("warputriddefiler"));
+        assert!(!super::super::is_warlock_demon("skeleton"));
+        assert!(!super::super::is_warlock_demon("fallen1"));
     }
 
     #[test]

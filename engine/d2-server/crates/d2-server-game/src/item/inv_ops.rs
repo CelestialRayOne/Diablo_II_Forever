@@ -883,12 +883,14 @@ mod tests {
     #[test]
     #[ignore = "requires a local Legacy Diablo II install via D2_SERVER_TEST_DATA"]
     fn extra_page_items_round_trip_through_the_save_list() {
-        use crate::item::inventory_grid::extra_page_tests::extra_config;
+        use crate::item::inventory_grid::{ExtraPage, extra_page_tests::extra_config};
 
         let root = PathBuf::from(std::env::var_os("D2_SERVER_TEST_DATA").expect("set D2_SERVER_TEST_DATA"));
         let mut archives = crate::data_source::DataSource::open_legacy(&root, true).unwrap();
         let mut loot_data = LootData::load(&mut archives).unwrap();
-        loot_data.tables.inventory_grids = loot_data.tables.inventory_grids.clone().with_extra_pages(extra_config()).unwrap();
+        let mut more_pages = extra_config();
+        more_pages.extend([7, 21].map(|page| ExtraPage::new(page, 4, 4, Vec::new()).unwrap()));
+        loot_data.tables.inventory_grids = loot_data.tables.inventory_grids.clone().with_extra_pages(more_pages).unwrap();
         let data = Arc::new(loot_data);
         let character = crate::character::PreparedCharacterTables::read(&mut archives).unwrap();
         let fresh = |seed| {
@@ -899,7 +901,7 @@ mod tests {
         };
 
         let mut loot = fresh(1);
-        let placed = [(40, b"cm1 ", 6, (2, 2)), (41, b"hp1 ", 6, (12, 3)), (42, b"hp1 ", 5, (3, 1)), (43, b"hp1 ", PAGE_INVENTORY, (0, 0))];
+        let placed = [(40, b"cm1 ", 6, (2, 2)), (41, b"hp1 ", 6, (12, 3)), (42, b"hp1 ", 5, (3, 1)), (44, b"hp1 ", 21, (1, 1)), (45, b"hp1 ", 7, (1, 1)), (43, b"hp1 ", PAGE_INVENTORY, (0, 0))];
         for (guid, code, page, pos) in placed {
             let item = make(&data.tables, guid, code, mode::CONTAINER, page, pos, None);
             loot.inventory(0).items.push(item);
@@ -910,14 +912,14 @@ mod tests {
         let d2s = character.write_with_carried(&base, true, &list, 0, 0).unwrap();
         let (range, records) = character.player_items(&d2s).unwrap();
         assert_eq!(&d2s[range], &list[..]);
-        assert_eq!(records.iter().map(|r| r.page).collect::<Vec<_>>(), [7, 7, 6, 1]);
+        assert_eq!(records.iter().map(|r| r.page).collect::<Vec<_>>(), [7, 7, 6, 7, 7, 1]);
 
         let mut restored = fresh(2);
         assert_eq!(restored.restore_carried(0, &records, 0).len(), placed.len());
         assert!(restored.unported.is_empty(), "{:?}", restored.unported);
         restored.end_frame();
         let at = |loot: &mut Loot| loot.inventory(0).items.iter().map(|i| (i.page, i.pos)).collect::<Vec<_>>();
-        assert_eq!(at(&mut restored), [(6, (2, 2)), (6, (12, 3)), (5, (3, 1)), (PAGE_INVENTORY, (0, 0))]);
+        assert_eq!(at(&mut restored), [(6, (2, 2)), (6, (12, 3)), (5, (3, 1)), (21, (1, 1)), (7, (1, 1)), (PAGE_INVENTORY, (0, 0))]);
         assert_eq!(restored.carried_item_list(0), list, "the restored inventory writes the same player list");
     }
 }

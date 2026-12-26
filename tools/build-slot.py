@@ -1,12 +1,16 @@
 """Runs a command when it is its turn: a few at once, first come first served, and only while the machine has CPU and memory to spare.
-QUEUE=<name> uses a queue of its own (the game client: one at a time). A command is stopped before memory runs out."""
-import ctypes, msvcrt, os, pathlib, subprocess, sys, time
+QUEUE=<name> uses a queue of its own (the game client: one at a time; running tests: three). A command is stopped before memory runs out.
+The game client gets a quiet machine: while it waits or runs nothing else starts, and afterwards the others have ten minutes."""
+import atexit, ctypes, msvcrt, os, pathlib, subprocess, sys, time
 NAME = os.environ.get("QUEUE", "")
-SLOTS = 1 if NAME else int(os.environ.get("BUILD_SLOTS", "2"))
+SLOTS = int(os.environ.get("BUILD_SLOTS", "1" if NAME else "2"))
 BUSY = float(os.environ.get("BUSY_PERCENT", "90")); NEED_GB = 9; APART_S = 20
 STOP_GB = float(os.environ.get("STOP_GB", "2"))  # free memory, page file included
 home = pathlib.Path(__file__).resolve().parent.parent / "run" / ("build-slots" + (f"-{NAME}" if NAME else ""))
 queue = home / "queue"; queue.mkdir(parents=True, exist_ok=True)
+builds = home.parent / "build-slots"; builds.mkdir(exist_ok=True); QUIET, REST = builds / "quiet", builds / "quiet-ended"
+QUIET_LOAD = 48; REST_S = 600; PATIENCE_S = 900
+quiet = None; quiet_since = 0
 kernel = ctypes.windll.kernel32
 
 class Memory(ctypes.Structure):
@@ -41,7 +45,27 @@ def first(mine):
         except OSError: return False
     return True
 
+def taken(path):
+    if f := lock(path): f.close()
+    return not f
+
+def machine_is_quiet():
+    """For the client: hold everybody else back, then wait for the builds that run and for free memory."""
+    global quiet, quiet_since
+    if not quiet:
+        if REST.exists() and time.time() - REST.stat().st_mtime < REST_S: return False
+        quiet = lock(QUIET); quiet_since = time.time()
+        if not quiet: return False
+    if not any(taken(builds / str(n)) for n in range(2)) and memory().load <= QUIET_LOAD: return True
+    if time.time() - quiet_since > PATIENCE_S: end_quiet()  # let the others work, try again later
+    return False
+
+def end_quiet():
+    global quiet
+    if quiet: REST.write_text(""); quiet.close(); quiet = None
+
 def slot():
+    if not (machine_is_quiet() if NAME == "client" else not taken(QUIET)): return None
     started = home / "started"
     if started.exists() and time.time() - started.stat().st_mtime < APART_S and not NAME: return None
     for n in range(SLOTS):
@@ -55,6 +79,7 @@ while not held:
     held = slot() if first(ticket) else None
     if not held: time.sleep(2)
 waiting.close(); ticket.unlink(missing_ok=True)
+atexit.register(end_quiet)
 child = subprocess.Popen(sys.argv[1:])
 while True:
     try: sys.exit(child.wait(1))

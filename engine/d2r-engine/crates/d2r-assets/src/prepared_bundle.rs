@@ -519,6 +519,14 @@ mod tests {
         d
     }
 
+    /// The next read of `root` starts from the disk, as in a new process. Only `root`: a second store for a folder
+    /// another test is writing to would lose its entries.
+    fn forget(root: &Path) {
+        let mut stores = stores().lock().unwrap();
+        stores.remove(root);
+        stores.remove(&fs::canonicalize(root).unwrap());
+    }
+
     #[test]
     fn bundle_roundtrip_prefix_update_and_crash_recovery() {
         let root = tmp("roundtrip");
@@ -557,7 +565,7 @@ mod tests {
             bin.write_all(&[0xFF, 0x00, 0x12, 0x34, 0x56]).unwrap();
         }
         // Drop cached handle so refresh reloads from disk.
-        stores().lock().unwrap().clear();
+        forget(&root);
         let recovered = get_files(&root, "demo@0123456789abcdef/aaaaaaaaaaaaaaaa").unwrap();
         assert_eq!(recovered.get("INPUT_KEYS.json").map(Vec::as_slice), Some(&b"{}"[..]));
         assert_eq!(get_files(&root, "raw/prep-dxil-terrain-cs/1122334455667788"), Some(f2));
@@ -567,7 +575,7 @@ mod tests {
         let mut bin = fs::read(root.join(BIN_FILE)).unwrap();
         bin[20] ^= 0xFF;
         fs::write(root.join(BIN_FILE), &bin).unwrap();
-        stores().lock().unwrap().clear();
+        forget(&root);
         let _ = get_files(&root, "demo@0123456789abcdef/aaaaaaaaaaaaaaaa");
 
         let _ = fs::remove_dir_all(&root);
@@ -595,7 +603,7 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("blob.bin".into(), noise(4096));
         put_files(&root, key, &files).unwrap();
-        stores().lock().unwrap().clear();
+        forget(&root);
         assert_eq!(get_files(&root, key), Some(files.clone()));
 
         // 1. A wrong index trailer CRC32 still parses (the trailer is not recomputed).
@@ -613,7 +621,7 @@ mod tests {
         let mut bad_len = good_bin.clone();
         bad_len[8] ^= 0x01;
         fs::write(root.join(BIN_FILE), &bad_len).unwrap();
-        stores().lock().unwrap().clear();
+        forget(&root);
         assert_eq!(get_files(&root, key), None);
         fs::write(root.join(BIN_FILE), &good_bin).unwrap();
 
@@ -623,7 +631,7 @@ mod tests {
         bin[12] ^= 0xFF;
         fs::write(root.join(BIN_FILE), &bin).unwrap();
         fs::remove_file(root.join(IDX_FILE)).unwrap();
-        stores().lock().unwrap().clear();
+        forget(&root);
         assert_eq!(get_files(&root, key), Some(files.clone()), "a wrong stored record CRC32 must still load");
 
         // 3. A flipped payload byte inside the raw literals still loads, with the flipped content (no hash).
@@ -634,7 +642,7 @@ mod tests {
             .expect("incompressible payload is stored as raw literals");
         bin[at + 8] ^= 0x5A;
         fs::write(root.join(BIN_FILE), &bin).unwrap();
-        stores().lock().unwrap().clear();
+        forget(&root);
         let mut want = files["blob.bin"].clone();
         want[1008] ^= 0x5A;
         let got = get_files(&root, key).expect("a flipped payload byte must still load");
@@ -645,10 +653,10 @@ mod tests {
         let mut huge_len = bin.clone();
         huge_len[8..12].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
         fs::write(root.join(BIN_FILE), &huge_len).unwrap();
-        stores().lock().unwrap().clear();
+        forget(&root);
         assert_eq!(get_files(&root, key), None);
         fs::write(root.join(BIN_FILE), &bin[..bin.len() - 3]).unwrap();
-        stores().lock().unwrap().clear();
+        forget(&root);
         assert_eq!(get_files(&root, key), None);
         assert!(list_prefix(&root, "demo@1209/").is_empty());
 

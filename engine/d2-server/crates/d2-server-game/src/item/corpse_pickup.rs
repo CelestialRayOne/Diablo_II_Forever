@@ -5,7 +5,7 @@
 //! Recompute requirements with equipment recovered so far. Restart durability and quantity
 //! regeneration for recovered items.
 
-use super::equip::{Wearer, body, check_equip_requirements, find_best_body_loc};
+use super::equip::{Wearer, body, check_equip_requirements, find_best_body_loc, hands_allow_pair};
 use super::generate::{Item, PAGE_NONE, flag, mode};
 use super::ground::Loot;
 use super::pickable::{Pickable, check_if_pickable};
@@ -59,12 +59,7 @@ pub(crate) fn resolve_equip_conflict(tables: &ItemTables, class_id: i32, item: &
     if quiver(c2) > 0 {
         return (is_a(item, quiver(c2)), loc);
     }
-    // Check the two-handed flag without the one-handed exception.
-    let two_handed = |i: &Item| {
-        let row = tables.item(i.class_id);
-        row.is_some_and(|r| r.two_handed()) && !(class_id == CLASS_BARBARIAN && row.is_some_and(|r| r.one_or_two_handed()))
-    };
-    if two_handed(item) || two_handed(c2) {
+    if !hands_allow_pair(tables, class_id, [item, c2]) {
         return (false, loc);
     }
     let weapon = |i: &Item| tables.is_a(i.class_id, item_type::WEAPON);

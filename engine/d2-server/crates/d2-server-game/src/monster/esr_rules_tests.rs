@@ -726,6 +726,28 @@ fn a_cleansing_of_zero_cures_nothing() {
     });
 }
 
+/// Resurrected's fifth parameter is the range of Strafe, its sixth the share of the animation between two arrows.
+#[test]
+fn strafe_goes_back_by_its_sixth_parameter() {
+    use super::warlock_weapon::MIRROR;
+    let mut area = area(ESR);
+    let rows = std::sync::Arc::make_mut(&mut area.st.combat.rules.as_mut().unwrap().skills);
+    let row = &mut rows[MIRROR as usize];
+    // The formula answers 16.
+    row.aurarangecalc = row.calc[7];
+    row.srvmissile[1] = 0;
+    (row.param[4], row.param[5]) = (35, 60);
+    area.with_ctx(|ctx| {
+        ctx.st.frame = 100;
+        ctx.um(PLAYER).anim.gfx_frame = 90 << 8;
+        let first = ctx.u(ZOMBIE).guid as i32;
+        ctx.set_skill_params(PLAYER, [2, UNIT_MONSTER as i32, first]);
+        ctx.dispatch_srvdofunc(PLAYER, MIRROR, 1, 12);
+        // Ten frames in, sixty percent of them back.
+        assert_eq!(ctx.u(PLAYER).anim.gfx_frame, 96 << 8);
+    });
+}
+
 #[test]
 fn a_burst_missile_bursts_on_a_wall() {
     const BANE: i32 = 385;
@@ -1538,7 +1560,7 @@ fn the_left_aura_reads_its_level_and_button_at_every_tick() {
         assert_eq!(aura_states(ctx), [false; 2]);
     });
     with_auras(ESR, LEFT_AURA, 0).with_ctx(|ctx| {
-        ctx.um(PLAYER).mode = mode::DEAD;
+        ctx.um(PLAYER).mode = pmode::DEAD;
         ctx.periodic_skills_callback(PLAYER, esr_left_aura::LEFT_TIMER, 0);
         assert_eq!(ctx.st.combat.left_aura.get(&PLAYER), None, "death ends it");
     });

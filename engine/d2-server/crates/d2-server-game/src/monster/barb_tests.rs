@@ -95,6 +95,23 @@ fn leap_attack_landing(spawns: &[SpawnSpec]) -> Area {
 }
 
 #[test]
+fn a_leap_sends_missiles_all_around_where_it_lands_in_d2r() {
+    use d2_tables::DataProfile;
+    for (profile, ring) in [(DataProfile::D2rLoader, 64), (DataProfile::D2r34Vanilla, 64), (DataProfile::Legacy114d, 0)] {
+        let mut area = leap_attack_landing(&[SpawnSpec { guid: ZOMBIE_GUID, x: 102, y: 100, seed: (1, 2), room: 1, class: None, creation_level: None }]);
+        area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(profile);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let mut rows = rules.skills.to_vec();
+        rows[143] = SkillRow { srvdofunc: 78, native: true, srvmissile: [-1, 0, -1, -1], ..rows[143] };
+        rules.skills = rows.into();
+        rules.missiles = vec![MissileRow { vel: 15, range: 15, ..Default::default() }];
+        area.with_ctx(|ctx| ctx.dispatch_srvdofunc(0, 143, 1, 78));
+        let flights = area.st.combat.flights.values();
+        assert_eq!(flights.filter(|flight| flight.owner == 0 && flight.skill == 143).count(), ring, "{profile}");
+    }
+}
+
+#[test]
 fn point_leap_attack_advances_on_sequence_markers_and_returns_the_precise_path() {
     let mut game = Game { clients: vec![placed_archer()], ..Game::default() };
     game.clients[0].class = 4;

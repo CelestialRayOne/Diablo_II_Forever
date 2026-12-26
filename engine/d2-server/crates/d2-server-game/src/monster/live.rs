@@ -52,6 +52,8 @@ pub(crate) mod ai_view;
 
 mod herald;
 mod mod_bridge;
+mod mod_services;
+pub(crate) use mod_services::{UnitOp, unit_facts};
 pub(crate) use mod_bridge::{BridgeEffects, BridgeHost, SharedStashView, VendorServices};
 mod monster_status;
 
@@ -1007,6 +1009,8 @@ pub(crate) struct Unit {
     /// Authoritative in-transport flag for a dead monster corpse (untargetable while airborne).
     pub(crate) airborne: bool,
     pub(crate) god_mode: bool,
+    /// A monster to try a hero on.
+    pub(crate) training: Option<Box<super::training::Training>>,
     /// The level of the room a world spawn was made in: its death and resurrection count in
     /// that level's monster region wherever it walked since.
     pub(crate) level: Option<i32>,
@@ -5045,6 +5049,7 @@ fn blank_unit(id: UnitId, kind: u32, guid: u32, class_id: i32, seed: Seed) -> Un
         airborne: false,
         arrival_protect_until: None,
         god_mode: false,
+        training: None,
     }
 }
 
@@ -6125,6 +6130,9 @@ impl Ctx<'_> {
 
     /// Run the monster's AI decision.
     fn execute_ai(&mut self, unit: UnitId) {
+        if self.u(unit).training.is_some() {
+            return;
+        }
         let Some(mut monster) = self.u(unit).ai.clone() else { return };
         monster.mode = self.u(unit).mode;
         monster.seed = self.u(unit).seed.clone();
@@ -6333,6 +6341,9 @@ impl Ctx<'_> {
             self.register_colossal_ancient(unit);
         }
         ai_view::attach_ai(self, unit, 0);
+        if crate::mod_hooks::heard(crate::mod_hooks::MONSTER_MADE) {
+            crate::mod_hooks::tell(crate::mod_hooks::MONSTER_MADE, unit_facts(self.u(unit)));
+        }
         unit
     }
 
@@ -6959,7 +6970,7 @@ impl Ctx<'_> {
     }
 
     /// Apply leech and healing before life loss, then drain resources and apply status effects.
-    fn apply_damage_to_unit(&mut self, attacker: UnitId, victim: UnitId, damage: &mut Damage, apply: bool) {
+    pub(crate) fn apply_damage_to_unit(&mut self, attacker: UnitId, victim: UnitId, damage: &mut Damage, apply: bool) {
         if (!HitHost::can_attack(self, attacker, victim) && damage.hit_flags & 0x1000 == 0) || self.u(victim).room.is_none() {
             damage.result_flags &= !3;
             return;
@@ -7075,6 +7086,7 @@ impl Ctx<'_> {
             }
             new_hp = self.life_after_hit(victim, hp, new_hp);
             self.um(victim).set(stat::HITPOINTS, new_hp);
+            self.note_training_hit(victim, damage);
         }
         self.drain(victim, combat::cstat::MANA, damage.mana_leech);
         self.drain(victim, combat::cstat::STAMINA, damage.stam_leech);
@@ -7591,6 +7603,7 @@ impl Ctx<'_> {
                 st.units[unit as usize].pos = (i32::from(x), i32::from(y));
             }
         }
+        self.limit_corpses(unit);
         self.remove_kind(unit, EVENT_AI_THINK);
         self.remove_kind(unit, EVENT_STAT_REGEN);
         self.remove_kind(unit, combat::aura::EVENT_PERIODIC_STATS);
@@ -8166,6 +8179,13 @@ impl HitHost for Ctx<'_> {
     fn modded_hit_chance(&self, attacker: UnitId, defender: UnitId, rating: i32, armor: i32) -> Option<i32> {
         self.esr_hit_chance(attacker, defender, rating, armor)
     }
+    fn hit_chance_of_mods(&self, attacker: UnitId, defender: UnitId, chance: i32) -> i32 {
+        crate::mod_hooks::ask(crate::mod_hooks::HIT_ROLL, || {
+            let name = |unit: UnitId| [self.u(unit).kind, self.u(unit).guid];
+            serde_json::json!({ "attacker": name(attacker), "defender": name(defender), "chance": chance })
+        })
+        .map_or(0, |asked| crate::mod_hooks::whole(&asked, "chance", chance))
+    }
     fn limits(&self) -> &'static d2_tables::settings::RuleSettings {
         &self.st.rules.data_profile().settings().rules
     }
@@ -8317,6 +8337,15 @@ impl Ctx<'_> {
         if self.u(target).kind == UNIT_MONSTER && (rules.class.flag(flag::NPC) || !rules.class.flag2(flag::IS_ATT)) {
             return None;
         }
+        let asked = crate::mod_hooks::ask(crate::mod_hooks::STATE_GIVEN, || {
+            let name = |unit: UnitId| [self.u(unit).kind, self.u(unit).guid];
+            serde_json::json!({ "from": name(args.unit), "unit": name(target), "state": args.state, "frames": args.duration_frames, "stat": args.stat as i32, "value": args.skill_calc })
+        })?;
+        let args = StateArgs {
+            duration_frames: crate::mod_hooks::whole(&asked, "frames", args.duration_frames),
+            skill_calc: crate::mod_hooks::whole(&asked, "value", args.skill_calc),
+            ..args
+        };
         let mut duration = args.duration_frames;
         let curse = rules.states.flag(args.state, states::flag::CURSE);
         if curse {

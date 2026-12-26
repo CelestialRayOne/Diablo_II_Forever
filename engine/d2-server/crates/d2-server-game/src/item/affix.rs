@@ -599,6 +599,17 @@ impl Ctx<'_> {
                 let v = if rolled == 0 { roll_value(pair.source_mut(), p.min, p.max) } else { rolled };
                 ctx.add(pair.target_mut(), stat_id, p.param as u32, v)
             }
+            // One of the stats of the property the parameter names, drawn at random.
+            25 => {
+                let Some(row) = usize::try_from(p.param).ok().and_then(|code| self.t.affix.properties.get(code)) else { return 0 };
+                let stats: Vec<_> = (0..7).map(|k| row.stat(k)).filter(|&id| id as i16 > 0 && usize::from(id) < self.t.stat_costs.len()).collect();
+                if stats.is_empty() {
+                    return 0;
+                }
+                let one = stats[roll_value(pair.source_mut(), 0, stats.len() as i32 - 1) as usize];
+                let v = roll_value(pair.source_mut(), p.min, p.max);
+                ctx.add(pair.target_mut(), i32::from(one), 0, v)
+            }
             36 => {
                 let r = roll_value(pair.source_mut(), p.min, p.max);
                 ctx.add(pair.target_mut(), stat_id, r as u32, i32::from(val_k as i16))
@@ -684,7 +695,7 @@ fn apply_property_row(t: &ItemTables, pair: &mut Pair<'_>, kind: u32, prop: Prop
     let mut rolled = 0;
     for k in 0..7 {
         let func = row.func(k);
-        if func >= 37 || !matches!(func, 1..=24 | 36) {
+        if func >= 37 || !matches!(func, 1..=25 | 36) {
             return;
         }
         let r = ctx.call(pair, func, row.set(k), row.stat(k), row.val(k), rolled);

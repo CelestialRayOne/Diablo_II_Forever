@@ -17,6 +17,8 @@ const SUBTILE: f32 = 2.0;
 const MAX_COUNT: i32 = 128;
 /// cltmissilea .. cltmissiled columns.
 const SLOT_COLUMNS: [&str; 4] = ["cltmissilea", "cltmissileb", "cltmissilec", "cltmissiled"];
+/// What a bow and a crossbow shoot, by the head of the caster's clip name.
+const BOW_MISSILES: [(&str, &str); 2] = [("bow_", "arrow"), ("xbw_", "bolt")];
 /// Ring spray offset tables (SkillsMon RingMissileSpray gaSkillRingMissileSpreadConstY / Z), 16 entries of 22.5 degrees.
 const SPRAY_X: [i32; 16] = [0, 1, 2, 2, 2, 2, 2, 1, 0, -1, -2, -2, -2, -2, -2, -1];
 const SPRAY_Z: [i32; 16] = [2, 2, 2, 1, 0, -1, -2, -2, -2, -2, -2, -1, 0, 1, 2, 2];
@@ -64,6 +66,14 @@ enum Kind {
     Fall { strike: bool },
     /// The burst of the corpse at the target, by its body size.
     Corpse,
+    /// The 64-entry radial table around the landing point of a player's leap, when it lands.
+    Landing,
+    /// cltmissilea or one of the missiles after it, by a body part of the casting monster, toward the target.
+    Body { part: usize },
+    /// calc5 missiles side by side toward the target: cltmissilea, or the arrow of the caster's bow.
+    Fan,
+    /// The cltmissile of the skill's rank (prgcalc1) at the target.
+    Ranked,
     /// Druid elemental spread (Firestorm / Twister / Tornado), planned and spawned by the druid port.
     Spread { lead: bool },
 }
@@ -72,10 +82,11 @@ impl Kind {
     /// (cltmissile slot, required) per slot this kind resolves.
     const fn slots(self) -> &'static [(usize, bool)] {
         match self {
-            Self::Inert | Self::Spread { .. } | Self::Ring | Self::Wave | Self::Corpse => &[],
-            Self::RadialShake => &[(0, false)],
+            Self::Inert | Self::Spread { .. } | Self::Ring | Self::Wave | Self::Corpse | Self::Body { .. } | Self::Fan | Self::Ranked => &[],
+            Self::RadialShake | Self::Landing => &[(0, false)],
             Self::AtTarget { slots: [0], .. } | Self::Fall { strike: true } => &[(0, true)],
             Self::Fall { .. } => &[(0, false), (1, false)],
+            Self::AtTarget { slots: [1], .. } => &[(1, true)],
             Self::AtTarget { .. } => &[(0, true), (1, false)],
             Self::AtCaster { slots: [1] } => &[(1, true)],
             Self::AtCaster { .. } => &[(0, true)],
@@ -181,6 +192,32 @@ fn add_slot(cx: &Ctx, layer: &mut Layer, slot: usize, required: bool) -> Result<
     }
 }
 
+/// cltmissilea and the missiles after it that are its variants: the same name with the next number.
+fn body_missiles(cx: &Ctx) -> Result<Vec<String>, String> {
+    let name = cx.skill.get("cltmissilea").map(|v| v.trim()).filter(|v| !v.is_empty()).ok_or(format!("skills.txt {} has no cltmissilea", cx.name))?;
+    let first = cx.tables.missile(name)?;
+    let id = int(first, "*ID").ok_or(format!("missile {name} has no number"))?;
+    let stem = |name: &str| name.trim_end_matches(|c: char| c.is_ascii_digit()).to_ascii_lowercase();
+    let same = |row: &&Row| row.get("Missile").is_some_and(|other| stem(other) == stem(name));
+    Ok((id..).map_while(|id| cx.tables.missile_of_id(id).filter(same)).filter_map(|row| row.get("Missile").cloned()).collect())
+}
+
+/// How far a missile beside the straight one aims (subtiles): across the aim, shortened by halves to less than 2.
+fn side_step(aim: [i32; 2]) -> [i32; 2] {
+    let square = |v: [i32; 2]| v[0] * v[0] + v[1] * v[1];
+    let mut aim = aim;
+    for (short, times) in [(4, 4), (16, 2)] {
+        if square(aim) < short {
+            aim = aim.map(|v| v * times);
+        }
+    }
+    let mut side = [aim[1], -aim[0]];
+    while square(side) > 3 {
+        side = side.map(|v| v / 2);
+    }
+    side
+}
+
 /// The stored velocity override of a ring spray row (Param << 6) as a missile Vel (stored = Vel << 8 * 75 / 100).
 fn override_vel(param: i32) -> i32 {
     (((param << 6) * 100 / 75) >> 8).max(1)
@@ -204,6 +241,24 @@ impl Kind {
                 cfg.count = count_of(cx, "prgcalc1")?;
                 cfg.radius = eval(cx, "aurarangecalc")?.max(0);
             }
+            Self::Fan => {
+                cfg.count = eval(cx, "calc5")?;
+                if cfg.count > MAX_COUNT {
+                    return Err(format!("skills.txt {} calc5 = {}: more than {MAX_COUNT} missiles", cx.name, cfg.count));
+                }
+                cfg.slot[0] = add_slot(cx, layer, 0, false)?;
+                if cfg.slot[0].is_none() {
+                    cfg.rings = BOW_MISSILES.iter().map(|(_, name)| add_missile(cx, layer, name)).collect::<Result<_, _>>()?;
+                }
+            }
+            Self::Ranked => {
+                let rank = (eval(cx, "prgcalc1")?.clamp(1, 4) - 1) as usize;
+                cfg.slot[0] = match add_slot(cx, layer, rank, false)? {
+                    None => add_slot(cx, layer, 0, true)?,
+                    ranked => ranked,
+                };
+            }
+            Self::Body { .. } => cfg.rings = body_missiles(cx)?.iter().map(|name| add_missile(cx, layer, name)).collect::<Result<_, _>>()?,
             Self::Lanes { .. } | Self::Line => cfg.count = count_of(cx, "calc1")?,
             // 280 up, 40 a frame.
             Self::Fall { strike: true } => cfg.fall = Some(Skyfall { frames: 7, fall_rate: 40, slide_x: 0, slide_z: 0 }),
@@ -404,6 +459,22 @@ impl Cfg {
                 let plan = self.slot_plan(0)?;
                 (0..RING_X.len()).map(|i| at(plan, o, ring_dir(i), 0.0)).collect()
             }
+            Kind::Landing => {
+                let landed = crate::world_host::others::leap_landing_s((t[0] - o[0]).hypot(t[2] - o[2])) - cast.release.time.max(0.0);
+                a.into_iter().flat_map(|p| (0..RING_X.len()).map(move |i| at(p, t, ring_dir(i), landed.max(0.0)))).collect()
+            }
+            Kind::Body { part } => self.rings.get(usize::from(super::BODY.get()[part])).map(|&p| at(p, o, face, 0.0)).into_iter().collect(),
+            Kind::Ranked => vec![at(self.slot_plan(0)?, t, face, 0.0)],
+            Kind::Fan => {
+                let bow = || BOW_MISSILES.iter().position(|(clip, _)| cast.clip.starts_with(clip)).map(|n| self.rings[n]);
+                let side = side_step(rel_sub);
+                // The first flies straight, the others on both sides by turns.
+                let aim = |i: i32| {
+                    let step = (i + 1) / 2 * if i % 2 == 1 { -1 } else { 1 };
+                    norm((rel_sub[0] + side[0] * step) as f32, (rel_sub[1] + side[1] * step) as f32, face)
+                };
+                a.or_else(bow).into_iter().flat_map(|p| (0..self.count).map(move |i| at(p, o, aim(i), 0.0))).collect()
+            }
             Kind::RadialShake => {
                 let mut out = Vec::new();
                 if let Some(p) = self.slot[0] {
@@ -488,7 +559,7 @@ fn lane_units(mp: &MissilePlan, cast: &CastInput, count: usize, random: bool) ->
             let mut seed = Seed { low: (t[0] as u32).wrapping_add(n as u32), high: PATH_HIGH_SEED };
             // SetMissilePathRandom keeps a lane straight when the first roll % 100 <= 19.
             if random && seed.roll() % 100 <= 0x13 {
-                return straight_units(mp, cast, &Launch { index: n, anchor: cast.origin, dir: cast.facing, delay_s: 0.0 });
+                return straight_units(mp, cast, &Launch { index: n, anchor: cast.origin, dir: cast.facing, delay_s: 0.0, spiral: false });
             }
             let path = waypoints(o, t, seed, lifetime);
             let positions = inner_positions(o, &path.points, stored, lifetime as usize).into_iter().map(|(p, _)| p).collect();
@@ -534,7 +605,7 @@ impl CltDo for Family {
         let mut out = Vec::new();
         for (index, place) in cfg.places(cast)?.into_iter().enumerate() {
             let mp = &layer.plans[place.plan];
-            let launch = Launch { index, anchor: place.anchor, dir: place.dir, delay_s: place.delay_s };
+            let launch = Launch { index, anchor: place.anchor, dir: place.dir, delay_s: place.delay_s, spiral: false };
             match motion_of(layer, &mp.missile) {
                 Some((h, l)) => out.extend(h.spawn(l, plan, cast, &launch)?),
                 None => {
@@ -558,8 +629,8 @@ const fn family(ids: &'static [u32], kind: Kind) -> Family {
     Family { ids, kind, refused: &[] }
 }
 
-/// 103 War_Cleave: only a debug shape; the clip draws the sweep. 3 Ass_Melee_TargetValidate, 16 Ama_PlayDoSound, 21 Ama_Impale, 37 Pal_HolyBolt_Melee, 39 Bar_DoubleSwing_Sound, 45 Bar_Whirlwind_EndCollision, 46 Mon_ResetAnimSpeed, 47 Mon_AdvanceFrameMetrics, 49 Mon_SetSequenceFromCalc, 50 Mon_RemoveCollisionAtParam, 52 Mon_AdvanceFrameMetrics2, 59 Mon_ChargeAnim, 62 Mon_MeleeRepeat, 64 Mon_BaalTaunt_AnimCycle.
-static INERT: Family = family(&[3, 16, 21, 37, 39, 45, 46, 47, 49, 50, 52, 59, 62, 64, 103], Kind::Inert);
+/// 38 and 40 the search of a corpse: the animation only. 43 the leap of a monster: movement and height only. 103 War_Cleave: only a debug shape; the clip draws the sweep. 3 Ass_Melee_TargetValidate, 16 Ama_PlayDoSound, 21 Ama_Impale, 37 Pal_HolyBolt_Melee, 39 Bar_DoubleSwing_Sound, 45 Bar_Whirlwind_EndCollision, 46 Mon_ResetAnimSpeed, 47 Mon_AdvanceFrameMetrics, 49 Mon_SetSequenceFromCalc, 50 Mon_RemoveCollisionAtParam, 52 Mon_AdvanceFrameMetrics2, 59 Mon_ChargeAnim, 62 Mon_MeleeRepeat, 64 Mon_BaalTaunt_AnimCycle.
+static INERT: Family = family(&[3, 16, 21, 37, 38, 39, 40, 43, 45, 46, 47, 49, 50, 52, 59, 62, 64, 103], Kind::Inert);
 /// 31 Nec_TargetedMissileAtParam, 33 Nec_PoisonExplosion, 79 EMon_MissileAtParamSP1: cltmissilea at the target coordinates.
 static AT_TARGET: Family = family(&[31, 33, 79], Kind::AtTarget { slots: &[0], overlay: false });
 /// 78 EMon_MissileAtParam, 91 the prisons of the uber bosses: cltmissilea and cltmissileb at the target coordinates.
@@ -616,12 +687,25 @@ static SPREAD_LEAD: Family = family(&[67], Kind::Spread { lead: true });
 static CORPSE: Family = family(&[32, 98], Kind::Corpse);
 /// 100 War_FlameWave.
 static WAVE: Family = family(&[100], Kind::Wave);
+/// 44 Leap.
+static LANDING: Family = family(&[44], Kind::Landing);
+/// 74 the imp's teleport: cltmissileb where the imp goes.
+static AT_TARGET_B: Family = family(&[74], Kind::AtTarget { slots: &[1], overlay: false });
+/// 94 the skull of an Oblivion Knight, 95 the missile of a skeleton mage.
+static BODY_10: Family = family(&[94], Kind::Body { part: 10 });
+static BODY_11: Family = family(&[95], Kind::Body { part: 11 });
+/// 101 the sigils.
+static RANKED: Family = family(&[101], Kind::Ranked);
+/// 104 Mirrored Blades, Echoing Strike and Blade Warp.
+static FAN: Family = family(&[104], Kind::Fan);
 static SPREAD: Family = family(&[68, 69], Kind::Spread { lead: false });
 
-const WEAPON: &str = "reads the equipped weapon and ammo (missile type, arrow modifier skill, drawn state); the cast input carries no item state";
-const D2R_NATIVE: &str = "client do slot above the reconstructed 1.13c table (it ends at 96): D2R-native or plugin function, no recoverable source semantics";
+const WEAPON: &str = "reads the equipped weapon and ammo; the attack and throw modules draw it from the caster's item";
+const STREAM: &str = "one missile of a stream per call; the monster missile module draws the whole stream from the server function";
+const PETS: &str = "one missile per summoned demon; the Warlock module draws it";
+const OWN: &str = "only skills of the installed game use it, each with a module of its own";
 
-/// Slots whose source needs runtime unit, scene or item state the presentation seam does not carry, or has no source.
+/// Slots another module draws.
 static REFUSALS: Family = Family {
     ids: &[],
     kind: Kind::Inert,
@@ -629,23 +713,16 @@ static REFUSALS: Family = Family {
         (1, WEAPON),
         (2, WEAPON),
         (42, WEAPON),
-        (43, "the leap arc particle follows the unit's server path landing and the skill flag state machine (dynamic path state)"),
-        (44, "the leap arc particle follows the unit's server path landing and the skill flag state machine (dynamic path state)"),
-        (48, "the spawn offset reads the casting monster's animation frame and composite frame tables"),
-        (56, "fires on every Nth repeated client call through a per-cast call counter (skill Param1)"),
-        (71, "falling missile with a Z arc over the missile's animation frames (cltcalc Z plus particle height)"),
-        (74, "offsets the missile to the target unit's sprite position after a distance-checked CastAttack (live target unit)"),
-        (94, "the missile row is cltmissilea plus the casting monster's runtime Components[10] index"),
-        (95, "the missile row is cltmissilea plus the casting monster's runtime Components[11] index"),
-        (97, D2R_NATIVE),
-        (99, D2R_NATIVE),
-        (101, D2R_NATIVE),
-        (102, D2R_NATIVE),
-        (104, WEAPON),
-        (105, D2R_NATIVE),
-        (106, D2R_NATIVE),
-        (108, D2R_NATIVE),
-        (109, D2R_NATIVE),
+        (48, STREAM),
+        (56, STREAM),
+        (71, STREAM),
+        (97, OWN),
+        (99, OWN),
+        (102, PETS),
+        (105, PETS),
+        (106, "a missile only when the skill names one, for calc1 frames; the Warlock module draws the binding"),
+        (108, OWN),
+        (109, "a nova only while the unit carries the flag of a charged blast; the Warlock module draws it"),
     ],
 };
 
@@ -680,6 +757,12 @@ static ENTRIES: Registry<dyn CltDo> = &[
     &CHAIN,
     &SPREAD_LEAD,
     &SPREAD,
+    &LANDING,
+    &AT_TARGET_B,
+    &BODY_10,
+    &BODY_11,
+    &RANKED,
+    &FAN,
     &REFUSALS,
 ];
 
@@ -768,8 +851,8 @@ mod tests {
     fn lookup_names_the_reason_of_a_refused_id() {
         let all = || register().iter().copied();
         let err = |f| lookup(FuncKind::CltDo, f, all(), |h| h.ids(), |h| h.refused()).map(|_| ()).unwrap_err();
-        assert!(err(97).contains("D2R-native"));
-        assert!(err(56).starts_with("cltdofunc 56 refused: fires on every Nth"));
+        assert!(err(97).contains("a module of its own"));
+        assert!(err(56).starts_with("cltdofunc 56 refused: one missile of a stream"));
         for ported in [24, 26, 32, 33, 91, 75, 83, 113] {
             assert!(lookup(FuncKind::CltDo, ported, all(), |h| h.ids(), |h| h.refused()).is_ok(), "{ported}");
         }
@@ -863,6 +946,47 @@ mod tests {
         assert_eq!(places.last().unwrap().plan, 0);
         assert!((places[1].delay_s - 5.0 / CLASSIC_HZ).abs() < 1e-6 && places[1].anchor == [108.0, 0.0, 100.0]);
         assert_eq!(places.last().unwrap().anchor, cast().target);
+    }
+
+    #[test]
+    fn a_leap_rings_the_landing_point_when_it_lands() {
+        let places = cfg(Kind::Landing).places(&cast()).unwrap();
+        assert_eq!(places.len(), 64);
+        assert!(places.iter().all(|p| p.anchor == cast().target && p.plan == 0));
+        // 10 subtiles at 14.0625 a second after a take-off of 5 frames.
+        assert!((places[0].delay_s - (0.2 + 10.0 / 14.0625)).abs() < 1e-4, "{}", places[0].delay_s);
+        let mut none = cfg(Kind::Landing);
+        none.slot = [None; 4];
+        assert!(none.places(&cast()).unwrap().is_empty(), "MonLeapAttack names no missile");
+    }
+
+    #[test]
+    fn a_monsters_body_part_picks_the_missile() {
+        let mut mage = cfg(Kind::Body { part: 11 });
+        mage.rings = vec![7, 8, 9];
+        let shot = |choice: u8| {
+            let mut body = [0; 16];
+            body[11] = choice;
+            super::super::with_body(body, || mage.places(&cast())).unwrap()
+        };
+        assert_eq!((shot(0)[0].plan, shot(2)[0].plan, shot(2)[0].anchor), (7, 9, cast().origin));
+        assert!(shot(3).is_empty(), "no such missile");
+        assert_eq!(mage.places(&cast()).unwrap()[0].plan, 7, "the part of one cast is not kept");
+    }
+
+    #[test]
+    fn a_fan_spreads_by_turns_on_both_sides_of_the_aim() {
+        assert_eq!((side_step([10, 0]), side_step([0, 10]), side_step([1, 0])), ([0, -1], [1, 0], [0, -1]));
+        let mut fan = cfg(Kind::Fan);
+        fan.count = 5;
+        let z: Vec<f32> = fan.places(&cast()).unwrap().iter().map(|p| p.dir[2] / p.dir[0] * 10.0).map(f32::round).collect();
+        assert_eq!(z, [0.0, 1.0, -1.0, 2.0, -2.0]);
+        fan.slot = [None; 4];
+        fan.rings = vec![3, 4];
+        assert!(fan.places(&cast()).unwrap().is_empty(), "a melee weapon shoots nothing");
+        let mut bow = cast();
+        bow.clip = "xbw_attack1".into();
+        assert!(fan.places(&bow).unwrap().iter().all(|p| p.plan == 4));
     }
 
     #[test]

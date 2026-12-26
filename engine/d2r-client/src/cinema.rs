@@ -329,7 +329,7 @@ fn sample_rows() -> Vec<CharacterRow> {
     // Use three expansion characters with sample names.
     [("Cinemaone", 1u8, 87u8), ("Cinematwo", 3, 74), ("Cinemathree", 6, 12)]
         .into_iter()
-        .map(|(n, class, level)| CharacterRow { name: n.into(), class, level, hardcore: false, dead: false, expansion: true, ladder: false, title: None })
+        .map(|(n, class, level)| CharacterRow { name: n.into(), class, level, hardcore: false, dead: false, expansion: true, ladder: false, title: None, mods: Default::default() })
         .collect()
 }
 

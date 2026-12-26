@@ -1,4 +1,5 @@
 //! Extra inventory pages: toggle button, separate left-side auxiliary panel with summary band and grid, plus legacy inline tab strip.
+use crate::stash_tabs::{page_hint, page_jumps, page_step, turned_page};
 use crate::assets::{Assets, Face, SheetRef, UiMode};
 use crate::charm_page::CharmPanel;
 use crate::draw::Rect;
@@ -69,6 +70,8 @@ const SIDE_TAB_Y: f32 = 146.;
 const SIDE_TAB_W: f32 = 195.;
 const SIDE_TAB_H: f32 = 72.;
 const SIDE_TABS_PER_ROW: usize = 5;
+/// With more pages than these tabs the first and the last tab turn the pages.
+const SIDE_TABS: usize = 2 * SIDE_TABS_PER_ROW;
 const SIDE_CONTENT_TOP: f32 = 160.;
 const SIDE_GRID_BOTTOM: f32 = 1418.;
 const SIDE_BAND_GAP: f32 = 26.;
@@ -270,6 +273,15 @@ impl SummaryMode {
     }
 }
 
+/// A tab's name, with the keys that turn several pages when the row cannot show them all.
+fn classic_tab_tip(name: &str, pages: usize, shown: usize) -> String {
+    if pages <= shown {
+        return name.to_owned();
+    }
+    let [shift, ctrl] = page_jumps(pages);
+    format!("{name}\nShift-click: {shift} pages on\nCtrl-click: {ctrl} pages on")
+}
+
 /// Visual role of one line in the side panel's summary band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SummaryLineKind {
@@ -316,7 +328,7 @@ impl SidePanelLayout {
         let anchor_val = assets.var("LeftPanelAnchor");
         let anchor = if anchor_val.is_object() { jsonc::xy_of(Some(&anchor_val)) } else { DEFAULT_LEFT_PANEL_ANCHOR };
         let panel_scale = jsonc::rect_scale(Some(&root_val));
-        let tab_rows = if page_count > 1 { page_count.div_ceil(SIDE_TABS_PER_ROW) } else { 0 };
+        let tab_rows = if page_count > 1 { page_count.min(SIDE_TABS).div_ceil(SIDE_TABS_PER_ROW) } else { 0 };
         let top = if tab_rows > 0 { SIDE_TAB_Y + tab_rows as f32 * SIDE_TAB_H + 14. } else { SIDE_CONTENT_TOP };
         let max_h = (SIDE_GRID_BOTTOM - top - (SIDE_SUMMARY_MIN + SIDE_BAND_GAP)).max(20.);
         let cols_f = f32::from(cols.max(1));
@@ -570,6 +582,8 @@ pub struct InventoryTabs {
     pub classic_ui_config: ClassicExtraPageUiConfig,
     /// The mod's own panel for one page, by page id.
     pub charm_panel: Option<(u8, CharmPanel)>,
+    /// Ctrl and Shift as held now: they turn several pages at once.
+    pub modifiers: Option<(bool, bool)>,
     /// The size of the item in hand: a click then names the first cell of its footprint around the pointer.
     pub carried: Option<[u8; 2]>,
 }
@@ -596,6 +610,7 @@ impl InventoryTabs {
             ui_config: ExtraPageUiConfig::default(),
             classic_ui_config: ClassicExtraPageUiConfig::default(),
             charm_panel: None,
+            modifiers: None,
             carried: None,
         };
         tabs.set_pages(pages);
@@ -923,11 +938,20 @@ impl InventoryTabs {
         let tip_off = [0., -3. * transform.scale()];
         let pages_snapshot: Vec<(u8, String)> = self.pages.iter().map(|p| (p.page, p.name.clone())).collect();
         let multi_page = pages_snapshot.len() > 1;
-        for (i, (page_id, name)) in pages_snapshot.iter().enumerate() {
+        // More pages than tabs fit: the row moves with the open page, so its outer tabs lead on.
+        let shown = ((CLASSIC_PAGE_GRID_X - CLASSIC_TAB_GAP - CLASSIC_INNER_X0 - 1.) / CLASSIC_TAB_W) as usize;
+        let open = pages_snapshot.iter().position(|(id, _)| *id == page.page).unwrap_or(0);
+        let first = open.saturating_sub(shown / 2).min(pages_snapshot.len().saturating_sub(shown));
+        for i in 0..shown.min(pages_snapshot.len()) {
+            let (page_id, name) = &pages_snapshot[first + i];
+            // The small panel has no room for arrows: with Shift or Ctrl a tab beside the open one turns that way.
+            let step = page_step(self.modifiers, pages_snapshot.len());
+            let target = match step {
+                1 => *page_id,
+                step => pages_snapshot[turned_page(open, pages_snapshot.len(), first + i > open, step)].0,
+            };
+            let tip = classic_tab_tip(name, pages_snapshot.len(), shown);
             let x = CLASSIC_INNER_X0 + 1. + i as f32 * CLASSIC_TAB_W;
-            if x + CLASSIC_TAB_W + CLASSIC_TAB_GAP > CLASSIC_PAGE_GRID_X {
-                break;
-            }
             let r = transform.rect(LRect { x, y: lay.tab_row_y, w: CLASSIC_TAB_W, h: CLASSIC_TAB_H });
             let on = *page_id == page.page;
             let tab_sheet = classic_tab_icon_sheet(name).filter(|s| ui.sheet(s).is_some());
@@ -940,10 +964,10 @@ impl InventoryTabs {
                 let style = Style::new(Face::Exocet, 9., LABEL_ACTIVE);
                 let wid = format!("inventory_tabs.classic_tab.{page_id}");
                 let clicked = ui.button(&wid, sheet, frames, [r.x, r.y], "", &style, !on, false, Some("cursor_menu_select_hd")).clicked;
-                draw_side_tooltip(ui, id(&["inventory_tabs", "classic_tab_tip", &page_id.to_string()]), r, name, tip_off);
-                if clicked && !on && self.select_page(*page_id) {
+                draw_side_tooltip(ui, id(&["inventory_tabs", "classic_tab_tip", &page_id.to_string()]), r, &tip, tip_off);
+                if clicked && !on && self.select_page(target) {
                     self.summary_scroll = 0.;
-                    event = Some(SidePanelEvent::PageSelected(*page_id));
+                    event = Some(SidePanelEvent::PageSelected(target));
                 }
             } else if multi_page {
                 let resp = ui.interact(id(&["inventory_tabs", "classic_tab", &page_id.to_string()]), r, true);
@@ -954,10 +978,10 @@ impl InventoryTabs {
                 ui.push_clip(r);
                 ui.text(&glyph, &style, r);
                 ui.pop_clip();
-                draw_side_tooltip(ui, id(&["inventory_tabs", "classic_tab_tip", &page_id.to_string()]), r, name, tip_off);
-                if resp.clicked && !on && self.select_page(*page_id) {
+                draw_side_tooltip(ui, id(&["inventory_tabs", "classic_tab_tip", &page_id.to_string()]), r, &tip, tip_off);
+                if resp.clicked && !on && self.select_page(target) {
                     self.summary_scroll = 0.;
-                    event = Some(SidePanelEvent::PageSelected(*page_id));
+                    event = Some(SidePanelEvent::PageSelected(target));
                 }
             }
         }
@@ -1225,12 +1249,31 @@ impl InventoryTabs {
         // Multi-page tab bar only when more than one extra page is registered.
         if lay.tab_rows > 0 {
             let pages_snapshot: Vec<(u8, String)> = self.pages.iter().map(|p| (p.page, p.name.clone())).collect();
-            for (i, (page_id, name)) in pages_snapshot.iter().enumerate() {
+            let count = pages_snapshot.len();
+            let open = pages_snapshot.iter().position(|(id, _)| *id == page.page).unwrap_or(0);
+            let turning = count > SIDE_TABS;
+            let first = if turning { open.saturating_sub(SIDE_TABS / 2 - 1).min(count + 2 - SIDE_TABS) } else { 0 };
+            for i in 0..count.min(SIDE_TABS) {
+                let arrow = turning && (i == 0 || i == SIDE_TABS - 1);
+                let target = match arrow {
+                    true => turned_page(open, count, i != 0, page_step(self.modifiers, count)),
+                    false => first + i - usize::from(turning),
+                };
+                let (page_id, name) = &pages_snapshot[target];
+                let name = match (arrow, i) {
+                    (true, 0) => "<",
+                    (true, _) => ">",
+                    _ => name.as_str(),
+                };
                 let x = SIDE_INNER_X - 7. + (i % SIDE_TABS_PER_ROW) as f32 * SIDE_TAB_W;
                 let y = SIDE_TAB_Y + (i / SIDE_TABS_PER_ROW) as f32 * SIDE_TAB_H;
                 let r = transform.rect(LRect { x, y, w: SIDE_TAB_W, h: SIDE_TAB_H });
-                let on = *page_id == page.page;
-                let resp = ui.interact(id(&["inventory_tabs", "side_tab", &page_id.to_string()]), r, true);
+                let on = !arrow && target == open;
+                let wid = if arrow { format!("turn{i}") } else { page_id.to_string() };
+                let resp = ui.interact(id(&["inventory_tabs", "side_tab", &wid]), r, true);
+                if arrow {
+                    page_hint(ui, &format!("inventory_tabs/{wid}"), r, count);
+                }
                 if let Some(sheet) = ui.sheet(SIDE_PANEL_TABS_SHEET) {
                     ui.image_in(&sheet, if on { 1 } else { 0 }, r, [1.; 4]);
                 } else {
@@ -2820,6 +2863,53 @@ mod tests {
             multi.draw_side_panel(&mut ui, &[], &[]);
             let q = ui.finish().0.quads.into_iter().find(|q| matches!(&q.tex, crate::draw::Tex::Sheet(s) if s.name == "tab_bag2")).unwrap();
             assert_eq!(q.src, loaded_tab2.frame_uv(1), "unselected pressed tab uses frame 1");
+        }
+    }
+
+    #[test]
+    fn two_hundred_and_fifty_pages_open_by_their_tabs_and_in_jumps() {
+        for mode in [UiMode::Hd, UiMode::classic(Rect::new(0., 0., 800., 600.), UiMode::CLASSIC_REF_SIZE)] {
+            let mut h = Harness::new();
+            let mut tabs = InventoryTabs::new((5..=254).map(|id| page(id, 10, 8, &format!("Page {id}"), Vec::new())).collect());
+            tabs.select_page(5);
+            tabs.set_side_panel_open(true);
+            let hd = mode == UiMode::Hd;
+            let (w, height) = if hd { (3840, 2160) } else { (800, 600) };
+            let extent = [w as f32, height as f32];
+            let last = if hd {
+                let lay = tabs.side_panel_layout(&h.assets).unwrap();
+                assert_eq!(lay.tab_rows, 2, "the tabs leave the grid its room");
+                lay.transform(extent).rect(LRect { x: SIDE_INNER_X - 7. + 4. * SIDE_TAB_W, y: SIDE_TAB_Y + SIDE_TAB_H, w: SIDE_TAB_W, h: SIDE_TAB_H })
+            } else {
+                let lay = tabs.classic_side_panel_layout(&h.assets, mode).unwrap();
+                lay.transform(mode, extent).rect(LRect { x: CLASSIC_INNER_X0 + 1. + 7. * CLASSIC_TAB_W, y: lay.tab_row_y, w: CLASSIC_TAB_W, h: CLASSIC_TAB_H })
+            };
+            let mut st = UiState::default();
+            let mut click = |tabs: &mut InventoryTabs, modifiers| {
+                tabs.modifiers = modifiers;
+                for pressed in [true, false] {
+                    let inp = Input { cursor: last.center(), pressed, down: pressed, released: !pressed, ..Default::default() };
+                    let mut ui = Ui::new(&h.assets, &mut h.fonts, &inp, &mut st, w, height).with_mode(mode);
+                    tabs.draw_side_panel(&mut ui, &[], &[]);
+                    ui.finish();
+                }
+                tabs.active_page().unwrap().page
+            };
+            // The large panel's last tab is an arrow; the small panel's is the page it names.
+            assert_eq!(click(&mut tabs, Some((false, false))), if hd { 6 } else { 12 });
+            tabs.select_page(5);
+            assert_eq!(click(&mut tabs, Some((false, true))), 15);
+            assert_eq!(click(&mut tabs, Some((true, false))), 115);
+            assert_eq!(click(&mut tabs, Some((true, false))), 215);
+            assert_eq!(click(&mut tabs, Some((true, false))), 254, "a jump stops at the last page");
+            // The same panel with the installed art, to look at.
+            tabs.select_page(117);
+            let (assets, mut fonts) = crate::frontend::testing::installed();
+            let (input, mut st) = (Input { cursor: last.center(), ..Default::default() }, UiState::default());
+            let mut ui = Ui::new(&assets, &mut fonts, &input, &mut st, w, height).with_mode(mode);
+            tabs.draw_side_panel(&mut ui, &[], &[]);
+            let list = ui.finish().0;
+            crate::frontend::testing::dump(if hd { "extra-pages.png" } else { "extra-pages-small.png" }, &list, &fonts, w, height);
         }
     }
 

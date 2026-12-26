@@ -39,6 +39,7 @@ pub(crate) mod msg;
 pub(crate) mod sequences;
 pub(crate) mod states;
 pub(crate) mod tables;
+mod training;
 pub(crate) mod unit_queue;
 
 #[cfg(test)]

@@ -242,6 +242,7 @@ fn live_pierce(combat: &CombatRules) {
 }
 
 #[test]
+#[ignore = "requires a local Legacy Diablo II install via D2_SERVER_TEST_DATA"]
 fn colossal_dispatch_requires_native_rules_and_rows() {
     for (native_d2r, native) in [(false, true), (true, false)] {
         let mut rows = vec![SkillRow::default(); 10];

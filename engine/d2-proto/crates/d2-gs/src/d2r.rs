@@ -5,10 +5,12 @@
 use std::io::{self, Error, ErrorKind, Read, Write};
 
 use d2_tables::DataProfile;
+use d2_tables::environment::{Part, installed};
 
+use crate::{d2r_door, d2r_rule_parts};
 use crate::layout::d2r_profile::D2rProfile;
 pub use crate::d2r_events::{
-    DIFFICULTY_SCALING, Event, HIRELING_SPEEDS, MONSTER_DETAILS, MONSTER_STATUS, MonsterDetails, SHEET_HANDS, SheetHand, SheetHands, TERROR_ZONE, TerrorLevel, TerrorZone,
+    DIFFICULTY_SCALING, Event, HIRELING_SPEEDS, MONSTER_DETAILS, MONSTER_STATUS, MonsterDetails, NEW_GAME, SHEET_HANDS, SheetHand, SheetHands, TERROR_ZONE, TerrorLevel, TerrorZone,
     WARLOCK_SKILL_SUCCESS, WARLOCK_STATE, WarlockMinion, WarlockState, decode_difficulty_scaling_request,
     decode_mod_message, encode_difficulty_scaling_request, encode_mod_message, frame_len,
 };
@@ -314,7 +316,7 @@ pub fn negotiate_server_with_mods<S: Read + Write>(
     if !profile.supports(CAP_MOD_PROTOCOL) {
         return Ok(ModHandshake::default());
     }
-    negotiate_server_mod_blocks(stream, manifest)
+    negotiate_server_mod_blocks(stream, profile, manifest, installed())
 }
 
 fn negotiate_server_profile_blocks<S: Read + Write>(stream: &mut S, profile: Profile) -> io::Result<()> {
@@ -331,12 +333,29 @@ fn negotiate_server_profile_blocks<S: Read + Write>(stream: &mut S, profile: Pro
 
 fn negotiate_server_mod_blocks<S: Read + Write>(
     stream: &mut S,
+    profile: Profile,
     manifest: &ModManifest,
+    rules: &[Part],
 ) -> io::Result<ModHandshake> {
     stream.write_all(&manifest.encode()?)?;
+    if profile.supports(CAP_D2RLOADER) {
+        stream.write_all(&d2r_rule_parts::encode(rules))?;
+    }
+    let door = profile.supports(CAP_D2RLOADER).then(d2r_door::host);
+    let asked = door.as_ref().map(d2r_door::ask);
+    if let Some((frame, _)) = &asked {
+        stream.write_all(frame)?;
+    }
     stream.flush()?;
+    let turned_away = match door.zip(asked) {
+        Some((door, (_, salt))) => d2r_door::refusal(stream, &door, &salt)?,
+        None => None,
+    };
     let handshake = ModHandshake::read_from(stream)?;
-    let outcome = validate_mod_handshake(manifest, &handshake);
+    let mut outcome = validate_mod_handshake(manifest, &handshake);
+    if let Some(why) = turned_away.filter(|_| outcome.accepted) {
+        outcome = ModReject::rejected(why, Vec::new());
+    }
     stream.write_all(&outcome.encode()?)?;
     stream.flush()?;
     if outcome.accepted {
@@ -412,7 +431,7 @@ pub fn negotiate_server_with_proof_and_mods<S: Read + Write>(
     negotiate_server_profile_blocks(stream, profile)?;
     let presentation = negotiate_server_proof_blocks(stream, challenge, verify)?;
     let handshake = if profile.supports(CAP_MOD_PROTOCOL) {
-        negotiate_server_mod_blocks(stream, manifest)?
+        negotiate_server_mod_blocks(stream, profile, manifest, installed())?
     } else {
         ModHandshake::default()
     };
@@ -510,7 +529,7 @@ pub fn exchange_client_mods<S: Read + Write>(
     if !profile.supports(CAP_MOD_PROTOCOL) {
         return Ok(ModManifest::default());
     }
-    negotiate_client_mod_blocks(stream, build_handshake)
+    exchange_mod_blocks(stream, profile, build_handshake)
 }
 
 fn negotiate_client_profile_blocks<S: Read + Write>(stream: &mut S, profile: Profile) -> io::Result<()> {
@@ -521,19 +540,41 @@ fn negotiate_client_profile_blocks<S: Read + Write>(stream: &mut S, profile: Pro
     profile.accepted(&receive(stream)?)
 }
 
+/// The client's part of the mod handshake, on a stream that already agreed on `profile`.
+pub fn exchange_mod_blocks<S: Read + Write>(
+    stream: &mut S,
+    profile: Profile,
+    build_handshake: impl FnOnce(&ModManifest) -> ModHandshake,
+) -> Result<ModManifest, ModNegotiationError> {
+    negotiate_client_mod_blocks(stream, profile, installed(), build_handshake)
+}
+
 fn negotiate_client_mod_blocks<S: Read + Write>(
     stream: &mut S,
+    profile: Profile,
+    rules: &[Part],
     build_handshake: impl FnOnce(&ModManifest) -> ModHandshake,
 ) -> Result<ModManifest, ModNegotiationError> {
     let manifest = ModManifest::read_from(stream)?;
-    let handshake = build_handshake(&manifest);
+    let refusal = if profile.supports(CAP_D2RLOADER) {
+        let theirs = d2r_rule_parts::read_from(stream)?;
+        let answer = d2r_door::answer(stream, &d2r_door::guest())?;
+        stream.write_all(&answer)?;
+        d2r_rule_parts::refusal(rules, &theirs)
+    } else {
+        None
+    };
+    let mut handshake = build_handshake(&manifest);
+    if refusal.is_some() {
+        handshake.refusal_reason = Some(d2r_rule_parts::REFUSAL.to_owned());
+    }
     stream.write_all(&handshake.encode()?)?;
     stream.flush()?;
     let outcome = ModReject::read_from(stream)?;
     if outcome.accepted {
         Ok(manifest)
     } else {
-        Err(ModNegotiationError::Rejected(outcome))
+        Err(ModNegotiationError::Rejected(refusal.unwrap_or(outcome)))
     }
 }
 
@@ -661,7 +702,7 @@ pub fn negotiate_client_proof_and_mods<S: Read + Write>(
     negotiate_client_profile_blocks(stream, profile).map_err(ProofNegotiationError::Io)?;
     let (challenge, presentation) = negotiate_client_proof_blocks(stream, build_presentation)?;
     let manifest_accepted = if profile.supports(CAP_MOD_PROTOCOL) {
-        Some(negotiate_client_mod_blocks(stream, |manifest| ModHandshake {
+        Some(exchange_mod_blocks(stream, profile, |manifest| ModHandshake {
             mods: installed_mods
                 .iter()
                 .filter(|m| manifest.mods.iter().any(|s| s.mod_id == m.mod_id))

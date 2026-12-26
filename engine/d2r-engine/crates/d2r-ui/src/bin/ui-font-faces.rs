@@ -11,7 +11,7 @@
 //!     ui strings). `vendor` draws the vendor panel with its own code. `--legacy`: the mapping before uifont
 //!     (every face but Formal in Exocet). Prints, per text widget with its rect, the measured width and whether it
 //!     fits (label sizing check).
-use d2r_ui::assets::{font_file, font_names, remapper_of, Assets, Face, Files, GameReader, FONT_LANGUAGE, GLOBAL_DATA, LAYOUTS};
+use d2r_ui::assets::{font_file, font_names, remapper_of, Assets, Face, Files, GameReader, GLOBAL_DATA, LAYOUTS};
 use d2r_ui::draw::Rect;
 use d2r_ui::jsonc::{self, num, xy_of};
 use d2r_ui::style::style_of;
@@ -264,7 +264,7 @@ fn scan() {
         .filter_map(|r| r.get("inLanguage").and_then(Value::as_str)).collect();
     languages.sort();
     languages.dedup();
-    for lang in std::iter::once(FONT_LANGUAGE).chain(languages) {
+    for lang in std::iter::once("English").chain(languages) {
         let names = font_names(remapper, lang);
         println!("{lang}: {}", Face::ALL.iter().zip(&names).map(|(f, n)| format!("{}={n}", f.name())).collect::<Vec<_>>().join(" "));
     }

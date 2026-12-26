@@ -138,6 +138,15 @@ pub struct KeybindDecl {
     pub secondary_default: Option<String>,
 }
 
+/// One `[[chat_commands]]` declaration: the client sends `/name` to the server, where the mod's `chat.command`
+/// hook answers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommandDecl {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub help: String,
+}
+
 /// Format of a loot filter file shipped by a mod.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -246,6 +255,11 @@ pub struct ModManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keybinds: Vec<KeybindDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chat_commands: Vec<ChatCommandDecl>,
+    /// Tables of the mod's own ([`crate::custom_table`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<crate::custom_table::TableDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loot_filters: Vec<LootFilterDecl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reference_panels: Vec<ReferencePanelDecl>,
@@ -279,6 +293,10 @@ impl ModManifest {
                 return Err(ModError::Manifest(format!("unknown capability {cap:?}")));
             }
         }
+        for command in &manifest.chat_commands {
+            PluginId::new(&command.name)
+                .map_err(|_| ModError::Manifest(format!("invalid chat command {:?}", command.name)))?;
+        }
         for kb in &manifest.keybinds {
             if kb.default.as_deref().is_some_and(|k| k.trim().is_empty()) {
                 return Err(ModError::Manifest(format!(
@@ -303,7 +321,9 @@ impl ModManifest {
     /// Reads and parses a `mod.toml` file from disk.
     pub fn load_from_file(path: &Path) -> ModResult<Self> {
         let raw = std::fs::read_to_string(path)?;
-        Self::parse_toml(&raw)
+        let manifest = Self::parse_toml(&raw)?;
+        crate::custom_table::check(path.parent().unwrap_or(Path::new(".")), &manifest.tables)?;
+        Ok(manifest)
     }
 
     pub fn has_data_layer(&self) -> bool {
