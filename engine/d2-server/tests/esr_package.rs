@@ -1699,14 +1699,23 @@ fn esr_the_orb_key_stores_items_and_finds_enter_the_chronicle() {
     println!("ESR DATA the orb holds {}", stored(&after.pages[2].items[0]));
     assert_ne!(stored(&after.pages[2].items[0]), stored(&stash.pages[2].items[0]));
 
-    // The drop of this unique ring arrives identified.
+    // Nothing is picked up while the stash is open.
+    wire.raw(&d2_gs::stash_commands::StashCommand::Close.encode());
+    wire.settle(Duration::from_millis(300));
+    // The debug command makes identified items.
     let ring = control.debug(json!({"op": "spawn-item", "name": name, "code": "rin", "quality": "unique", "level": 80}))["guid"].as_u64().unwrap() as u32;
     wire.settle(Duration::from_millis(300));
     wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: ring, to_cursor: 0 }));
     let snapshot = latest(&mut wire, &mut inbox).expect("the Chronicle changed");
     let found = Stash::parse_native(&snapshot.stash, t).unwrap().chronicle_entries().unwrap();
     assert_eq!(found.iter().map(|entry| entry.kind).collect::<Vec<_>>(), [ChronicleKind::Unique], "{found:?}");
-    let saved = D2rSave::parse_extended(&wire.leave(), t).unwrap();
+    // With shared tabs the last save comes with them.
+    wire.pinging.store(false, Ordering::Release);
+    wire.send(ClientMessage::EndGame(c2s::EndGame {}));
+    wire.server("the end of the game", |m| matches!(m, ServerMessage::GameExitSuccessful(_)).then_some(()));
+    let last = stash_updates(&mut wire, &mut inbox).0.into_iter().find_map(|update| if let Update::Snapshot(last) = update { Some(last) } else { None }).expect("the last save");
+    assert!(last.final_save);
+    let saved = D2rSave::parse_extended(&last.character, t).unwrap();
     let held = codes(&saved.items.player.items);
     println!("ESR DATA held {held:?}");
     assert_eq!(held.iter().filter(|(code, _)| code == "rin").count(), 2, "the plain ring and the unique one");
