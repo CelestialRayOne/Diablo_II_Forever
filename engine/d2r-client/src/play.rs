@@ -10900,10 +10900,11 @@ impl PlayNetwork {
                 let ping_ms = net.movement.round_trip_ms();
                 let (corrections, silent_s) = (net.movement.corrections(), net.movement.silent_s(net.started.elapsed().as_millis() as u64));
                 let cooling = net.item_cooldowns.items(&world.items, |stat| world.hud.attributes.get(&stat).copied().unwrap_or(0), Instant::now());
+                let open_page = crate::mods::player_pages_handle().open_page();
                 let key = (
                     (resistance_totals, (stat_totals.clone(), cooling.clone()), defense_total, vital_maxima, vital_max_stamina_q8, attack_ratings, (attack_damages, sheet_hands)),
                     (hud.clone(), fury_form.as_ref().map(|form| form.ordinal), requirement_totals),
-                    (world.items.revision(), confirmed_cursor, net.inventory.targeting(), net.inventory.targeting_cursor(), player_states.clone()), // + states + R51 targeting key
+                    ((world.items.revision(), open_page), confirmed_cursor, net.inventory.targeting(), net.inventory.targeting_cursor(), player_states.clone()), // + states + R51 targeting key
                     (weapon_set, weapon_skills),
                     (max_gold_drop, stat_point_offers),
                     skills.clone(),
@@ -10924,7 +10925,7 @@ impl PlayNetwork {
                         crate::inventory_actions::BagBirth::read(player, item)
                     }).collect());
                     let belt = world.items.belt_view();
-                    let extra_pages = Some(world.items.extra_page_views()).filter(|pages| !pages.is_empty()).map(Arc::from);
+                    let extra_pages = open_page.map(|page| (page, Arc::from(world.items.extra_page_views(page))));
                     // The change key covers the hud, item revision, stat totals and active hireling;
                     // the price wire's header facts (affixes, item format) change with the same item packets.
                     let item_requirements = net.requirement_views.publish_with_totals(

@@ -290,11 +290,13 @@ impl Loot {
         };
         self.clear_trade_inventory(client, owner);
         let mut owners = Vec::with_capacity(items.len());
+        let data = std::sync::Arc::clone(&self.data);
+        let mut taken = super::save::Taken::of(&data.tables, self.inventory(client));
         for item in &mut items {
             let restored = self.clone_item(item);
             let guid = restored.guid;
             let fillers = restored.socketed.clone();
-            if self.restore_root(client, restored, Some(owner)) {
+            if self.restore_root(client, restored, Some(owner), &mut taken) {
                 for filler in &fillers {
                     self.refresh_item_replenish(filler, self.current_frame);
                 }

@@ -181,8 +181,16 @@ impl SaveTransfer {
         Ok(())
     }
 
-    /// Prepare a negotiated native return. Send one part per eligible flush so even the
-    /// largest save can finish before the next periodic snapshot replaces the buffer.
+    /// The parts of one flush. A native save finishes in at most half the time to the next periodic snapshot, which
+    /// replaces the buffer; the largest takes 9 parts a frame.
+    pub fn parts_each_flush(&self) -> usize {
+        match self.countdown {
+            Some(_) => 1,
+            None => self.open_size as usize / (SAVE_PART_LEN * crate::session::PERIODIC_SAVE_FRAMES as usize / 2) + 1,
+        }
+    }
+
+    /// Prepare a negotiated native return. It is not paced.
     pub fn save_to_buffer_d2r(&mut self, save: &[u8]) -> Result<(), TransferFault> {
         if !valid_d2r_save_size(save.len()) {
             return Err(TransferFault::Halt);
@@ -609,8 +617,9 @@ mod tests {
 
         transfer.save_to_buffer_d2r(&bytes).unwrap();
         let mut receiver = open_game::ReturnAssembler::new_d2r();
+        assert_eq!(transfer.parts_each_flush(), 9);
         let mut parts = 0;
-        for _ in 0..crate::session::PERIODIC_SAVE_FRAMES {
+        for _ in 0..crate::session::PERIODIC_SAVE_FRAMES as usize / 2 * transfer.parts_each_flush() {
             let mut complete = None;
             let step = transfer.send_save_part(|part| {
                 assert_eq!(part.first_part, u8::from(parts == 0));

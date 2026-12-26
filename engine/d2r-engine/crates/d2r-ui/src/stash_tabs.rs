@@ -1716,12 +1716,12 @@ impl StashTabs {
 }
 
 /// The pages Shift and Ctrl turn at once in a strip of `pages`.
-fn page_jumps(pages: usize) -> [usize; 2] {
+pub(crate) fn page_jumps(pages: usize) -> [usize; 2] {
     if pages > 100 { [10, 100] } else { [5, 10] }
 }
 
 /// The pages one click turns with (Ctrl, Shift) held.
-fn page_step(modifiers: Option<(bool, bool)>, pages: usize) -> usize {
+pub(crate) fn page_step(modifiers: Option<(bool, bool)>, pages: usize) -> usize {
     let [shift, ctrl] = page_jumps(pages);
     match modifiers {
         Some((true, _)) => ctrl,
@@ -1731,7 +1731,7 @@ fn page_step(modifiers: Option<(bool, bool)>, pages: usize) -> usize {
 }
 
 /// The page after a turn of `step`. A single step goes round; a jump stops at the first and the last page.
-fn turned_page(page: usize, pages: usize, forward: bool, step: usize) -> usize {
+pub(crate) fn turned_page(page: usize, pages: usize, forward: bool, step: usize) -> usize {
     let last = pages.saturating_sub(1);
     match (forward, step) {
         (true, 1) if page >= last => 0,
@@ -1742,7 +1742,7 @@ fn turned_page(page: usize, pages: usize, forward: bool, step: usize) -> usize {
 }
 
 /// Tells at an arrow which keys turn several pages, where there are enough of them.
-fn page_hint(ui: &mut Ui<'_>, wid: &str, area: Rect, pages: usize) {
+pub(crate) fn page_hint(ui: &mut Ui<'_>, wid: &str, area: Rect, pages: usize) {
     let [shift, ctrl] = page_jumps(pages);
     if pages > shift {
         let tip = crate::options::tip_style(ui, &Value::Null);

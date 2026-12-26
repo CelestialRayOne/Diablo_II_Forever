@@ -1502,7 +1502,7 @@ mod tests {
 
     #[test]
     fn open_game_upload_limits_are_exclusive_and_mode_specific() {
-        for (d2r, limit) in [(false, 8192), (true, 1_048_576)] {
+        for (d2r, limit) in [(false, 8192), (true, 8_388_608)] {
             assert!(check_upload_size(d2r, "Scout", limit - 1).is_ok());
             let refusal = check_upload_size(d2r, "Scout", limit).unwrap_err();
             assert!(refusal.contains(&format!("below {limit}")), "{refusal}");

@@ -344,25 +344,29 @@ fn save_to_client_buffer(
     Ok(true)
 }
 
-/// Send one 0xB3 part directly before queued packets after five skipped calls. The third
+/// Send the 0xB3 parts of a flush directly before queued packets, a classic one after five skipped calls. The third
 /// consecutive send failure discards the save and ends the session.
 fn flush_save_part(connection: &mut Connection<TcpStream>, transfer: &mut SaveTransfer) -> io::Result<()> {
-    let mut failure = None;
-    let step = transfer.send_save_part(|part| {
-        match connection.send(&ServerMessage::SavePart(part.clone())) {
-            Ok(()) => true,
-            Err(error) => {
-                failure = Some(error);
-                false
+    for _ in 0..transfer.parts_each_flush() {
+        let mut failure = None;
+        let step = transfer.send_save_part(|part| {
+            match connection.send(&ServerMessage::SavePart(part.clone())) {
+                Ok(()) => true,
+                Err(error) => {
+                    failure = Some(error);
+                    false
+                }
             }
+        });
+        match step {
+            save_transfer::SavePartStep::Disconnect => {
+                return Err(failure.unwrap_or_else(|| io::Error::other("save file send failed")));
+            }
+            save_transfer::SavePartStep::Sent { last: false } => {}
+            _ => break,
         }
-    });
-    match step {
-        save_transfer::SavePartStep::Disconnect => {
-            Err(failure.unwrap_or_else(|| io::Error::other("save file send failed")))
-        }
-        _ => Ok(()),
     }
+    Ok(())
 }
 
 pub enum ApplicationLoad {

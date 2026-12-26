@@ -318,7 +318,7 @@ pub fn item_from_d2r(l: &d2r::D2rItem, t: &dyn SaveTables) -> Result<(Item, D2rI
         format: item_format(l.format_high, l.format) as u16,
         mode: l.mode,
         ground: l.ground.as_ref().map(|g| classic::GroundPos { x: g.x, y: g.y }),
-        stored: l.stored.as_ref().map(|s| classic::StoredPos { body_loc: s.body_loc, x: s.x, y: s.y, page: s.page }),
+        stored: l.stored.as_ref().map(|s| classic::StoredPos { body_loc: s.body_loc, x: s.x, y: s.y, page: s.page, further: s.further }),
         ..classic::Item::default()
     };
     if let Some(b) = &l.compact {
@@ -427,7 +427,7 @@ pub fn d2r_from_item(
         format,
         mode: l.mode,
         ground: l.ground.as_ref().map(|g| d2r::GroundPos { x: g.x, y: g.y }),
-        stored: l.stored.as_ref().map(|s| d2r::StoredPos { body_loc: s.body_loc, x: s.x, y: s.y, page: s.page }),
+        stored: l.stored.as_ref().map(|s| d2r::StoredPos { body_loc: s.body_loc, x: s.x, y: s.y, page: s.page, further: s.further }),
         compact: None,
         complete: None,
         trailing: Vec::new(),

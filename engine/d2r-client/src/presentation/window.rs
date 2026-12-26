@@ -6355,11 +6355,12 @@ impl App {
         };
         let extra_items = match ui.inv_tabs.active() {
             d2r_ui::inventory_tabs::Tab::Page(page) if side_page_open => {
-                let views = ui.snapshot.extra_pages.as_deref().and_then(|pages| pages.iter().find(|(id, _)| *id == page)).map(|(_, views)| views.clone());
-                Some(extra_pages::PageItems::from_views(&pages_handle, page, views.unwrap_or_default()))
+                let views = ui.snapshot.extra_pages.as_ref().filter(|(id, _)| *id == page).map_or(&[][..], |(_, views)| views);
+                Some(extra_pages::PageItems::from_views(&pages_handle, page, views.iter().cloned()))
             }
             _ => None,
         };
+        pages_handle.set_open_page(extra_items.as_ref().map(|items| items.page));
         let extra_panel_items = extra_items.as_ref().map(|p| p.panel_items_for(ui_mode)).unwrap_or_default();
         let extra_visuals = extra_items.as_ref().map(|page| model::item_visuals(&page.items));
         let extra_fill = ui.panel.fills().map(|fills| fills.stored);
@@ -6377,6 +6378,7 @@ impl App {
         };
         let mod_overlays = &mut ui.mod_overlays;
         let inv_tabs = &mut ui.inv_tabs;
+        inv_tabs.modifiers = Some((item_ctrl, press_shift));
         inv_tabs.carried = held.as_ref().and_then(|item| item.size).or_else(|| {
             ui.panel.selected_item(&inventory).and_then(|id| inventory.items.iter().find(|i| i.id == id)).map(|i| i.size)
         });

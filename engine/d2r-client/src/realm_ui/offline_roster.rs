@@ -1057,7 +1057,7 @@ mod tests {
         let root = Scratch::new("limit");
         let path = root.0.join("limit.d2s");
         let mut bytes = native(b"Scout", 1, EXPANSION);
-        bytes.resize(1_048_575, 0);
+        bytes.resize(8_388_607, 0);
         seal(&mut bytes);
         fs::write(&path, &bytes).unwrap();
         assert_eq!(NATIVE.scan([root.0.clone()]).len(), 1);

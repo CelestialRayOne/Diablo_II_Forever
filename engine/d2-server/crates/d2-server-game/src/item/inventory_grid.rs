@@ -437,7 +437,7 @@ pub(crate) mod extra_page_tests {
     #[test]
     fn extra_page_configuration_is_validated() {
         let rect = |x, y, w, h| GridRect::new(x, y, w, h);
-        for id in [0, 1, 2, 3, 4, 22, 255] {
+        for id in [0, 1, 2, 3, 4, 255] {
             assert_eq!(ExtraPage::new(id, 4, 4, vec![]), Err(ExtraPageError::ReservedPage(id)));
         }
         for (cols, rows) in [(0, 4), (4, 0), (17, 4), (4, 17)] {

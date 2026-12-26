@@ -157,7 +157,7 @@ fn overlaps(a: [u8; 4], b: [u8; 4]) -> bool {
     ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
 }
 
-/// Mirrors the game core's extra page rules: the extra page ids once, 1..=16 cells per side, charm rects inside and disjoint.
+/// Mirrors the game core's extra page rules: every extra page id at most once, 1..=16 cells per side, charm rects inside and disjoint.
 fn parse_pages(configs: Vec<PageConfig>) -> ModResult<Vec<PageEntry>> {
     let mut pages: Vec<PageEntry> = Vec::new();
     for cfg in configs {

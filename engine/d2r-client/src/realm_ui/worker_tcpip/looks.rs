@@ -1052,7 +1052,7 @@ mod tests {
             assert_eq!((look.appearance, look.colors), ([0xff; 11], [0xff; 11]));
         }
         assert!(super::read_preview(&save, &bytes[..402], NATIVE_SIZE, true).is_none());
-        for size in [833u32, 1_048_576] {
+        for size in [833u32, 8_388_608] {
             let mut other = bytes;
             other[8..12].copy_from_slice(&size.to_le_bytes());
             assert!(super::read_preview(&save, other.as_slice(), size.into(), true).is_none());
