@@ -894,7 +894,13 @@ fn run_attached(ticket: GameTicket, quic: Option<QuicTarget>, control: &mut Cont
     // tcpip-mp 1212: a `realm --test-drivers` launch arms the test drivers of the embedded world too.
     let test_drivers = crate::play::REALM_TEST_DRIVERS.load(std::sync::atomic::Ordering::Relaxed);
     let session_start = std::time::Instant::now();
-    match network.task_with_leave(session, world, test_drivers, control.stop_flag())() {
+    let line = session.link_watch();
+    // A game that ended while its player was away says so like a lost connection.
+    let result = match network.task_with_leave(session, world, test_drivers, control.stop_flag())() {
+        Ok(false) if line.is_some_and(|line| line.returns() > 0) => Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
+        result => result,
+    };
+    match result {
         Ok(sent_leave) => {
             report.cleanup = Cleanup::Complete;
             let duration_ms = session_start.elapsed().as_millis();
@@ -921,6 +927,10 @@ fn run_attached(ticket: GameTicket, quic: Option<QuicTarget>, control: &mut Cont
         Err(error) => {
             let duration_ms = session_start.elapsed().as_millis();
             let cause = classify_session_error(&error);
+            // Without a connection nothing is left to leave, and the next game may start.
+            if crate::realm_ui::refusals::is_transport_loss(&error) {
+                report.cleanup = Cleanup::Complete;
+            }
             diag::emit_stderr(
                 Category::Net,
                 Level::Error,

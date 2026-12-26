@@ -2260,6 +2260,7 @@ pub struct LiveWorld {
     death_saves: Vec<Peer>,
     /// The clients a command disconnected since the last drain, with their event's type.
     disconnects: Vec<(Peer, u8)>,
+    sheltered: Vec<Peer>,
     /// The last save state of each departed seat, for its leave save.
     departed: BTreeMap<Peer, LiveSave>,
     /// The game's difficulty (the save's quest bank).
@@ -2459,6 +2460,7 @@ impl LiveWorld {
             tohit_factors,
             death_saves: Vec::new(),
             disconnects: Vec::new(),
+            sheltered: Vec::new(),
             departed: BTreeMap::new(),
             difficulty,
             terror: live_world_terror::Rotation::new(
@@ -3556,6 +3558,7 @@ impl LiveWorld {
     /// Server disconnects announce the account before cleanup. Dropped connections send event 0
     /// without an account before cleanup. Voluntary leaves announce the account afterward.
     pub fn depart(&mut self, peer: Peer, departure: LiveDeparture) {
+        self.sheltered.retain(|&held| held != peer);
         let Some(index) = self.index(peer) else { return };
         let client = &self.game.clients[index];
         let event = |message_type, account: &[u8]| EventMessage {
@@ -5178,6 +5181,8 @@ mod live_world_social_cmds;
 mod live_world_ascendancies;
 #[path = "live_world_specializations.rs"]
 mod live_world_specializations;
+#[path = "live_world_shelter.rs"]
+mod live_world_shelter;
 #[path = "live_world_trace.rs"]
 mod live_world_trace;
 #[path = "live_world_debug.rs"]

@@ -623,6 +623,8 @@ struct TcpIpApplication<'a> {
     realm_proof: Option<Arc<crate::realm_proof::RealmProofGate>>,
     events: &'a dyn SessionEvents,
     seats: Vec<Seat>,
+    /// Players in the game whose name somebody tried to join with.
+    newcomers: Vec<Peer>,
     game: Option<OpenGame>,
     /// The world builder waits for the game's settings.
     create: Option<SyncSender<LiveGameSettings>>,
@@ -968,6 +970,7 @@ fn serve_profile(
             realm_proof,
             events,
             seats: Vec::new(),
+            newcomers: Vec::new(),
             game: None,
             create: Some(create),
             live: LiveRealm::new(building),
@@ -1206,6 +1209,8 @@ impl TcpIpApplication<'_> {
         };
         let name = terminated(&request.client_name).filter(|name| self.is_native() || name.len() >= 2);
         let Some(name) = name.filter(|name| !self.name_taken(name)) else {
+            let named = |seat: &&Seat| name.is_some_and(|name| seat.name.eq_ignore_ascii_case(name));
+            self.newcomers.extend(self.seats.iter().find(named).map(|seat| seat.peer));
             return Ok(OpenClaim::Refused(code::ILLEGAL_JOIN));
         };
         if request.locale >= JOIN_LOCALES
@@ -1901,6 +1906,16 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         self.live.installed()?.take_quest_leave(creator)
     }
 
+    fn take_newcomers(&mut self) -> Vec<Peer> {
+        std::mem::take(&mut self.newcomers)
+    }
+
+    fn shelter(&mut self, peer: Peer, on: bool) {
+        if let Some(world) = self.live.installed() {
+            world.shelter(peer, on);
+        }
+    }
+
     fn take_disconnect_requests(&mut self) -> Vec<(Peer, u8)> {
         self.live
             .installed()
@@ -2058,6 +2073,7 @@ mod tests {
             realm_proof: None,
             events: &saves,
             seats: Vec::new(),
+            newcomers: Vec::new(),
             game: Some(OpenGame {
                 flags: s2c::GameFlags::default(),
                 expansion: true,
@@ -2118,6 +2134,7 @@ mod tests {
                 realm_proof: None,
                 events: &saves,
                 seats: Vec::new(),
+                newcomers: Vec::new(),
                 game: Some(OpenGame {
                     flags: s2c::GameFlags::default(),
                     expansion: true,

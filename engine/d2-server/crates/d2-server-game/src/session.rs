@@ -1201,6 +1201,12 @@ impl IdleWatchdog {
         self.disconnect_requested = true;
     }
 
+    /// Ends the session at the next frame, also within the grace after the join.
+    pub(crate) fn evict(&mut self, now_millis: u64) {
+        self.refresh(now_millis.wrapping_sub(1));
+        self.request_disconnect();
+    }
+
     pub(crate) fn disconnect_requested(&self) -> bool {
         self.disconnect_requested
     }
@@ -2239,6 +2245,15 @@ pub(crate) mod tests {
             client.read_to_end(&mut wire).unwrap();
             assert_eq!(wire, [0xaf, 0x00]);
         }
+    }
+
+    #[test]
+    fn an_evicted_player_leaves_also_within_the_grace_of_the_join() {
+        let mut idle = IdleWatchdog::new(1000, false);
+        idle.request_disconnect();
+        assert!(idle.termination(1040).is_none());
+        idle.evict(1040);
+        assert!(matches!(idle.termination(1040), Some(SessionEnd::DisconnectRequested)));
     }
 
     #[test]

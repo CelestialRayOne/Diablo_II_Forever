@@ -17,15 +17,19 @@ use d2_bnet::{
 use d2_gs::{
     d2gs::{Command, GameLogon, Position, Session, WorldEvent},
     d2gs_messages::ServerMessage,
-    d2r::Profile,
+    d2r::{ClientModEntry, Profile},
     monsters::MonsterPacket,
     movement::{MoveCommand, ServerMotion},
     skill_casts::{CastCommand, CastHand, CastRepeat, CastTarget},
 };
 
-include!("../../src/d2-server/tests/support/live_world_route.rs");
+include!("../../engine/d2-server/tests/support/live_world_route.rs");
 
 const NATIVE34: Profile = Profile { build: 95032, save_version: 105, layout: 2, capabilities: d2_gs::d2r::ALL_CAPABILITIES };
+/// Eastern Sun Resurrected, with `LOADTEST_ESR` set.
+const ESR: Profile = Profile::for_data_profile(95032, d2_gs::d2r::ALL_CAPABILITIES, d2_tables::DataProfile::D2rLoader);
+/// The gateway's flag for the edition with the Warlock.
+const ROTW: u16 = 0x2000;
 const TIMEOUT: Duration = Duration::from_secs(60);
 // The gateway refuses a fifth simultaneous character lookup, so queue them here in four lanes.
 static LOOKUP: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
@@ -45,6 +49,8 @@ struct Totals {
     reached_moor: u32,
     monsters_seen: u64,
     rtt_ms: Vec<f32>,
+    /// How often players came back over a new connection.
+    returns: u64,
     errors: Vec<String>,
 }
 
@@ -98,8 +104,14 @@ fn join(mcp: &mut McpSession, game: &str) -> Res<Session> {
         character_name: &character,
         locale: 0,
     };
-    let address = SocketAddr::from((ticket.address, ticket.port));
-    Session::connect_realm_d2r(address, &logon, TIMEOUT, NATIVE34).map_err(e("game connect"))
+    // A relay that breaks the line (`run.py`, LOADTEST_CUT).
+    let port = env::var("LOADTEST_RELAY").ok().and_then(|port| port.parse().ok()).unwrap_or(ticket.port);
+    let address = SocketAddr::from((ticket.address, port));
+    if env::var_os("LOADTEST_ESR").is_none() {
+        return Session::connect_realm_d2r(address, &logon, TIMEOUT, NATIVE34).map_err(e("game connect"));
+    }
+    let mods = [ClientModEntry { mod_id: "esr".into(), version: "99.0.0".into() }];
+    Session::connect_realm_d2r_with_mods(address, &logon, TIMEOUT, ESR, &mods).map_err(e("game connect"))
 }
 
 fn dist(a: Position, b: Position) -> i32 {
@@ -128,7 +140,7 @@ fn play(session: &mut Session, plan: &Plan, seed: u64, end: Instant, out: &mut T
     let mut pinged: Option<Instant> = None;
     let mut raw = Vec::new();
     let trace = env::var_os("LOADTEST_TRACE").is_some() && seed == 0x9e37_79b9_7f4a_7c15;
-    let (mut next_trace, mut area, mut life_now) = (Instant::now(), 0u16, 0u16);
+    let (mut next_trace, mut area, mut life_now) = (Instant::now(), 0u16, 0u32);
     let mut leaving = false;
     let mut rooms = 0;
     let mut loops = 0u64;
@@ -320,7 +332,7 @@ fn prepare(plan: &Plan) -> Res<()> {
                     for i in (lane..plan.players).step_by(4) {
                         let mut l = lobby(plan, &format!("lt{}", letters(i)), true)?;
                         let name = format!("Lt{}", letters(i));
-                        l.mcp.char_create((i % 8) as u32, char_flags::EXPANSION, &name).map_err(e("create character"))?;
+                        l.mcp.char_create((i % 8) as u32, char_flags::EXPANSION | ROTW, &name).map_err(e("create character"))?;
                     }
                     Ok(())
                 })
@@ -365,7 +377,9 @@ fn bot(plan: &Plan, i: usize, gate: &Barrier, start: &Barrier, out: &Mutex<Total
     let result = enter(plan, i, gate, start).and_then(|mut s| {
         let end = Instant::now() + Duration::from_secs(plan.secs);
         mine.joined += 1;
-        play(&mut s, plan, seed, end, &mut mine)
+        let played = play(&mut s, plan, seed, end, &mut mine);
+        mine.returns = s.link_watch().map_or(0, |line| line.returns());
+        played
     });
     match result {
         Ok(()) => mine.finished += 1,
@@ -375,6 +389,7 @@ fn bot(plan: &Plan, i: usize, gate: &Barrier, start: &Barrier, out: &Mutex<Total
     all.joined += mine.joined;
     all.finished += mine.finished;
     all.bytes += mine.bytes;
+    all.returns += mine.returns;
     all.kills += mine.kills;
     all.deaths += mine.deaths;
     all.reached_moor += mine.reached_moor;
@@ -429,8 +444,8 @@ fn main() {
     let pct = |p: f64| t.rtt_ms.get(((t.rtt_ms.len() as f64 - 1.0).max(0.0) * p) as usize).copied().unwrap_or(-1.0);
     let errors: Vec<String> = t.errors.iter().take(4).map(|x| format!("{x:?}")).collect();
     println!(
-        "{{\"players\":{},\"joined\":{},\"finished\":{},\"reached_moor\":{},\"kills\":{},\"deaths\":{},\"monsters_seen\":{},\"bytes\":{},\"pings\":{},\"rtt_p50\":{:.1},\"rtt_p95\":{:.1},\"rtt_p99\":{:.1},\"rtt_max\":{:.1},\"errors\":{},\"first_errors\":[{}]}}",
+        "{{\"players\":{},\"joined\":{},\"finished\":{},\"reached_moor\":{},\"kills\":{},\"deaths\":{},\"monsters_seen\":{},\"bytes\":{},\"pings\":{},\"rtt_p50\":{:.1},\"rtt_p95\":{:.1},\"rtt_p99\":{:.1},\"rtt_max\":{:.1},\"returns\":{},\"errors\":{},\"first_errors\":[{}]}}",
         plan.players, t.joined, t.finished, t.reached_moor, t.kills, t.deaths, t.monsters_seen, t.bytes,
-        t.rtt_ms.len(), pct(0.5), pct(0.95), pct(0.99), pct(1.0), t.errors.len(), errors.join(",")
+        t.rtt_ms.len(), pct(0.5), pct(0.95), pct(0.99), pct(1.0), t.returns, t.errors.len(), errors.join(",")
     );
 }

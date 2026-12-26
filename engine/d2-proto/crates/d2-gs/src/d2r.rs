@@ -98,6 +98,10 @@ impl crate::d2gs_messages::c2s::NewGame {
 const HELLO: u8 = 1;
 const SELECT: u8 = 2;
 const RESULT: u8 = 3;
+/// Like [`SELECT`], and the player wants to be able to return ([`crate::resume`]). D2RLoader profile only.
+const SELECT_KEPT: u8 = 4;
+/// In place of a selection: the player returns to a session.
+const RETURN: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
@@ -264,10 +268,24 @@ impl Profile {
         self.block(SELECT, 0)
     }
 
+    fn select_kept(self, hello: &[u8]) -> io::Result<[u8; PROFILE_LEN]> {
+        self.require(hello, HELLO)?;
+        self.block(SELECT_KEPT, 0)
+    }
+
+    pub(crate) fn come_back(self, hello: &[u8]) -> io::Result<[u8; PROFILE_LEN]> {
+        self.require(hello, HELLO)?;
+        self.block(RETURN, 0)
+    }
+
     /// Send the returned block even on a well-formed mismatch. Only a true
     /// second value permits the host to send the greeting.
     pub fn answer(self, selection: &[u8]) -> io::Result<([u8; PROFILE_LEN], bool)> {
-        let status = self.check(selection, SELECT)?;
+        self.answer_to(selection, SELECT)
+    }
+
+    fn answer_to(self, selection: &[u8], kind: u8) -> io::Result<([u8; PROFILE_LEN], bool)> {
+        let status = self.check(selection, kind)?;
         Ok((self.block(RESULT, status)?, status == 0))
     }
 
@@ -277,7 +295,7 @@ impl Profile {
     }
 }
 
-fn receive(stream: &mut impl Read) -> io::Result<[u8; PROFILE_LEN]> {
+pub(crate) fn receive(stream: &mut impl Read) -> io::Result<[u8; PROFILE_LEN]> {
     let mut block = [0; PROFILE_LEN];
     stream.read_exact(&mut block[..1])?;
     // In particular, never wait on a classic host that already sent 0xAF
@@ -315,6 +333,71 @@ pub fn negotiate_server_with_mods<S: Read + Write>(
         return Ok(ModHandshake::default());
     }
     negotiate_server_mod_blocks(stream, manifest)
+}
+
+/// What a player wants from the server after the profile.
+pub enum Opening {
+    /// A session that ends with its connection.
+    Plain,
+    /// A session its player can return to.
+    Kept(crate::resume::Secret),
+    /// The player returns; [`crate::resume::Sessions`] takes over.
+    Return,
+}
+
+/// [`negotiate_server_with_mods`] for a listener whose players may return.
+pub fn negotiate_server_opening<S: Read + Write>(
+    stream: &mut S,
+    profile: Profile,
+    manifest: &ModManifest,
+) -> io::Result<Opening> {
+    if profile.data_profile() != DataProfile::D2rLoader || profile.supports(CAP_REALM_PROOF) {
+        return negotiate_server_with_mods(stream, profile, manifest).map(|_| Opening::Plain);
+    }
+    stream.write_all(&profile.hello()?)?;
+    stream.flush()?;
+    let selection = receive(stream)?;
+    let kind = selection[4];
+    if kind == RETURN {
+        profile.require(&selection, RETURN)?;
+        return Ok(Opening::Return);
+    }
+    let kept = kind == SELECT_KEPT;
+    let (result, accepted) = profile.answer_to(&selection, if kept { SELECT_KEPT } else { SELECT })?;
+    stream.write_all(&result)?;
+    stream.flush()?;
+    if !accepted {
+        return Err(invalid("client selected a different D2R profile"));
+    }
+    let opening = if kept { Opening::Kept(crate::resume::Secret::offer(stream)?) } else { Opening::Plain };
+    if profile.supports(CAP_MOD_PROTOCOL) {
+        negotiate_server_mod_blocks(stream, manifest)?;
+    }
+    Ok(opening)
+}
+
+/// [`negotiate_client_with_mods`] for a session the player can return to.
+pub fn negotiate_client_kept<S: Read + Write>(
+    stream: &mut S,
+    profile: Profile,
+    installed_mods: &[ClientModEntry],
+) -> Result<(ModManifest, crate::resume::Secret), ModNegotiationError> {
+    let selection = profile.select_kept(&receive(stream)?)?;
+    stream.write_all(&selection)?;
+    stream.flush()?;
+    profile.accepted(&receive(stream)?)?;
+    let secret = crate::resume::Secret::accept(stream)?;
+    if !profile.supports(CAP_MOD_PROTOCOL) {
+        return Ok((ModManifest::default(), secret));
+    }
+    let manifest = negotiate_client_mod_blocks(stream, |manifest| installed_of(manifest, installed_mods))?;
+    Ok((manifest, secret))
+}
+
+/// The server's mods this client has.
+fn installed_of(manifest: &ModManifest, installed_mods: &[ClientModEntry]) -> ModHandshake {
+    let mods = installed_mods.iter().filter(|m| manifest.mods.iter().any(|s| s.mod_id == m.mod_id)).cloned().collect();
+    ModHandshake { mods, refusal_reason: None }
 }
 
 fn negotiate_server_profile_blocks<S: Read + Write>(stream: &mut S, profile: Profile) -> io::Result<()> {
@@ -480,17 +563,7 @@ pub fn negotiate_client_with_mods<S: Read + Write>(
     profile: Profile,
     installed_mods: &[ClientModEntry],
 ) -> Result<ModManifest, ModNegotiationError> {
-    exchange_client_mods(stream, profile, |manifest| {
-        let mods = installed_mods
-            .iter()
-            .filter(|m| manifest.mods.iter().any(|s| s.mod_id == m.mod_id))
-            .cloned()
-            .collect();
-        ModHandshake {
-            mods,
-            refusal_reason: None,
-        }
-    })
+    exchange_client_mods(stream, profile, |manifest| installed_of(manifest, installed_mods))
 }
 
 /// Like [`negotiate_client_with_mods`], allowing the caller to inspect the server's [`ModManifest`]
@@ -661,14 +734,7 @@ pub fn negotiate_client_proof_and_mods<S: Read + Write>(
     negotiate_client_profile_blocks(stream, profile).map_err(ProofNegotiationError::Io)?;
     let (challenge, presentation) = negotiate_client_proof_blocks(stream, build_presentation)?;
     let manifest_accepted = if profile.supports(CAP_MOD_PROTOCOL) {
-        Some(negotiate_client_mod_blocks(stream, |manifest| ModHandshake {
-            mods: installed_mods
-                .iter()
-                .filter(|m| manifest.mods.iter().any(|s| s.mod_id == m.mod_id))
-                .cloned()
-                .collect(),
-            refusal_reason: None,
-        })?)
+        Some(negotiate_client_mod_blocks(stream, |manifest| installed_of(manifest, installed_mods))?)
     } else {
         None
     };

@@ -769,8 +769,12 @@ dependencies = [
  "d2-save",
  "d2-tables",
  "d2-transport",
+ "getrandom 0.4.3",
+ "hmac",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "x25519-dalek",
 ]
 
 [[package]]

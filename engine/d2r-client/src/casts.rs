@@ -2004,6 +2004,9 @@ struct FeedState {
 #[derive(Clone, Debug, Default)]
 pub struct CastFeed(Arc<Mutex<FeedState>>);
 
+/// How many casts the window was given, for the hand's log.
+pub static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 impl CastFeed {
     fn lock(&self) -> std::sync::MutexGuard<'_, FeedState> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -2071,6 +2074,7 @@ impl CastFeed {
     pub fn push_written(&self, cast: PresentedCast, key: Option<WriteKey>,
         #[cfg(feature = "world")] original: Option<Resident>,
     ) {
+        SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut s = self.lock();
         #[cfg(feature = "world")]
         let ticket = key.map(|(owner, ordinal)| {

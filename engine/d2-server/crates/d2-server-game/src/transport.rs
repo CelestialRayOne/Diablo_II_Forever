@@ -44,6 +44,9 @@ pub(crate) trait TimedWrite: Write {
     fn is_corked(&self) -> bool {
         false
     }
+
+    /// The peer now has a character in the game and may return for it.
+    fn keep_for_return(&self) {}
 }
 
 impl TimedWrite for TcpStream {
@@ -80,6 +83,12 @@ impl TimedWrite for PeerStream {
         }
         false
     }
+
+    fn keep_for_return(&self) {
+        if let Self::Resumable(stream) = self {
+            stream.keep_for_return();
+        }
+    }
 }
 
 /// A connected peer a session runs over: a TCP stream or one QUIC stream.
@@ -93,6 +102,11 @@ pub(crate) trait SessionSocket: Read + TimedWrite {
 
     /// Ends the send side; QUIC also waits until `deadline` for the peer to acknowledge, since a dropped stream resets unsent data.
     fn finish_send(&mut self, deadline: Instant) -> io::Result<()>;
+
+    /// Whether what is written still arrives after this socket is dropped.
+    fn delivers_alone(&self) -> bool {
+        false
+    }
 }
 
 impl SessionSocket for TcpStream {
@@ -131,6 +145,10 @@ impl SessionSocket for PeerStream {
             return self.finish_and_drain(deadline.saturating_duration_since(Instant::now()));
         }
         self.shutdown_write()
+    }
+
+    fn delivers_alone(&self) -> bool {
+        self.link_watch().is_some()
     }
 }
 
@@ -373,7 +391,11 @@ impl<S: Read + Write> Connection<S> {
         }
     }
 
-    pub(crate) fn mark_load_complete(&mut self) {
+    pub(crate) fn mark_load_complete(&mut self)
+    where
+        S: TimedWrite,
+    {
+        self.stream.keep_for_return();
         if self.shared_stash {
             self.before_load = self.input.len();
         }
@@ -709,6 +731,17 @@ impl<S: Read + Write> Connection<S> {
     }
 }
 
+impl Connection<PeerStream> {
+    /// The line of a player who can return over a new one.
+    pub(crate) fn link_watch(&self) -> Option<d2_transport::resume::LinkWatch> {
+        self.stream.link_watch()
+    }
+
+    pub(crate) fn peer_ip(&self) -> Option<std::net::IpAddr> {
+        self.stream.peer_addr().ok().map(|address| address.ip().to_canonical())
+    }
+}
+
 impl<S> Connection<S> {
     pub(crate) fn greet_before(
         mut stream: S,
@@ -768,6 +801,9 @@ impl<S> Connection<S> {
         S: SessionSocket,
     {
         self.stream.finish_send(deadline)?;
+        if self.stream.delivers_alone() {
+            return Ok(());
+        }
         self.stream.set_nonblocking(true)?;
         let mut buf = [0; 4096];
         while Instant::now() < deadline {
@@ -1296,6 +1332,12 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl TimedWrite for InMemoryStream {
+        fn set_write_timeout(&mut self, _: Duration) -> io::Result<()> {
             Ok(())
         }
     }

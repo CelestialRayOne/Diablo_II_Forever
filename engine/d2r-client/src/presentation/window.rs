@@ -6460,7 +6460,7 @@ impl App {
         let fps_overlay = speech_options_input.is_none() && ui.fps_overlay;
         let fps_now = ui.ui.hud.timing.recent_fps();
         let ping_ms = ui.snapshot.ping_ms;
-        let (corrections, silent_s) = (ui.snapshot.corrections, ui.snapshot.silent_s);
+        let (corrections, silence) = (ui.snapshot.corrections, ui.snapshot.silence);
         let automap_right_minimap = speech_options_input.is_none()
             && automap_info_on()
             && ui.ui.automap.is_corner_right(&ui.overlay.options.store);
@@ -6822,8 +6822,8 @@ impl App {
                 line.push_str(&format!("  Corrections: {corrections}"));
                 legacy_top_right_owned.push(line);
             }
-            if let Some(seconds) = silent_s {
-                legacy_top_right_owned.push(d2r_ui::hud::silent_server_line(seconds));
+            if let Some(silence) = silence {
+                legacy_top_right_owned.push(d2r_ui::hud::silent_server_line(silence));
             }
             let legacy_top_right_refs: Vec<&str> =
                 legacy_top_right_owned.iter().map(String::as_str).collect();
@@ -7315,8 +7315,8 @@ impl App {
             if fps_overlay {
                 d2r_ui::hud::fps_ping_overlay(u, fps_now, ping_ms, corrections);
             }
-            if let Some(seconds) = silent_s {
-                d2r_ui::hud::silent_server_overlay(u, seconds);
+            if let Some(silence) = silence {
+                d2r_ui::hud::silent_server_overlay(u, silence);
             }
             // The title bar of this frame (bestiaryreuse `world_pointer::frame_target`) over the same drawn picks as
             // the press below: with the live pointer snapshot only the live hover, after the panels, the NPC menu, the

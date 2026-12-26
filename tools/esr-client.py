@@ -1,5 +1,5 @@
 """Starts the ESR server and the graphical client on this PC, plays a scripted route and keeps screenshots.
-usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_CAP=seconds in the game] [ESR_LAG=ping,jitter,loss%] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
+usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_CAP=seconds in the game] [ESR_LAG=ping,jitter,loss%] [ESR_CUT=at,for in seconds] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
 The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home.
 Its private memory is written to memory.csv; above STOP_MB it is ended, so that it cannot take the machine down."""
 import ctypes,json,os,subprocess,sys,threading,time
@@ -47,9 +47,10 @@ def watch(process,path):
                 f.write(f"{time.time()-t0:.0f},{c.private>>20},{c.resident>>20}\n"); f.flush()
                 if c.private>>20>STOP_MB: end(process); say("the client took",c.private>>20,"MB and was ended")
             time.sleep(1)
-sys.path.insert(0,str(R/"tools"))
-from lag_proxy import Lag
-LAG=[float(x) for x in os.environ["ESR_LAG"].split(",")] if os.environ.get("ESR_LAG") else None; join=port+(100 if LAG else 0); lag=None
+sys.path.insert(0,str(Path(__file__).parent))
+from lag_proxy import Cut,Lag
+CUT=[float(x) for x in os.environ["ESR_CUT"].split(",")] if os.environ.get("ESR_CUT") else None
+LAG=[float(x) for x in os.environ["ESR_LAG"].split(",")] if os.environ.get("ESR_LAG") else None; join=port+(100 if LAG or CUT else 0); lag=None
 def debug(cmd):
     """A monster with "life" gets that life once it stands there."""
     if cmd["op"]!="spawn-monster" or "life" not in cmd: return server.send({"cmd":"debug","name":name,**cmd})
@@ -70,6 +71,7 @@ try:
         (saves/f"{name}.d2s").write_bytes(bytes.fromhex(made["save"]))
     server.host(port,game_name="Esr",difficulty="normal"); say("hosting")
     if LAG: lag=Lag(join,port,*LAG); say("lag",*LAG)
+    if CUT: lag=Cut(join,port,*CUT)
     env=base_env({"LOCALAPPDATA":HOME,"APPDATA":HOME,"D2R_GAME":GAME,"D2R_STABLE_PATH":"0","D2R_NO_STAR_PROMPT":"1",
         "D2R_COOKIE_PATH":Path(os.environ["LOCALAPPDATA"])/"Blizzard Entertainment/ClientSdk/cookie.bin",
         "D2R_DXC_DIR":R/"run/dxc","D2R_TRANSLATOR":R/"engine/target/dxbc-shader-translator/x86_64-pc-windows-msvc/release/dxbc-shader-translator.exe",
@@ -95,5 +97,6 @@ try:
 finally:
     if client and client.poll() is None: end(client)
     server.shutdown()
-    if lag: lag.close(); say("lag: chunks",lag.chunks,"losses",lag.losses)
+    if lag: lag.close()
+    if LAG: say("lag: chunks",lag.chunks,"losses",lag.losses)
 say("client exit",rc,"; shots:",*[p.name for p in sorted(frames.glob("*.png"))])

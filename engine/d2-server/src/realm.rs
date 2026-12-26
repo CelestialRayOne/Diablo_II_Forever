@@ -361,6 +361,8 @@ struct SeatBank<A> {
     identity_offset: usize,
     closed: bool,
     initial_frame_window: Arc<InitialFrameWindow>,
+    /// Attached seats their own player asks for again.
+    newcomers: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -2263,9 +2265,12 @@ impl HostedGame {
         {
             return Ok(None);
         }
-        let Some(slot) = seats.current()?.plan_offer(join, Instant::now()) else {
+        let mut bank = seats.current()?;
+        let Some(slot) = bank.plan_offer(join, Instant::now()) else {
+            bank.note_newcomer(join);
             return Ok(None);
         };
+        drop(bank);
         let lookup = control
             .backend
             .load_character(join.account.as_bytes(), join.character.as_bytes());
@@ -2739,6 +2744,7 @@ impl<A> SeatBank<A> {
             identity_offset,
             closed: false,
             initial_frame_window: Arc::default(),
+            newcomers: Vec::new(),
         }
     }
 
@@ -2780,6 +2786,15 @@ impl<A> SeatBank<A> {
             index,
             refresh: false,
         })
+    }
+
+    /// The gateway sends a join for a character that is in the game when its account asks for it again.
+    fn note_newcomer(&mut self, join: &Join) {
+        let own = |seat: &Seat<A>| matches!(seat, Seat::Attached { fence, .. }
+            if fence.identity.account == join.account && fence.identity.character == join.character);
+        if let Some(index) = self.slots.iter().position(own) && !self.newcomers.contains(&index) {
+            self.newcomers.push(index);
+        }
     }
 
     fn can_publish(&self, slot: OfferSlot) -> bool {
@@ -3354,6 +3369,18 @@ impl MultiPeerApplication for RealmApplication<'_> {
 
     fn take_quest_leave(&mut self) -> Option<Peer> {
         self.live.as_mut()?.world.as_mut()?.take_quest_leave(None)
+    }
+
+    fn take_newcomers(&mut self) -> Vec<Peer> {
+        let Ok(mut bank) = self.bank.try_lock() else { return Vec::new() };
+        let asked = std::mem::take(&mut bank.newcomers);
+        asked.into_iter().filter_map(|index| self.attached.get(index)?.as_ref().map(|seat| seat.peer)).collect()
+    }
+
+    fn shelter(&mut self, peer: Peer, on: bool) {
+        if let Some(world) = self.live.as_mut().and_then(|live| live.world.as_mut()) {
+            world.shelter(peer, on);
+        }
     }
 
     fn take_disconnect_requests(&mut self) -> Vec<(Peer, u8)> {
@@ -5895,6 +5922,28 @@ mod tests {
         assert_eq!(app.live_eof_reason(member.peer), Some(0));
         let stale = Peer { connection: ConnectionId(2), ..member.peer };
         assert_eq!(app.live_eof_reason(stale), None);
+    }
+
+    #[test]
+    fn only_the_own_account_asks_for_a_hero_in_the_game() {
+        let tables = serial_admission_tables();
+        let fixture = SerialAdmissionFixture::new(41_001);
+        let mut app = fixture.application();
+        let (hero, _) = fixture.admit(&mut app, "Hero", ConnectionId(1), Instant::now(), &tables);
+        let owner = {
+            let bank = fixture.bank.lock().unwrap();
+            let seat = bank.slots.iter().find_map(|seat| match seat {
+                Seat::Attached { fence, .. } => Some(fence.identity.clone()),
+                _ => None,
+            });
+            seat.unwrap()
+        };
+        let join = Join { account: owner.account.clone(), character: owner.character.clone(), ..fixture_join() };
+        fixture.bank.lock().unwrap().note_newcomer(&Join { account: "Thief".into(), ..join.clone() });
+        assert!(app.take_newcomers().is_empty());
+        fixture.bank.lock().unwrap().note_newcomer(&join);
+        assert_eq!(app.take_newcomers(), [hero.peer]);
+        assert!(app.take_newcomers().is_empty());
     }
 
     #[test]

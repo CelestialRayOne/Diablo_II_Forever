@@ -6,7 +6,10 @@ use std::{
     time::Instant,
 };
 
-use d2_gs::d2r::{Profile, negotiate_server_with_mods};
+use d2_gs::{
+    d2r::{Opening, Profile, negotiate_server_opening, negotiate_server_with_mods},
+    resume::Sessions,
+};
 use d2_transport::PeerStream;
 
 use crate::{host::StopHandle, session::SOCKET_POLL};
@@ -27,6 +30,27 @@ pub(super) fn negotiate(
     };
     let manifest = crate::mods::active_mod_manifest();
     negotiate_server_with_mods(&mut stream, profile, &manifest).map(|_| ())
+}
+
+/// Negotiates on a TCP connection whose player may return later, or returns now. `None` when a session took the
+/// connection over.
+pub(super) fn open(
+    mut socket: PeerStream,
+    profile: Profile,
+    sessions: &Sessions,
+    stop: &StopHandle,
+    deadline: Instant,
+) -> io::Result<Option<PeerStream>> {
+    let Some(tcp) = socket.as_tcp().map(std::net::TcpStream::try_clone).transpose()? else {
+        return negotiate(&mut socket, profile, stop, deadline).map(|()| Some(socket));
+    };
+    socket.set_nonblocking(true)?;
+    let mut stream = AdmissionSocket { socket: &mut socket, stop, deadline };
+    match negotiate_server_opening(&mut stream, profile, &crate::mods::active_mod_manifest())? {
+        Opening::Plain => Ok(Some(socket)),
+        Opening::Kept(secret) => sessions.keep(tcp, secret).map(Some),
+        Opening::Return => sessions.give_back(&mut stream, || Ok(tcp)).map(|()| None),
+    }
 }
 
 struct AdmissionSocket<'a> {

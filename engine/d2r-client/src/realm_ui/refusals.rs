@@ -237,6 +237,10 @@ pub fn changes_friends(text: &str) -> bool {
 
 /// Shown when a realm game server ends the session without a player exit or a server reason (D8: the player rejoins).
 pub const GAME_SERVER_ENDED_NOTICE: &str = "Game server session ended; your character was saved. You can rejoin or create a new game.";
+/// Shown when the connection was lost and the player could not be brought back.
+pub const LOST_GAME_NOTICE: &str = "The connection was lost and your place in the game is gone. Your character was saved by the game server.";
+/// The same for a game without a realm, whose character is stored on this computer.
+pub const LOST_OPEN_GAME_NOTICE: &str = "The connection was lost and your place in the game is gone. Your character is as the game last saved it.";
 /// Shown when the node closes a ticketed QUIC join stream after the preface and before its proof challenge.
 pub const TICKET_REFUSED_NOTICE: &str = "Join ticket expired or was refused by the game server \u{2014} please try joining again.";
 

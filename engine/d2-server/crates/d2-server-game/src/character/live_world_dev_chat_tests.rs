@@ -232,6 +232,7 @@ fn synthetic_world() -> LiveWorld {
         tohit_factors: vec![0],
         death_saves: Vec::new(),
         disconnects: Vec::new(),
+        sheltered: Vec::new(),
         departed: BTreeMap::new(),
         difficulty: 0,
         terror: None,

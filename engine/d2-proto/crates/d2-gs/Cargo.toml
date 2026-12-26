@@ -13,6 +13,10 @@ d2-bits = { path = "../d2-bits" }
 d2-tables = { path = "../d2-tables" }
 d2-items = { path = "../d2-items" }
 d2-transport = { path = "../d2-transport" }
+getrandom = "0.4"
+hmac = "0.13"
+sha2 = "0.11"
+x25519-dalek = { version = "3.0.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
 serde_json = { version = "1.0.154", optional = true }
 
