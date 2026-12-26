@@ -436,10 +436,7 @@ fn mercenaries_fight(act: usize) {
         player.wire.raw(&[0x61, HANDS[0] as u8, 0]);
         player.wait(500);
         let mut steps = Vec::new();
-        for (dx, dy) in [(4, 0), (6, 1), (5, -2), (-4, 2)] {
-            let guid = player.guid(json!({"op": "spawn-monster", "class": ZOMBIE, "dx": dx, "dy": dy}));
-            player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
-        }
+        let mut zombies = Vec::new();
         let number = |rows: &[BTreeMap<String, String>], key: &str, name: &str| {
             rows.iter().position(|row| !name.is_empty() && row[key].eq_ignore_ascii_case(name)).map(|at| at.to_string())
         };
@@ -452,7 +449,21 @@ fn mercenaries_fight(act: usize) {
                 (name.clone(), skill["*Id"].clone(), shot.to_vec(), state.to_vec())
             })
             .collect();
-        for _ in 0..60 {
+        for round in 0..60 {
+            // A skill on the ground needs free ground (the exe's 0x140434e90): new monsters elsewhere, now and then.
+            if round % 10 == 0 {
+                for guid in zombies.drain(..) {
+                    let _ = player.control.debug_quietly(json!({"op": "kill", "name": player.name, "guid": guid}));
+                }
+                let turn = round / 10;
+                for (dx, dy) in [(4, 0), (6, 1), (5, -2), (-4, 2)] {
+                    let (dx, dy) = if turn % 2 == 0 { (dx, dy) } else { (-dy, dx) };
+                    let (dx, dy) = if turn % 4 < 2 { (dx, dy) } else { (-dx, -dy) };
+                    let guid = player.guid(json!({"op": "spawn-monster", "class": ZOMBIE, "dx": dx, "dy": dy}));
+                    player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
+                    zombies.push(guid);
+                }
+            }
             player.wait(1500);
             player.refill();
             steps.extend(player.steps());
