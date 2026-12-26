@@ -1,6 +1,6 @@
 //! pCltDoFunc 1, 19, 5, 8, 20, 50, 6, 9, 4, 11, 52: the client missile do functions that fly, scatter or trail child missiles.
 use super::{missile_layers, straight_units, Bound, Ctx, GenericPlan, Launch, Layer, MissDo, PlanGuard, Registry, Row};
-use crate::map_particles::cast::{aim_q12, hd_missile, int, q16_world, step_q16, stored_vel, MissilePlan, OrbTick, SPIRAL_FIRST_INDEX};
+use crate::map_particles::cast::{aim_q12, int, q16_world, step_q16, stored_vel, MissilePlan, OrbTick, SPIRAL_FIRST_INDEX};
 use crate::map_particles::castapi::chargedbolt::{world_cell, Seed, PATH_HIGH_SEED};
 use crate::map_particles::castapi::druid::cell_children;
 use crate::map_particles::castapi::meteor::MeteorFall;
@@ -69,11 +69,7 @@ pub(super) fn resolved(cx: &Ctx, row: &Row) -> Result<Row, String> {
 /// The program of a sub-missile row: a flight when it has a velocity, else a standing unit; `None` for dead-end null or unmapped rows.
 fn child_plan(cx: &Ctx, name: &str) -> Result<Option<MissilePlan>, String> {
     let row = cx.tables.missile(name)?;
-    match super::create::child_row_plan(cx, row, None) {
-        Ok(plan) => Ok(plan),
-        Err(e) if hd_missile(&cx.tables.map, name).is_none() && e.contains(" has no entry for ") => Ok(None),
-        Err(e) => Err(e),
-    }
+    super::create::child_row_plan(cx, row, None)
 }
 
 /// skills.txt fallbacks of the pCltDoFunc 50 interval (`calc4`) and aura range (`aurarangecalc`), each at least 1.
@@ -899,6 +895,6 @@ mod tests {
         assert!(wall_units.iter().all(EffectUnit::is_visible));
         assert!(wall_units.iter().any(|u| u.program == "fx/spark"));
 
-        assert_eq!(super::super::plan(&read, 944, 1).unwrap_err(), "data/hd/missiles/death_sentry.json: no program");
+        assert_eq!(super::super::plan(&read, 944, 1).unwrap_err(), "data/hd/missiles/null.json: no program");
     }
 }

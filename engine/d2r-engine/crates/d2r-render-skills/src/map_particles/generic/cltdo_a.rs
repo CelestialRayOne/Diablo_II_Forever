@@ -472,8 +472,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     const SKILL_HEAD: &str = "skill\t*Id\tsrvdofunc\tsrvmissile\tsrvmissilea\tcltdofunc\tcltmissilea\tcltmissileb\tcltmissilec\tcltcalc1\tcalc1\tParam1\tParam2\tcltstfunc\tcltmissile\tcalc2\taurarangecalc\tParam6";
-    const MISSILE_HEAD: &str = "Missile\t*ID\tpSrvDoFunc\tpCltDoFunc\tVel\tVelLev\tRange\tAccel\tSize\tLight";
-    const MISSILE_ROWS: [&str; 11] = [
+    const MISSILE_HEAD: &str = "Missile\t*ID\tpSrvDoFunc\tpCltDoFunc\tVel\tVelLev\tRange\tAccel\tSize\tLight\tCelFile\tCltSubMissile1\tCltParam1\tCltParam2";
+    const MISSILE_ROWS: [&str; 12] = [
         "basebolt\t1\t1\t\t10\t\t30\t\t1\t",
         "fanarrow\t2\t\t\t24\t\t50\t\t1\t",
         "fanbolt\t3\t\t\t20\t\t40\t\t1\t",
@@ -485,6 +485,7 @@ mod tests {
         "cursemark\t9\t\t\t\t\t20\t\t1\t",
         "burst\t10\t\t\t\t\t11\t\t\t",
         "stampbolt\t11\t\t\t24\t\t5+2*lvl\t\t1\t",
+        "unseen\t12\t\t19\t60\t\t30\t\t1\t\tblessedhammer\tburst\t3\t1",
     ];
 
     /// One skills.txt row over `SKILL_HEAD`; srvdofunc 0 creates `basebolt`.
@@ -622,6 +623,17 @@ mod tests {
         assert!(radius(10.0) > 0.0 && radius(10.0) < radius(45.0));
         let headings: Vec<_> = [2.0, 12.0, 24.0, 40.0].map(|frame| hammer.motion.path(frame / CLASSIC_HZ).1).into();
         assert!(headings.windows(2).all(|w| w[0][0] * w[1][0] + w[0][2] * w[1][2] < 0.99), "{headings:?}");
+    }
+
+    #[test]
+    fn a_spiral_that_is_not_seen_leaves_its_missiles_along_the_way() {
+        let s = S { id: 9001, func: 35, a: "unseen", ..S::default() };
+        let units = resolve(&files(&[s], None, false), 9001, 1).unwrap().spawn(&cast("")).unwrap();
+        let left = of_program(&units, "burst");
+        // Every third of its thirty frames.
+        assert_eq!(left.len(), 10);
+        let far = |unit: &EffectUnit| unit.anchor[0].hypot(unit.anchor[2]);
+        assert!(far(left[1]) > 0.0 && far(left[1]) < far(left[9]), "{:?}", left.iter().map(|u| u.anchor).collect::<Vec<_>>());
     }
 
     #[test]

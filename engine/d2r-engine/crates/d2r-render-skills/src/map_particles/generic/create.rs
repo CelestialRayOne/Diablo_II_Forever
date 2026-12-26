@@ -101,7 +101,7 @@ fn chain(cx: &Ctx, creation: Creation, column: &'static str, extra_vel: i32, col
         let own = row.get("Missile").map_or(name, String::as_str);
         match cx.unit_plan(own) {
             Ok(unit) => plan.subs.push(SubPlan { role: SubRole::Unit, plan: unit }),
-            Err(e) if is_zero_program_error(row, &e) => {
+            Err(e) if is_zero_program_error(&e) => {
                 if try_register_model_missile(cx, own) {
                     let unit = empty_row_plan_mode(cx, row, Creation::Single, 0, None, true).map_err(|err| format!("{c} {name}: {err}"))?;
                     plan.subs.push(SubPlan { role: SubRole::Unit, plan: unit });
@@ -139,10 +139,9 @@ fn has_carrier_hooks(row: &super::Row) -> bool {
         || (int(row, "AlwaysExplode") == Some(1) && row.get("ExplosionMissile").is_some_and(|s| !s.trim().is_empty()))
 }
 
-fn is_zero_program_error(row: &super::Row, error: &str) -> bool {
-    error.ends_with(": no program")
-        || (error.contains(" has no entry for ")
-            && row.get("CelFile").is_some_and(|v| v.trim().eq_ignore_ascii_case("null")))
+/// A missile without an HD entry is not seen, whatever its CelFile names; its functions run all the same.
+fn is_zero_program_error(error: &str) -> bool {
+    error.ends_with(": no program") || error.contains(" has no entry for ")
 }
 
 fn resolved_with_range(cx: &Ctx, m: &super::Row, range_override: Option<i32>) -> Result<super::Row, String> {
@@ -223,7 +222,7 @@ pub(crate) fn row_plan_for_generic_at(
 ) -> Result<MissilePlan, String> {
     match row_plan_at(cx, m, creation, extra_vel, range_override) {
         Ok(plan) => Ok(plan),
-        Err(e) if is_zero_program_error(m, &e) => {
+        Err(e) if is_zero_program_error(&e) => {
             let missile = m.get("Missile").map(String::as_str).unwrap_or("");
             if try_register_model_missile(cx, missile) {
                 return empty_row_plan_mode(cx, m, creation, extra_vel, range_override, true);
@@ -242,10 +241,11 @@ pub(crate) fn row_plan_for_generic(cx: &Ctx, m: &super::Row, creation: Creation,
 }
 
 #[allow(dead_code)]
+/// The plan of a missile another one leaves; None when it is not seen and does nothing.
 pub(crate) fn child_row_plan(cx: &Ctx, m: &super::Row, range_override: Option<i32>) -> Result<Option<MissilePlan>, String> {
     match row_plan_for_generic_at(cx, m, Creation::Single, 0, range_override) {
         Ok(plan) => Ok(Some(plan)),
-        Err(e) if is_zero_program_error(m, &e) && m.get("CelFile").is_some_and(|c| c.trim().eq_ignore_ascii_case("null")) => Ok(None),
+        Err(e) if is_zero_program_error(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -613,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn child_row_plan_skips_dead_null_but_keeps_broken_non_null_error() {
+    fn a_child_that_shows_nothing_is_left_out() {
         let mut files = files();
         let orig = String::from_utf8(files[MISSILES_TXT].clone()).unwrap();
         let mut lines: Vec<String> = orig.lines().enumerate().map(|(i, l)| if i == 0 { format!("CelFile\t{l}") } else { format!("\t{l}") }).collect();
@@ -623,7 +623,7 @@ mod tests {
         let tables = Tables::read(&read).unwrap();
         let cx = Ctx { read: &read, tables: &tables, skill: tables.skill(901).unwrap(), id: 901, name: "gen", lvl: 1 };
         assert!(child_row_plan(&cx, tables.missile("nullchild").unwrap(), Some(12)).unwrap().is_none());
-        assert_eq!(child_row_plan(&cx, tables.missile("deathstub").unwrap(), None).unwrap_err(), "data/hd/missiles/death_sentry.json: no program");
+        assert!(child_row_plan(&cx, tables.missile("deathstub").unwrap(), None).unwrap().is_none());
         let arrow = child_row_plan(&cx, tables.missile("GenArrow").unwrap(), Some(15)).unwrap().unwrap();
         assert!(arrow.model_missile && arrow.range_frames == 15.0);
     }

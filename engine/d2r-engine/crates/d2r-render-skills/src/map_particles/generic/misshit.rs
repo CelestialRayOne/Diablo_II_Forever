@@ -1226,7 +1226,7 @@ mod tests {
         assert!(units[0].is_visible() && units[0].program.ends_with("spark.particles"));
 
         assert_eq!(super::super::plan(&read, 927, 1).unwrap_err(), "data/hd/missiles/null.json: no program");
-        assert_eq!(super::super::plan(&read, 928, 1).unwrap_err(), "data/hd/missiles/death_sentry.json: no program");
+        assert_eq!(super::super::plan(&read, 928, 1).unwrap_err(), "data/hd/missiles/null.json: no program");
     }
 
     #[test]
