@@ -130,15 +130,27 @@ impl Player {
         }
     }
 
+    /// A zombie that nothing kills. A pet may be faster than the call that gives it its life.
+    fn enemy(&mut self, dx: i32, dy: i32) -> Option<u32> {
+        for _ in 0..10 {
+            let spawned = self.control.debug_quietly(json!({"op": "spawn-monster", "name": self.name, "class": ZOMBIE, "dx": dx, "dy": dy}))?;
+            let guid = spawned["guid"].as_u64().unwrap() as u32;
+            let made = self.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
+            if made["mode"] != 0 && made["mode"] != 12 {
+                return Some(guid);
+            }
+        }
+        panic!("every enemy dies at once");
+    }
+
     /// Holds the right button on `target` for a while, as a player does.
     fn cast(&mut self, skill: u16, target: CastTarget, held: u64) {
         self.wire.send(ClientMessage::SelectSkill(c2s::SelectSkill { skill, hand: 0, source: NOT_IN_A_HAND }));
         self.wait(120);
-        let stand = matches!(target, CastTarget::Unit { .. });
-        self.wire.send(ClientMessage::Cast(CastCommand { hand: CastHand::Right, repeat: CastRepeat::Press, stand, target }));
+        self.wire.send(ClientMessage::Cast(CastCommand { hand: CastHand::Right, repeat: CastRepeat::Press, stand: false, target }));
         for _ in 0..held / 120 {
             self.wait(120);
-            self.wire.send(ClientMessage::Cast(CastCommand { hand: CastHand::Right, repeat: CastRepeat::Held, stand, target }));
+            self.wire.send(ClientMessage::Cast(CastCommand { hand: CastHand::Right, repeat: CastRepeat::Held, stand: false, target }));
         }
     }
 
@@ -236,28 +248,32 @@ fn use_every_skill(class: usize) {
             }
             assert_eq!(player.states.contains(state), on, "{} changes the form", change);
         }
-        if skill.text("pettype") == "demon" && skill.text("summon").is_empty() {
+        let mut demon = None;
+        if skill.is("requirespettype") || skill.text("srvdofunc") == "155" {
             let (x, y) = player.at();
+            player.steps();
             player.cast(663, CastTarget::Point { x: x + 3, y }, 0);
             player.wait(1200);
+            let class = monsters.iter().position(|name| *name == skills.iter().find(|s| s.id == 663).unwrap().text("summon")).unwrap().to_string();
+            demon = player.steps().iter().find_map(|step| match step.split(' ').collect::<Vec<_>>()[..] {
+                [_, "unit", who, of, ..] if of == class => who.strip_prefix("1:")?.parse().ok(),
+                _ => None,
+            });
+            assert!(demon.is_some(), "a goatman comes");
         }
         // Only the units of this skill are near.
         let mut enemies = Vec::new();
         for (dx, dy) in [(4, 0), (6, 1), (5, -2)] {
-            let guid = player.guid(json!({"op": "spawn-monster", "class": ZOMBIE, "dx": dx, "dy": dy}));
-            player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
-            enemies.push(guid);
+            enemies.push(player.enemy(dx, dy).expect("no room for an enemy"));
         }
         // Some skills hit only a ring around the player.
-        if let Some(far) = player.control.debug_quietly(json!({"op": "spawn-monster", "name": player.name, "class": ZOMBIE, "dx": 14, "dy": 1})) {
-            let guid = far["guid"].as_u64().unwrap() as u32;
-            player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
-            enemies.push(guid);
-        }
+        enemies.extend(player.enemy(14, 1));
         let unit = if skill.is("TargetCorpse") {
             CastTarget::Unit { unit_type: 1, unit_id: player.guid(json!({"op": "spawn-corpse", "dx": 3, "dy": 2, "count": 4})) }
         } else if skill.is("TargetItem") {
             CastTarget::Unit { unit_type: 4, unit_id: player.guid(json!({"op": "spawn-item", "code": "ssd"})) }
+        } else if skill.is("TargetPet") {
+            CastTarget::Unit { unit_type: 1, unit_id: demon.unwrap() }
         } else {
             CastTarget::Unit { unit_type: 1, unit_id: enemies[0] }
         };
@@ -266,6 +282,13 @@ fn use_every_skill(class: usize) {
         player.steps();
         player.wire.seen.clear();
         player.cast(skill.id, unit, 1200);
+        if skill.text("srvdofunc") == "23" {
+            // Blaze burns where the player walks.
+            for dx in [8, 0] {
+                player.wire.send(ClientMessage::Move(d2_gs::movement::MoveCommand::Walk(d2_gs::d2gs::Position { x: (x + dx) as _, y: y as _ })));
+                player.wait(1200);
+            }
+        }
         player.wait(1300);
         let mut steps = player.steps();
         steps.push("-- ground".into());
@@ -283,26 +306,46 @@ fn use_every_skill(class: usize) {
             let wanted = skill.text(column);
             names.iter().position(|name| !wanted.is_empty() && name.eq_ignore_ascii_case(wanted)).map(|at| at.to_string())
         };
-        let own_missiles: Vec<_> = ["srvmissile", "srvmissilea", "srvmissileb", "srvmissilec"].iter().filter_map(|column| at(&missiles, column)).collect();
+        let own_missiles: Vec<_> = ["srvmissile", "srvmissilea", "srvmissileb", "srvmissilec"]
+            .iter()
+            // Dragon Tail's explosion is only shown by the client; the server deals its damage at once.
+            .filter(|_| skill.text("srvdofunc") != "50").filter_map(|column| at(&missiles, column)).collect();
         let (aura, on_target, summon) = (at(&states, "aurastate"), at(&states, "auratargetstate"), at(&monsters, "summon"));
         let promised = !own_missiles.is_empty() || aura.is_some() || on_target.is_some() || summon.is_some();
-        let used = steps.iter().any(|step| step.ends_with(&format!(" skill {owned} {}", skill.id)));
+        // An aura runs while it is selected, without a use.
+        let used = skill.is("aura") || steps.iter().any(|step| step.ends_with(&format!(" skill {owned} {}", skill.id)));
         let works = used && steps.iter().any(|step| {
             let word: Vec<_> = step.split(' ').collect();
             let is = |wanted: &Option<String>| wanted.as_deref() == Some(word[3]);
             let enemy = || of_enemies.iter().any(|enemy| enemy == word[2]);
             match word[1] {
                 "missile" => word[2] == owned && own_missiles.iter().any(|own| own == word[3]),
-                "state" => word[2] == owned && is(&aura) || enemy() && is(&on_target),
+                // Some give their state to the demons.
+                "state" => (word[2] == owned || skill.is("requirespettype") && !enemy()) && is(&aura) || enemy() && is(&on_target),
                 "unit" => is(&summon),
                 "life" => !promised && enemy() && word[3].parse::<i32>().unwrap() > word[4].parse().unwrap(),
                 _ => false,
             }
         });
-        if !works || steps.iter().any(|step| step.contains(" unported ")) {
+        // A missile of a skill with elemental damage hits something, and so does a trap. Eldritch Blast needs an enemy
+        // with a hex, Enchant gives its damage away and Apocalypse deals it without a hit.
+        let traps = skill.text("srvdofunc") == "45";
+        let burns = (traps || !own_missiles.is_empty()) && !skill.text("EMax").is_empty() && !matches!(skill.text("srvdofunc"), "165" | "68" | "28");
+        let hit = steps.iter().any(|step| match step.split(' ').collect::<Vec<_>>()[..] {
+            [_, "life", of, before, after] => {
+                traps && of_enemies.iter().any(|enemy| enemy == of) && before.parse::<i32>().unwrap() > after.parse().unwrap()
+            }
+            [_, "hit", by, of, _, damage] => by == owned && of_enemies.iter().any(|enemy| enemy == of) && damage != "0",
+            _ => false,
+        });
+        if !works || burns && !hit || steps.iter().any(|step| step.contains(" unported ")) {
             silent.push(format!("{} {}", skill.id, skill.text("skill")));
         }
-        let head = format!("player {owned} target {} enemies {}", format!("{unit:?}"), of_enemies.join(" "));
+        let places: Vec<_> = enemies.iter().map(|guid| {
+            let at = player.debug(json!({"op": "monster", "guid": guid}));
+            format!("{},{}", at["x"], at["y"])
+        }).collect();
+        let head = format!("player {owned} at {x},{y} places {} target {unit:?} enemies {}", places.join(" "), of_enemies.join(" "));
         std::fs::write(out.join(format!("{}.txt", skill.id)), head + "\n" + &steps.join("\n")).unwrap();
         for guid in enemies {
             let _ = player.control.debug_quietly(json!({"op": "kill", "name": player.name, "guid": guid}));

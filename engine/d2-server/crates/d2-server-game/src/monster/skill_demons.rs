@@ -113,9 +113,10 @@ impl skills::CalcHost for ConsumeSource {
 }
 
 impl Ctx<'_> {
+    /// The pets a command reaches. A row without a pet type (ESR's Death Mark) reaches them all.
     fn demons(&self, caster: UnitId, row: &SkillRow) -> Vec<UnitId> {
-        let roster = self.st.combat.summon.pets.get(&caster).and_then(|lists| lists.get(row.pettype as usize));
-        roster.into_iter().flat_map(|list| &list.pets)
+        let all = self.st.combat.summon.pets.get(&caster).into_iter().flatten().enumerate();
+        all.filter(|&(ty, _)| row.pettype <= 0 || ty == row.pettype as usize).flat_map(|(_, list)| &list.pets)
             .filter_map(|&guid| self.find_monster(guid))
             .filter(|&pet| {
                 let u = self.u(pet);
@@ -146,6 +147,7 @@ impl Ctx<'_> {
         let target = self.u(caster).target;
         match (self.base_skill(skill), row.srvstfunc) {
             (GOATMAN | TAINTED | DEFILER, 0) => self.summon_pet_type(skill) > 0 && matches!(row.summon, 742..=744),
+            (DEATH_MARK, 0) if row.pettype <= 0 => true,
             (DEATH_MARK, 0) => target.is_some_and(|t| self.check_target_flags(caster, t, ENEMIES) && !self.unit_in_town(t))
                 && !self.demons(caster, row).is_empty(),
             (ENGORGE, 17) => target.is_some_and(|t| !self.unit_in_town(t) && self.is_selectable_corpse(t))
@@ -165,7 +167,7 @@ impl Ctx<'_> {
         let target = self.u(caster).target;
         let applied = match (self.base_skill(skill), func, target) {
             (GOATMAN | TAINTED | DEFILER, 56, _) => return self.summon_servant(caster, skill, level, &row),
-            (DEATH_MARK, 155, Some(enemy)) => self.death_mark(caster, enemy, level, &row),
+            (DEATH_MARK, 155, _) => self.death_mark(caster, target, level, &row),
             (ENGORGE, 161, Some(corpse)) => self.engorge(caster, corpse, level, &row),
             (BLOOD_BOIL, 160, _) => self.blood_boil(caster, level, &row),
             (CONSUME, 159, Some(pet)) => self.consume_demon(caster, pet, level, &row),
@@ -222,26 +224,26 @@ impl Ctx<'_> {
         Some(index)
     }
 
-    fn death_mark(&mut self, caster: UnitId, enemy: UnitId, level: i32, row: &SkillRow) -> bool {
-        let Some(room) = self.u(enemy).room else { return false };
-        let at = self.u(enemy).pos;
+    /// Do 155 (0x140521ec0) moves the pets to the point aimed at, under the rules of Teleport. The enemy there is
+    /// marked once a pet has moved.
+    fn death_mark(&mut self, caster: UnitId, target: Option<UnitId>, level: i32, row: &SkillRow) -> bool {
+        let Some(room) = self.u(caster).room else { return false };
+        let at = self.ranged_release_aim(caster);
         let range = self.skill_calc_value(caster, row.aurarangecalc, self.fixed(DEATH_MARK), level);
-        if range <= 0 || skill_sor::distance_to_xy(self.u(caster).pos, at) > range {
+        if at.0 == 0 || at.1 == 0 || range <= 0 || skill_sor::distance_to_xy(self.u(caster).pos, at) > range {
             return false;
         }
-        if self.demon_buff(caster, enemy, self.fixed(DEATH_MARK), level, row).is_none() {
+        let rule = self.teleport_rule(Some(room));
+        if rule == 0 || rule == 2 && self.teleport_blocked(caster, at) {
             return false;
         }
+        let enemy = target.filter(|&t| self.check_target_flags(caster, t, ENEMIES) && !self.unit_in_town(t));
         let clear = self.skill_calc_value(caster, row.calc[0], self.fixed(DEATH_MARK), level) != 0;
         let max = self.skill_calc_value(caster, row.calc[1], self.fixed(DEATH_MARK), level).max(0);
-        for pet in self.demons(caster, row).into_iter().take(max as usize) {
-            if clear {
-                for state in [STATE_STUNNED, skill_sor::STATE_FREEZE, super::super::STATE_COLD] {
-                    if let Some(i) = self.u(pet).states.by_state(state) {
-                        self.remove_stat_list(pet, i);
-                    }
-                    self.set_state(pet, state, false);
-                }
+        let mut moved = 0;
+        for pet in self.demons(caster, row) {
+            if moved >= max {
+                break;
             }
             let mut point = [at.0, at.1];
             let size = size_x(self.st, self.u(pet));
@@ -251,10 +253,24 @@ impl Ctx<'_> {
             };
             let dest = if self.st.map_rooms { dest as u32 } else { room };
             self.teleport_pet_to_room(pet, (point[0], point[1]), dest);
-            self.force_attack_target(pet, enemy);
+            moved += 1;
+            if clear {
+                for state in [STATE_STUNNED, skill_sor::STATE_FREEZE, super::super::STATE_COLD] {
+                    if let Some(i) = self.u(pet).states.by_state(state) {
+                        self.remove_stat_list(pet, i);
+                    }
+                    self.set_state(pet, state, false);
+                }
+            }
+            if let Some(enemy) = enemy {
+                self.force_attack_target(pet, enemy);
+            }
             if row.sumoverlay > 0 {
                 self.set_unit_overlay(pet, row.sumoverlay as i32);
             }
+        }
+        if let Some(enemy) = enemy.filter(|_| moved > 0) {
+            self.demon_buff(caster, enemy, self.fixed(DEATH_MARK), level, row);
         }
         true
     }
