@@ -3368,7 +3368,7 @@ impl CastFx {
                     spawns.push((first.name.clone(), vec![at], format!("client hit 9: one {} at the Holy Bolt unit contact", first.name)));
                 }
                 Some(14) => spawns.push((first.name.clone(), vec![at], format!("client hit 14: the one {} centre piece at the contact (PORT); the 3 or 4 {:?} ejecta are not placed (direction patterns UNRESOLVED on the public wiki)", first.name, h.client_hit_sub_missiles.get(1).map(|x| x.name.clone())))),
-                Some(25) if retail(plan.skill) && retail(35) && first.name == "furylightning" => {
+                Some(25) if retail(plan.skill) && retail(35) && first.name == "furylightning" && !generic::synced(20) => {
                     // Split into up to calc1 = ln12
                     // (2 + (lvl - 1)) straight furylightning bolts aimed at nearby hostile external monsters within
                     // aurarangecalc = 15 subtiles (30 HD), skipping the hit position itself.

@@ -19,32 +19,25 @@
 //!   ReflectionsDelay (s), Reverb (mB), ReverbDelay (s); see [`d2r_audio::tables::EAX2_RANGES`]. soundenviron.txt
 //!   row 72 `ESOUNDENVIRON_DISABLE_REVERB` sets Room, Reflect and Reverb to -10000 (the EAX floor) for SFX and VOX.
 //!
-//! In the viewer: the mixer has no reverb DSP (`mix`: reverb nodes pass the signal through), so there is nothing to
-//! mute. [`reverb_reproduced`] is false; the option is kept and reported, never shown as working. The prerequisite is a
-//! reverb DSP on `sfx/eax` and `vo/eax` fed by the descriptors; its algorithm (the game's middleware reverb, the EAX
-//! parameter mapping) is UNRESOLVED, and how the game applies "Verb Disable" (bypass of both nodes, wet level 0, or a
-//! skipped descriptor) is UNRESOLVED.
+//! With the option on the game takes that row's values in place of the area's (game exe 0x1401ffd0a), and so do we
+//! ([`rooms`]); the echoes are [`d2r_audio::reverb`].
+use d2r_audio::reverb::Room;
+use d2r_audio::tables::{eax_reverb, Tsv};
 use std::sync::atomic::{AtomicU8, Ordering};
-
-/// The mixer reproduces environmental reverb. false: no reverb DSP yet (the option cannot change what is heard).
-pub const REVERB_REPRODUCED: bool = false;
 
 /// 255: not set (the start switch decides); 0: reverb on; 1: Disable Reverb on.
 static LIVE: AtomicU8 = AtomicU8::new(255);
 
-/// false while the mixer has no reverb DSP; the panel shows the row as unavailable then.
-pub fn reverb_reproduced() -> bool {
-    REVERB_REPRODUCED
+/// Set "Disable Reverb" (true = toggled = Settings.json "Verb Disable" 1). Any thread; the next sound tick applies it.
+pub fn set_reverb_disabled(disabled: bool) {
+    LIVE.store(disabled as u8, Ordering::Relaxed);
 }
 
-/// Set "Disable Reverb" (true = toggled = Settings.json "Verb Disable" 1). Any thread. Kept for the reverb DSP; one console
-/// line says that nothing audible changes while [`reverb_reproduced`] is false.
-#[allow(dead_code)] // called by ui's options glue
-pub fn set_reverb_disabled(disabled: bool) {
-    let old = LIVE.swap(disabled as u8, Ordering::Relaxed);
-    if old != disabled as u8 {
-        println!("906 sound verb: Disable Reverb {}{}", if disabled { "on" } else { "off" }, unreproduced_note());
-    }
+/// The rooms of the `sfx/eax` and the `vo/eax` channel in the sound environment `env`.
+pub fn rooms(envs: &Tsv, env: i64, disabled: bool) -> Result<[(&'static str, Room); 2], String> {
+    let off = || envs.rows.iter().find(|r| envs.get(r, "Handle") == "ESOUNDENVIRON_DISABLE_REVERB").map(|r| envs.int(r, "Index"));
+    let (sfx, vox) = eax_reverb(envs, if disabled { off().ok_or("no environment without reverb")? } else { env })?;
+    Ok([("sfx/eax", Room::new(&sfx)), ("vo/eax", Room::new(&vox))])
 }
 
 /// "Disable Reverb" now: the set value, else `D2R_AUDIO_VERB_DISABLE` (1 / 0, on / off, true / false), else off (HOST
@@ -65,10 +58,6 @@ pub fn parse_switch(v: &str) -> Option<bool> {
     }
 }
 
-fn unreproduced_note() -> &'static str {
-    if REVERB_REPRODUCED { "" } else { " (no effect: this mixer has no environmental reverb yet)" }
-}
-
 /// Format a descriptor as ` [EAX2 <preset>, wet silent, outside EAX2 range: ...]` using public EAX 2.0 meanings.
 fn flags(d: &d2r_audio::tables::EaxReverb) -> String {
     let mut f = vec![format!("EAX2 {}", d2r_audio::tables::eax2_environment_name(d.environ).unwrap_or("?"))];
@@ -82,15 +71,14 @@ fn flags(d: &d2r_audio::tables::EaxReverb) -> String {
     format!(" [{}]", f.join("; "))
 }
 
-/// One console line for a sound environment: the game's (SFX, VOX) reverb descriptors and that they are not applied.
+/// One console line for a sound environment: the game's (SFX, VOX) reverb descriptors.
 pub fn describe(envs: &d2r_audio::tables::Tsv, env: i64) -> String {
     match d2r_audio::tables::eax_reverb(envs, env) {
         Ok((sfx, vox)) => format!(
-            "906 sound verb SoundEnv {env}: reverb SFX {sfx:?}{} VOX {vox:?}{}; Disable Reverb {}; {}",
+            "906 sound verb SoundEnv {env}: reverb SFX {sfx:?}{} VOX {vox:?}{}; Disable Reverb {}",
             flags(&sfx),
             flags(&vox),
             if reverb_disabled() { "on" } else { "off" },
-            if REVERB_REPRODUCED { "applied" } else { "not applied (no reverb DSP in this mixer)" }
         ),
         Err(e) => format!("906 sound verb SoundEnv {env}: {e}"),
     }
@@ -105,10 +93,20 @@ mod tests {
         assert_eq!(parse_switch("1"), Some(true));
         assert_eq!(parse_switch(" Off "), Some(false));
         assert_eq!(parse_switch("maybe"), None);
-        assert!(!reverb_reproduced(), "no reverb DSP: the panel must not present the option as working");
         set_reverb_disabled(true);
         assert!(reverb_disabled());
         set_reverb_disabled(false);
         assert!(!reverb_disabled());
+    }
+
+    #[test]
+    fn the_option_takes_the_environment_without_reverb() {
+        let head: Vec<String> = ["SFX", "VOX"].iter().flat_map(|p| d2r_audio::tables::EAX_COLUMNS.map(|c| format!("{p} EAX {c}"))).collect();
+        let row = |name: &str, index: i64, room: i64| format!("{name}\t{index}{}\n", format!("\t0\t{room}\t0\t1000\t500\t0\t10\t0\t10").repeat(2));
+        let table = format!("Handle\tIndex\t{}\n{}{}", head.join("\t"), row("CAVE", 5, -500), row("ESOUNDENVIRON_DISABLE_REVERB", 72, -10000));
+        let envs = Tsv::parse(table.as_bytes());
+        let level = |off| rooms(&envs, 5, off).unwrap().map(|(channel, r)| (channel, r.late_gain > 0.5));
+        assert_eq!(level(false), [("sfx/eax", true), ("vo/eax", true)]);
+        assert_eq!(level(true), [("sfx/eax", false), ("vo/eax", false)]);
     }
 }

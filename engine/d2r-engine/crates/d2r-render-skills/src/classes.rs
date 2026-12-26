@@ -287,6 +287,7 @@ pub fn load_hero(source: &mut dyn AssetSource, class: &HeroClass) -> Result<Hero
     let bytes = source.read(&entity).map_err(|x| format!("{entity}: {x}"))?;
     let def = d2r_assets::actor::read_actor_definition(bytes.bytes(), "lit").map_err(|x| format!("{entity}: {x}"))?;
     let states: Value = serde_json::from_slice(source.read(&def.state_machine).map_err(|x| format!("{}: {x}", def.state_machine))?.bytes()).map_err(|x| format!("{}: {x}", def.state_machine))?;
+    let states = crate::skill_identity::drawn_states(states);
     let (idle_state, idle) = mode_clip(&states, &plrmode, "NU").map_err(|e| format!("{entity}: {e}"))?;
     let (run_state, run) = mode_clip(&states, &plrmode, "RN").map_err(|e| format!("{entity}: {e}"))?;
     let mut notes = Vec::new();

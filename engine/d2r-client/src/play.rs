@@ -4368,7 +4368,7 @@ impl Network {
         self.casts.weapon_skills(&self.world.items, switching)
     }
 
-    fn check_cast_equipment(&self, cast: crate::casts::PlannedCast) -> Result<crate::casts::PlannedCast, crate::casts::CastRefusal> {
+    fn check_cast_equipment(&mut self, cast: crate::casts::PlannedCast) -> Result<crate::casts::PlannedCast, crate::casts::CastRefusal> {
         // Weapon-dependent missile ports (Attack 0, Multiple Shot 12, Strafe 26, Double Throw 140)
         // read confirmed hand weapons; melee: Throw 2 reads the held throwing potion (throw).
         #[cfg(feature = "world")]
@@ -4379,6 +4379,7 @@ impl Network {
         if self.weapon_skill_availability().blocks(cast.skill) {
             return Err(crate::casts::CastRefusal::WeaponEquipment(cast.skill));
         }
+        self.check_pet(cast.skill)?;
         Ok(cast)
     }
 
@@ -4514,13 +4515,12 @@ impl Network {
         }
     }
 
-    /// A written Leap (132) / Leap Attack (143) of the local Barbarian: the drawn flight through the
+    /// A written leap of the local hero (Leap, Leap Attack or a mod's own): the drawn flight through the
     /// movement lane (`MovementLane::leap`) and the landing point (subtiles) the presented cast faces and times.
     fn leap_written(&mut self, planned: &crate::casts::PlannedCast, now: u64) -> LeapDraw {
-        use crate::casts::{leap_lift_ms, LEAP, LEAP_ATTACK};
-        if !matches!(crate::fixed_skills::base(planned.skill), LEAP | LEAP_ATTACK) || self.world.hud.class != Some(4) || !leap_on() {
-            return LeapDraw::Cast;
-        }
+        use crate::casts::{leap_lift_ms, LEAP_ATTACK};
+        let costs = crate::casts::active_skill_costs();
+        let Some(kind) = crate::casts::leap_kind(costs, planned.skill).filter(|_| leap_on()) else { return LeapDraw::Cast };
         let Some(server) = self.world.position else { return LeapDraw::Cast };
         // Start the flight at the drawn hero because the last 0x96 can lag behind a runner.
         // With `D2R_MOVE_STRICT=0`, use the server position.
@@ -4534,7 +4534,7 @@ impl Network {
         // Aim Leap Attack at the monster's current position and attack in place within melee reach.
         // Keep the written point for unknown targets. `D2R_LEAP_ATTACK_LANDING=0` always draws a flight to it.
         let mut aim = planned.target_subtile;
-        if crate::fixed_skills::base(planned.skill) == LEAP_ATTACK
+        if kind == LEAP_ATTACK
             && crate::casts::leap_attack_landing_on()
             && let d2_gs::skill_casts::CastTarget::Unit { unit_id, .. } = planned.command.target
             && self.world.monsters.get(d2_gs::monsters::ServerUnitId(unit_id)).is_some()
@@ -4548,8 +4548,8 @@ impl Network {
                 }
             }
         }
-        let mut landing = crate::casts::leap_landing(crate::casts::active_skill_costs(), planned.skill, origin, aim, level);
-        if crate::fixed_skills::base(planned.skill) == LEAP_ATTACK && crate::casts::leap_attack_landing_on() && crate::casts::leap_attack_check_on() {
+        let mut landing = crate::casts::leap_landing(costs, planned.skill, origin, aim, level);
+        if kind == LEAP_ATTACK && crate::casts::leap_attack_landing_on() && crate::casts::leap_attack_check_on() {
             match self.leap_attack_checked(origin, landing) {
                 Some(l) => landing = l,
                 None => return LeapDraw::Cast,
@@ -4787,7 +4787,8 @@ impl Network {
         use d2_gs::skill_casts::CastTarget;
         // A Charge written after the drawn travel ran out is drawn too; the server runs it whether or
         // not its last point of the travel before has arrived (`MovementLane::travel_drawn_out`).
-        if crate::fixed_skills::base(planned.skill) != 107 || !movement::charge_travel_on() || (self.movement.spinning() && !self.movement.travel_drawn_out(now)) {
+        let costs = crate::casts::active_skill_costs();
+        if !crate::casts::charges(costs, planned.skill) || !movement::charge_travel_on() || (self.movement.spinning() && !self.movement.travel_drawn_out(now)) {
             return;
         }
         let (Some(class), Some(origin)) = (self.world.hud.class, self.world.position) else { return };
@@ -4809,7 +4810,7 @@ impl Network {
         let units: Vec<[f32; 2]> = self.world.monsters.units().filter(|m| !routed && m.alive() && Some(m.id.0) != hireling)
             .map(|m| [f32::from(m.position.x), f32::from(m.position.y)]).chain(unit.then_some(to)).collect();
         let stop = movement::charge_stop(from, to, &units);
-        let param1 = crate::casts::active_skill_costs().and_then(|c| c.row(107)).map_or(0, |r| r.param1);
+        let param1 = costs.and_then(|c| c.row(planned.skill)).map_or(0, |r| r.param1);
         match self.movement.charge(stop, class, param1, 100, self.world.player_id, Some(origin), now) {
             Ok(()) => {
                 eprintln!("casts: charge travel from ({}, {}) to ({}, {}) (aim {to:?}, param1 {param1})", origin.x, origin.y, stop.x, stop.y);
@@ -5214,6 +5215,7 @@ impl Network {
         use d2_gs::skill_casts::CastRepeat;
         if let Some(skill) = self.warlock_unit_skill(hand)
             && (hold.is_some() || !self.warlock_press_allowed(skill, hand, aim))
+            && self.check_pet(skill).is_ok() // The guard below answers a missing pet.
         {
             return None;
         }
@@ -5391,7 +5393,11 @@ impl Network {
                 self.refusal_voice(&why);
                 return false;
             }
-            HeldPlan::Send { planned, .. } if self.check_cast_equipment(planned).is_err() => {}
+            HeldPlan::Send { planned, .. } if self.check_cast_equipment(planned).is_err() => {
+                if let Err(why) = self.check_pet(planned.skill) {
+                    self.refusal_voice(&why);
+                }
+            }
             HeldPlan::Send { planned, .. } if self.melee_gate(&planned, now) => {}
             HeldPlan::Send { planned, present } => {
                 let planned = self.skill_aim(planned, now);

@@ -122,6 +122,9 @@ fn build(read: impl Fn(&str) -> Result<Vec<u8>, String>) -> Previews {
 #[derive(Clone, Copy, Default)]
 struct Roll(i64, i64);
 
+const FIRST_LEVEL: i64 = 1;
+const LAST_LEVEL: i64 = 99;
+
 // Static, unconditional physical damage only. A pair of roll endpoints is
 // independent of the two ends of the weapon's damage interval.
 #[derive(Default)]
@@ -325,6 +328,7 @@ impl Tables<'_> {
     fn modifier(&self, prop: &Row<'_>, param: &str, roll: Roll) -> Option<(i32, String)> {
         let Roll(lo, hi) = roll;
         let function = field(prop, "func1");
+        let range_type = field(prop, "uiRangeType");
         let stat = match function {
             "5" => "mindamage",
             "6" => "maxdamage",
@@ -333,9 +337,16 @@ impl Tables<'_> {
             _ => field(prop, "stat1"),
         };
         let row = self.stats.get(stat)?;
-        if matches!(field(row, "op"), "2" | "3" | "4" | "5" | "6" | "7") {
-            return None;
-        }
+        // A preview has no viewer, whose level the value would follow. Range type 1 gives the values at the first and the last level.
+        let roll = match field(row, "op") {
+            "2" | "3" | "4" | "5" if range_type == "1" && field(row, "op base") == "level" => {
+                let shift: u32 = field(row, "op param").parse().ok().filter(|shift| *shift < 32)?;
+                Roll(lo * FIRST_LEVEL >> shift, hi * LAST_LEVEL >> shift)
+            }
+            "2" | "3" | "4" | "5" | "6" | "7" => return None,
+            _ => roll,
+        };
+        let Roll(lo, hi) = roll;
         let priority = field(row, "descpriority").parse().ok()?;
         let group = field(prop, "func2") == "3";
         let func = field(row, if group { "dgrpfunc" } else { "descfunc" });
@@ -348,6 +359,19 @@ impl Tables<'_> {
         let template = || self.strings.get(field(row, key)).map(String::as_str);
         let skill = || self.names.skill(param.parse().ok()?);
         let name = || skill()?.name.as_deref();
+        // Range types 2 and 3: one skill of those from `min` to `max`, and all skills of one class.
+        match range_type {
+            "2" => {
+                let class = self.names.class(self.names.skill(lo.try_into().ok()?)?.class?)?;
+                let text = self.strings.get("ChronicleItemModifierClassSkillRandom")?;
+                return Some((priority, sprintf(text, &[Int(param.parse().ok()?), Str(&class.class), Str(class.only.as_deref()?)])?));
+            }
+            "3" => {
+                let text = self.strings.get("ChronicleRandomClassSkillLevel")?;
+                return Some((priority, sprintf(text, &[Int(field(prop, "val1").parse().ok()?)])?));
+            }
+            _ => {}
+        }
         let line = match (function, func) {
             ("7", _) => self.scalar(self.strings.get("strModEnhancedDamage")?, roll)?,
             ("15", _) if field(prop, "func2") == "16" => {
@@ -409,7 +433,13 @@ impl Tables<'_> {
                 let only = self.names.class(skill()?.class?)?.only.as_deref()?;
                 self.scalar(&template()?.replacen("%s", name()?, 1).replacen("%s", only, 1), roll)?
             }
-            (_, "19") => self.scalar(template()?, roll)?,
+            (_, "19") => {
+                let line = self.scalar(template()?, roll)?;
+                match self.strings.get(field(row, if group { "dgrpstr2" } else { "descstr2" })) {
+                    Some(more) => format!("{line} {more}"),
+                    None => line,
+                }
+            }
             // A penalty uses the negative description and absolute endpoints, in TXT order.
             (_, "29") => self.scalar(template()?, Roll(lo.checked_abs()?, hi.checked_abs()?))?,
             _ => return None,
@@ -476,6 +506,32 @@ mod tests {
         lines.clear();
         tables.weapon_lines(&base, &damage, &mut lines);
         assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn the_range_type_of_a_property_decides_its_line() {
+        let strings = [
+            ("ChronicleModifierRange", "<%s-%s>"), ("Life", "%+d to Life"), ("PerLevel", "(Based on Character Level)"),
+            ("ChronicleItemModifierClassSkillRandom", "%+d to a random %s Skill %s"), ("ChronicleRandomClassSkillLevel", "%+d to a Random Class' Skill Levels"),
+            ("Only", "(Mage Only)"),
+        ].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+        let names = SkillNames::parse(
+            "skill\t*Id\tcharclass\tskilldesc\nBolt\t36\tmag\t\n", "skilldesc\tstr name\n", "Player Class\tCode\nMage\tmag\n",
+            "class\tStrAllSkills\tStrSkillTab1\tStrSkillTab2\tStrSkillTab3\tStrClassOnly\nMage\t\t\t\t\tOnly\n", &strings,
+        ).unwrap();
+        let life = Row::from([
+            ("descpriority", "9"), ("descfunc", "19"), ("descstrpos", "Life"), ("descstr2", "PerLevel"), ("op", "2"), ("op param", "3"), ("op base", "level"),
+        ]);
+        let skill = Row::from([("descpriority", "5"), ("descfunc", "27")]);
+        let tables = Tables { strings, names, stats: HashMap::from([("life", life), ("skill", skill)]), properties: HashMap::new() };
+        let line = |kind, func, stat, val, param, roll| {
+            tables.modifier(&Row::from([("uiRangeType", kind), ("func1", func), ("stat1", stat), ("val1", val)]), param, roll)
+        };
+        // 12 eighths a level: 1 at the first level and 148 at the last.
+        assert_eq!(line("1", "17", "life", "", "12", Roll(12, 12)), Some((9, "+<1-148> to Life (Based on Character Level)".into())));
+        assert_eq!(line("", "17", "life", "", "12", Roll(12, 12)), None, "it follows a level nobody named");
+        assert_eq!(line("2", "12", "skill", "", "3", Roll(36, 60)), Some((5, "+3 to a random Mage Skill (Mage Only)".into())));
+        assert_eq!(line("3", "36", "skill", "2", "", Roll(0, 7)), Some((5, "+2 to a Random Class' Skill Levels".into())));
     }
 
     #[test]

@@ -229,7 +229,7 @@ impl CastSkill for Teeth {
             units.push(EffectUnit {
                 missile: None,
                 program: source.cast_flash.program.clone(),
-                anchor: cast.origin,
+                anchor: super::bone_spear::in_front(cast.origin, cast_dir),
                 delay_s: 0.,
                 life_s: source.cast_flash.range_s(),
                 offset: source.cast_flash.offset,

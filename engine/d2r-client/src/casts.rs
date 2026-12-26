@@ -813,6 +813,8 @@ pub struct SkillCosts {
     /// The `globaldelay` cells that are not empty.
     global_delays: HashMap<u16, String>,
     walks: Walks,
+    /// The pet type a skill with `requirespettype` cannot be used without.
+    needed_pets: HashMap<u16, u8>,
 }
 
 /// ESR's skills whose clicks never cast (left-click-auras, move-only-skill).
@@ -827,6 +829,26 @@ impl SkillCosts {
     fn with_walks(mut self, text: &str, auras: bool, name: Option<&str>) -> Self {
         let named = |row: &str| row.split('\t').next().is_some_and(|cell| name.is_some_and(|name| cell.trim().eq_ignore_ascii_case(name.trim())));
         self.walks = Walks { left_auras: auras, skill: text.lines().skip(1).position(named).and_then(|row| row.try_into().ok()) };
+        self
+    }
+
+    /// `requirespettype` with the `pettype` cell, as the number of its pettype.txt row.
+    fn with_needed_pets(mut self, skills: &str, pet_types: &str) -> Self {
+        let mut lines = skills.lines();
+        let header: Vec<&str> = lines.next().unwrap_or("").split('\t').map(str::trim).collect();
+        let column = |name: &str| header.iter().position(|h| h.eq_ignore_ascii_case(name));
+        let (Some(needs), Some(pet)) = (column("requirespettype"), column("pettype")) else { return self };
+        let names: Vec<&str> = pet_types.lines().skip(1).map(|row| row.split('\t').next().unwrap_or("").trim()).collect();
+        for (skill, row) in lines.filter(|l| !l.trim().is_empty()).enumerate() {
+            let cells: Vec<&str> = row.split('\t').map(str::trim).collect();
+            let name = cells.get(pet).copied().unwrap_or("");
+            // Type 0 is no pet: the game does not check it.
+            if let Some(kind) = names.iter().position(|n| n.eq_ignore_ascii_case(name)).filter(|&kind| kind > 0 && cells.get(needs) == Some(&"1"))
+                && let (Ok(skill), Ok(kind)) = (skill.try_into(), kind.try_into())
+            {
+                self.needed_pets.insert(skill, kind);
+            }
+        }
         self
     }
 
@@ -969,7 +991,8 @@ pub fn active_skill_costs() -> Option<&'static SkillCosts> {
                     let auras = settings.plugin("left-click-auras", "")
                         .is_some_and(|t| t.get("move_only_clicks").and_then(|v| v.as_bool()) != Some(false));
                     let name = settings.plugin("move-only-skill", "").and_then(|t| t.get("skill")?.as_str());
-                    costs.with_friendly_targets(&text).with_walks(&text, auras, name)
+                    let pets = read(crate::hireling_feed::PETTYPE_TXT).unwrap_or_default();
+                    costs.with_friendly_targets(&text).with_walks(&text, auras, name).with_needed_pets(&text, &String::from_utf8_lossy(&pets))
                 }
                 Err(_) => costs,
             })
@@ -1447,15 +1470,19 @@ pub enum CastRefusal {
     NoQuantity(u16),
     /// Skill delay (state 121) is active on the player for a delayed skill.
     SkillDelay(u16),
+    /// The player has no pet of the type the skill needs (`requirespettype`).
+    NoPet(u16),
 }
 
 impl CastRefusal {
-    /// Refusal sounds for town restrictions (0x18), insufficient mana (0x15) and empty books (0x13).
+    /// Refusal sounds for town restrictions (0x18), insufficient mana (0x15), empty books (0x13) and a missing
+    /// pet (0x14, "I can't use that yet": the game has no text for it).
     pub fn voice(&self) -> Option<u16> {
         match self {
             Self::InTown(_) => Some(0x18),
             Self::NoMana { .. } => Some(0x15),
             Self::NoQuantity(_) => Some(0x13),
+            Self::NoPet(_) => Some(0x14),
             _ => None,
         }
     }
@@ -1552,15 +1579,31 @@ pub fn leap_lift_ms() -> u64 {
     }
 }
 
+/// Whether a skill runs at its target by its row, as Charge does.
+pub fn charges(costs: Option<&SkillCosts>, skill: u16) -> bool {
+    costs.and_then(|c| c.row(skill)).map_or(crate::fixed_skills::base(skill) == CHARGE, |row| row.srvdofunc == 67)
+}
+
+/// The leap a skill does by its row: [`LEAP`] or [`LEAP_ATTACK`]. ESR gives its Leap the rules of Leap Attack, and more skills leap.
+pub fn leap_kind(costs: Option<&SkillCosts>, skill: u16) -> Option<u16> {
+    match costs.and_then(|c| c.row(skill)).map(|row| row.srvdofunc) {
+        Some(77) => Some(LEAP),
+        Some(78) => Some(LEAP_ATTACK),
+        Some(_) => None,
+        None => Some(crate::fixed_skills::base(skill)).filter(|base| matches!(*base, LEAP | LEAP_ATTACK)),
+    }
+}
+
 /// Predict the landing for presentation only. The server decides the final position. Leap clamps the aim
 /// to the diminishing `dm12` range (Param1 to Param2, 8..30 subtiles in the installed row) using level 1
 /// when unknown. Its free-cell adjustment is unresolved. Leap Attack uses [`leap_attack_landing`].
 pub fn leap_landing(costs: Option<&SkillCosts>, skill: u16, origin: Position, aim: [f32; 2], level: Option<u8>) -> Position {
     let aim = Position { x: aim[0].round().clamp(0., 65535.) as u16, y: aim[1].round().clamp(0., 65535.) as u16 };
-    if crate::fixed_skills::base(skill) == LEAP_ATTACK && leap_attack_landing_on() {
+    let kind = leap_kind(costs, skill);
+    if kind == Some(LEAP_ATTACK) && leap_attack_landing_on() {
         return leap_attack_landing(origin, aim);
     }
-    if crate::fixed_skills::base(skill) != LEAP {
+    if kind != Some(LEAP) {
         return aim;
     }
     let Some(row) = costs.and_then(|c| c.row(skill)).filter(|r| r.param2 > 0) else { return aim };
@@ -1716,6 +1759,14 @@ impl CastGuard {
 
     pub fn allows_left_ground_hold(&self, skill: u16) -> bool {
         self.costs.as_ref().is_some_and(|costs| costs.allows_left_ground_hold(skill))
+    }
+
+    /// Refuse a skill that needs a pet of a type (`requirespettype`) the player does not have.
+    pub fn check_pet(&self, skill: u16, has: impl FnOnce(u8) -> bool) -> Result<(), CastRefusal> {
+        match self.costs.as_ref().and_then(|costs| costs.needed_pets.get(&skill)) {
+            Some(&kind) if !has(kind) => Err(CastRefusal::NoPet(skill)),
+            _ => Ok(()),
+        }
     }
 
     pub fn plan(&self, f: &CastFacts<'_>, hand: CastHand, aim: CastAim, stand: bool) -> Result<PlannedCast, CastRefusal> {
@@ -2262,6 +2313,28 @@ mod tests {
         // leap_landing routes Leap Attack through it; Leap keeps its range clamp.
         assert_eq!(leap_landing(None, LEAP_ATTACK, at(100, 100), [110., 100.], Some(20)), at(112, 100));
         assert_eq!(leap_landing(None, LEAP, at(100, 100), [110., 100.], Some(20)), at(110, 100));
+    }
+
+    #[test]
+    fn a_skill_that_requires_a_pet_is_refused_without_one() {
+        let skills = "skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\tpettype\trequirespettype\n\
+            Summon\t0\t\t\t\t\t\t\t\tdemon\t\nBoil\t1\t\t\t\t\t\t\t\tdemon\t1\nOdd\t2\t\t\t\t\t\t\t\tnone\t1\n";
+        let costs = SkillCosts::parse(skills).unwrap().with_needed_pets(skills, "pet type\tx\nnone\t\ngolem\t\ndemon\t\n");
+        let guard = CastGuard::new(Some(costs));
+        let check = |skill, own: &[u8]| guard.check_pet(skill, |kind| own.contains(&kind));
+        assert_eq!(check(1, &[1]), Err(CastRefusal::NoPet(1)));
+        assert_eq!([check(1, &[2]), check(0, &[]), check(2, &[])], [Ok(()), Ok(()), Ok(())]);
+        assert_eq!(CastRefusal::NoPet(1).voice(), Some(0x14), "I can't use that yet");
+    }
+
+    #[test]
+    fn the_row_of_a_skill_makes_it_a_leap_or_a_charge() {
+        let row = |id: u16, func: &str| format!("s{id}\t{id}\t\t\t\t\t\t\t\t{func}\n");
+        let text = format!("skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\tsrvdofunc\n{}{}{}{}", row(0, "77"), row(1, "78"), row(2, "67"), row(3, "8"));
+        let costs = SkillCosts::parse(&text).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|skill| leap_kind(Some(&costs), skill)), [Some(LEAP), Some(LEAP_ATTACK), None, None]);
+        assert_eq!([0, 1, 2, 3].map(|skill| charges(Some(&costs), skill)), [false, false, true, false]);
+        assert_eq!((leap_kind(None, LEAP), leap_kind(None, 5), charges(None, CHARGE)), (Some(LEAP), None, true));
     }
 
     #[test]

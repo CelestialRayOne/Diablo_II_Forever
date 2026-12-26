@@ -4949,7 +4949,7 @@ fn skill_wants(read: &dyn Fn(&str) -> std::result::Result<Vec<u8>, String>, enti
         if definition.state_machine.is_empty() {
             return Err("no state machine".into());
         }
-        serde_json::from_slice(&read(&definition.state_machine)?).map_err(|e| format!("{}: {e}", definition.state_machine))
+        serde_json::from_slice(&read(&definition.state_machine)?).map(crate::skill_identity::drawn_states).map_err(|e| format!("{}: {e}", definition.state_machine))
     })();
     let state = match state {
         Ok(v) => v,
@@ -4994,7 +4994,7 @@ fn state_graph(read: &dyn Fn(&str) -> std::result::Result<Vec<u8>, String>, enti
         }
         let bytes = read(&definition.state_machine)?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", definition.state_machine))?;
-        Ok(crate::map_actor::StateGraph::parse(&value))
+        Ok(crate::map_actor::StateGraph::parse(&crate::skill_identity::drawn_states(value)))
     })();
     match graph {
         Ok(g) => {

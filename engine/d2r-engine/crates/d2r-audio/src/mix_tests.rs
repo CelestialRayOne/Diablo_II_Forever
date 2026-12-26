@@ -839,6 +839,25 @@ fn stream_time_ms_reports_streamed_voice_clock() {
 }
 
 #[test]
+fn the_music_slider_scales_a_song_only_when_its_row_says_so() {
+    let one = Arc::new(Clip { path: "dc".into(), rate: 48_000, source_channels: 2, frames: vec![[1.0; 2]; 48_000].into() });
+    let level = |channel: &str, music_vol: Option<bool>| {
+        let mut m = Mixer::new(48_000, [4, 4]);
+        let bus = Some(m.bus(&[(channel.into(), vec![])]));
+        m.set_class_gains(0.5, 0.1);
+        let id = m.start(Source::Clip(one.clone()), VoiceSpec { bus, looped: true, ..spec(1.0, 100) }).unwrap();
+        if let Some(on) = music_vol {
+            m.set_music_slider(id, on);
+        }
+        let mut out = vec![0.0; 2 * 1920];
+        (0..3).for_each(|_| m.render(&mut out, 2));
+        (out[2 * 1919] * 100.0).round() as i32
+    };
+    assert_eq!([level("music", None), level("music", Some(true)), level("music", Some(false))], [10, 10, 50]);
+    assert_eq!([level("sfx", Some(false)), level("sfx", Some(true))], [50, 10]);
+}
+
+#[test]
 fn a_solo_voice_makes_the_others_quieter() {
     let one = Arc::new(Clip { path: "dc".into(), rate: 48_000, source_channels: 2, frames: vec![[1.0; 2]; 48_000].into() });
     let mut m = Mixer::new(48_000, [4, 4]);

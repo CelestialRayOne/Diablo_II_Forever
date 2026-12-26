@@ -21,6 +21,8 @@ pub mod ids {
     pub const ADVANCED_PRESET: &str = "audio.advanced_preset";
     /// The installed Audio page's NPC Speech carousel.
     pub const NPC_SPEECH: &str = "audio.npc_speech";
+    /// The Audio page's Disable Reverb toggle (`Row Verb Disable`).
+    pub const VERB_DISABLE: &str = "audio.verb_disable";
 }
 
 pub const NPC_SPEECH_ENV: &str = "D2R_AUDIO_NPC_SPEECH";
@@ -86,8 +88,7 @@ pub fn save_npc_speech(store: &mut Store, mode: NpcSpeech) -> Result<(), String>
 /// NPC Speech carousel states in the installed order (`OptionsMenuNPCSpeechAudioOnly` / `TextOnly` / `AudioAndText`
 /// = the game's Settings.json "NPC Speech" 0 / 1 / 2), stored as stable words that sound's
 /// `NpcSpeech::parse` reads. Default audio_and_text (HOST POLICY: the test host's value 2; the fresh-install
-/// default is UNRESOLVED). Disable Reverb (`Row Verb Disable`) has no store entry: the mixer has no reverb yet
-/// (sound verb), so the row stays an unlisted "not yet" row.
+/// default is UNRESOLVED).
 pub const NPC_SPEECH: &[&str] = &["audio_only", "text_only", "audio_and_text"];
 
 /// SOURCE `Row AdvancedAudioPreset` states.
@@ -114,6 +115,7 @@ pub fn defs() -> Vec<Def> {
         default: json!(NpcSpeech::default().word()),
         env: Some(NPC_SPEECH_ENV),
     });
+    v.push(Def { id: ids::VERB_DISABLE, kind: Kind::Bool, default: json!(false), env: Some("D2R_AUDIO_VERB_DISABLE") });
     for (_, per) in ADVANCED {
         for id in per {
             v.push(Def { id, kind: Kind::Int { min: 0, max: 100 }, default: json!(100), env: None });
@@ -173,7 +175,7 @@ mod tests {
         assert_eq!(s.get(ids::NPC_SPEECH), json!("text_only"));
         assert!(s.set_default(ids::NPC_SPEECH));
         assert_eq!(s.get(ids::NPC_SPEECH), json!("audio_and_text"));
-        assert!(!s.set("audio.verb_disable", json!(true)), "Disable Reverb has no store entry (no reverb yet)");
+        assert!(!s.get_bool(ids::VERB_DISABLE) && s.set(ids::VERB_DISABLE, json!(true)) && s.get_bool(ids::VERB_DISABLE));
     }
 }
 

@@ -11,6 +11,7 @@
 //!   as the channel multipliers of their channels (`d2r_audio::advanced::Category`, value / 100, the viewer's
 //!   gains rule; a channel whose bus is built later takes the kept value).
 //! - **Sound On** (`viewer.audio`): off mutes the mixer output (`Mixer::mute`, the viewer's live rule).
+//! - **Disable Reverb** (`audio.verb_disable`): the area's echoes are silent.
 //! - **Sound Compressor** (`viewer.audio_compressor`): off bypasses the channel compressors (`Mixer::bypass_compressors`).
 use std::sync::{Mutex, Weak};
 
@@ -27,6 +28,7 @@ pub struct Wanted {
     pub advanced: [u8; 8],
     pub sound_on: bool,
     pub compressor: bool,
+    pub reverb: bool,
 }
 
 impl Wanted {
@@ -38,6 +40,7 @@ impl Wanted {
             advanced: store::audio::active(s),
             sound_on: s.get_bool(store::viewer::ids::AUDIO),
             compressor: s.get_bool(store::viewer::ids::AUDIO_COMPRESSOR),
+            reverb: !s.get_bool(store::audio::ids::VERB_DISABLE),
         }
     }
 }
@@ -100,6 +103,7 @@ pub fn apply(sound: i32, music: i32, store: &store::Shared) {
         feed_music(v.sound, v.music);
     }
     d2r_audio::music::set_sound_muted(!v.sound_on);
+    d2r_bestiary_view::audio::set_reverb_disabled(!v.reverb);
     s.wanted = Some(v);
     write(&mut s);
 }

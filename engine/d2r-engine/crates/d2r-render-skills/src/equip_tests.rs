@@ -57,6 +57,19 @@ fn actions_list_generic_modes_and_own_skill_clips() {
 }
 
 #[test]
+fn a_leap_is_known_by_its_client_function_and_an_item_skill_has_its_own_clips() {
+    let row = |id: &str, class: &str, func: &str| [("*Id", id), ("charclass", class), ("anim", "SQ"), ("cltdofunc", func)].map(|(k, v)| (k.to_string(), v.to_string())).into();
+    let skills = SkillModes::from_rows(&[row("132", "bar", "43"), row("1218", "", "44"), row("151", "bar", "45")]);
+    let state = |skill: u32, step: u32, clip: &str| json!({"_name": clip, "modeId": 18, "skillIndex": skill, "stepIndex": step, "animationBindings": {"hth": [clip]}});
+    let machine = json!({"states": [state(1218, 2, "land"), state(1218, 0, "windup"), state(1218, 2, "land2"), state(132, 0, "bar")]});
+    let a = actions(&machine, &plrmode(), &skills, "sor", "hth");
+    assert_eq!(a.leaps.iter().copied().collect::<Vec<_>>(), [132, 1218]);
+    let clips: Vec<_> = a.steps[&1218].iter().map(|s| s.1.as_str()).collect();
+    assert_eq!(clips, ["windup", "land"], "without the air step, and the land step once");
+    assert_eq!(a.for_skill(1218).map(|c| c.1.as_str()), Some("windup"));
+}
+
+#[test]
 fn helm_layer_change_default_and_class_override() {
     let unit = json!({"entities": [{"components": [{"type": "ChangeMeshLayersOnAttachComponent",
         "defaultLayerChange": {"layersToHide": 32, "layersToShow": 128}, "playerClassOverrides": {"7": {"layersToHide": 32, "layersToShow": 0}}}]}]});

@@ -478,7 +478,7 @@ pub fn ask_cache_id(exe: &Path) -> std::result::Result<String, String> {
     parse_cache_id(&String::from_utf8_lossy(&out.stdout)).map_err(|m| failure_block(Some(exe), call, Failure::Result(&m), &stderr))
 }
 /// `D2R_TRANSLATOR`, else `dxbc-shader-translator(.exe)` next to this program (for test binaries
-/// in `target/<profile>/deps`, also the profile folder above it).
+/// in `target/<profile>/deps`, also the profile folder above it), else the one built in an `engine/target` above this program.
 pub fn translator_path() -> std::result::Result<PathBuf, String> {
     if let Some(p) = std::env::var_os(TRANSLATOR_ENV).filter(|v| !v.is_empty()) {
         let p = PathBuf::from(p);
@@ -492,8 +492,15 @@ pub fn translator_path() -> std::result::Result<PathBuf, String> {
             tried.push(up.join(translator_file_name()));
         }
     }
+    tried.extend(built_translators(dir));
     tried.iter().find(|p| p.is_file()).cloned().ok_or_else(|| failure_block(None, "find the translator", Failure::NotFound(&tried), ""))
 }
+/// Where a source tree above `dir` keeps its built translator: its own, then that of the tree a working copy lies in.
+fn built_translators(dir: &Path) -> Vec<PathBuf> {
+    let above = |up: &Path| up.join("engine/target/dxbc-shader-translator/x86_64-pc-windows-msvc/release").join(translator_file_name());
+    dir.ancestors().filter(|up| up.join("engine/target").is_dir()).map(above).collect()
+}
+
 /// Warms `translator()` (`dxbc-shader-translator cache-id`, ~259 ms subprocess)
 /// asynchronously at process startup so it is already cached in `OnceLock` before world open.
 /// Off: `D2R_TRANSLATOR_ID_PREWARM=0`.
@@ -1061,6 +1068,23 @@ pub(crate) fn validate_graphics(p: &crate::PreparedGraphics) -> crate::Result<()
 
 /// Validation marks live in the value: no hash, not serialized, a changed graphics
 /// clone loses its seal, a deserialized artifact starts unmarked.
+#[cfg(test)]
+mod translator_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_working_copy_finds_the_translator_of_the_tree_it_lies_in() {
+        let main = std::env::temp_dir().join(format!("translator-path-{}", std::process::id()));
+        let deps = main.join("lanes/one/engine/target/d2r-engine/debug/deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::create_dir_all(main.join("engine/target")).unwrap();
+        let found = built_translators(&deps);
+        std::fs::remove_dir_all(&main).unwrap();
+        let below = |tree: PathBuf| tree.join("engine/target/dxbc-shader-translator/x86_64-pc-windows-msvc/release").join(translator_file_name());
+        assert_eq!(found[..2], [below(main.join("lanes/one")), below(main)]);
+    }
+}
+
 #[cfg(test)]
 mod validation_mark_tests {
     use super::*;
