@@ -76,6 +76,13 @@ fn monster_type_stats_follow_the_type_equivalence() {
         area.st.units[PLAYER as usize].seed = Seed::from_words(0, roll);
         assert_eq!(area.with_ctx(|c| hit::roll_attack_hit(c, PLAYER, skeleton, 0, false)), hits);
     }
+    // Two units of level 0 must not end the game.
+    for (roll, hits) in [(4, true), (5, false)] {
+        area.st.units[PLAYER as usize].set(stat::LEVEL, 0);
+        area.st.units[skeleton as usize].set(stat::LEVEL, 0);
+        area.st.units[PLAYER as usize].seed = Seed::from_words(0, roll);
+        assert_eq!(area.with_ctx(|c| hit::roll_attack_hit(c, PLAYER, skeleton, 0, false)), hits);
+    }
     let mut melee = Damage::default();
     area.with_ctx(|c| damage::calculate_offensive_damage(c, PLAYER, skeleton, &mut melee, 0, 0x80));
     assert_eq!(melee.en_dmg_pct, 40);
