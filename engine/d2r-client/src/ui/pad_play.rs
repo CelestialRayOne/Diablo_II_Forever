@@ -235,7 +235,7 @@ mod tests {
     use super::*;
 
     fn sight() -> Sight {
-        Sight { size: [1600., 1000.], cursor: [800., 400.], hero: Some([800., 500.]), monsters: vec![[700., 500.], [1000., 500.]], things: vec![[800., 300.]] }
+        Sight { size: [1600., 1000.], cursor: [800., 400.], hero: Some([800., 500.]), monsters: vec![[700., 500.], [950., 500.]], things: vec![[800., 300.]] }
     }
 
     fn frame(state: PadState, pressed: &[PadAction], released: &[PadAction]) -> GamepadFrame {
@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(pad.steps(&frame(right, &[], &[]), false, &sight(), 0.02), [Step::Cursor([1000., 500.]), Step::Walk(true)]);
         assert_eq!(pad.steps(&frame(right, &[], &[]), false, &sight(), 0.02), [Step::Cursor([1000., 500.])], "the key stays down");
         let attack = pad.steps(&frame(right, &[PadAction::PrimaryAttack], &[]), false, &sight(), 0.02);
-        assert_eq!(attack, [Step::Walk(false), Step::Cursor([1000., 500.]), Step::Left(true)], "the farther monster is the one ahead");
+        assert_eq!(attack, [Step::Walk(false), Step::Cursor([950., 500.]), Step::Left(true)], "the farther monster is the one ahead");
         let rest = PadState::default();
         assert_eq!(pad.steps(&frame(rest, &[], &[PadAction::PrimaryAttack]), false, &sight(), 0.02), [Step::Left(false)]);
         // Nobody near: the attack goes the way the hero faces.

@@ -6680,8 +6680,10 @@ Odd	odd	1	1	x
         assert_eq!(decoded(5), Some(stored(3, 2, Some(InvPage::Belt))), "id 5 is field 6");
         assert_eq!(decoded(6), Some(stored(3, 2, Some(InvPage::Other(6)))), "id 6 is field 7");
         // Other page fields stay unplaced, and a belt-mode item keeps its belt slot.
-        l.apply(&world(ItemAction::PutInContainer, 206, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(5)))), ..stored_wire(0, 1, 0, 0) }));
+        l.apply(&world(ItemAction::PutInContainer, 206, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(22)))), ..stored_wire(0, 1, 0, 0) }));
         assert_eq!(l.get(206).unwrap().place, Place::Unplaced);
+        l.apply(&world(ItemAction::PutInContainer, 208, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(21)))), ..stored_wire(0, 1, 0, 0) }));
+        assert_eq!(l.get(208).unwrap().place, Place::Extra { page: 21, x: 1, y: 0 });
         l.apply(&world(ItemAction::PutInContainer, 207, bits(F, ItemMode::InBelt, stored(2, 0, None), code(b"hp1 "))));
         assert_eq!(l.get(207).unwrap().place, Place::Belt(2));
     }
