@@ -193,6 +193,15 @@ pub(crate) enum InteractTarget {
     Other,
 }
 
+/// The index of item `guid`, looked for first at `at` and behind it, where the last one was found: the updates of a
+/// load follow the order of the items.
+fn find_near(items: &[Item], guid: u32, at: &mut usize) -> Option<usize> {
+    let near = [*at + 1, *at].into_iter().find(|&i| items.get(i).is_some_and(|item| item.guid == guid));
+    let found = near.or_else(|| items.iter().position(|item| item.guid == guid))?;
+    *at = found;
+    Some(found)
+}
+
 /// `(item index, footprint)` helpers on the player grid.
 pub(crate) fn grid_cells(tables: &ItemTables, inv: &Inventory, width: usize, height: usize) -> Vec<bool> {
     page_cells(tables, inv, PAGE_INVENTORY, width, height)
@@ -911,6 +920,7 @@ impl Loot {
         let d2r_data = inventory.uses_d2r_data();
         if inventory.refresh {
             // Appending updates preserves insertion order, including during load.
+            let mut at = 0;
             for &(guid, update) in &inventory.updates {
                 // Other walkers use the current position until the owner receives
                 // the pickup, even if the same item has already moved again.
@@ -921,8 +931,8 @@ impl Loot {
                     item.pos = (0, 0);
                 }
                 // Resolve the current location even when the item was dropped again.
-                let item = inventory.items.iter().chain(&inventory.removed).find(|i| i.guid == guid);
-                let item = match item {
+                let item = find_near(&inventory.items, guid, &mut at).map(|index| &inventory.items[index]);
+                let item = match item.or_else(|| inventory.removed.iter().find(|i| i.guid == guid)) {
                     Some(item) => item,
                     None if !d2r_data && update.survives_drop() => {
                         let Some(ground) = self.items.iter_mut().find(|g| g.item.guid == guid) else { continue };
@@ -1025,8 +1035,10 @@ impl Loot {
         for inventory in &mut self.inventories {
             let d2r_data = inventory.uses_d2r_data();
             // Reset vacated body slots and transient flags before deleting removed items.
+            let mut at = 0;
             for &(guid, update) in &inventory.updates {
-                if let Some(item) = inventory.items.iter_mut().find(|i| i.guid == guid) {
+                if let Some(index) = find_near(&inventory.items, guid, &mut at) {
+                    let item = &mut inventory.items[index];
                     if super::body::clears_body_loc(update, item.flags) {
                         item.body_loc = 0;
                     }

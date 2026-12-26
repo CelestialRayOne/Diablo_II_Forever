@@ -413,11 +413,12 @@ impl GameFiles {
         let mut mods = Vec::new();
         for id in manager.enabled_mods() {
             let Some(dir) = dirs.get(id) else { continue };
-            let manifest = d2_mod::ModManifest::load_from_file(&dir.join("mod.toml"))
+            let mut manifest = d2_mod::ModManifest::load_from_file(&dir.join("mod.toml"))
                 .map_err(|e| Error(format!("{}: {e}", dir.display())))?;
             if manifest.id != id.as_str() {
                 return Err(Error(format!("mod identity changed at {}", dir.display())));
             }
+            manifest.asset_overlays.extend(d2_mod::hero_models::overlays(dir));
             mods.push((dir.as_path(), manifest));
         }
         let roots = d2_mod::resolve_asset_overlays(mods.iter().map(|(dir, m)| (*dir, m)))

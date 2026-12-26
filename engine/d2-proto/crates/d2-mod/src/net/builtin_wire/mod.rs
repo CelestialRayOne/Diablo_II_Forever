@@ -6,6 +6,7 @@
 pub mod belt_refill;
 pub mod combat_telemetry;
 pub mod dev_menu;
+pub mod hero_models;
 pub mod pages;
 pub mod stash_send;
 pub mod stash_tabs;

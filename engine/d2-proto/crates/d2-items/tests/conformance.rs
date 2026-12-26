@@ -303,6 +303,11 @@ fn item(r: &mut Rng, t: &Tables, cov: &mut Coverage) -> (Vec<u8>, Expect) {
         w.put(x, 4);
         w.put(y, 4);
         w.put(page, 3);
+        if (body, page) == (15, 7) {
+            // The number of an extra page behind the ones these fields can name.
+            cov.hit("far page");
+            w.put(r.below(234), 8);
+        }
         e.set("loc", format!("stored {body} {x},{y} page {page}"));
     }
     let (code, base) = t.bases[r.below(t.bases.len() as u64) as usize];
@@ -594,6 +599,7 @@ fn client_decoders_read_what_the_writer_wrote() {
     for what in [
         "0x9d",
         "ground",
+        "far page",
         "compact",
         "compact ear",
         "compact gold",

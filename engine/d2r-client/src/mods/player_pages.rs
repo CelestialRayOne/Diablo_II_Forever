@@ -72,6 +72,8 @@ struct State {
     pending: BTreeMap<u32, MoveMsg>,
     messages: Vec<String>,
     toggle_requested: bool,
+    /// The page on screen: only its items are worked out for drawing.
+    open: Option<u8>,
     package: PackageId,
 }
 
@@ -342,6 +344,15 @@ impl PlayerPagesHandle {
     /// Drains the lines queued for the client message log.
     pub fn take_messages(&self) -> Vec<String> {
         std::mem::take(&mut self.state().messages)
+    }
+
+    /// Notes the page on screen, for [`Self::open_page`].
+    pub fn set_open_page(&self, page: Option<u8>) {
+        self.state().open = page;
+    }
+
+    pub fn open_page(&self) -> Option<u8> {
+        self.state().open
     }
 
     /// Drains a pending keybind toggle request emitted by the `open-charm-tab` action.

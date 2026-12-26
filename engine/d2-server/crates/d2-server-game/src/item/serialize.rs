@@ -123,10 +123,14 @@ fn position(w: &mut BitWriter, item: &Item) {
         w.write((item.pos.1 as u32).min(0xFFFF), 16);
     } else {
         let (body_loc, page) = item.stored_fields();
-        w.write(u32::from(body_loc).min(0xF), 4);
+        let (first, further) = d2_tables::extra_pages::split_body_loc(body_loc, page);
+        w.write(u32::from(first), 4);
         w.write((item.pos.0 as u32).min(0xF), 4);
         w.write((item.pos.1 as u32).min(0xF), 4);
         w.write(u32::from(page).min(7), 3);
+        if let Some(further) = further {
+            w.write(u32::from(further), 8);
+        }
     }
 }
 

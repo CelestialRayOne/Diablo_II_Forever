@@ -101,6 +101,7 @@ fn check_return(deliver_leave: bool) {
         let selected = selected.clone();
         let sink = SaveSink::for_upload(path.clone(), &upload);
         let mut worker = Tcpip {
+            program: std::path::PathBuf::new(),
             warm: Warm::new(Replay, Duration::from_secs(2)),
             saves,
             listed,
@@ -126,6 +127,7 @@ fn check_return(deliver_leave: bool) {
         worker.game = Some(OpenRun {
             sink: sink.clone(),
             hosted: Some(HostedRun {
+                _watch: None,
                 id: host.id.clone(),
                 plan: StopPlan::PUBLIC,
                 character: selected.row.name.clone(),

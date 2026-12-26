@@ -53,7 +53,7 @@ mod play;
 
 const PROFILE: DataProfile = DataProfile::D2rLoader;
 const BUILD: u32 = 95032;
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(40);
 const LOAD: Duration = Duration::from_secs(120);
 const EXPANSION: u32 = 0x0010_0004;
 const CLASSES: [&str; 8] = ["Amazon", "Sorceress", "Necromancer", "Paladin", "Barbarian", "Druid", "Assassin", "Warlock"];
@@ -62,7 +62,7 @@ fn required(name: &str) -> PathBuf {
     PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Msg {
     Server(ServerMessage),
     /// A frame the client's typed decoder has no form for, with its bytes.
@@ -128,12 +128,16 @@ impl Wire {
         inbound.get_ref().set_read_timeout(None).unwrap();
         let (sender, inbox) = mpsc::channel();
         thread::spawn(move || {
-            let mut trail = VecDeque::new();
+            let mut trail: VecDeque<Msg> = VecDeque::new();
             loop {
-                let frame = read_frame(&mut inbound).unwrap_or_else(|e| Msg::Closed(format!("{e}; frames before it: {trail:#?}")));
+                let frame = read_frame(&mut inbound).unwrap_or_else(|e| {
+                    // Written out only here: a full character joins with tens of thousands of frames.
+                    let trail: Vec<String> = trail.iter().map(|m| format!("{m:02x?}").chars().take(1500).collect()).collect();
+                    Msg::Closed(format!("{e}; frames before it: {trail:#?}"))
+                });
                 // Zero bytes read as 0x00 frames after a frame of the wrong length: keep what came before them.
                 if !matches!(frame, Msg::Server(ServerMessage::GameLoading(_) | ServerMessage::Motion(_))) {
-                    trail.push_back(format!("{frame:02x?}").chars().take(1500).collect::<String>());
+                    trail.push_back(frame.clone());
                 }
                 if trail.len() > 48 {
                     trail.pop_front();
@@ -538,6 +542,7 @@ fn esr_summons_return_with_their_owner() {
 struct Control {
     host: Host,
     events: Receiver<Value>,
+    address: SocketAddr,
 }
 
 impl Control {
@@ -578,10 +583,12 @@ impl Control {
                 }
             }
         });
-        let mut control = Self { host: Host(child), events };
+        let mut control = Self { host: Host(child), events, address: ([127, 0, 0, 1], 0).into() };
         control.command(json!({"cmd": "host", "listen": "127.0.0.1:0", "seats": 8, "game": hosted}));
         let listening = control.next("listening", LOAD);
-        (control, listening["addr"].as_str().unwrap().parse().unwrap())
+        control.address = listening["addr"].as_str().unwrap().parse().unwrap();
+        let address = control.address;
+        (control, address)
     }
 
     fn command(&mut self, command: Value) {
@@ -799,9 +806,13 @@ fn rich_sorceress(name: &str) -> (Control, Wire, NativeTables) {
 }
 
 fn sorceress_with(name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Control, Wire, NativeTables) {
-    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
-    let (control, address) = Control::spawn(&game, &mods);
-    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    sorceress_in(&required("D2_SERVER_ESR_MODS_DIR"), name, edit)
+}
+
+fn sorceress_in(mods: &Path, name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Control, Wire, NativeTables) {
+    let game = required("D2_SERVER_TEST_DATA_D2R");
+    let (control, address) = Control::spawn(&game, mods);
+    let _server_mods = init_server_mods(Some(mods), false, None).unwrap();
     let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     let tables = NativeTables::read(&mut source).unwrap();
     let _ = d2_tables::settings::install_from(&mods.join("esr"));
@@ -1898,4 +1909,113 @@ fn esr_the_orb_key_stores_items_and_finds_enter_the_chronicle() {
     assert_eq!(held.iter().filter(|(code, _)| code == "rin").count(), 2, "the plain ring and the unique one");
     assert!(held.contains(&("amu".into(), Some((1, 6, 0)))) && held.contains(&("rin".into(), Some((1, 5, 0)))));
     println!("ESR PASS orb key and Chronicle");
+}
+
+/// The files of `from` as hard links below `to`.
+fn link_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let at = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            link_tree(&entry.path(), &at);
+        } else {
+            std::fs::hard_link(entry.path(), at).unwrap();
+        }
+    }
+}
+
+/// Processor time the host used so far.
+#[cfg(windows)]
+fn host_cpu(control: &Control) -> Duration {
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &format!("[long](Get-Process -Id {}).TotalProcessorTime.TotalMilliseconds", control.host.0.id())])
+        .output()
+        .unwrap();
+    Duration::from_millis(String::from_utf8_lossy(&out.stdout).trim().parse().unwrap())
+}
+
+/// 249 extra pages of 16 x 16 cells beside ESR's charm page, all full: the hero joins, plays, moves an item and is saved.
+#[test]
+#[ignore = "needs the retail install and the ESR package"]
+#[cfg(windows)]
+fn esr_249_full_pages_beside_the_charm_page_are_played_and_saved() {
+    let pages: Vec<u8> = (5..=254).filter(|&page| page != d2_tables::charm_page::PAGE).collect();
+    let mods = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("full-pages");
+    let _ = std::fs::remove_dir_all(&mods);
+    link_tree(&required("D2_SERVER_ESR_MODS_DIR").join("esr"), &mods.join("esr"));
+    let mut manifest = "id = 'pages'\nname = 'Pages'\nbuiltin_plugin = 'player-pages'\n[config.player-pages]\nenabled = true\n".to_owned();
+    for &page in &pages {
+        manifest += &format!("[[config.player-pages.pages]]\npage_id = {page}\ncols = 16\nrows = 16\n");
+    }
+    std::fs::create_dir_all(mods.join("pages")).unwrap();
+    std::fs::write(mods.join("pages/mod.toml"), manifest).unwrap();
+
+    let game = required("D2_SERVER_TEST_DATA_D2R");
+    let tables = NativeTables::read(&mut DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap()).unwrap();
+    let full = pages.len() * 256;
+    let edit = |save: &mut D2rSave| {
+        save.items.player.items.clear();
+        for &page in &pages {
+            for cell in 0..=255u8 {
+                let mut item = amulet("amu", 0, 1);
+                let (body_loc, field) = d2_tables::extra_pages::stored_fields(page, 0);
+                (item.page, item.body_loc, item.x, item.y) = (field.into(), body_loc.into(), (cell % 16).into(), (cell / 16).into());
+                let item = d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, tables.save_tables()).unwrap();
+                save.items.player.items.push(Record { item, socketed: Vec::new() });
+            }
+        }
+        save.items.player.count = full as u16;
+    };
+    let pages_of = |bytes: &[u8]| {
+        let save = D2rSave::parse_extended(bytes, tables.save_tables()).unwrap();
+        let mut cells: Vec<_> = save.items.player.items.iter()
+            .map(|r| item_from_d2r(&r.item, tables.save_tables()).unwrap().0)
+            .map(|i| (d2_tables::extra_pages::stored_page(i.page as u8, i.body_loc as u8), i.y, i.x))
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        cells.len()
+    };
+    let (mut control, mut wire, _) = sorceress_in(&mods, "Hoarder", edit);
+    let sent = wire.seen.iter().filter(|m| matches!(m, Msg::Server(ServerMessage::ItemWorld(_) | ServerMessage::ItemOwned(_)))).count();
+    eprintln!("ESR DATA {sent} item frames");
+    assert!(sent >= full, "the client is told of every item");
+
+    let used = host_cpu(&control);
+    let watched = Instant::now();
+    wire.settle(Duration::from_secs(5));
+    let load = (host_cpu(&control) - used).as_secs_f64() / watched.elapsed().as_secs_f64();
+    eprintln!("ESR DATA the standing host uses {:.1}% of a core", load * 100.);
+
+    let spawned = control.debug(json!({"op": "spawn-item", "name": "Hoarder", "code": "rin", "quality": "magic", "level": 1}));
+    let item = spawned["guid"].as_u64().unwrap() as u32;
+    wire.settle(Duration::from_millis(500));
+    wire.seen.clear();
+    let asked = Instant::now();
+    wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 0 }));
+    // It goes to the finger when the character may wear it, else to the backpack.
+    wire.server("the ring", |m| match m {
+        ServerMessage::ItemWorld(i) => (i.item_id == item).then_some(()),
+        ServerMessage::ItemOwned(i) => (i.item_id == item).then_some(()),
+        _ => None,
+    });
+    let pickup = asked.elapsed();
+    let asked = Instant::now();
+    let saved = wire.leave();
+    let save = asked.elapsed();
+    // The game ends with its creator, and with it this host.
+    drop((control, wire));
+    let (control, address) = Control::spawn(&game, &mods);
+    let asked = Instant::now();
+    let mut again = Wire::connect(address);
+    again.join("Hoarder", 1, &saved, true);
+    let join = asked.elapsed();
+    eprintln!("ESR DATA save of {} bytes: pick up {pickup:?}, save {save:?}, join {join:?}", saved.len());
+    assert_eq!(pages_of(&saved), full + 1, "every cell and the ring are saved");
+    assert_eq!(pages_of(&again.leave()), full + 1, "and come back");
+    // A build without optimisation takes about ten times as long for each.
+    let (most, slow) = if cfg!(debug_assertions) { (1., 3) } else { (0.3, 1) };
+    assert!(load < most && pickup < Duration::from_secs(slow) && save < Duration::from_secs(10 * slow) && join < Duration::from_secs(20 * slow));
+    drop((control, again));
+    let _ = std::fs::remove_dir_all(&mods);
 }

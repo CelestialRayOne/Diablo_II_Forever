@@ -5,7 +5,7 @@ use super::*;
 use d2_gs::stash::Snapshot;
 use std::sync::Weak;
 
-const MAX_IMAGE: usize = 1_048_575;
+const MAX_IMAGE: usize = 8_388_607;
 
 pub(crate) struct Writeback {
     _directories: Vec<std::fs::File>,

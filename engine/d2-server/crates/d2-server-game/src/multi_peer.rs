@@ -3626,6 +3626,9 @@ impl Session<'_> {
         game: &mut egress_game::EgressGame,
         application: &mut dyn MultiPeerApplication,
     ) {
+        if self.io.burst_underway() {
+            return;
+        }
         // A blocked socket leaves the node with the writer for retry. Count every flush that
         // still finds the bytes refused and disconnect on the third consecutive failure. A full
         // send buffer of unwritten bytes also counts as a failed send.
@@ -3657,6 +3660,7 @@ impl Session<'_> {
             self.disconnect_during_flush(game, application);
             return;
         }
+        let parts = direct.len();
         if !direct.is_empty() {
             if self.io.send_direct(direct).is_err() {
                 self.close(false);
@@ -3688,6 +3692,7 @@ impl Session<'_> {
         if full {
             return;
         }
+        self.io.note_burst(parts + nodes.len());
         match self.egress {
             Some(SessionEgress::Bootstrap) => {
                 if self.io.bootstrap_flushed(

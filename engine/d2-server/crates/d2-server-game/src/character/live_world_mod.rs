@@ -624,7 +624,7 @@ impl LiveWorld {
     }
 
     /// Award `experience` through the level-up path, one class level per step.
-    fn grant_experience(&mut self, index: usize, experience: u64) {
+    pub(super) fn grant_experience(&mut self, index: usize, experience: u64) {
         let mut remaining = experience;
         while remaining > 0 {
             let before = self.area.st.units.iter().find(|unit| unit.client == Some(index)).map_or(0, |unit| unit.stat(STAT_EXPERIENCE));

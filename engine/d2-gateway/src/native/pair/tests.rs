@@ -164,7 +164,7 @@ fn rejects_aliases_malformed_images_and_bad_revisions_without_writes() {
         }
     }
     for i in [13, 14] {
-        for n in [0, 1_048_576] {
+        for n in [0, 8_388_608] {
             let mut bad = cmd.clone();
             bad[i] = vec![0; n];
             assert!(apply(&mut db, &bad).is_err());

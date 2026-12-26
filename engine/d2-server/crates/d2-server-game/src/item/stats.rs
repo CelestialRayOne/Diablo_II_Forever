@@ -296,12 +296,19 @@ fn add_stats_list(g: &mut Graph, tables: &ItemTables, items: &[Item], player: Un
     attach_stats_list(g, tables, player, item, active);
 }
 
+/// Whether the item lies on a page where charms work: the cheap question before [`active_charm`]'s others.
+fn can_work(tables: &ItemTables, item: &Item) -> bool {
+    item.mode == mode::CONTAINER && tables.inventory_grids.page_works(item.page)
+}
+
 /// Only usable charms in the backpack (without a charm inventory) or an extra page's charm rectangle that meet the
 /// wearer's requirements grant bonuses.
 pub(crate) fn active_charm(tables: &ItemTables, item: &Item, wearer: &Wearer) -> bool {
+    if !can_work(tables, item) {
+        return false;
+    }
     let (w, h) = item_footprint(tables, item.class_id).unwrap_or((1, 1));
-    item.mode == mode::CONTAINER
-        && tables.inventory_grids.charm_works_at(item.page, item.pos.0, item.pos.1, w, h)
+    tables.inventory_grids.charm_works_at(item.page, item.pos.0, item.pos.1, w, h)
         && usable(item)
         && tables.is_charm(item.class_id)
         && check_equip_requirements(tables, item, &item.socketed, wearer, false)
@@ -312,9 +319,11 @@ pub(crate) fn active_charm(tables: &ItemTables, item: &Item, wearer: &Wearer) ->
 pub(crate) fn grouped_charms(tables: &ItemTables, items: &[Item], wearer: &Wearer, working: &[u32]) -> (Vec<u32>, Vec<u32>) {
     let groups = tables.data_profile().settings().plugin("charm-dedup", "").and_then(|file| file.get("groups")?.as_array());
     let (mut active, mut inactive) = (Vec::new(), Vec::new());
+    // Most items of a full character lie where no charm works: pass them once, not once a group.
+    let placed: Vec<&Item> = if groups.is_some() { items.iter().filter(|item| can_work(tables, item)).collect() } else { Vec::new() };
     for codes in groups.into_iter().flatten().filter_map(|group| group.as_array()) {
         let codes: Vec<u32> = codes.iter().filter_map(|code| d2_tables::conversions::code(code.as_str()?)).map(u32::from_le_bytes).collect();
-        let mut group: Vec<u32> = items.iter()
+        let mut group: Vec<u32> = placed.iter()
             .filter(|item| codes.contains(&item.code) && active_charm(tables, item, wearer)).map(|item| item.guid).collect();
         group.sort_unstable_by_key(|guid| (!working.contains(guid), *guid));
         let mut group = group.into_iter();
@@ -328,7 +337,7 @@ pub(crate) fn grouped_charms(tables: &ItemTables, items: &[Item], wearer: &Weare
 fn attaches(tables: &ItemTables, item: &Item, wearer: &Wearer, duplicates: &[u32]) -> bool {
     match item.mode {
         mode::EQUIPMENT => usable(item) && !matches!(item.body_loc, SWAP_RIGHT | SWAP_LEFT),
-        _ => !duplicates.contains(&item.guid) && active_charm(tables, item, wearer),
+        _ => active_charm(tables, item, wearer) && !duplicates.contains(&item.guid),
     }
 }
 

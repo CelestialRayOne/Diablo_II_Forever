@@ -249,9 +249,14 @@ impl Shown {
 
 /// Note what the perks add to each item, and send an item again when it changed.
 pub(super) fn show(inventory: &mut super::pickup::Inventory, mut shown: Vec<(u32, Shown)>) {
+    let none = shown.is_empty();
     let mut take = |guid: u32| shown.iter().position(|(id, _)| *id == guid).map(|at| shown.swap_remove(at).1).unwrap_or_default();
     let mut changed = Vec::new();
     for item in &mut inventory.items {
+        // Most items of a full character: nothing shown, before or now.
+        if none && item.socketed.is_empty() && item.shown.lines.is_empty() && item.shown.raised.is_empty() {
+            continue;
+        }
         let mut differs = false;
         let mut set = |guid: u32, shown: &mut Shown| {
             let new = take(guid);

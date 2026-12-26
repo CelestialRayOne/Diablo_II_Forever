@@ -65,7 +65,7 @@ mod spray_dump; // CPU dump of the Fallen death sprays and the Shaman flash
 mod terror_gpu;
 #[cfg(test)]
 mod critter_frames; // ui-critter: GPU frames of a critter taking off (before/after the drawn clip binding)
-pub use cast::{plan, Plan}; // Per-class plan for the client tests
+pub use cast::{plan, set_other_model, Plan}; // Per-class plan for the client tests
 /// The hero avatar's load started with the world open (`cast::ahead`).
 pub use cast::{ahead as avatar_ahead, AHEAD_ENV as AVATAR_AHEAD_ENV};
 

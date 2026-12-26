@@ -65,6 +65,8 @@ pub struct HeroSpec {
     /// Held item units by composit slot (5 right hand, 6 left hand, 7 shield).
     pub held: Vec<(u32, String)>,
     pub pose: Pose,
+    /// The unit file of another model (`d2_mod::hero_models`) in place of the class's own.
+    pub unit: Option<String>,
 }
 
 /// A held item placed on the hero.
@@ -166,16 +168,33 @@ fn read_bytes(source: &mut dyn AssetSource, path: &str) -> Result<Vec<u8>, Strin
     Ok(source.read(path).map_err(|e| format!("{path}: {e}"))?.bytes().to_vec())
 }
 
+/// Another model need not have every part in every armour weight: a weight it lacks takes its lightest.
+fn nearest_variants(entity: &[u8], variants: &mut BTreeMap<String, String>) -> Result<(), String> {
+    let all = d2r_assets::actor::read_actor_definition_where(entity, &|_, _| true).map_err(|e| e.to_string())?;
+    for (part, wanted) in variants {
+        let mut has = all.models.iter().filter(|m| m.part == *part).map(|m| &m.variant);
+        if !has.clone().any(|v| v == wanted)
+            && let Some(other) = has.clone().find(|v| *v == "lit").or_else(|| has.next())
+        {
+            wanted.clone_from(other);
+        }
+    }
+    Ok(())
+}
+
 /// Resolve one hero. `classes` is [`hero_classes`] of the same install.
 pub fn resolve_hero(source: &mut dyn AssetSource, classes: &[HeroClass], spec: &HeroSpec) -> Result<FrontendHero, String> {
     let (class_id, class) = classes.iter().enumerate().find(|(_, c)| c.name.eq_ignore_ascii_case(&spec.class))
         .ok_or_else(|| format!("class {} is not in playerclass.txt", spec.class))?;
-    let entity = class.entity();
+    let entity = spec.unit.clone().unwrap_or_else(|| class.entity());
     let entity_bytes = read_bytes(source, &entity)?;
-    let variants: BTreeMap<String, String> = PART_KEYS.iter().zip(&spec.variants).map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let mut variants: BTreeMap<String, String> = PART_KEYS.iter().zip(&spec.variants).map(|(k, v)| (k.to_string(), v.clone())).collect();
+    if spec.unit.is_some() {
+        nearest_variants(&entity_bytes, &mut variants).map_err(|e| format!("{entity}: {e}"))?;
+    }
     let definition = read_actor_definition_parts(&entity_bytes, &variants).map_err(|e| format!("{entity}: {e}"))?;
     for part in PART_KEYS {
-        if !definition.models.iter().any(|m| m.part == part) {
+        if spec.unit.is_none() && !definition.models.iter().any(|m| m.part == part) {
             return Err(format!("{entity}: no {part} {} model", variants[part]));
         }
     }
@@ -240,7 +259,7 @@ pub fn spec_from_stage(hero: &d2r_ui::frontend::stage3d::Hero, pose: Pose) -> Re
     }
     let held = [(5, &hero.right_hand), (6, &hero.left_hand), (7, &hero.shield)].into_iter()
         .filter_map(|(slot, unit)| unit.clone().map(|u| (slot, u))).collect();
-    Ok(HeroSpec { class: class.to_string(), variants, held, pose })
+    Ok(HeroSpec { class: class.to_string(), variants, held, pose, unit: None })
 }
 
 #[cfg(test)]
@@ -279,7 +298,7 @@ mod tests {
             ("Assassin", "LHLLLL", vec![]),
             ("Warlock", "LLLLLL", vec![(5, format!("{w}armor/grimoires/fe_grimoire.json"))]),
         ];
-        let specs: Vec<HeroSpec> = specs.into_iter().map(|(c, a, held)| HeroSpec { class: c.into(), variants: v(a), held, pose: Pose::Create }).collect();
+        let specs: Vec<HeroSpec> = specs.into_iter().map(|(c, a, held)| HeroSpec { class: c.into(), variants: v(a), held, pose: Pose::Create, unit: None }).collect();
         let heroes = resolve_heroes(&mut src, &specs).unwrap();
         for h in &heroes {
             println!("1300 hero {} id {} {} parts {:?} models {} clip {} ({})", h.class.name, h.class_id, h.entity, h.variants.values().collect::<Vec<_>>(), h.definition.models.len(), h.clip, h.state);

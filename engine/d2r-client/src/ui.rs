@@ -32,6 +32,7 @@ pub mod hud;
 pub mod intro;
 pub mod live;
 pub mod menu;
+pub mod mod_client_services;
 pub mod mod_hud_bridge;
 pub mod mod_keys;
 pub mod mod_panel_bridge;

@@ -67,3 +67,23 @@ fn lan_backlog_grows_then_drains_and_reuses_nodes_while_a_sibling_keeps_up() {
         assert_eq!(sibling.allocated(), 1);
     }
 }
+
+/// A hero with every extra page full brings about 5,000 nodes. They are sent in seconds, not minutes.
+#[test]
+fn a_long_queue_goes_faster_and_a_usual_one_keeps_its_three_nodes() {
+    let node: Vec<u8> = (0..73).flat_map(|score| writers::score_update(1, score)).collect();
+    let mut queue = PacketQueue::new();
+    let mut flushes = |nodes: usize| {
+        (0..nodes).for_each(|_| node.chunks(node.len() / 73).for_each(|command| queue.queue(command)));
+        let mut sent = Vec::new();
+        while queue.has_dispatch_head() {
+            sent.push(flush_client(&mut queue, GameType::OpenHost, false, STATE_IN_GAME, &mut |_| {}, &mut |bytes| bytes.len()).sent);
+        }
+        assert_eq!(sent.iter().sum::<usize>(), nodes);
+        sent
+    };
+    assert_eq!(flushes(75), [3; 25]);
+    let long = flushes(5_000);
+    assert!(long.len() < 8 * 25, "within eight seconds of 40 ms flushes");
+    assert_eq!(long[0], 64, "a socket's buffer holds what one flush brings");
+}

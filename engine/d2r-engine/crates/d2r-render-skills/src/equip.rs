@@ -418,6 +418,36 @@ pub fn dress(source: &mut dyn d2r_assets::source::AssetSource, hero: &mut crate:
     notes
 }
 
+pub use d2_mod::hero_models;
+
+/// Takes what another model does not show out of an appearance, before it is resolved.
+pub fn hide_for_model(model: &d2_mod::hero_models::HeroModel, a: &mut crate::frontend_hero::gfx::Appearance) {
+    if model.hides("helmet") {
+        a.head = None;
+    }
+    if model.hides("armor") {
+        a.variants.fill("lit".into());
+    }
+    a.held.retain(|(slot, _)| !matches!(slot, 5 if model.hides("weapon")) && !matches!(slot, 6 if model.hides("offhand")) && !matches!(slot, 7 if model.hides("shield")));
+}
+
+/// Shows the layers of another model that belong to what is worn, and hides the rest.
+pub fn layers_for_model(model: &d2_mod::hero_models::HeroModel, worn: &[(String, String)], hero: &mut crate::frontend_hero::FrontendHero) {
+    let held = |slot| hero.items.iter().any(|i| i.slot == slot);
+    let place = |name: &str| worn.iter().any(|(_, place)| place == name);
+    let (show, hide) = model.layers(|slot| match slot {
+        "helmet" => place("head"),
+        "armor" => place("tors"),
+        "weapon" => held(5),
+        "offhand" => held(6),
+        "shield" => held(7),
+        _ => false,
+    });
+    for part in &mut hero.definition.models {
+        part.visible_layers = part.visible_layers & !hide | show;
+    }
+}
+
 /// The Sorceress avatar's dressed body set for `worn` (the other player path's look steps: worn components,
 /// appearance, hero definition, the helm's head layers), sharing `own`'s skeleton and clips
 /// (`ActorSet::dressed`). Returns (look key, the set (None: the base look, all lit and no helm: `own`

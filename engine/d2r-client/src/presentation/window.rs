@@ -182,7 +182,7 @@ use d2r_ui::stash_panel::{GoldTransfer, StashEvent, StashFrame, StashLayout, Sta
 
 /// Inventory and Cube feedback styling is unresolved. Stash follows its original act palette separately.
 const PLACEMENT_FEEDBACK_STYLE: Option<d2r_ui::inventory::FeedbackStyle> = None;
-pub(crate) const IN_GAME_HELP: &str = "Commands: /g <msg>, /global on|off, /fps, /nopickup, /w <name> <msg>, /r <msg>, !overhead, /help";
+pub(crate) const IN_GAME_HELP: &str = "Commands: /g <msg>, /global on|off, /fps, /nopickup, /model <name>|off, /w <name> <msg>, /r <msg>, !overhead, /help";
 use d2r_ui::ui::{Input, Ui};
 use d2r_ui::vendor_panel::VendorInput;
 #[cfg(test)]
@@ -6361,11 +6361,12 @@ impl App {
         };
         let extra_items = match ui.inv_tabs.active() {
             d2r_ui::inventory_tabs::Tab::Page(page) if side_page_open => {
-                let views = ui.snapshot.extra_pages.as_deref().and_then(|pages| pages.iter().find(|(id, _)| *id == page)).map(|(_, views)| views.clone());
-                Some(extra_pages::PageItems::from_views(&pages_handle, page, views.unwrap_or_default()))
+                let views = ui.snapshot.extra_pages.as_ref().filter(|(id, _)| *id == page).map_or(&[][..], |(_, views)| views);
+                Some(extra_pages::PageItems::from_views(&pages_handle, page, views.iter().cloned()))
             }
             _ => None,
         };
+        pages_handle.set_open_page(extra_items.as_ref().map(|items| items.page));
         let extra_panel_items = extra_items.as_ref().map(|p| p.panel_items_for(ui_mode)).unwrap_or_default();
         let extra_visuals = extra_items.as_ref().map(|page| model::item_visuals(&page.items));
         let extra_fill = ui.panel.fills().map(|fills| fills.stored);
@@ -6383,6 +6384,7 @@ impl App {
         };
         let mod_overlays = &mut ui.mod_overlays;
         let inv_tabs = &mut ui.inv_tabs;
+        inv_tabs.modifiers = Some((item_ctrl, press_shift));
         inv_tabs.carried = held.as_ref().and_then(|item| item.size).or_else(|| {
             ui.panel.selected_item(&inventory).and_then(|id| inventory.items.iter().find(|i| i.id == id)).map(|i| i.size)
         });
@@ -7812,7 +7814,7 @@ impl App {
                 local_party_row,
                 party_trace,
             );
-            if party.draw_ways_in(u, crate::own_games::ways_in).is_some_and(|r| r.contains(u.input.cursor)) {
+            if party.draw_ways_in(u, crate::own_games::ways_in, crate::own_games::reach::light().as_ref()).is_some_and(|r| r.contains(u.input.cursor)) {
                 over_panel = true;
             }
             // The player trade panel (left place) while the server keeps a trade page open.
@@ -11008,6 +11010,23 @@ impl App {
         // The weapon swap cue on a server-confirmed set change.
         if let Some(cue) = ui.swap_cue.frame(ui.snapshot.weapon_set) {
             out.sounds.push(cue.to_owned());
+        }
+        if d2_mod::has_global_hooks() {
+            use crate::ui::mod_client_services::{Now, frame, sounds};
+            let now = Now {
+                size: [w, h],
+                pointer: ui.cursor,
+                focused: window_focused,
+                gamepad: ui.pad.device.layer.as_ref().is_some_and(|layer| layer.is_connected()),
+                panel_open: ui.overlay.screen != Screen::Closed || ui.has_open_game_panel(),
+            };
+            let assets = &ui.overlay.assets;
+            let done = frame(d2_mod::global_hooks(), &now, |key| assets.strings.get(key).cloned(), crate::loot::store::copy_text);
+            out.sounds.extend(done.sounds);
+            for line in done.lines {
+                ui.message_log.push_local(line, 4);
+            }
+            sounds(d2_mod::global_hooks(), &mut out.sounds);
         }
         // items: the inventory panel's local pick / put-back, for the item route's sounds.
         let carry = ui.panel.take_carry();
@@ -18111,6 +18130,7 @@ fn run_client_command(ui: &mut UiState, actions: &ActionSender, command: crate::
             }
             IN_GAME_HELP.to_owned()
         }
+        ClientCommand::HeroModel(words) => crate::mods::hero_models::command(&words),
         ClientCommand::SetPlayers(scaling) => {
             write_store_players_scaling(&ui.overlay.options.store, scaling);
             ui.last_difficulty_scaling = Some(scaling);

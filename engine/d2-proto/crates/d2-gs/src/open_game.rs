@@ -41,8 +41,9 @@ pub const GREETING_RAW: [u8; 2] = [0xAF, 0x00];
 pub const PART_MAX: usize = 0xFF;
 /// Classic upload sizes must be below this limit.
 pub const UPLOAD_LIMIT: u32 = 0x2000;
-/// Negotiated D2R saves in either direction must be nonempty and below this limit.
-pub const D2R_UPLOAD_LIMIT: u32 = 1_048_576;
+/// Negotiated D2R saves in either direction must be nonempty and below this limit, which has room for a hero whose
+/// extra pages are all full.
+pub const D2R_UPLOAD_LIMIT: u32 = 8_388_608;
 
 /// A save transfer the protocol cannot carry or a part sequence that does not join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,8 +358,8 @@ mod tests {
     fn d2r_round_trip_uses_the_open_game_messages() {
         use crate::d2gs_messages::{ClientMessage, ServerMessage};
 
-        assert_eq!(D2R_UPLOAD_LIMIT, 1_048_576);
-        for len in [1, 254, 255, 256, 510, 8191, 8192, 65_536, 1_048_575] {
+        assert_eq!(D2R_UPLOAD_LIMIT, 8_388_608);
+        for len in [1, 254, 255, 256, 510, 8191, 8192, 65_536, 8_388_607] {
             let bytes = save(len);
             let parts = upload_parts_d2r(&bytes).unwrap();
             assert_eq!(parts.len(), len / PART_MAX + 1);
@@ -394,10 +395,10 @@ mod tests {
     #[test]
     fn d2r_limits_are_exclusive_and_opt_in() {
         assert!(upload_parts_d2r(&[]).is_err());
-        assert_eq!(upload_parts_d2r(&save(1_048_576)), Err(SaveTransferError::TooLarge { size: 1_048_576 }));
+        assert_eq!(upload_parts_d2r(&save(8_388_608)), Err(SaveTransferError::TooLarge { size: 8_388_608 }));
         let mut upload = UploadAssembler::new_d2r();
         let mut returned = ReturnAssembler::new_d2r();
-        for size in [0, 1_048_576, 1_048_577, u32::MAX] {
+        for size in [0, 8_388_608, 8_388_609, u32::MAX] {
             let data = if size == 0 { vec![] } else { save(PART_MAX) };
             assert!(upload.push(&c2s::SaveUpload { save_size: size, data: data.clone(), pad_trailer: 0 }).is_err());
             assert!(returned.push(&s2c::SavePart { first_part: 1, save_size: size, data }).is_err());

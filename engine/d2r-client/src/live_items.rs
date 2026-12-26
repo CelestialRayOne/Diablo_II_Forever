@@ -2144,11 +2144,9 @@ impl LiveItems {
         }
         let mut items = Vec::new();
         let mut notes = Vec::new();
-        let mut ids: Vec<u32> = self.items.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            let item = &self.items[&id];
-            let Some(location) = self.panel_location(item) else { continue };
+        let mut shown: Vec<_> = self.items.values().filter_map(|item| Some((item, self.panel_location(item)?))).collect();
+        shown.sort_unstable_by_key(|(item, _)| item.id);
+        for (item, location) in shown {
             items.extend(self.resolve_view(item, location, &mut notes));
         }
         for note in notes {
@@ -2159,26 +2157,24 @@ impl LiveItems {
         view
     }
 
-    /// The character's items on the extra personal pages as `(page, views)` in page order, views at their bag cells.
-    pub fn extra_page_views(&mut self) -> Vec<(u8, Vec<ItemView>)> {
+    /// The character's items on extra personal page `open`, views at their bag cells. Only the page on screen: a full
+    /// character has tens of thousands of items on the others.
+    pub fn extra_page_views(&mut self, open: u8) -> Vec<ItemView> {
         let mut notes = Vec::new();
-        let mut pages: std::collections::BTreeMap<u8, Vec<ItemView>> = std::collections::BTreeMap::new();
-        let mut ids: Vec<u32> = self.items.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            let item = &self.items[&id];
-            let Place::Extra { page, x, y } = item.place else { continue };
-            if !self.is_local(item) {
-                continue;
-            }
-            if let Some(view) = self.resolve_view(item, Location::Bag { column: x, row: y }, &mut notes) {
-                pages.entry(page).or_default().push(view);
-            }
-        }
+        let mut items: Vec<(&LiveItem, Location)> = self
+            .items
+            .values()
+            .filter_map(|item| match item.place {
+                Place::Extra { page, x, y } if page == open && self.is_local(item) => Some((item, Location::Bag { column: x, row: y })),
+                _ => None,
+            })
+            .collect();
+        items.sort_unstable_by_key(|(item, _)| item.id);
+        let views = items.into_iter().filter_map(|(item, at)| self.resolve_view(item, at, &mut notes)).collect();
         for note in notes {
             self.note(note);
         }
-        pages.into_iter().collect()
+        views
     }
 
     /// Resolve the same installed name, icon and hover facts for inventory and stash items.
@@ -6680,10 +6676,10 @@ Odd	odd	1	1	x
         assert_eq!(decoded(5), Some(stored(3, 2, Some(InvPage::Belt))), "id 5 is field 6");
         assert_eq!(decoded(6), Some(stored(3, 2, Some(InvPage::Other(6)))), "id 6 is field 7");
         // Other page fields stay unplaced, and a belt-mode item keeps its belt slot.
-        l.apply(&world(ItemAction::PutInContainer, 206, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(22)))), ..stored_wire(0, 1, 0, 0) }));
+        l.apply(&world(ItemAction::PutInContainer, 206, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(255)))), ..stored_wire(0, 1, 0, 0) }));
         assert_eq!(l.get(206).unwrap().place, Place::Unplaced);
-        l.apply(&world(ItemAction::PutInContainer, 208, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(21)))), ..stored_wire(0, 1, 0, 0) }));
-        assert_eq!(l.get(208).unwrap().place, Place::Extra { page: 21, x: 1, y: 0 });
+        l.apply(&world(ItemAction::PutInContainer, 208, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(254)))), ..stored_wire(0, 1, 0, 0) }));
+        assert_eq!(l.get(208).unwrap().place, Place::Extra { page: 254, x: 1, y: 0 });
         l.apply(&world(ItemAction::PutInContainer, 207, bits(F, ItemMode::InBelt, stored(2, 0, None), code(b"hp1 "))));
         assert_eq!(l.get(207).unwrap().place, Place::Belt(2));
     }

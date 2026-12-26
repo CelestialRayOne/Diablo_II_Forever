@@ -165,7 +165,7 @@ mod tests {
         let mut host = Store::for_namespace(service.address(), Namespace::Native34);
         let (account, name) = ("Owner", "Hero");
         let (a, n) = (account.as_bytes(), name.as_bytes());
-        let mut image = vec![0x55; 1_048_575];
+        let mut image = vec![0x55; 8_388_607];
         let mut next = image.clone();
         *next.last_mut().unwrap() ^= 1;
         assert!(store.change_roster(account, name, 1, &image, None)?);

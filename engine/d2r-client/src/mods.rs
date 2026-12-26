@@ -8,6 +8,7 @@ pub mod combat_telemetry;
 pub mod dev_menu;
 pub mod package;
 pub mod feature_keys;
+pub mod hero_models;
 pub mod new_mod;
 mod orb_choices;
 pub mod player_pages;
@@ -328,7 +329,7 @@ pub fn take_startup_flags(args: &mut Vec<String>) -> Result<ModsStartupConfig, S
 
 /// Feature packages that share one builtin name on the client and the server.
 #[cfg(test)]
-const FEATURE_PACKAGE_IDS: [&str; 7] = [
+const FEATURE_PACKAGE_IDS: [&str; 8] = [
     player_pages::MOD_ID,
     stash_tabs::MOD_ID,
     stash_send::MOD_ID,
@@ -336,6 +337,7 @@ const FEATURE_PACKAGE_IDS: [&str; 7] = [
     vendor_refresh::MOD_ID,
     combat_telemetry::MOD_ID,
     dev_menu::MOD_ID,
+    hero_models::MOD_ID,
 ];
 
 static PANEL_HOST: OnceLock<PanelHost> = OnceLock::new();
@@ -426,6 +428,7 @@ pub fn register_client_builtins(manager: &mut ModManager) {
     builtins.register(ragdoll_physics::MOD_ID, || Box::new(ragdoll_physics::RagdollPhysicsPlugin::default()));
     builtins.register(player_pages::MOD_ID, || Box::new(PlayerPagesPlugin::default()));
     builtins.register(stash_tabs::MOD_ID, || Box::new(StashTabsPlugin::default()));
+    builtins.register(hero_models::MOD_ID, hero_models::plugin);
     builtins.register(stash_send::MOD_ID, || stash_send_handle().plugin());
     builtins.register(belt_refill::MOD_ID, || {
         let plugin = BeltRefillPlugin::default();
@@ -771,6 +774,7 @@ pub fn initialize(config: &ModsStartupConfig) -> ModResult<Vec<PluginId>> {
 /// Registers the HUD and panel host services on the process-wide hooks (a second call is a no-op).
 pub fn ensure_host_bridges() {
     let _ = crate::ui::mod_hud_bridge::global_host();
+    crate::ui::mod_client_services::offer(d2_mod::global_hooks());
     crate::ui::mod_panel_bridge::register_host_services(d2_mod::global_hooks(), &panel_host());
 }
 
@@ -1239,6 +1243,10 @@ fn mount_asset_overlays(manager: &ModManager) -> ModResult<()> {
     crate::wire::chat_input::set_mod_commands(
         packages.iter().flat_map(|(manifest, _)| &manifest.chat_commands).map(|c| (c.name.clone(), c.help.clone())).collect(),
     );
+    let (models, problems) = d2_mod::hero_models::read_packages(packages.iter().map(|(_, dir)| dir.as_path()));
+    problems.into_iter().for_each(record_startup_warning);
+    let with_models = !models.is_empty();
+    d2_mod::hero_models::install(models);
     let manifests: Vec<ModManifest> = packages.into_iter().map(|(manifest, _)| manifest).collect();
     if let Some(profile) = declared_data_profile(&manifests)? {
         crate::native_profile::set_data_profile(profile).map_err(ModError::Asset)?;
@@ -1250,7 +1258,7 @@ fn mount_asset_overlays(manager: &ModManager) -> ModResult<()> {
         record_startup_warning("Asset overlays are mounted once per process; restart the client to apply overlay changes.");
         return Ok(());
     }
-    if !manifests.iter().any(|m| !m.asset_overlays.is_empty()) {
+    if !with_models && !manifests.iter().any(|m| !m.asset_overlays.is_empty()) {
         return Ok(());
     }
     let files = crate::play::open_game_files().map_err(|e| ModError::Asset(e.0))?;
@@ -3272,6 +3280,7 @@ value = "25"
             "vendor-refresh",
             "combat-telemetry",
             "dev-menu",
+            "hero-models",
         ];
         assert_eq!(FEATURE_PACKAGE_IDS, names);
         let builtins = manager.builtins_mut();

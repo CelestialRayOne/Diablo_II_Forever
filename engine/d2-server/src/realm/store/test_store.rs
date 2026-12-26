@@ -160,9 +160,9 @@ pub(crate) static SUBMIT_SOJ_SCRIPT: LazyLock<Vec<u8>> =
     LazyLock::new(|| [b"local save_character = nil\n".as_slice(), SALE_SCRIPT].concat());
 
 const MAX_ARGS: usize = 4096 + 2;
-// Native D2R saves reach up to 1 MiB - 1, and paired saves carry two originals + two snapshots.
-const MAX_BULK: usize = 2 * 1024 * 1024;
-const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
+// Native D2R saves reach up to 8 MiB - 1, and paired saves carry two originals + two snapshots.
+const MAX_BULK: usize = 8 * 1024 * 1024;
+const MAX_PAYLOAD: usize = 33 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(50);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);

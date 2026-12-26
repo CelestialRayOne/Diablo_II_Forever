@@ -768,11 +768,14 @@ impl OthersTracker {
             }
         }
         if let Some(local_id) = world.player_id {
-            self.worn_cache.insert(local_id, worn_of(items, local_id));
+            let mut worn = worn_of(items, local_id);
+            crate::mods::hero_models::dress(&mut worn, crate::mods::hero_models::own());
+            self.worn_cache.insert(local_id, worn);
         }
         let mut units = Vec::with_capacity(self.units.len());
         for u in self.units.values() {
-            let worn = worn_of(items, u.id);
+            let mut worn = worn_of(items, u.id);
+            crate::mods::hero_models::dress(&mut worn, crate::mods::hero_models::of_unit(u.id));
             if !worn.is_empty() {
                 self.worn_cache.insert(u.id, worn.clone());
             }

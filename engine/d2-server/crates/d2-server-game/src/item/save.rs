@@ -125,9 +125,11 @@ impl Loot {
     }
 
     fn restore_list(&mut self, client: usize, records: &[SavedItem], gold: i32, apply: Option<u32>) -> Vec<RestoredRecord> {
+        let data = std::sync::Arc::clone(&self.data);
         let inventory = self.inventory(client);
         inventory.gold = gold;
         inventory.gold_synced = gold;
+        let mut taken = Taken::of(&data.tables, inventory);
         let stream = record_stream(records);
         let count = list_count(&stream);
         let mut restored = Vec::new();
@@ -139,7 +141,7 @@ impl Loot {
             // Free the unit if placement fails.
             let parent = self.create_from_save(record).and_then(|item| {
                 let guid = item.guid;
-                self.restore_item_to_unit(client, item, record, None, apply).then_some(guid)
+                self.restore_item_to_unit(client, item, record, None, apply, &mut taken).then_some(guid)
             });
             if let Some(guid) = parent {
                 restored.push(RestoredRecord::new(guid, index, self.inventory(client).direct.len()));
@@ -153,7 +155,7 @@ impl Loot {
                 let Some(parent) = parent else { continue };
                 let guid = item.guid;
                 // Unplaced items never join the player's inventory.
-                if !self.restore_item_to_unit(client, item, child, Some(parent), apply) {
+                if !self.restore_item_to_unit(client, item, child, Some(parent), apply, &mut taken) {
                     continue;
                 }
                 if child.mode == d2_items::item_codec::MODE_SOCKETED {
@@ -164,8 +166,10 @@ impl Loot {
                     restored.push(RestoredRecord::new(guid, child_index, self.inventory(client).direct.len()));
                 }
             }
-            if let Some(root) = parent {
-                self.drop_unresolved_runeword(client, root);
+            if let Some(root) = parent
+                && self.drop_unresolved_runeword(client, root)
+            {
+                taken = Taken::of(&data.tables, self.inventory(client));
             }
         }
         // Nested socket records beyond the list count are unsupported.
@@ -177,13 +181,14 @@ impl Loot {
 
     /// Place by saved mode and apply eligible stored or belted items to the owner. Return whether
     /// placement succeeded.
-    fn restore_item_to_unit(&mut self, client: usize, mut item: Item, record: &SavedItem, parent: Option<u32>, apply: Option<u32>) -> bool {
+    fn restore_item_to_unit(&mut self, client: usize, mut item: Item, record: &SavedItem, parent: Option<u32>, apply: Option<u32>, taken: &mut Taken) -> bool {
         if record.mode == d2_items::item_codec::MODE_SOCKETED {
             let data = std::sync::Arc::clone(&self.data);
             let tables = &data.tables;
             // Socket records need a parent and apply gems.txt modifiers when inserted.
             let inventory = self.inventory(client);
-            let Some(index) = parent.and_then(|g| inventory.position(g)) else {
+            // The parent is the item restored last.
+            let Some(index) = parent.and_then(|g| inventory.items.iter().rposition(|i| i.guid == g)) else {
                 return false;
             };
             if !super::socket::can_insert(tables, inventory, &inventory.items[index], &item) {
@@ -215,11 +220,12 @@ impl Loot {
         if item.mode == mode::EQUIPMENT || !self.inventory(client).uses_d2r_data() {
             item.body_loc = record.body_loc as u8;
         }
-        self.restore_root(client, item, apply)
+        self.restore_root(client, item, apply, taken)
     }
 
     /// Place a decoded root or a copy of a native trade backup with its sockets intact.
-    pub(super) fn restore_root(&mut self, client: usize, mut item: Item, apply: Option<u32>) -> bool {
+    /// `taken` holds what the inventory has already.
+    pub(super) fn restore_root(&mut self, client: usize, mut item: Item, apply: Option<u32>, taken: &mut Taken) -> bool {
         let guid = item.guid;
         let data = std::sync::Arc::clone(&self.data);
         let tables = &data.tables;
@@ -248,19 +254,11 @@ impl Loot {
                 {
                     return false;
                 }
-                let overlaps = inventory.items.iter().any(|other| {
-                    if other.mode != mode::CONTAINER || other.page != page {
-                        return false;
-                    }
-                    let other_row = tables.item(other.class_id);
-                    let (w, h) = other_row.map_or((1, 1), |r| (i32::from(r.inv_width()).max(1), i32::from(r.inv_height()).max(1)));
-                    x < other.pos.0 + w && other.pos.0 < x + size.0 && y < other.pos.1 + h && other.pos.1 < y + size.1
-                });
-                if overlaps {
+                if !taken.take(page, (x, y), size) {
                     return false;
                 }
                 // Outside trade grid 1, remove the previous hand item from the player.
-                if page != PAGE_TRADE_GRID_1 {
+                if page != PAGE_TRADE_GRID_1 && std::mem::take(&mut taken.hand) {
                     displaced_hand = release_hand_item(inventory);
                 }
                 // Include items placed on trade grid 2 in the offer.
@@ -296,6 +294,7 @@ impl Loot {
             mode::CURSOR => {
                 // Replace the hand item but keep the earlier item's cursor command queued.
                 displaced_hand = release_hand_item(inventory);
+                taken.hand = true;
                 item.mode = mode::CURSOR;
                 item.page = generate::PAGE_NONE;
                 item.pos = (x, y);
@@ -464,16 +463,16 @@ impl Loot {
     }
 
     /// Remove a runeword that no longer resolves after loading its fillers. A cursor item is
-    /// destroyed with 0x42.
-    fn drop_unresolved_runeword(&mut self, client: usize, guid: u32) {
+    /// destroyed with 0x42. True when it was removed.
+    fn drop_unresolved_runeword(&mut self, client: usize, guid: u32) -> bool {
         const REMOVE_FLAGS: u32 = 0x20;
         let data = std::sync::Arc::clone(&self.data);
         let tables = &data.tables;
         let inventory = self.inventory(client);
-        let Some(index) = inventory.position(guid) else { return };
+        let Some(index) = inventory.items.iter().rposition(|i| i.guid == guid) else { return false };
         let item = &inventory.items[index];
         if !super::runeword::unresolved_saved_runeword(tables, item) {
-            return;
+            return false;
         }
         let (item_mode, loc, player) = (item.mode, item.body_loc, inventory.player_guid);
         match item_mode {
@@ -497,6 +496,7 @@ impl Loot {
             }
             _ => {}
         }
+        true
     }
 
     /// Starter items retain the new flag that restored records lose.
@@ -649,6 +649,41 @@ pub(super) fn record_stream(records: &[SavedItem]) -> Vec<&SavedItem> {
         walk(record, &mut out);
     }
     out
+}
+
+/// The cells and the hand of an inventory while a list is restored into it. With hundreds of pages, asking every
+/// item for every record would take minutes.
+#[derive(Default)]
+pub(super) struct Taken {
+    /// Per page, a bit for each cell of each row.
+    pages: std::collections::BTreeMap<u8, Vec<u64>>,
+    hand: bool,
+}
+
+impl Taken {
+    pub(super) fn of(tables: &ItemTables, inventory: &super::pickup::Inventory) -> Self {
+        let mut taken = Self { hand: inventory.hand_item().is_some(), ..Self::default() };
+        for item in inventory.items.iter().filter(|i| i.mode == mode::CONTAINER) {
+            let size = tables.item(item.class_id).map_or((1, 1), |r| (i32::from(r.inv_width()).max(1), i32::from(r.inv_height()).max(1)));
+            taken.take(item.page, item.pos, size);
+        }
+        taken
+    }
+
+    /// Takes the cells unless one of them is taken.
+    fn take(&mut self, page: u8, (x, y): (i32, i32), (w, h): (i32, i32)) -> bool {
+        let rows = self.pages.entry(page).or_default();
+        let (first, last) = (y.max(0) as usize, (y + h).max(0) as usize);
+        let bits = (x.max(0)..(x + w).min(64)).fold(0, |bits, column| bits | 1u64 << column);
+        if rows.len() < last {
+            rows.resize(last, 0);
+        }
+        let free = rows[first..last].iter().all(|row| row & bits == 0);
+        if free {
+            rows[first..last].iter_mut().for_each(|row| *row |= bits);
+        }
+        free
+    }
 }
 
 /// A record's used-socket count: the records the load reads after it as its children.

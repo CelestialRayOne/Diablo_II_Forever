@@ -103,8 +103,9 @@ fn build(
     appearance: &Appearance,
     original: &Appearance,
     shot: &str,
+    unit: Option<&str>,
 ) -> Result<FrontendHero, String> {
-    let spec = spec_from_appearance(class, appearance);
+    let spec = crate::frontend_hero::HeroSpec { unit: unit.map(str::to_owned), ..spec_from_appearance(class, appearance) };
     let mut hero = resolve_hero(source, classes, &spec)?;
     let head = appearance
         .head
@@ -152,14 +153,26 @@ pub(super) fn resolve(
 ) -> Result<FrontendHero, String> {
     let (shot, class, gfx, colors, worn) = row;
     let original = decode_appearance(items, class, gfx).map_err(|e| format!("{shot}: {e}"))?;
+    if let Some(model) = crate::equip::hero_models::worn_model(worn, class) {
+        let mut a = refine(items, gfx, worn, &original);
+        crate::equip::hide_for_model(&model, &mut a);
+        match build(source, classes, class, &a, &a, shot, model.unit(class, true)) {
+            Ok(mut hero) => {
+                crate::equip::layers_for_model(&model, worn, &mut hero);
+                hero.colors = *colors;
+                return Ok(hero);
+            }
+            Err(e) => println!("FRONTEND {shot}: the hero model {} is not shown: {e}", model.id),
+        }
+    }
     let worn = if *gfx == [0xff; 11] { &[][..] } else { *worn };
     let mut a = refine(items, gfx, worn, &original);
-    let mut hero = match build(source, classes, class, &a, &original, shot) {
+    let mut hero = match build(source, classes, class, &a, &original, shot, None) {
         Ok(hero) => hero,
         Err(e) if a != original => {
             println!("FRONTEND {shot}: confirmed model unavailable ({e}), retaining header");
             a = original;
-            build(source, classes, class, &a, &a, shot)?
+            build(source, classes, class, &a, &a, shot, None)?
         }
         Err(e) => return Err(e),
     };

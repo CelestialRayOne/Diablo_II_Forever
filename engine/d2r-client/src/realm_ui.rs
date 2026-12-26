@@ -72,6 +72,7 @@ pub mod lobby_shots; // `d2r-client lobby-shots DIR`
 mod lobby_capture; // Map lobby scenes to their capture views.
 #[cfg(d2r_world_host)]
 mod realm_loop; // Unattended full session-loop audit
+mod public_games; // The games of a public list, from the join panel
 mod tcpip_auto; // tcpip-mp 1212 (--test-drivers only): the unattended TCP/IP host / join of a two-client run
 
 use std::io::BufRead;
@@ -304,6 +305,8 @@ pub struct Frontend {
     pending_created_name: Option<String>,
     /// The TCP/IP join panel and the character it joins with
     tcpip_join: Option<(JoinPanel, String)>,
+    /// The list of public games over the join panel.
+    public_games: Option<public_games::PublicGames>,
     /// What a public game tells its guests, asked when the game is made public.
     host_panel: Option<HostPanel>,
     /// The last joined address and the public host's port (the settings store's, synced by the window)
@@ -374,6 +377,7 @@ impl Default for Frontend {
             login: None,
             pending_created_name: None,
             tcpip_join: None,
+            public_games: None,
             tcpip_address: String::new(),
             host_panel: None,
             tcpip_port: tcpip::DEFAULT_PORT,
@@ -632,7 +636,8 @@ impl Frontend {
             // Only games of D2RLoader mods ask their guests.
             if public && crate::native_profile::data_profile().is_d2rloader() {
                 let text = |id| store.get(id).as_str().unwrap_or_default().to_owned();
-                self.host_panel = Some(HostPanel::new(&text(tcpip::DESCRIPTION_ID), &text(tcpip::PASSWORD_ID)));
+                let list = store.get_bool(tcpip::LISTED_ID);
+                self.host_panel = Some(HostPanel::new(&text(tcpip::DESCRIPTION_ID), &text(tcpip::PASSWORD_ID), &text(tcpip::LIST_ID), list));
             }
             if let Err(e) = store.save() {
                 eprintln!("tcpip-ui: the multiplayer setting was not saved: {e}");
@@ -1246,7 +1251,9 @@ impl Frontend {
                 }
                 if let Some((row, _)) = self.rows.get(i).filter(|(row, _)| !(row.hardcore && row.dead)) {
                     self.select.selected = Some(i);
-                    self.tcpip_join = Some((JoinPanel::new(&self.tcpip_address), row.name.clone()));
+                    let mut panel = JoinPanel::new(&self.tcpip_address);
+                    panel.browse = crate::native_profile::data_profile().is_d2rloader();
+                    self.tcpip_join = Some((panel, row.name.clone()));
                 }
             }
             SelectEvent::Join(_) => {}
@@ -1400,6 +1407,20 @@ impl Frontend {
         self.send(cmd);
     }
 
+    /// The answer of the list of public games.
+    fn on_public_games(&mut self, decision: public_games::Decision) {
+        if let Some(games) = self.public_games.take() {
+            tcpip::keep_list(games.server());
+        }
+        let public_games::Decision::Join { address, locked } = decision else { return };
+        if locked && let Some((panel, _)) = self.tcpip_join.as_mut() {
+            // The player adds the password behind the address.
+            panel.input.set_text(&format!("{address} "));
+        } else {
+            self.on_tcpip_join(JoinEvent::Join(address));
+        }
+    }
+
     /// The join panel's answer.
     fn on_tcpip_join(&mut self, e: JoinEvent) {
         let Some((panel, character)) = self.tcpip_join.as_mut() else { return };
@@ -1418,6 +1439,12 @@ impl Frontend {
                     self.send(Cmd::JoinTcpip { character, address: address.to_owned(), wait: false });
                 }
             },
+            JoinEvent::Browse => {
+                let row = self.rows.iter().find(|(row, _)| row.name == *character).map(|(row, _)| row);
+                let hero = public_games::Hero { level, hardcore: row.is_some_and(|row| row.hardcore) };
+                let server = crate::own_games::game_list::server().unwrap_or_default();
+                self.public_games = Some(public_games::PublicGames::open(&server, hero));
+            }
             JoinEvent::Cancel => self.tcpip_join = None,
             JoinEvent::Dismissed => {}
         }
@@ -1699,8 +1726,14 @@ impl Frontend {
         }
         if let Some(event) = self.host_panel.as_mut().filter(|_| !notice).and_then(|panel| panel.draw(ui, keys)) {
             self.host_panel = None;
-            if let HostEvent::Save { description, password } = event {
-                tcpip::keep_door(description, password);
+            if let HostEvent::Save { description, password, list, listed } = event {
+                tcpip::keep_door(description, password, list, listed);
+            }
+            return;
+        }
+        if let Some(games) = self.public_games.as_mut().filter(|_| !notice) {
+            if let Some(decision) = games.draw(ui, keys) {
+                self.on_public_games(decision);
             }
             return;
         }

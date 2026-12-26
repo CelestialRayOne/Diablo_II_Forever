@@ -990,7 +990,7 @@ mod tests {
             read_character(&mut empty, Namespace::Native34),
             Ok(CharacterReply::Unusable)
         ));
-        for len in [1_048_576, u64::MAX] {
+        for len in [8_388_608, u64::MAX] {
             let frame = format!("*2\r\n$-1\r\n${len}\r\nunread");
             let mut reader = frame.as_bytes();
             assert!(matches!(

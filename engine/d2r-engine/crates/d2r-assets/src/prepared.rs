@@ -2866,7 +2866,8 @@ mod tests {
             if let Some(flag) = &self.wait_flag {
                 let (lock, cv) = &**flag;
                 let guard = lock.lock().unwrap();
-                let _ = cv.wait_timeout_while(guard, std::time::Duration::from_secs(2), |done| !*done);
+                let (_guard, waited) = cv.wait_timeout_while(guard, std::time::Duration::from_secs(60), |done| !*done).unwrap();
+                assert!(!waited.timed_out(), "the other conversion ran meanwhile");
             }
             if let Some(flag) = &self.signal_flag {
                 let (lock, cv) = &**flag;

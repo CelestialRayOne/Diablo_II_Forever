@@ -300,6 +300,8 @@ pub struct StoredPos {
     pub y: u8,
     /// The store page plus one (0: none).
     pub page: u8,
+    /// Added to `body_loc` to name an extra character page far behind the game's own.
+    pub further: Option<u8>,
 }
 
 impl StoredPos {
@@ -317,6 +319,7 @@ impl StoredPos {
         let mut v_x: u8 = Default::default();
         let mut v_y: u8 = Default::default();
         let mut v_page: u8 = Default::default();
+        let mut v_further: Option<u8> = Default::default();
         let stop: Option<Stop> = 'read: {
             let at = r.bit_pos();
             let res = (|| -> Result<(), Stop> {
@@ -362,9 +365,20 @@ impl StoredPos {
             if let Err(s) = res {
                 break 'read Some(s.within("page", at));
             }
+            let at = r.bit_pos();
+            let res = (|| -> Result<(), Stop> {
+                if (((v_page as i64) == 7i64) && ((v_body_loc as i64) == 15i64)) {
+                    let e = r.bits(8)? as u8;
+                    v_further = Some(e);
+                }
+                Ok(())
+            })();
+            if let Err(s) = res {
+                break 'read Some(s.within("further", at));
+            }
             None
         };
-        (Self { body_loc: v_body_loc, x: v_x, y: v_y, page: v_page }, stop)
+        (Self { body_loc: v_body_loc, x: v_x, y: v_y, page: v_page, further: v_further }, stop)
     }
     #[allow(clippy::all, unused_variables)]
     pub fn write(&self, w: &mut Writer, t: &dyn SaveTables) -> Result<(), Error> {
@@ -372,6 +386,9 @@ impl StoredPos {
         w.bits(u64::from(*&self.x), 4);
         w.bits(u64::from(*&self.y), 4);
         w.bits(u64::from(*&self.page), 3);
+        if let Some(x) = &self.further {
+            w.bits(u64::from(*x), 8);
+        }
         Ok(())
     }
 }

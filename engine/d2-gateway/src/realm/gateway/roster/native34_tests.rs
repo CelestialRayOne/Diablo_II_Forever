@@ -420,7 +420,7 @@ fn native_roster_checks_length_before_inspection() {
     // The synthetic tail exercises framing, not table-dependent validation.
     let mut image = factory(&request("River", 1), game_version::WARLOCK, 0).unwrap();
     let row = inspect(&image).unwrap();
-    for len in [1_048_575usize, 1_048_576] {
+    for len in [8_388_607usize, 8_388_608] {
         image.resize(len, 0);
         image[8..12].copy_from_slice(&(len as u32).to_le_bytes());
         let sum = checksum(&image);
@@ -430,12 +430,12 @@ fn native_roster_checks_length_before_inspection() {
             version: 1,
         };
         let inspect = |bytes: &[u8]| {
-            assert_eq!(bytes.len(), 1_048_575);
+            assert_eq!(bytes.len(), 8_388_607);
             Some(row.clone())
         };
         assert_eq!(
             native34::character("River", &save, &inspect, None, DEFAULT_VERSION).is_some(),
-            len == 1_048_575
+            len == 8_388_607
         );
         image = save.bytes;
     }

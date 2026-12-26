@@ -215,7 +215,7 @@ fn reject_partial_oversized_and_noncanonical_replies() {
         b"$1\r\n1\r\n$0\r\n\r\n",
         b"$2\r\n01\r\n$1\r\nx\r\n",
         b"$19\r\n9223372036854775808\r\n$1\r\nx\r\n",
-        b"$1\r\n1\r\n$1048576\r\n",
+        b"$1\r\n1\r\n$8388608\r\n",
     ] {
         let frame = [b"*4\r\n$-1\r\n$403\r\n".as_slice(), &original, b"\r\n", tail].concat();
         assert_eq!(
@@ -225,7 +225,7 @@ fn reject_partial_oversized_and_noncanonical_replies() {
             io::ErrorKind::InvalidData
         );
     }
-    let mut oversized = b"*4\r\n$-1\r\n$1048576\r\nbody".as_slice();
+    let mut oversized = b"*4\r\n$-1\r\n$8388608\r\nbody".as_slice();
     assert!(read_pair(&mut oversized, 0, &original).is_err());
     assert_eq!(oversized, b"body");
     for mut frame in [
@@ -268,7 +268,7 @@ fn invalid_stash_fences_and_mode_changes_fail_before_connecting() {
         (0, vec![1], vec![2], &original),
         (1, vec![], vec![2], &original),
         (1, vec![1], vec![], &original),
-        (1, vec![1], vec![2; 1_048_576], &original),
+        (1, vec![1], vec![2; 8_388_608], &original),
         (i64::MAX as u64, vec![1], vec![2], &original),
         (1, vec![1], vec![2], &changed),
         (1, vec![1], vec![2], &changed_edition),

@@ -14,6 +14,14 @@ pub const DISPATCH_INTERVAL_MS: u32 = 0x28;
 /// Empty-game lifetime in milliseconds.
 pub const EMPTY_GAME_MS: u32 = 300_000;
 
+/// A hero with hundreds of full pages joins with megabytes of items, minutes at three nodes a flush. An open host sends
+/// this part of what waits, so only queues of more than 75 nodes go faster, and never more than half the 64 KiB a
+/// socket takes at once.
+const BACKLOG_FLUSHES: usize = 25;
+const BURST_NODES: usize = 64;
+/// More than this many sends in one flush are a burst, which gets more time to arrive.
+pub(crate) const FLUSH_NODES: usize = 3;
+
 /// Only a reported send changes the streak. Return whether the client must disconnect.
 pub(crate) fn record_send(failures: &mut u32, sent: bool) -> bool {
     if sent {
@@ -54,7 +62,8 @@ pub struct FlushOutcome {
 /// the framed byte count or zero on failure.
 ///
 /// A zero-size node ends the flush without being released or restored. A failed send restores
-/// the failed node and stops the loop. Open hosts stop after three successful nodes.
+/// the failed node and stops the loop. Open hosts stop after three successful nodes,
+/// or later when a long queue waits, see `BACKLOG_FLUSHES`.
 pub fn flush_client(
     queue: &mut PacketQueue,
     game_type: GameType,
@@ -104,6 +113,7 @@ pub(crate) fn flush_client_with_receipts(
     if game_type == GameType::OpenHost {
         outcome.save_file = true;
     }
+    let limit = queue.waiting().div_ceil(BACKLOG_FLUSHES).clamp(FLUSH_NODES, BURST_NODES);
     while let Some(node) = queue.pop_dispatch() {
         if queue.node_size(node) == 0 {
             queue.finish_batches(node, drop);
@@ -121,7 +131,7 @@ pub(crate) fn flush_client_with_receipts(
         outcome.sent += 1;
         outcome.load_complete |= queue.node_has_load_complete(node);
         queue.release_with(node, |receipt| receipts.push(receipt));
-        if game_type == GameType::OpenHost && outcome.sent >= 3 {
+        if game_type == GameType::OpenHost && outcome.sent >= limit {
             break;
         }
     }
