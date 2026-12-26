@@ -28,13 +28,14 @@ pub(crate) static HANDLER: CltDoA = CltDoA;
 enum Shape {
     /// No client missile, a zero count, or a ring the creation stage already draws.
     Empty,
-    /// 17: `count` missiles; `other` is the index of cltmissileb in `plans` (0 when it is the same row).
-    Fan { count: usize, other: usize },
+    /// 17: `count` missiles; `other` is the index of cltmissileb in `plans` (0 when it is the same row), `start` that of the
+    /// missile of the start function.
+    Fan { count: usize, other: usize, start: Option<usize> },
     /// 19: `count` missiles created at the target, `size` the collision footprint of the path stop.
     Spray { count: usize, size: u8 },
     Ring,
     Drop,
-    /// 30: `cast` = a cltmissilec flight from the caster, `area` = the cursecenter at the target.
+    /// 30: `cast` = the cltmissilec of the start function, `area` = the cursecenter at the target.
     Curse { cast: bool, area: bool },
 }
 
@@ -58,7 +59,13 @@ impl CltDo for CltDoA {
         let shape = layer.data.as_ref().and_then(|d| d.downcast_ref::<Shape>()).ok_or(format!("cltdofunc {}: layer without its plan data", layer.func))?;
         let mut units = match shape {
             Shape::Empty => Vec::new(),
-            Shape::Fan { count, other } => fan_units(layer, plan, cast, *count, *other)?,
+            Shape::Fan { count, other, start } => {
+                let mut units = fan_units(layer, plan, cast, *count, *other)?;
+                if let Some(index) = *start {
+                    units.extend(fly(layer, plan, plan_at(layer, index)?, cast, &at_start(cast, index, 2.0), false)?);
+                }
+                units
+            }
             Shape::Spray { count, size } => spray_units(layer, plan, cast, *count, *size)?,
             Shape::Ring => ring_units(layer, plan, cast)?,
             Shape::Drop => fly(layer, plan, plan_at(layer, 0)?, cast, &launch(0, target_cell(cast), cast.facing), false)?,
@@ -83,7 +90,7 @@ fn rule(func: u32) -> &'static str {
         SPRAY => "cltdofunc 19 Ama_LinearMissileSpray (legacy client reconstruction): calc1 cltmissilea created at the target and aimed at 2 * target - caster on the charged-bolt linear path",
         RING => "cltdofunc 25 Nova (legacy client reconstruction): the 64-entry ring of cltmissilea from the caster at Vel + VelLev * lvl / 8 + cltcalc1",
         DROP => "cltdofunc 28 (legacy client reconstruction): cltmissilea created at the target cell at the release, its Range the missile clock",
-        _ => "cltdofunc 30 Curse (legacy client reconstruction): cltmissilec from the caster toward the target and the cursecenter (pCltDoFunc 17) at the target when cltmissilea names the drop",
+        _ => "cltdofunc 30 Curse (legacy client reconstruction): cltmissilec from the caster toward the target as the cast starts (cltstfunc 18) and the cursecenter (pCltDoFunc 17) at the target when cltmissilea names the drop",
     }
 }
 
@@ -171,7 +178,12 @@ fn fan_plan(cx: &Ctx) -> Result<Layer, String> {
         }
         None => 0,
     };
-    layer_of(cx, FAN, plans, Shape::Fan { count, other })
+    let c = text(cx.skill, "cltmissilec");
+    let start = (int(cx.skill, "cltstfunc") == Some(19) && !c.is_empty()).then_some(plans.len());
+    if start.is_some() {
+        plans.push(missile_plan(cx, c, 0)?);
+    }
+    layer_of(cx, FAN, plans, Shape::Fan { count, other, start })
 }
 
 /// 19: calc1 cltmissilea (else cltmissile) created at the target; moving rows follow the charged-bolt linear path.
@@ -211,9 +223,10 @@ fn drop_plan(cx: &Ctx) -> Result<Layer, String> {
     layer_of(cx, DROP, vec![missile_plan(cx, a, 0)?], Shape::Drop)
 }
 
-/// 30: cltmissilec from the caster; cltmissilea names the drop that the cursecenter's client function scatters.
+/// 30: the start function 18 flies cltmissilec from the caster; cltmissilea names the drop that the cursecenter's client function scatters.
 fn curse_plan(cx: &Ctx) -> Result<Layer, String> {
-    let (c, a) = (text(cx.skill, "cltmissilec"), text(cx.skill, "cltmissilea"));
+    let c = if int(cx.skill, "cltstfunc") == Some(18) { text(cx.skill, "cltmissilec") } else { "" };
+    let a = text(cx.skill, "cltmissilea");
     let plans = if c.is_empty() { Vec::new() } else { vec![missile_plan(cx, c, 0)?] };
     let mut layer = layer_of(cx, CURSE, plans, Shape::Curse { cast: !c.is_empty(), area: !a.is_empty() })?;
     if !a.is_empty() {
@@ -232,6 +245,13 @@ fn plan_at(layer: &Layer, index: usize) -> Result<&MissilePlan, String> {
 
 fn launch(index: usize, anchor: [f32; 3], dir: [f32; 3]) -> Launch {
     Launch { index, anchor, dir, delay_s: 0.0 }
+}
+
+/// The missile a start function creates when the cast begins, `out` subtiles from the caster toward the target.
+fn at_start(cast: &CastInput, index: usize, out: f32) -> Launch {
+    let dir = heading(cast.origin, cast.target).unwrap_or(cast.facing);
+    let anchor = [0, 1, 2].map(|i| cast.origin[i] + dir[i] * out * 2.0);
+    Launch { delay_s: -cast.release.time.max(0.0), ..launch(index, anchor, dir) }
 }
 
 fn target_cell(cast: &CastInput) -> [f32; 3] {
@@ -339,7 +359,7 @@ fn spray_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, count: usize, 
 fn curse_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, flies: bool, area: bool) -> Result<Vec<EffectUnit>, String> {
     let mut out = Vec::new();
     if flies {
-        out.extend(fly(layer, gp, plan_at(layer, 0)?, cast, &launch(0, cast.origin, cast.facing), false)?);
+        out.extend(fly(layer, gp, plan_at(layer, 0)?, cast, &at_start(cast, 0, 0.0), false)?);
     }
     if area {
         let centre = layer.children.iter().find_map(|b| match b {
@@ -360,7 +380,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeMap;
 
-    const SKILL_HEAD: &str = "skill\t*Id\tsrvdofunc\tsrvmissile\tsrvmissilea\tcltdofunc\tcltmissilea\tcltmissileb\tcltmissilec\tcltcalc1\tcalc1\tParam1\tParam2";
+    const SKILL_HEAD: &str = "skill\t*Id\tsrvdofunc\tsrvmissile\tsrvmissilea\tcltdofunc\tcltmissilea\tcltmissileb\tcltmissilec\tcltcalc1\tcalc1\tParam1\tParam2\tcltstfunc";
     const MISSILE_HEAD: &str = "Missile\t*ID\tpSrvDoFunc\tpCltDoFunc\tVel\tVelLev\tRange\tAccel\tSize\tLight";
     const MISSILE_ROWS: [&str; 11] = [
         "basebolt\t1\t1\t\t10\t\t30\t\t1\t",
@@ -390,14 +410,15 @@ mod tests {
         calc: &'static str,
         p1: &'static str,
         p2: &'static str,
+        start: u32,
     }
 
     impl S {
         fn row(&self) -> String {
             let base = if self.srvdo.is_empty() || self.srvdo == "0" { "basebolt" } else { "" };
             format!(
-                "t{id}\t{id}\t{srvdo}\t{base}\t{srva}\t{func}\t{a}\t{b}\t{c}\t{cc}\t{calc}\t{p1}\t{p2}",
-                id = self.id, srvdo = self.srvdo, srva = self.srva, func = self.func, a = self.a, b = self.b, c = self.c, cc = self.cltcalc, calc = self.calc, p1 = self.p1, p2 = self.p2
+                "t{id}\t{id}\t{srvdo}\t{base}\t{srva}\t{func}\t{a}\t{b}\t{c}\t{cc}\t{calc}\t{p1}\t{p2}\t{start}",
+                id = self.id, srvdo = self.srvdo, srva = self.srva, func = self.func, a = self.a, b = self.b, c = self.c, cc = self.cltcalc, calc = self.calc, p1 = self.p1, p2 = self.p2, start = self.start
             )
         }
     }
@@ -503,6 +524,17 @@ mod tests {
         let units = resolve(&files, 9001, 4).unwrap().spawn(&cast("xbw_sc")).unwrap();
         assert!(of_program(&units, "fanarrow").is_empty());
         assert_eq!(of_program(&units, "fanbolt").len(), 6);
+    }
+
+    #[test]
+    fn a_fan_of_start_function_19_opens_with_cltmissilec() {
+        let row = |start| S { id: 9001, func: 17, start, a: "fanarrow", c: "burst", calc: "3", ..S::default() };
+        let units = |start| resolve(&files(&[row(start)], None, false), 9001, 1).unwrap().spawn(&cast("sc")).unwrap();
+        let opened = units(19);
+        let burst = of_program(&opened, "burst");
+        assert_eq!((burst.len(), burst[0].anchor, burst[0].delay_s), (1, [4.0, 0.0, 0.0], 0.0));
+        assert_eq!(of_program(&opened, "fanarrow").len(), 3);
+        assert!(of_program(&units(11), "burst").is_empty());
     }
 
     #[test]
@@ -632,19 +664,20 @@ mod tests {
 
     #[test]
     fn curse_30_flies_cltmissilec_from_the_caster_toward_the_target() {
-        let s = S { id: 9001, func: 30, c: "cursecast", ..S::default() };
+        let s = S { id: 9001, func: 30, start: 18, c: "cursecast", ..S::default() };
         let files = files(&[s], None, false);
         let units = resolve(&files, 9001, 1).unwrap().spawn(&cast("sc")).unwrap();
         let cast_units = of_program(&units, "cursecast");
         assert_eq!(cast_units.len(), 1);
         assert_eq!(cast_units[0].anchor, [0.0; 3]);
+        assert_eq!(cast_units[0].delay_s, 0.0, "as the cast starts, not at its release");
         assert!(cast_units[0].motion.speed_at(0.0) > 0.0);
         assert!(cast_units[0].policies[0].contains("cltdofunc 30"));
     }
 
     #[test]
     fn curse_30_stands_a_velocity_less_cltmissilec_at_the_caster() {
-        let s = S { id: 9001, func: 30, c: "burst", ..S::default() };
+        let s = S { id: 9001, func: 30, start: 18, c: "burst", ..S::default() };
         let files = files(&[s], None, false);
         let units = resolve(&files, 9001, 1).unwrap().spawn(&cast("sc")).unwrap();
         let burst = of_program(&units, "burst");
@@ -663,7 +696,7 @@ mod tests {
 
     #[test]
     fn curse_30_area_needs_the_cursecenter_row_and_its_client_function() {
-        let s = S { id: 9001, func: 30, a: "cursemark", c: "cursecast", ..S::default() };
+        let s = S { id: 9001, func: 30, start: 18, a: "cursemark", c: "cursecast", ..S::default() };
         let absent = files(std::slice::from_ref(&s), None, false);
         assert!(resolve(&absent, 9001, 1).unwrap_err().contains("cursecenter"));
         let inert = files(&[s], Some(""), false);

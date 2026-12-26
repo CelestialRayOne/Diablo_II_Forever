@@ -1310,6 +1310,13 @@ pub mod whirlwind {
     pub use crate::map_actor::owner_pose::{Assignment, Edge, PoseReceipt, Resident, Write};
 }
 
+/// The skill (skills.txt row id) and level of a bolt that the server sent to be drawn whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bolt {
+    pub skill: u32,
+    pub level: u32,
+}
+
 /// A supported missile revealed by a connected server.
 #[derive(Clone, Copy, Debug)]
 pub struct RevealedMissile {
@@ -1317,6 +1324,7 @@ pub struct RevealedMissile {
     pub owner: (u8, u32),
     pub ground_xz: [f32; 2],
     pub first_point_xz: Option<[f32; 2]>,
+    pub bolt: Option<Bolt>,
     pub received: std::time::Instant,
     pub expires: std::time::Instant,
 }

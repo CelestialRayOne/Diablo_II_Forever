@@ -33,6 +33,19 @@ pub(super) fn plan(read: Read, tables: &Tables, skill: u32, lvl: u32, n: u8) -> 
     }))
 }
 
+/// A bolt that the server sent: missile number `missile` of `skill`, from the cast's origin toward its target.
+pub(crate) fn bolt(read: Read, tables: &Tables, missile: i32, skill: u32, lvl: u32) -> Result<GenericPlan, String> {
+    const TOWARD: &str = "18";
+    let name = tables.missile_of_id(missile).and_then(|row| row.get("Missile")).ok_or_else(|| format!("no missile {missile}"))?;
+    let mut row = tables.skill(skill)?.clone();
+    row.retain(|column, _| !column.starts_with("cltmissile") && !column.starts_with("srvmissile") && column != "srvdofunc" && column != "castoverlay");
+    row.insert("cltmissilea".into(), name.clone());
+    row.insert("cltdofunc".into(), TOWARD.into());
+    let mut plan = plan_row(read, tables, &row, skill, lvl)?;
+    plan.create = &CLIENT_ONLY;
+    Ok(plan)
+}
+
 /// The charges an event with `param` releases: `prgstack`, or a calc3 above 0, adds the ones below it.
 pub(crate) fn charges(row: &Row, lvl: u32, caster: Option<Arc<Caster>>, param: u8) -> std::ops::RangeInclusive<u8> {
     let stacks = || int(row, "prgstack").unwrap_or(0) != 0 || row_formula(row, lvl, caster, "clc3").is_ok_and(|n| n > 0);
@@ -65,6 +78,27 @@ mod tests {
         assert_eq!(of(&[], 1, 3), 3..=3);
         assert_eq!(of(&[("prgstack", "1")], 1, 0), 0..=0);
         assert_eq!((of(&[("calc3", "lvl-4")], 5, 3), of(&[("calc3", "lvl-4")], 4, 3)), (1..=3, 3..=3));
+    }
+
+    #[test]
+    fn a_synced_bolt_flies_from_the_hit_to_the_servers_target() {
+        let skills = "skill\t*Id\tsrvmissilea\tsrvdofunc\tcltmissilea\tcltdofunc\nfury\t910\tjavelin\t8\tjavelin\t17\n";
+        let missiles = "Missile\t*ID\tRange\tVel\njavelin\t1\t30\t20\nbolt\t2\t30\t16\n";
+        let vfx = br#"{"entities":[{"name":"entity_root","components":[{"type":"VfxDefinitionComponent","filename":"fx/bolt.particles"}]}]}"#;
+        let read = |rel: &str| match rel {
+            SKILLS_TXT => Ok(skills.as_bytes().to_vec()),
+            MISSILES_TXT => Ok(missiles.as_bytes().to_vec()),
+            MISSILES_JSON => Ok(br#"{"bolt":"ent"}"#.to_vec()),
+            "data/hd/missiles/ent.json" => Ok(vfx.to_vec()),
+            _ => Err(format!("{rel}: missing")),
+        };
+        let tables = Tables::read(&read).unwrap();
+        let cast = CastInput::at_once([10., 0., 10.], [10., 0., 30.]);
+        let units = bolt(&read, &tables, 2, 910, 3).unwrap().spawn(&cast).unwrap();
+        assert_eq!((units.len(), units[0].anchor), (1, cast.origin));
+        let flown = units[0].motion.path(0.4).0;
+        assert!(flown[2] > 1. && flown[0].abs() < 1e-3, "{flown:?}");
+        assert!(bolt(&read, &tables, 9, 910, 3).is_err());
     }
 
     #[test]

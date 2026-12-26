@@ -56,6 +56,7 @@ mod equip; // Skill actions on a drawn unit
 #[path = "others_whirlwind.rs"]
 mod whirlwind;
 mod world_trophy;
+pub(crate) use equip::leap_landing_s;
 pub use equip::prepare_equip;
 #[path = "others_cast.rs"]
 mod cast; // Other players' casts (pose and read-only anchors)

@@ -2,7 +2,7 @@
 use super::{Create, Ctx, Launch, Registry, Tables};
 use crate::map_particles::castapi::{modelmissile, CastInput};
 use crate::map_particles::cast::{
-    caster_programs, explosion_plan, hd_missile, int, missile_unit_plan_at, sorceress_hit_overlay_plan, wall_hit_missiles, Creation, MissilePlan, Read, SubPlan, SubRole, MISSILES_TXT, SKILLS_TXT,
+    caster_programs, explosion_plan, overlay_on_caster, hd_missile, int, missile_unit_plan_at, sorceress_hit_overlay_plan, wall_hit_missiles, Creation, MissilePlan, Read, SubPlan, SubRole, MISSILES_TXT, SKILLS_TXT,
 };
 use crate::map_particles::diablo::{classic_subtiles_per_frame, CLASSIC_HZ};
 use crate::skill_identity::retail;
@@ -407,7 +407,20 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
             }
         }
     }
-    match caster_programs(read, s) {
+    // Start function 15 shows its prgoverlay along with the overlay of the cast.
+    let channel = s.get("prgoverlay").filter(|v| !v.is_empty() && int(s, "cltstfunc") == Some(15) && !retail(skill));
+    let overlays = caster_programs(read, s).and_then(|cast| {
+        let Some(channel) = channel else { return Ok(cast) };
+        let (caster, programs) = overlay_on_caster(read, s, channel)?;
+        Ok(Some(match cast {
+            Some((first, mut all)) => {
+                all.extend(programs);
+                (first, all)
+            }
+            None => (caster, programs),
+        }))
+    });
+    match overlays {
         Ok(Some((caster, programs))) => {
             plan.caster = Some(caster);
             plan.add_caster_layers(programs);
