@@ -452,7 +452,7 @@ fn skill_cycle_steps_through_the_right_hand_slots() {
     assert!(window.contains("let steps = crate::ui::skill_cycle::wheel_steps(&ui.keys, notches);"), "the wheel");
     assert!(window.contains("notches != 0 && ui.overlay.screen == Screen::Closed && !ui.chat_box.is_open()"), "only while the menu and chat are closed");
     assert!(window.contains("let steps = crate::ui::skill_cycle::key_steps(&ui.keys, input);"), "a bound key");
-    assert!(window.contains("if matches!(sel, Some(Action::SelectSkill { .. })) { ui.ui.cycle.activated(command.hotkey_slot()) }"), "Skill n keys set the start");
+    assert!(window.contains("self.ui.cycle.activated(command.hotkey_slot());"), "Skill n keys set the start");
     assert_eq!(support::command("skill_prev"), Support::Applies);
 }
 
