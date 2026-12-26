@@ -1136,12 +1136,8 @@ pub(crate) fn plan_next_ai_move<H: AiHost>(h: &mut H, m: &mut AiMonster, frames:
     h.set_event(m.id, EVENT_AI_THINK, frame);
 }
 
-/// Applies movement overrides for the next path.
+/// Applies movement overrides for the next path. The game takes any velocity; it often comes from a table.
 pub(super) fn set_path_overrides<H: AiHost>(h: &mut H, m: &AiMonster, path_type: i32, velocity: i32, steps: u8) {
-    assert!(
-        (velocity as u32).wrapping_add(0x7E) <= 0xFC,
-        "TacticsSetPathOverrides velocity {velocity} out of range"
-    );
     let path_type = if path_type == 1 { 7 } else { path_type };
     h.set_path_overrides(m.id, path_type, velocity, steps);
 }

@@ -1653,6 +1653,9 @@ fn esr_auras_run_on_both_buttons() {
                 Msg::Server(ServerMessage::SetState(s)) if s.unit_type == 0 && s.unit_id == owner => on.push(s.state),
                 Msg::Server(ServerMessage::DelayedState(s)) if s.unit_type == 0 && s.unit_id == owner => on.push(s.state),
                 Msg::Server(ServerMessage::EndState(s)) if s.unit_type == 0 && s.unit_id == owner => off.push(s.state),
+                // ESR's messages have two bytes for the state: a8 type length state unit stats, and a9 type unit state.
+                Msg::Raw(b) if b[..2] == [0xa8, 0] && b[5..9] == owner.to_le_bytes() => on.push(b[3]),
+                Msg::Raw(b) if b[..2] == [0xa9, 0] && b[2..6] == owner.to_le_bytes() => off.push(b[6]),
                 _ => {}
             }
         }

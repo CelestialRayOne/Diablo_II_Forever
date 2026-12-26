@@ -10,6 +10,7 @@ use super::{
     ai_vectors::VECTORS,
     monstats::{MONSTATS_MEMBER, MONSTATS2_MEMBER, MonStatsTable},
 };
+use crate::monster::ai::set_path_overrides;
 use crate::seed::Seed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,6 +382,19 @@ fn ai_pipeline_matches_recorded_vectors() {
         }
     }
     assert!(failures.is_empty(), "{} of {} vectors differ:\n{}", failures.len(), VECTORS.len(), failures.join("\n"));
+}
+
+/// ESR's siege beasts run with 127, the limit of their own AI. No bonus from a table may end the game.
+#[test]
+fn any_speed_bonus_from_the_tables_is_taken_as_it_is() {
+    let v = &VECTORS[0];
+    let mut host = ScriptedHost { v, calls: RefCell::new(Vec::new()) };
+    let bonuses = [100, 0x7F, 300, -300];
+    for bonus in bonuses {
+        set_path_overrides(&mut host, &monster(v), 0, bonus, 0);
+    }
+    let expected = bonuses.map(|velocity| Call::PathOverride { path_type: 0, velocity, steps: 0 });
+    assert_eq!(host.calls.into_inner(), expected);
 }
 
 #[test]
