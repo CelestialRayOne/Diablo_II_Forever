@@ -2099,6 +2099,11 @@ impl<'t> MoorPopulation<'t> {
         self.inactive_processed[room] = false;
     }
 
+    /// Whether the room has its units: spawned once, and brought back since it was last freed.
+    pub fn has_units(&self, room: usize) -> bool {
+        self.populated[room] && self.inactive_processed[room]
+    }
+
     /// Allocating a room in either level marks the act dirty.
     pub fn mark_dirty(&mut self) {
         self.dirty = true;

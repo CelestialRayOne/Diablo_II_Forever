@@ -210,6 +210,18 @@ pub(crate) fn take_stairs_with_quests(
     quests: Option<&crate::quest::Quests>,
     unit_level: Option<i32>,
 ) -> io::Result<StairsOutcome> {
+    stairs_outcome(world, map, None, warp_guid, unit_size, quests, unit_level)
+}
+
+fn stairs_outcome(
+    world: &mut World<'_>,
+    map: &mut CollisionMap,
+    loot: Option<&mut crate::item::ground::Loot>,
+    warp_guid: u32,
+    unit_size: i32,
+    quests: Option<&crate::quest::Quests>,
+    unit_level: Option<i32>,
+) -> io::Result<StairsOutcome> {
     let Some(src_warp) = world.warp(warp_guid) else {
         return Ok(StairsOutcome::Missing("the way out is gone"));
     };
@@ -222,9 +234,10 @@ pub(crate) fn take_stairs_with_quests(
 
     // Allocate the destination if it has no live room.
     world.init_room_ex(map, dst_room)?;
-    // Populate the destination's preset warps.
-    let spawns = if !world.populated[dst_room] {
-        world.set_some_room_flags(map, dst_room)?
+    // Populate the destination's preset warps. A room freed while idle put its units away, the
+    // warps included, and gets them back here.
+    let spawns = if !world.population.has_units(dst_room) {
+        world.set_room_flags_with_items(map, dst_room, loot)?
     } else {
         Vec::new()
     };
@@ -271,13 +284,25 @@ pub(crate) fn take_stairs_with_quests(
 }
 
 /// Convenience wrapper for [`take_stairs_with_quests`] without quest-gate evaluation.
+#[cfg(test)]
 pub(crate) fn take_stairs(
     world: &mut World<'_>,
     map: &mut CollisionMap,
     warp_guid: u32,
     unit_size: i32,
 ) -> io::Result<Option<StairsLanding>> {
-    match take_stairs_with_quests(world, map, warp_guid, unit_size, None, None)? {
+    take_stairs_with_loot(world, map, None, warp_guid, unit_size)
+}
+
+/// The same with the area's items, which a room freed while idle put away too.
+pub(crate) fn take_stairs_with_loot(
+    world: &mut World<'_>,
+    map: &mut CollisionMap,
+    loot: Option<&mut crate::item::ground::Loot>,
+    warp_guid: u32,
+    unit_size: i32,
+) -> io::Result<Option<StairsLanding>> {
+    match stairs_outcome(world, map, loot, warp_guid, unit_size, None, None)? {
         StairsOutcome::Landed(landing) => Ok(Some(landing)),
         StairsOutcome::Missing(reason) => {
             eprintln!("live world: stairs {warp_guid} refused: {reason}");

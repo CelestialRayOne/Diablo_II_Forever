@@ -73,10 +73,19 @@ fn wrong_ways(data: &mut DataSource, seed: u32) -> Vec<String> {
                 wrong.push(format!("{level}: the room to {to} has no warp {}", warp[slot]));
                 continue;
             };
-            if resolve_warp_destination(&world, room, warp[slot]).is_none() {
+            let Some((far, _)) = resolve_warp_destination(&world, room, warp[slot]) else {
                 wrong.push(format!("{level}: the way to {to} (warp {}) has no other end", warp[slot]));
-            } else if !matches!(take_stairs(&mut world, &mut map, stairs.guid, 2), Ok(Some(_))) {
+                continue;
+            };
+            if !matches!(take_stairs(&mut world, &mut map, stairs.guid, 2), Ok(Some(_))) {
                 wrong.push(format!("{level}: the way to {to} (warp {}) has no place to arrive", warp[slot]));
+                continue;
+            }
+            // The far room is freed after everybody left it, and the stairs still lead there.
+            world.save_or_free_objects(&mut map, far, 0).unwrap();
+            world.remove_room_from_act(&mut map, far, 0);
+            if !matches!(take_stairs(&mut world, &mut map, stairs.guid, 2), Ok(Some(_))) {
+                wrong.push(format!("{level}: the way to {to} (warp {}) works only once", warp[slot]));
             }
         }
     }
