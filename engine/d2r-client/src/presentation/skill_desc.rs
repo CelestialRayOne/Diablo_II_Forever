@@ -579,40 +579,40 @@ impl SkillDescTable {
         damage::desc_damage_eval(&eval, skill, level).ok().flatten()
     }
 
-    /// The sheet damage of a skill that hits with its own damage alone, at the level the character has: descdam 5, and
-    /// the per-second kinds 8, 9 and 27. `None` for damage that takes the weapon's, and for poison, whose damage runs
-    /// over its length.
+    /// The sheet damage of a skill that hits with its own damage alone, at the level the character has. `None` for damage
+    /// that takes the weapon's; 8 and 27 never do.
     pub fn spell_range(&self, inputs: &SkillDescInputs, id: u16) -> Option<[u32; 2]> {
         let level = inputs.effective(id).ok().filter(|&level| level > 0)?;
         let spec = self.desc_damage(inputs, id, level)?;
-        if !matches!(spec.descdam, 5 | 8 | 9 | 27) || spec.srcdam != 0 || spec.elem_type == "pois" {
+        if !(matches!(spec.descdam, 8 | 27) || spec.srcdam == 0 && matches!(spec.descdam, 5 | 9 | 25)) {
             return None;
         }
-        let bounds = [spec.phys_min + spec.elem_min, spec.phys_max + spec.elem_max];
+        let bounds = spec.raised([spec.phys_min + spec.elem_min, spec.phys_max + spec.elem_max]);
         (bounds[1] > 0).then_some(bounds.map(|v| u32::try_from(v).unwrap_or(0)))
     }
 
     /// The sheet damage of a skill that hits with the weapon (`SrcDam` in 128ths), from the server's numbers for
-    /// it. Smite hits with the shield and has its percentage in them.
+    /// it. Smite hits with the shield and a kick with the boots: those have the skill's percentage in them.
     pub fn weapon_range(&self, inputs: &SkillDescInputs, id: u16, hand: &d2_gs::d2r::SheetHand, elements: [u32; 2]) -> Option<[u32; 2]> {
         let &skill = self.by_id.get(&id)?;
         // Attack and Throw have no level of their own.
         let level = inputs.effective(id).unwrap_or(0).max(1);
         let spec = self.desc_damage(inputs, id, level)?;
         let smite = spec.descdam == 10;
-        if (spec.srcdam == 0 && !smite) || self.skills[skill].kick {
+        if spec.srcdam == 0 && !smite {
             return None;
         }
         let weapon = matches!(spec.descdam, 1 | 7 | 17..=20);
-        let percent = spec.ddam_calc[0].filter(|_| weapon).unwrap_or(0);
-        let poison = spec.elem_type == "pois";
-        let own = [spec.phys_min + if poison { 0 } else { spec.elem_min }, spec.phys_max + if poison { 0 } else { spec.elem_max }];
-        Some(std::array::from_fn(|i| {
+        let [percent, flat] = spec.ddam_calc.map(|calc| calc.filter(|_| weapon).unwrap_or(0));
+        let hunger = if spec.descdam == 14 { self.skills[skill].params[4] } else { 0 };
+        let own = [spec.phys_min + spec.elem_min, spec.phys_max + spec.elem_max];
+        let sum: [i64; 2] = std::array::from_fn(|i| {
             let bound = i64::from(hand.physical[i]);
             let physical = bound + bound * (i64::from(hand.percent[i]) + percent).max(-90) / 100;
-            let hit = (physical >> 8) + i64::from(elements[i]);
-            u32::try_from((hit * if smite { 128 } else { spec.srcdam } / 128 + own[i]).max(0)).unwrap_or(u32::MAX)
-        }))
+            let hit = (physical + physical * hunger / 100 >> 8) + flat + i64::from(elements[i]);
+            hit * if smite { 128 } else { spec.srcdam } / 128 + own[i]
+        });
+        Some(spec.raised(sum).map(|v| u32::try_from(v.max(0)).unwrap_or(u32::MAX)))
     }
 
     /// The installed maximum base rank (`maxlvl`) of a skill.

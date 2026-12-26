@@ -893,6 +893,7 @@ fn starter_network(session: Session, world: ClientWorld) -> Box<Network> {
         cast_feed: None,
         fire_bolt_hold: None,
         held_spin: Default::default(),
+        channelling: false,
         #[cfg(feature = "world")]
         state_holds: Default::default(),
         teleport_lock_until: 0,

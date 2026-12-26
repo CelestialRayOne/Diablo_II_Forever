@@ -9,7 +9,7 @@ use crate::wire::Wire;
 use crate::world::ClientWorld;
 
 fn cols(aura: bool, cast: Option<&str>, holds: &[&str], removal: Option<&str>) -> OverlayColumns {
-    OverlayColumns { aura, no_overlays: false, cast: cast.map(Into::into), holds: holds.iter().map(|h| h.to_string()).collect(), removal: removal.map(Into::into), progress: None }
+    OverlayColumns { aura, cast: cast.map(Into::into), holds: holds.iter().map(|h| h.to_string()).collect(), removal: removal.map(Into::into), ..Default::default() }
 }
 
 /// AUTHORED rows: 0 none, 1 an aura state (cast + front/back), 2 a second aura (no cast), 3 a curse (cast + hold,
@@ -504,6 +504,26 @@ fn mosaic_missing_or_ambiguous_tiers_cut_only_the_native_hold() {
         assert!(matches!(&legacy[..], [StateOverlay::Off { .. }, StateOverlay::Set { holds, .. }]
             if holds.as_slice() == [format!("progressive_damage_{classic}")]));
     }
+}
+
+/// Three charges fill the orbs of a skill that holds three. ESR's monster powers reuse the state without a count: no orb.
+#[test]
+fn charge_orbs_need_a_full_count() {
+    assert_eq!([1, 2, 3].map(|charges| orbs(charges, 3)), [Some(1), Some(2), Some(4)]);
+    assert_eq!([1, 5, 9].map(|charges| orbs(charges, 7)), [Some(1), Some(5), Some(5)]);
+    assert_eq!((orbs(2, 0), orbs(0, 3)), (None, None));
+}
+
+/// Start function 45 shows its overlays with the state of the skill, whatever the state's number.
+#[test]
+fn a_shape_state_shows_the_overlays_of_its_skill() {
+    let states = b"state\tonsound\toffsound\tnotondead\nnone\t\t\t\nother\t\t\t\nshape\t\t\t\n";
+    let skills = b"skill\tcltstfunc\taurastate\tcltoverlaya\tcltoverlayb\na\t45\tshape\tinto\tundo\nb\t1\tother\tx\ty\n";
+    let rows = StateRows::parse(states).unwrap().with_shapes(skills);
+    assert_eq!(rows.row(1).unwrap().overlay.shape, None);
+    let shape = &rows.row(2).unwrap().overlay;
+    assert!(matches!(on_set_with_stats((0, 1), 2, shape, false, None).as_slice(), [StateOverlay::Set { cast: Some(cast), .. }] if cast == "into"));
+    assert!(matches!(on_off((0, 1), 2, shape), Some(StateOverlay::Off { removal: Some(removal), .. }) if removal == "undo"));
 }
 
 /// `setfunc` 1 rows show the overlay of their count, counted by the stat the row names, whichever state of the unit carries it.
