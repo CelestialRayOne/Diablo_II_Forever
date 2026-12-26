@@ -63,8 +63,8 @@ impl LiveWorld {
             }
         }
         for event in launches {
-            if let MissileEvent::Launch { owner, missile, .. } = event {
-                reader.lines.push(format!("{frame} missile {} {missile}", name(owner)));
+            if let MissileEvent::Launch { owner, missile, aim, .. } = event {
+                reader.lines.push(format!("{frame} missile {} {missile} {} {}", name(owner), aim.0, aim.1));
             }
         }
         let mut seen = BTreeMap::new();
@@ -72,7 +72,7 @@ impl LiveWorld {
             let now = Seen { mode: unit.mode, life: unit.stat(stat::HITPOINTS), skill: self.area.st.combat.current_skill.get(&unit.id).copied(), states: unit.states.active_mask().iter().collect() };
             let who = name(unit.id);
             match reader.units.get(&unit.id) {
-                None => reader.lines.push(format!("{frame} unit {who} {} {}", unit.class_id, now.life)),
+                None => reader.lines.push(format!("{frame} unit {who} {} {} {} {}", unit.class_id, now.life, unit.pos.0, unit.pos.1)),
                 Some(before) => {
                     if before.mode != now.mode {
                         reader.lines.push(format!("{frame} mode {who} {}", now.mode));

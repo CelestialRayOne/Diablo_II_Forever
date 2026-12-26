@@ -60,6 +60,10 @@ struct Player {
     wire: Wire,
     name: &'static str,
     owner: u32,
+    /// The items in the hands.
+    worn: BTreeMap<u32, u32>,
+    /// The states that began and did not end, by their ids.
+    states: BTreeSet<String>,
 }
 
 impl Player {
@@ -78,7 +82,16 @@ impl Player {
 
     /// The steps of all units since the last call.
     fn steps(&mut self) -> Vec<String> {
-        self.debug(json!({"op": "trace"}))["lines"].as_str().unwrap().lines().map(String::from).collect()
+        let steps: Vec<_> = self.debug(json!({"op": "trace"}))["lines"].as_str().unwrap().lines().map(String::from).collect();
+        let own = format!("0:{}", self.owner);
+        for step in &steps {
+            match step.split(' ').collect::<Vec<_>>()[..] {
+                [_, "state", who, state] if who == own => _ = self.states.insert(state.into()),
+                [_, "end", who, state] if who == own => _ = self.states.remove(state),
+                _ => {}
+            }
+        }
+        steps
     }
 
     fn at(&mut self) -> (u16, u16) {
@@ -88,13 +101,9 @@ impl Player {
 
     fn hold(&mut self, codes: [&str; 2]) {
         for (code, body_loc) in codes.into_iter().zip(HANDS) {
-            self.wire.send(ClientMessage::PickupBodyItem(c2s::PickupBodyItem { body_loc: body_loc as u16 }));
-            self.wait(200);
-            let lifted = self.wire.seen.iter().rev().find_map(|m| match m {
-                Msg::Server(ServerMessage::ItemOwned(i)) => Some(i.item_id),
-                _ => None,
-            });
-            if let Some(item_id) = lifted {
+            if let Some(item_id) = self.worn.remove(&body_loc) {
+                self.wire.send(ClientMessage::PickupBodyItem(c2s::PickupBodyItem { body_loc: body_loc as u16 }));
+                self.wait(200);
                 self.wire.send(ClientMessage::DropItem(c2s::DropItem { item_id }));
                 self.wait(200);
             }
@@ -107,6 +116,7 @@ impl Player {
             self.wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 1 }));
             self.wait(300);
             self.wire.send(ClientMessage::ItemToBody(c2s::ItemToBody { item_id: item, body_loc }));
+            self.worn.insert(body_loc, item);
             self.wait(250);
         }
     }
@@ -157,7 +167,7 @@ fn veteran(class: usize, difficulty: &str) -> Player {
     let mut wire = Wire::connect(address);
     let owner = wire.join(name, class as u8, &save.encode_extended(tables.save_tables()).unwrap(), false);
     wire.settle(Duration::from_millis(500));
-    Player { control, wire, name, owner }
+    Player { control, wire, name, owner, worn: BTreeMap::new(), states: BTreeSet::new() }
 }
 
 /// Uses every active skill of `class` and writes what happened below `D2_ESR_PLAY_OUT`.
@@ -175,7 +185,13 @@ fn use_every_skill(class: usize) {
     player.wait(600);
     let mut held = ["", ""];
     let mut silent = Vec::new();
-    let mut form: Option<u16> = None;
+    let states: Vec<_> = read_table("states.txt").into_iter().filter(|row| row["state"] != "Expansion").map(|row| row["state"].clone()).collect();
+    // The skills that change the form, with the state of the form.
+    let forms: Vec<(u16, String)> = skills
+        .iter()
+        .filter(|s| s.text("charclass") == CODES[class] && s.text("srvdofunc") == "116")
+        .map(|s| (s.id, states.iter().position(|state| state == s.text("aurastate")).unwrap().to_string()))
+        .collect();
     let owned = format!("0:{}", player.owner);
     for skill in skills.iter().filter(|s| s.text("charclass") == CODES[class] && !s.is("passive")) {
         if only.as_ref().is_some_and(|only| !only.contains(&skill.id)) {
@@ -191,17 +207,15 @@ fn use_every_skill(class: usize) {
         let wanted = (skill.text("restrict") == "2")
             .then(|| skills.iter().find(|s| s.text("aurastate") == skill.text("State1") && s.text("srvdofunc") == "116").map(|s| s.id))
             .flatten();
+        player.steps();
+        let form = forms.iter().find(|(_, state)| player.states.contains(state)).map(|(id, _)| *id);
         if form != wanted {
-            let (x, y) = player.at();
-            if let Some(change) = form {
+            // The same skill ends the form.
+            for change in [form, wanted].into_iter().flatten() {
+                let (x, y) = player.at();
                 player.cast(change, CastTarget::Point { x, y }, 0);
-                player.wait(1200);
+                player.wait(1500);
             }
-            if let Some(change) = wanted {
-                player.cast(change, CastTarget::Point { x, y }, 0);
-                player.wait(1200);
-            }
-            form = wanted;
         }
         if skill.text("pettype") == "demon" && skill.text("summon").is_empty() {
             let (x, y) = player.at();
@@ -212,6 +226,12 @@ fn use_every_skill(class: usize) {
         let mut enemies = Vec::new();
         for (dx, dy) in [(4, 0), (6, 1), (5, -2)] {
             let guid = player.guid(json!({"op": "spawn-monster", "class": ZOMBIE, "dx": dx, "dy": dy}));
+            player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
+            enemies.push(guid);
+        }
+        // Some skills hit only a ring around the player.
+        if let Some(far) = player.control.debug_quietly(json!({"op": "spawn-monster", "name": player.name, "class": ZOMBIE, "dx": 14, "dy": 1})) {
+            let guid = far["guid"].as_u64().unwrap() as u32;
             player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
             enemies.push(guid);
         }
@@ -244,7 +264,7 @@ fn use_every_skill(class: usize) {
             match word.get(1) {
                 Some(&"missile") => word[2] == owned,
                 Some(&"state") => word[2] == owned || of_enemies.iter().any(|enemy| enemy == word[2]),
-                Some(&"life") => of_enemies.iter().any(|enemy| enemy == word[2]),
+                Some(&"life") => of_enemies.iter().any(|enemy| enemy == word[2]) && word[3].parse::<i32>().unwrap() > word[4].parse().unwrap(),
                 Some(&"unit") => true,
                 _ => false,
             }

@@ -4,7 +4,7 @@
 //! the `esr` package). Run with `--ignored --nocapture`; each check prints one `ESR PASS|FAIL` line.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     env,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
@@ -554,7 +554,9 @@ impl Control {
     }
 
     fn spawn_hosting(game: &Path, mods: &Path, options: &[&str], hosted: Value) -> (Self, SocketAddr) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_d2-server"))
+        // A copy of the server can play while the next one builds.
+        let server = env::var_os("D2_ESR_PLAY_SERVER").unwrap_or_else(|| env!("CARGO_BIN_EXE_d2-server").into());
+        let mut child = Command::new(server)
             .arg("serve-control")
             .args(options)
             .args(["--debug-commands", "--data-dir"])

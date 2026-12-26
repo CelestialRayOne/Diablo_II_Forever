@@ -216,6 +216,7 @@ fn synthetic_world() -> LiveWorld {
 
     let mut world = LiveWorld {
         perks: Default::default(),
+        trace: Default::default(),
         ascendancies: Default::default(),
         ascended: Vec::new(),
         acts: [None, None, None, None, None],
