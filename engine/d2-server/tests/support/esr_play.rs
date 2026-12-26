@@ -293,6 +293,14 @@ fn use_every_skill(class: usize) {
         player.cast(skill.id, again, 1200);
         player.wait(1300);
         steps.extend(player.steps());
+        if skill.text("srvdofunc") == "43" {
+            // The webs scatter by the target's x alone: one place may miss everybody, however often it is cast there.
+            for dx in [1, 2, 3, 5, 6] {
+                player.cast(skill.id, CastTarget::Point { x: x + dx, y }, 1200);
+                player.wait(1300);
+                steps.extend(player.steps());
+            }
+        }
         let of_enemies: Vec<_> = enemies.iter().map(|guid| format!("1:{guid}")).collect();
         // What the skill's row promises: a missile, a state or a unit of its own, else damage.
         let at = |names: &[String], column: &str| {
