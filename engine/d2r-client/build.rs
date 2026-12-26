@@ -10,6 +10,11 @@ fn main() {
         // for its startup path and keep the initial committed stack at one page. The linker sets it, so the exe the
         // build writes is the one the gate stages and the package ships (no editbin step after the build).
         println!("cargo:rustc-link-arg-bin=d2r-client=/STACK:67108864,4096");
+        // The manifest selects the segment heap (see the file).
+        let manifest = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("d2r-client.manifest");
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        println!("cargo:rustc-link-arg-bin=d2r-client=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bin=d2r-client=/MANIFESTINPUT:{}", manifest.display());
     }
 }
 
