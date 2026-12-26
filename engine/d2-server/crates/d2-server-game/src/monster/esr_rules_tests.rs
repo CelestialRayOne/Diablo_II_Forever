@@ -1538,7 +1538,7 @@ fn the_left_aura_reads_its_level_and_button_at_every_tick() {
         assert_eq!(aura_states(ctx), [false; 2]);
     });
     with_auras(ESR, LEFT_AURA, 0).with_ctx(|ctx| {
-        ctx.um(PLAYER).mode = mode::DEAD;
+        ctx.um(PLAYER).mode = pmode::DEAD;
         ctx.periodic_skills_callback(PLAYER, esr_left_aura::LEFT_TIMER, 0);
         assert_eq!(ctx.st.combat.left_aura.get(&PLAYER), None, "death ends it");
     });
