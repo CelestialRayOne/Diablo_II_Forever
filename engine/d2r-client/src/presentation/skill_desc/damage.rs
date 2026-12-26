@@ -15,6 +15,14 @@ pub struct DescDamageSpec {
     pub pet_damage: Vec<(String, i64, i64)>,
 }
 
+impl DescDamageSpec {
+    /// descdam 25 raises the whole hit, each bound by a formula of its own.
+    pub fn raised(&self, bounds: [i64; 2]) -> [i64; 2] {
+        let percent = |i: usize| self.ddam_calc[i].filter(|_| self.descdam == 25).unwrap_or(0);
+        [0, 1].map(|i| bounds[i] * (100 + percent(i)) / 100)
+    }
+}
+
 fn opt_text<'a>(eval: &'a Eval<'_>, key: &str) -> Result<&'a str, Unresolved> {
     if key.is_empty() {
         Ok("")
@@ -420,31 +428,23 @@ pub(super) fn desc_damage_eval(
             eval.elemental(skill, level, true, true)?,
         )
     };
-    let (mut elem_min, mut elem_max) = (elem_min_256 >> 8, elem_max_256 >> 8);
+    // These show what poison deals over its whole length, the others what it deals in a frame.
+    let ticks = if elem_type == "pois" && matches!(desc.descdam, 3 | 5 | 12 | 22 | 23 | 25 | 27) { elem_len } else { 1 };
+    let (mut elem_min, mut elem_max) = ((elem_min_256 * ticks) >> 8, (elem_max_256 * ticks) >> 8);
+    if matches!(desc.descdam, 3 | 8 | 9 | 12 | 22 | 23 | 27) {
+        (phys_min, phys_max) = (0, 0);
+    }
     match desc.descdam {
-        1 | 7 | 17 | 18 | 19 | 20 => {
-            let pct = ddam_calc[0].unwrap_or(0);
-            let flat = ddam_calc[1].unwrap_or(0);
-            if pct != 0 || flat != 0 {
-                phys_min = phys_min + phys_min * pct / 100 + flat;
-                phys_max = phys_max + phys_max * pct / 100 + flat;
-            }
-        }
         8 => {
             let mul = ddam_calc[0].filter(|&v| v != 0).unwrap_or(1);
             let div = ddam_calc[1].filter(|&v| v != 0).unwrap_or(1);
-            elem_min = (elem_min_256 * 25 * mul / div) >> 8;
-            elem_max = (elem_max_256 * 25 * mul / div) >> 8;
+            elem_min = (elem_min_256 * mul * 12 / div) >> 8;
+            elem_max = (elem_max_256 * mul * 12 / div) >> 8;
         }
+        // Three seconds of the element and of the row's own damage, without its levels.
         9 => {
-            elem_min = (elem_min_256 * 25 * 3) >> 8;
-            elem_max = (elem_max_256 * 25 * 3) >> 8;
-        }
-        25 => {
-            if let Some(pct) = ddam_calc[1].filter(|&v| v != 0) {
-                elem_min = (elem_min_256 * pct / 100) >> 8;
-                elem_max = (elem_max_256 * pct / 100) >> 8;
-            }
+            elem_min = ((shl_clamped(row.phys_min, row.elem.hit_shift) + elem_min_256) * 75) >> 8;
+            elem_max = ((shl_clamped(row.phys_max, row.elem.hit_shift) + elem_max_256) * 75) >> 8;
         }
         27 => {
             if let Ok(m) = eval.descmissile(skill, 0) {
@@ -467,7 +467,7 @@ pub(super) fn desc_damage_eval(
                 elem_max *= mul;
             }
         }
-        2..=6 | 10..=16 | 21..=24 | 26 => {}
+        1..=7 | 10..=26 => {}
         _ => unreachable!(),
     }
     let mut pet_damage = Vec::new();
@@ -565,7 +565,7 @@ mod tests {
                 &["11", "shield_bash", "shield_d", "8", "3", "2", "6", "3", "", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"],
                 &["12", "sky_bolt", "sky_d", "8", "0", "0", "0", "0", "ltng", "150", "0", "200", "0", "0", "0", "0", "0", "0", "0"],
                 &["13", "charge_claw", "claw_d", "8", "4", "0", "8", "0", "ltng", "1", "0", "80", "0", "0", "0", "128", "0", "0", "0"],
-                &["14", "kick_move", "kick_d", "8", "0", "0", "0", "0", "", "0", "0", "0", "0", "0", "0", "0", "1", "0", "0"],
+                &["14", "kick_move", "kick_d", "8", "0", "0", "0", "0", "", "0", "0", "0", "0", "0", "0", "128", "1", "0", "0"],
                 &["15", "dot_combo", "dot_d", "8", "0", "0", "0", "0", "mag", "20", "0", "40", "0", "0", "0", "0", "0", "0", "0"],
                 &["16", "aura_scale", "aura_d", "8", "0", "0", "0", "0", "fire", "10", "0", "20", "0", "0", "0", "0", "0", "0", "0"],
                 &["17", "multi_hit", "multi_d", "8", "5", "0", "10", "0", "cold", "2", "0", "4", "0", "0", "0", "0", "0", "0", "0"],
@@ -779,11 +779,11 @@ mod tests {
         let slash = desc_damage_eval(&eval, table.skill_index_by_id(1).unwrap(), 1).unwrap().unwrap();
         assert_eq!(slash.descdam, 7);
         assert_eq!(slash.ddam_calc, [Some(50), Some(5)]);
-        assert_eq!((slash.phys_min, slash.phys_max), (20, 35));
+        assert_eq!((slash.phys_min, slash.phys_max), (10, 20), "the two formulas raise the weapon's damage");
         assert_eq!(slash.srcdam, 128);
 
         let beam = desc_damage_eval(&eval, table.skill_index_by_id(7).unwrap(), 1).unwrap().unwrap();
-        assert_eq!((beam.descdam, beam.elem_min, beam.elem_max), (8, 28, 56));
+        assert_eq!((beam.descdam, beam.elem_min, beam.elem_max), (8, 13, 27));
 
         let wall = desc_damage_eval(&eval, table.skill_index_by_id(6).unwrap(), 1).unwrap().unwrap();
         assert_eq!((wall.descdam, wall.elem_min, wall.elem_max), (9, 70, 93));
@@ -795,7 +795,12 @@ mod tests {
         }
         assert_eq!([table.spell_range(&known, 6), table.spell_range(&known, 1)], [Some([70, 93]), None], "a weapon skill has more damage than its own");
         let hands = d2_gs::d2r::SheetHand { physical: [10 << 8, 20 << 8], percent: [50, 50], ..Default::default() };
-        assert_eq!(table.weapon_range(&known, 1, &hands, [1, 2]), Some([21 + 20, 42 + 35]), "both percentages on the weapon, then the skill's own");
+        assert_eq!(table.weapon_range(&known, 1, &hands, [1, 2]), Some([20 + 5 + 1 + 10, 40 + 5 + 2 + 20]), "both percentages on the weapon and the flat bonus, then the skill's own");
+        for id in [4, 7, 16] {
+            known.ranks.insert(id, DescRank { hard: Some(1), effective: Some(1) });
+        }
+        assert_eq!(table.spell_range(&known, 4), Some([406, 687]), "poison over its fifty frames");
+        assert_eq!(table.spell_range(&known, 16), Some([10, 50]), "each bound by its own percentage");
         assert_eq!(table.weapon_range(&known, 6, &hands, [1, 2]), None, "a spell");
 
         let claw = desc_damage_eval(&eval, table.skill_index_by_id(13).unwrap(), 1).unwrap().unwrap();
@@ -807,6 +812,10 @@ mod tests {
 
         let kick = desc_damage_eval(&eval, table.skill_index_by_id(14).unwrap(), 1).unwrap().unwrap();
         assert_eq!((kick.descdam, kick.phys_min, kick.phys_max), (2, 0, 0));
+        let boots = d2_gs::d2r::SheetHand { physical: [10 << 8, 20 << 8], ..Default::default() };
+        known.ranks.insert(14, DescRank { hard: Some(1), effective: Some(1) });
+        let shown = table.weapon_range(&known, 14, &boots, [1, 2]);
+        assert_eq!(shown, Some([11, 22]), "a kick has the boots' damage");
 
         let dot = desc_damage_eval(&eval, table.skill_index_by_id(15).unwrap(), 1).unwrap().unwrap();
         assert_eq!(dot.descdam, 27);
@@ -814,7 +823,7 @@ mod tests {
         assert_eq!((dot.elem_min, dot.elem_max), (61, 123));
 
         let aura = desc_damage_eval(&eval, table.skill_index_by_id(16).unwrap(), 1).unwrap().unwrap();
-        assert_eq!((aura.descdam, aura.elem_min, aura.elem_max), (25, 15, 30));
+        assert_eq!((aura.descdam, aura.elem_min, aura.elem_max), (25, 10, 20));
 
         let multi = desc_damage_eval(&eval, table.skill_index_by_id(17).unwrap(), 1).unwrap().unwrap();
         assert_eq!((multi.descdam, multi.phys_min, multi.phys_max, multi.elem_min, multi.elem_max), (28, 15, 30, 6, 12));

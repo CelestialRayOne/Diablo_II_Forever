@@ -3053,6 +3053,17 @@ impl WorldFrameHost for WorldScene {
             let plan = |xz| act_to_plan_hd(xz, self.plan_origin_tiles);
             wall.ground_xz = plan(wall.ground_xz);
             wall.first_point_xz = wall.first_point_xz.map(plan);
+            if let (Some(bolt), Some(aim)) = (wall.bolt, wall.first_point_xz) {
+                let ground = |xz: [f32; 2]| crate::unit_ray::feet(xz, self.src.as_ref().and_then(|s| s.floor.unit_height(xz[0], xz[1])).unwrap_or(0.0));
+                let (from, at) = (ground(wall.ground_xz), ground(aim));
+                let root = self.scene.args.root.clone();
+                if let Err(e) = crate::map_particles::castapi::start_bolt(&mut self.scene.p_streamer, &root, wall.missile, bolt, from, at) {
+                    if let Some(line) = crate::map_particles::castapi::withhold_once(bolt.skill, &format!("bolt {} of skill {}: {e}", wall.missile, bolt.skill)) {
+                        eprintln!("world: {line}");
+                    }
+                }
+                return;
+            }
             self.revealed_missiles.push(wall, &self.walk_collision);
         } else {
             // The connected client clears missile reveals at unload, before the next act reset.

@@ -214,6 +214,8 @@ pub struct MonsterProjectile {
     pub kind: MonsterProjectileKind,
     pub target: Option<u32>,
     pub aim_delta_xz: Option<[f32; 2]>,
+    /// The monster's body parts of its assignment (0xAC). Two skills take their missile from one.
+    pub components: [u8; 16],
 }
 
 /// Model missile flight queued by a connected monster ranged attack (e.g. `cr_arrow1`, `skbowarrow1`, `raven1`, `blowgun`).
@@ -713,6 +715,27 @@ fn server_pose(id: u32) -> Option<([f32; 3], Option<f32>)> {
     })
 }
 
+/// One flame of an imp (cltdofunc 71): either missile, up to 2 faster or slower than its row, with the life of the first.
+fn imp_flame(first: &MissilePlan, second: Option<&MonsterMissileSpec>, seed: &mut super::diablight::Seed) -> MissilePlan {
+    let mut flame = match second {
+        Some(MonsterMissileSpec::Particle(second)) if seed.roll() & 1 == 1 => MissilePlan { range_frames: first.range_frames, ..second.clone() },
+        _ => first.clone(),
+    };
+    let vel = flame.vel + (seed.roll() % 5) as i32 - 2;
+    flame.speed_world_per_s = classic_subtiles_per_frame(vel.max(1)) * 2.0 * CLASSIC_HZ;
+    flame
+}
+
+/// The body part whose variant a monster skill adds to its missile's number: the skull of an Oblivion Knight (148) and of a
+/// skeleton mage (149).
+fn body_part(srvdofunc: i32) -> Option<usize> {
+    match srvdofunc {
+        148 => Some(10),
+        149 => Some(11),
+        _ => None,
+    }
+}
+
 fn monster_straight_unit(plan: &MissilePlan, origin: [f32; 3], dir: [f32; 3], delay_s: f32, label: String) -> EffectUnit {
     let range_s = (plan.range_frames / CLASSIC_HZ).max(0.12);
     EffectUnit {
@@ -833,7 +856,7 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                     let ticks = mode.and_then(|mode| tables.action_ticks(&mon_lower, mode)).unwrap_or(0);
                     let release = super::super::cast::Release { time: ticks as f32 / CLASSIC_HZ, bone: String::new(), offset: [0.0; 3] };
                     let input = super::CastInput { origin, target: aim, facing: dir, release, release_rel: None, clip: String::new(), clip_s: 0.0, caster: None, grid: super::collision() };
-                    match super::start_generic(s, root_path, &cast, &input) {
+                    match super::generic::with_body(c.components, || super::start_generic(s, root_path, &cast, &input)) {
                         Ok(n) => line(0x10000 + skill, || format!("monster {} ({}) skill {skill} {}: {n} units", c.monster, c.monstats, cast.name())),
                         Err(e) => line(0x10000 + skill, || format!("monster {} ({}) skill {skill} {} not drawn: {e}", c.monster, c.monstats, cast.name())),
                     }
@@ -847,12 +870,10 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                     if matches!(sk.srvdofunc, 85 | 132) {
                         return sk.srvmissilea.as_deref().map(|base| tables.chained_missile(base, chain_offset));
                     }
-                    // Oblivion Knight DoomKnightMissile (335, srvdofunc 148): cycle all 4 elemental skulls.
-                    if sk.srvdofunc == 148 {
-                        static DK_ELEM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                        const DK_SKULLS: [&str; 4] = ["undeadmissile1", "undeadmissile2", "undeadmissile3", "undeadmissile4"];
-                        let idx = DK_ELEM.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % DK_SKULLS.len();
-                        return Some(DK_SKULLS[idx].to_string());
+                    if let Some(part) = body_part(sk.srvdofunc) {
+                        let base = sk.srvmissilea.as_deref()?;
+                        let id = tables.missiles.get(base).and_then(|r| int(r, "*ID"))?;
+                        return tables.missiles_by_id.get(&(id + i32::from(c.components[part]))).cloned();
                     }
                     // DiabWall (197, CASC srvdofunc 102): prefer visible `diabwall` trail program.
                     if matches!(sk.srvdofunc, 102 | 153) {
@@ -1094,10 +1115,21 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                                 };
                                 (flames, release)
                             } else {
+                                if let Some(p2) = tables.missile_param2(&mname).filter(|_| sk.srvdofunc == 126) {
+                                    let longer = super::skill_formula(skill, u32::from(level.max(1)), "cltcalc2").unwrap_or(0);
+                                    flame_plan.range_frames = (p2 + longer).clamp(1, 255) as f32;
+                                }
                                 (8u32, 0.0)
                             };
+                            // An imp's flame is one of two missiles, each at its own speed.
+                            let second = sk.cltmissileb.as_deref().filter(|_| sk.srvdofunc == 126).and_then(|name| resolve_monster_missile(read, &tables, name, filter_name, 1.0));
+                            let first_flame = flame_plan.clone();
+                            let mut seed = super::diablight::Seed { low: c.monster.wrapping_mul(0x9e37_79b9) ^ (origin[0].to_bits()), high: 666 };
                             let cadence_s = cadence_ticks as f32 / CLASSIC_HZ;
                             for i in 0..count {
+                                if sk.srvdofunc == 126 {
+                                    flame_plan = imp_flame(&first_flame, second.as_ref(), &mut seed);
+                                }
                                 units.push(monster_straight_unit(
                                     &flame_plan,
                                     origin,
@@ -1514,13 +1546,13 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                                 });
                             }
                         }
-                        // Imp Teleport (330, Nihlathak), Ancient Barbarian Shout (138), and
-                        // Act V Barbarian Hireling Battle Cry (146) stationary bursts at origin.
+                        // Imp Teleport (330) appears where the imp goes. Ancient Barbarian Shout (138) and
+                        // Act V Barbarian Hireling Battle Cry (146) are stationary bursts at origin.
                         _ if retail && matches!(skill, 138 | 146 | 330) => {
                             units.push(EffectUnit {
                                 missile: None,
                                 program: plan.program.clone(),
-                                anchor: origin,
+                                anchor: if skill == 330 { aim } else { origin },
                                 delay_s: 0.0,
                                 life_s: (plan.range_frames / CLASSIC_HZ).max(0.45),
                                 offset: plan.offset,
@@ -2239,6 +2271,28 @@ mod tests {
     /// The installed game files (`D2R_GAME_FILES`).
     fn read_game(rel: &str) -> Result<Vec<u8>, String> {
         d2r_assets::gamefiles::require().read_io(rel).map_err(|e| format!("{rel}: {e}"))
+    }
+
+    #[test]
+    fn a_skull_and_an_imps_flame_vary_by_monster_and_flame() {
+        assert_eq!([148, 149, 150].map(body_part), [Some(10), Some(11), None]);
+
+        let plan = |name: &str, vel, range| {
+            let mut plan = super::super::diabclip::clip_plan(71, name, "", 1.0);
+            (plan.missile, plan.vel, plan.range_frames) = (name.to_owned(), vel, range);
+            plan
+        };
+        let (first, second) = (plan("one", 20, 30.0), MonsterMissileSpec::Particle(plan("two", 10, 90.0)));
+        let mut seed = super::super::diablight::Seed { low: 7, high: 666 };
+        let flames: Vec<_> = (0..64).map(|_| imp_flame(&first, Some(&second), &mut seed)).collect();
+        assert!(["one", "two"].iter().all(|name| flames.iter().any(|flame| flame.missile == *name)));
+        assert!(flames.iter().all(|flame| flame.range_frames == 30.0), "both live as long as the first");
+        let speed = |vel: i32| classic_subtiles_per_frame(vel) * 2.0 * CLASSIC_HZ;
+        for flame in &flames {
+            let vel = if flame.missile == "one" { 20 } else { 10 };
+            assert!((vel - 2..=vel + 2).any(|vel| flame.speed_world_per_s == speed(vel)), "{}", flame.speed_world_per_s);
+        }
+        assert!((0..64).all(|_| imp_flame(&first, None, &mut seed).missile == "one"));
     }
 
     #[test]

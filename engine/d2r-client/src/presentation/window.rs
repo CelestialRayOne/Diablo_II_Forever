@@ -1027,15 +1027,14 @@ fn hold_target_live(
 ) -> bool {
     match kind {
         crate::casts::PointerHoldKind::LeftGeneric { skill, target: Some(key), stand: false } => {
-            // A held spin follows the cursor, not the monster.
-            crate::casts::steered_spin(skill) || pointer.is_none_or(|snapshot| monster_attackable(snapshot, key))
+            crate::casts::follows_cursor(skill) || pointer.is_none_or(|snapshot| monster_attackable(snapshot, key))
         }
         _ => true,
     }
 }
 
 fn repeat_hold_shift(shift: bool, kind: crate::casts::PointerHoldKind, quick_vk: Option<u16>) -> bool {
-    shift || kind.hand() == d2_gs::skill_casts::CastHand::Left && (quick_vk.is_some() || crate::casts::steered_spin(kind.skill()))
+    shift || kind.hand() == d2_gs::skill_casts::CastHand::Left && (quick_vk.is_some() || crate::casts::follows_cursor(kind.skill()))
 }
 
 fn repeat_hold_target(
@@ -18962,6 +18961,9 @@ fn build_item_tooltip_lines_with_viewer<'a>(
         hover_facts_with_viewer(item, tables, title_difficulty, viewer)
     };
     if !is_gamble_store_item {
+        if item.hover.quality == Some(super::HoverQuality::Unique) && tables.weapon_rows.skips_base_name(&item.hover) {
+            facts.base_name = None;
+        }
         if let Some(line) = item.hover.armor_base_code.as_deref()
             .and_then(|code| tables.belt_bonus_slots(code))
             .and_then(|extra| crate::ui::belt_tip::storage_line(extra, ui_strings))
@@ -19000,7 +19002,9 @@ fn build_item_tooltip_lines_with_viewer<'a>(
         facts.lines(item_lookup)
     };
     // A simple item has no level, which ESR players need not be told.
-    if show_item_level && (item.hover.item_level.is_some() || !crate::native_profile::data_profile().is_d2rloader()) {
+    if show_item_level && (item.hover.item_level.is_some() || !crate::native_profile::data_profile().is_d2rloader())
+        && !tables.weapon_rows.hides_level(&item.hover)
+    {
         let value = item.hover.item_level.map(|level| level.to_string()).unwrap_or_else(|| {
             ui_strings.get("Unknown").cloned().unwrap_or_else(|| "Unknown".to_owned())
         });

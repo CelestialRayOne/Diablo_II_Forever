@@ -7598,6 +7598,7 @@ impl Ctx<'_> {
                 st.units[unit as usize].pos = (i32::from(x), i32::from(y));
             }
         }
+        self.limit_corpses(unit);
         self.remove_kind(unit, EVENT_AI_THINK);
         self.remove_kind(unit, EVENT_STAT_REGEN);
         self.remove_kind(unit, combat::aura::EVENT_PERIODIC_STATS);

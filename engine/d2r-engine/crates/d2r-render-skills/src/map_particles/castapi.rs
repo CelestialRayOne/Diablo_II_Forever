@@ -162,6 +162,10 @@ pub trait CastSkill: Send + Sync {
     fn replaces_running(&self) -> Option<&'static str> {
         None
     }
+    /// How many casts of a [`replaces_running`](Self::replaces_running) skill stay, the new one included.
+    fn running_limit(&self) -> usize {
+        1
+    }
     /// Other skills whose running instances (units, caster overlay, ticker) a cast of
     /// this skill ends first, as a recast of a [`replaces_running`](Self::replaces_running) skill ends its own
     /// (state skills: SOURCE `SKILLS_RemoveStatesInGroup`, states.txt `group`). Default: none.
@@ -458,7 +462,7 @@ pub struct GenericCast {
     arc: Option<i32>,
 }
 
-pub use generic::Caster;
+pub use generic::{set_calc6_fury, sync_bolts, Caster};
 
 impl GenericCast {
     /// Resolve `skill` at level 1: creation, `cltdofunc` and every missile's client functions. A function that is not ported leaves its
@@ -744,6 +748,24 @@ fn item_cast(skill: u32, read: Read) -> Option<GenericCast> {
         return generic_cast(skill);
     }
     ITEM_CASTS.lock().ok()?.entry(skill).or_insert_with(|| GenericCast::resolve(read, skill).ok()).clone()
+}
+
+/// Draws a bolt that the server sent, from its hit to its target. Most bolts only deal damage and have nothing to draw.
+pub fn start_bolt(streamer: &mut super::ParticleStreamer, root: &std::path::Path, missile: u16, bolt: crate::world_frame::Bolt, from: [f32; 3], at: [f32; 3]) -> std::result::Result<(), String> {
+    /// The drawn plan of each (missile, skill, level) seen.
+    static BOLTS: Mutex<BTreeMap<(u16, u32, u32), Option<GenericCast>>> = Mutex::new(BTreeMap::new());
+    let game = d2r_assets::gamefiles::active().ok_or("no game files are active")?;
+    let read = |rel: &str| game.read(rel).map_err(|e| format!("{rel}: {e}"));
+    let cast = BOLTS.lock().map_err(|e| e.to_string())?.entry((missile, bolt.skill, bolt.level)).or_insert_with(|| {
+        static TABLES: Mutex<Option<generic::Tables>> = Mutex::new(None);
+        let mut tables = TABLES.lock().ok()?;
+        if tables.is_none() {
+            *tables = generic::Tables::read(&read).ok();
+        }
+        let plan = generic::event::bolt(&read, tables.as_ref()?, i32::from(missile), bolt.skill, bolt.level).ok()?;
+        Some(GenericCast { plan: Arc::new(plan), kit: None, late: Arc::default(), clips: Default::default(), arc: None })
+    }).clone();
+    cast.map_or(Ok(()), |cast| start_generic(streamer, root, &cast, &CastInput::at_once(from, at)).map(drop))
 }
 
 /// Draws a server event of a skill at world point `at`: the skill an item casts from `from`, else its `0xA3` program.

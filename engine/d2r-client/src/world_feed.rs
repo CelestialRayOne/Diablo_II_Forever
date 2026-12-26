@@ -107,6 +107,8 @@ pub struct MissileView {
     pub owner: (u8, u32),
     pub subtile: [i32; 2],
     pub first_point: Option<[i32; 2]>,
+    /// The skill and level of a bolt that the server's hit made (ESR's bolt sync).
+    pub bolt: Option<(u32, u32)>,
     pub received: std::time::Instant,
     pub expires: std::time::Instant,
 }
@@ -139,8 +141,11 @@ impl MissileView {
             return None;
         }
         // The numbers below are the base game's; ESR puts some of these missiles elsewhere.
-        let missile = d2r_assets::skill_identity::installed_missile(m.missile);
+        let bolt = u32::try_from(m.zero_01 - 1).ok().map(|skill| (d2r_assets::skill_identity::look(skill), u32::from(m.level)));
+        // A bolt is drawn from the game's own table.
+        let missile = if bolt.is_some() { m.missile } else { d2r_assets::skill_identity::installed_missile(m.missile) };
         let first_point = match missile {
+            _ if bolt.is_some() => Some(first),
             // The Classic client accepts an explicit moving aim less than 100 subtiles away per axis.
             68 if m.first_x > 0 && m.first_y > 0 && first != start
                 && m.x.abs_diff(m.first_x) < 100 && m.y.abs_diff(m.first_y) < 100 => Some(first),
@@ -158,7 +163,7 @@ impl MissileView {
         let remaining = std::time::Duration::from_millis(m.current_frame as u64 * 40);
         Some(Self {
             missile, owner: (m.unit_type, m.unit_id as u32), subtile: start,
-            first_point, received: now, expires: now + remaining,
+            first_point, bolt, received: now, expires: now + remaining,
         })
     }
 }
@@ -317,6 +322,7 @@ impl WorldFeed {
                     owner: (1, key.id.0),
                     subtile: [pos[0].round() as i32, pos[1].round() as i32],
                     first_point: None,
+                    bolt: None,
                     received: now,
                     expires: now + std::time::Duration::from_secs(1),
                 })));
@@ -330,6 +336,7 @@ impl WorldFeed {
                     owner: (1, key.id.0),
                     subtile: [pos[0].round() as i32, pos[1].round() as i32],
                     first_point: None,
+                    bolt: None,
                     received: now,
                     expires: now + std::time::Duration::from_millis(520),
                 })));
@@ -1373,6 +1380,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_bolt_of_the_servers_hit_is_drawn_whatever_its_missile() {
+        let bolt = d2_gs::d2gs_messages::s2c::Missile {
+            zero_01: 36, missile: 1207, x: 5301, y: 5443, first_x: 5305, first_y: 5440, current_frame: 6, level: 9, ..Default::default()
+        };
+        let now = std::time::Instant::now();
+        let view = MissileView::from_packet_with_caps(&bolt, now, 0).unwrap();
+        assert_eq!((view.missile, view.subtile, view.first_point, view.bolt), (1207, [5301, 5443], Some([5305, 5440]), Some((35, 9))));
+        let sight = d2_gs::d2gs_messages::s2c::Missile { zero_01: 0, ..bolt };
+        assert!(MissileView::from_packet_with_caps(&sight, now, 0).is_none());
     }
 
     #[test]

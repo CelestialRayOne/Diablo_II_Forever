@@ -252,12 +252,18 @@ fn trace(row: &MissileRow, grid: &CollisionGrid, origin: [i64; 2]) -> Vec<Step> 
 /// Connected presentation trace of the exact installed type-14 Blessed Hammer spiral
 /// (row 92 `Vel`/`MaxVel`/`Accel`/`Range` and 77 unique subtiles) when no local collision grid is loaded.
 fn trace_unblocked(row: &MissileRow, origin: [i64; 2]) -> Vec<Step> {
+    spiral_track(origin, row.stored_vel(), i64::from(row.accel), i64::from(row.max_vel) << 8, row.range)
+        .into_iter().map(|pos| Step { xz: q16_to_world(pos), entered: Vec::new() }).collect()
+}
+
+/// Where a type-14 missile is at its start and after each of its frames, for `range` frames or to the end of the spiral.
+pub(crate) fn spiral_track(origin: [i64; 2], mut velocity: i64, accel: i64, most: i64, range: i32) -> Vec<[i64; 2]> {
     let points = spiral(origin);
-    let (mut pos, mut waypoint, mut velocity) = (origin, 0, row.stored_vel());
-    let mut steps = vec![Step { xz: q16_to_world(origin), entered: Vec::new() }];
-    for tick in 1..=row.range {
+    let (mut pos, mut waypoint) = (origin, 0);
+    let mut track = vec![origin];
+    for tick in 1..=range {
         if tick % 5 == 0 {
-            velocity = (velocity + i64::from(row.accel)).min(i64::from(row.max_vel) << 8);
+            velocity = (velocity + accel).min(most);
         }
         let cell = points[waypoint];
         let delta = std::array::from_fn(|axis| centre(cell[axis]) - pos[axis]);
@@ -267,16 +273,13 @@ fn trace_unblocked(row: &MissileRow, origin: [i64; 2]) -> Vec<Step> {
         let reaches = delta.iter().all(|d: &i64| d.abs() <= extent);
         let dv = if reaches { delta } else { v };
         pos = [pos[0] + dv[0], pos[1] + dv[1]];
-        steps.push(Step { xz: q16_to_world(pos), entered: Vec::new() });
-        if tick == row.range {
-            break;
-        }
+        track.push(pos);
         waypoint += usize::from(reaches);
         if waypoint == points.len() {
             break;
         }
     }
-    steps
+    track
 }
 
 struct Progress {

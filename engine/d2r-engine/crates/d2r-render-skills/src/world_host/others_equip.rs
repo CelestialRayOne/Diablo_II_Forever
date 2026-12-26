@@ -228,6 +228,18 @@ fn leap_stretch() -> bool {
 /// The leap path velocity (D2MOO `SKILLS_SetVelocityForLeap`: charstats RunSpeed 9 << 8; legacy code reconstruction).
 const LEAP_PATH_VELOCITY: f32 = 2304.;
 
+/// How long a leap over `distance` (HD) stays in the air.
+fn leap_flight_s(distance: f32) -> f32 {
+    const LEAP_HD_PER_SECOND: f32 = LEAP_PATH_VELOCITY / 4096. * 25. * crate::map_units::HD_PER_SUBTILE;
+    const MIN_AIR_S: f32 = 8. / 25.;
+    (distance / LEAP_HD_PER_SECOND).max(MIN_AIR_S)
+}
+
+/// When a leap over `distance` (HD) lands, in seconds after its start.
+pub(crate) fn leap_landing_s(distance: f32) -> f32 {
+    leap_takeoff_s().unwrap_or(0.2) + leap_flight_s(distance)
+}
+
 /// The windup step length (s). Default ON: 200 ms (the classic Leap sequence's first event, frame 5 at
 /// 25 Hz; d2r-client takes off at the same time). `D2R_LEAP_TAKEOFF_MS=0|off`: None, the installed windup clip
 /// plays once (0.267 s); 1..=2000 sets the time.
@@ -242,15 +254,13 @@ fn leap_takeoff_s() -> Option<f32> {
 /// Returns (line, land step start s, take-off s = windup length, flight distance HD).
 fn leap_sequence(actions: &crate::equip::Actions, actor: &mut crate::map_actor::PlayerActor, skill: u32, target: Option<[f32; 3]>, family: &str) -> Result<Option<(String, f32, f32, f32)>, String> {
     use crate::map_actor::{ActionStep, StepLength};
-    const LEAP_HD_PER_SECOND: f32 = LEAP_PATH_VELOCITY / 4096. * 25. * crate::map_units::HD_PER_SUBTILE;
-    const MIN_AIR_S: f32 = 8. / 25.;
     if !crate::skill_identity::retail(skill) || !matches!(skill, 132 | 143) || std::env::var("D2R_LEAP").is_ok_and(|v| v.trim() == "0") {
         return Ok(None);
     }
     let Some(steps) = actions.steps.get(&skill).filter(|s| s.len() >= 3) else { return Ok(None) };
     let at = actor.at();
     let distance = target.map_or(0., |t| (t[0] - at[0]).hypot(t[2] - at[2]));
-    let flight = (distance / LEAP_HD_PER_SECOND).max(MIN_AIR_S);
+    let flight = leap_flight_s(distance);
     let step = |i: usize, length| ActionStep { clip: steps[i].1.clone(), length, state: Some(steps[i].0.clone()) };
     let air = if leap_stretch() { StepLength::Stretched(flight) } else { StepLength::Seconds(flight) };
     let takeoff = leap_takeoff_s();
