@@ -429,7 +429,7 @@ fn elemental_damage_vectors() {
             })
         });
         let mut seed = Seed::from_words(0x1234_5678 + k as u32, 0x9ABC);
-        let roll = super::super::roll_elemental_mastery(&mut seed, got[0], got[1], mastery);
+        let roll = super::super::roll_elemental_mastery(super::super::Arith::new(false), &mut seed, got[0], got[1], mastery);
         let all = [got[0], got[1], got[2], got[3], roll];
         if all != want {
             fails.push(format!("skill {skill} level {level} {synergies:?} mastery {mastery}: {all:?} want {want:?}"));

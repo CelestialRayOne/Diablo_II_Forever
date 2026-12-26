@@ -667,6 +667,30 @@ fn a_monsters_percentage_lowers_the_defense_it_attacks() {
     }
 }
 
+/// ESR runs Armageddon as an aura: a refresh takes the new level and keeps the round that is due (armageddon-aura).
+#[test]
+fn a_refreshed_armageddon_aura_keeps_its_next_round() {
+    use super::skill_druid::EVENT_ACTIVE_STATE;
+    use super::warlock_weapon::MIRROR;
+    const FIRE_RESIST: i32 = 39;
+    let mut area = area(ESR);
+    let row = &mut std::sync::Arc::make_mut(&mut area.st.combat.rules.as_mut().unwrap().skills)[MIRROR as usize];
+    // Every formula of the row answers 16.
+    (row.srvdofunc, row.aurastate, row.auralencalc, row.param[3]) = (124, 25, row.calc[0], 10);
+    (row.aurastat[0], row.aurastatcalc[0]) = (FIRE_RESIST, row.calc[0]);
+    let start = area.st.frame;
+    let next = |area: &Area| area.timers.pending_delayed(crate::unit_timers::TimerFamily::Player)
+        .filter(|(_, t)| t.kind == EVENT_ACTIVE_STATE).map(|(at, t)| (at - start as i32, t.arg2)).collect::<Vec<_>>();
+    assert!(area.with_ctx(|ctx| ctx.dispatch_srvdofunc(PLAYER, MIRROR, 1, 124)));
+    assert_eq!(next(&area), [(10, 1)]);
+    assert!(area.st.units[PLAYER as usize].states.lists.iter().all(|l| l.base(FIRE_RESIST as u32) == 0), "the stats are for its targets");
+    area.st.frame += 5;
+    area.with_ctx(|ctx| ctx.set_state(PLAYER, 25, false));
+    assert!(area.with_ctx(|ctx| ctx.dispatch_srvdofunc(PLAYER, MIRROR, 2, 124)));
+    assert_eq!(next(&area), [(10, 2)], "also when the state had just ended");
+    assert!(!area.st.combat.do_done.contains(&PLAYER), "whatever the unit does goes on");
+}
+
 #[test]
 fn an_aura_value_that_became_zero_replaces_the_last_one() {
     const STRENGTH: i32 = 0;
@@ -685,6 +709,21 @@ fn an_aura_value_that_became_zero_replaces_the_last_one() {
             assert_eq!(apply(0), (damage, strength), "{profile}");
         });
     }
+}
+
+#[test]
+fn a_cleansing_of_zero_cures_nothing() {
+    area(ESR).with_ctx(|ctx| {
+        ctx.apply_poison(Some(ZOMBIE), 100, 50, PLAYER);
+        let left = |ctx: &Ctx<'_>| ctx.u(PLAYER).states.lists[ctx.u(PLAYER).states.by_state(2).unwrap()].timeout - ctx.now() as i32;
+        let before = left(ctx);
+        for (value, kept, applied) in [(0, before, 0), (50, before / 2, 1)] {
+            let mut arg = aura::AuraArg { skill: 1, level: 1, delay: 100, state: 25, ..Default::default() };
+            (arg.stats[0], arg.calcs[0]) = (110, value);
+            assert!(ctx.apply_aura_state_to_target(PLAYER, PLAYER, &mut arg));
+            assert_eq!((left(ctx), arg.applied), (kept, applied), "{value}");
+        }
+    });
 }
 
 #[test]
@@ -801,6 +840,8 @@ fn event_40_absorbs_every_kind_of_damage() {
     let hit = Damage { phys: 10, fire: 20, ltng: 30, cold: 40, mag: 50, pois: 2, pois_len: 9, ..Default::default() };
     assert_eq!(absorb(1000, 1, hit.clone()), (true, Some(830), [0; 6]), "poison costs its ten frames");
     assert_eq!(absorb(45, 1, hit.clone()), (true, None, [0, 0, 15, 40, 50, 2]), "an empty pool ends");
+    assert_eq!(absorb(161, 1, hit.clone()), (true, None, [0; 6]), "eleven points for two on ten frames end the pool and the poison");
+    assert_eq!(absorb(151, 1, hit.clone()), (true, None, [0, 0, 0, 0, 0, 1]));
     assert_eq!(absorb(1000, 0, hit), (false, Some(1000), [10, 20, 30, 40, 50, 2]));
 }
 
@@ -940,12 +981,38 @@ fn sksrc_reads_the_unit_an_effect_came_from() {
     });
 }
 
+/// Blood Boil's sacrifice is a hit of the caster: a demon it leaves without a whole point dies, and one that could not
+/// pay is skipped unless the caster has the stat.
 #[test]
-fn a_lethal_sacrifice_needs_its_stat() {
-    for (profile, stat, lethal) in [(VANILLA, 1, false), (ESR, 0, false), (ESR, 1, true)] {
-        area(profile).with_ctx(|ctx| {
-            ctx.um(PLAYER).set(529u32, stat);
-            assert_eq!(ctx.lethal_sacrifice(PLAYER), lethal);
+fn a_demon_pays_for_blood_boil_with_its_life() {
+    const BLOOD_BOIL: i32 = 380;
+    const TYPE: usize = 1;
+    for (life, lethal, left) in [(100 << 8, 0, 50 << 8), (50 << 8, 0, 50 << 8), (50 << 8, 1, 0), ((50 << 8) + 200, 0, 0)] {
+        let mut area = area(ESR);
+        summon(&mut area, 742);
+        let owner = (UNIT_PLAYER, area.st.units[PLAYER as usize].guid);
+        let pet = &mut area.st.units[OTHER as usize];
+        let guid = pet.guid;
+        let ai = &mut pet.ai.as_mut().unwrap().ai;
+        (ai.owner_ex_type, ai.owner_ex_guid) = owner;
+        let lists = area.st.combat.summon.pets.entry(PLAYER).or_default();
+        lists.resize_with(TYPE + 1, Default::default);
+        lists[TYPE].pets.push(guid);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let mut code = rules.skill_code.to_vec();
+        let half = code.len() as i32;
+        code.extend([7, 50, 0]);
+        rules.skill_code = code.into();
+        let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[BLOOD_BOIL as usize];
+        row.pettype = TYPE as _;
+        row.calc = [half, half, half, -1, -1, -1, -1, -1, -1, -1];
+        row.aurarangecalc = -1;
+        area.with_ctx(|ctx| {
+            ctx.um(PLAYER).set(529u32, lethal);
+            ctx.um(OTHER).set(stat::MAXHP, 100 << 8);
+            ctx.um(OTHER).set(stat::HITPOINTS, life);
+            assert_eq!(ctx.demon_do(PLAYER, BLOOD_BOIL, 1, 160), left != life);
+            assert_eq!((ctx.u(OTHER).stat(stat::HITPOINTS), ctx.mode_zero_death(OTHER)), (left, left == 0), "{life} {lethal}");
         });
     }
 }
@@ -974,22 +1041,46 @@ fn a_paid_spell_fires_the_cast_event() {
     const CAST: u32 = 10;
     const ATTACK: u32 = 7;
     const AURA: u32 = 0x20;
-    for (profile, mode, aura, fires) in [
-        (VANILLA, CAST, false, false), (ESR, CAST, false, true), (ESR, CAST, true, false), (ESR, ATTACK, false, false),
+    for (unit, profile, mode, aura, fires) in [
+        (PLAYER, VANILLA, CAST, false, false), (PLAYER, ESR, CAST, false, true), (PLAYER, ESR, CAST, true, false),
+        (PLAYER, ESR, ATTACK, false, false),
+        // A monster casts in mode 7 only.
+        (ZOMBIE, ESR, 7, false, true), (ZOMBIE, ESR, 9, false, false), (ZOMBIE, ESR, CAST, false, false),
     ] {
         let mut area = area(profile);
         let rules = area.st.combat.rules.as_mut().unwrap();
         let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize];
         row.flags |= if aura { AURA } else { 0 };
         area.with_ctx(|ctx| {
-            ctx.um(PLAYER).mode = mode;
+            ctx.um(unit).mode = mode;
             let event = skill_sor::UnitEvent { kind: 4, skill: 0, level: 1, func: 20, queue: 1, owner: 0 };
-            ctx.st.combat.sorc.add_event(PLAYER, event);
+            ctx.st.combat.sorc.add_event(unit, event);
             ctx.st.combat.sorc.log.clear();
-            let mana = ctx.u(PLAYER).stat(cstat::MANA) + 1;
-            ctx.skill_used_event(PLAYER, MIRROR, mana);
+            ctx.skill_used_event(unit, MIRROR, true);
             let fired = ctx.st.combat.sorc.log.iter().any(|e| matches!(e, skill_sor::SorcEvent::UnitEvent { kind: 4, .. }));
-            assert_eq!(fired, fires, "{profile} mode {mode}");
+            assert_eq!(fired, fires, "{profile} unit {unit} mode {mode}");
+        });
+    }
+}
+
+/// With Blood Magic a skill paid on release takes life, and still counts as a cast.
+#[test]
+fn life_can_pay_for_a_skill_on_release() {
+    use super::warlock_weapon::MIRROR;
+    const BLOOD_MANA: u32 = 114;
+    for (blood, life, payable) in [(false, 1 << 20, false), (true, 1 << 20, true), (true, 1, false)] {
+        let mut area = area(ESR);
+        let rules = area.st.combat.rules.as_mut().unwrap();
+        let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[MIRROR as usize];
+        (row.flags_hi, row.mana, row.manashift) = (row.flags_hi | 0x20, 10, 8);
+        area.with_ctx(|ctx| {
+            assert!(ctx.skill_row(MIRROR).use_mana_on_do());
+            ctx.um(PLAYER).set(cstat::MANA, 0);
+            ctx.um(PLAYER).set(stat::HITPOINTS, life);
+            if blood {
+                state(ctx, PLAYER, PLAYER, BLOOD_MANA);
+            }
+            assert_eq!(ctx.pays_on_release(PLAYER, MIRROR, 1), payable, "{blood} {life}");
         });
     }
 }
@@ -1175,9 +1266,9 @@ fn a_bound_demon_takes_a_summons_stats_and_keeps_what_affixes_added() {
         ctx.um(ZOMBIE).set(stat::LEVEL, 30);
         ctx.um(ZOMBIE).set(39u32, i32::from(fire) + 25);
         assert!(!ctx.scaled_demon(ZOMBIE));
-        ctx.rebase_demon(PLAYER, ZOMBIE);
+        ctx.rebase_demon(PLAYER, ZOMBIE, true);
         let zombie = ctx.u(ZOMBIE);
-        assert_eq!([zombie.stat(stat::LEVEL), zombie.stat(stat::MAXHP), zombie.stat(39)], [5, 3000 << 8, i32::from(fire) + 65]);
+        assert_eq!([zombie.stat(stat::MAXHP), zombie.stat(39)], [3000 << 8, i32::from(fire) + 65]);
         ctx.set_state(ZOMBIE, BIND_STATE, true);
         assert!(ctx.scaled_demon(ZOMBIE));
         assert_eq!(ctx.stat_rules(ZOMBIE).class.id, 1433);
@@ -1281,6 +1372,24 @@ fn hits_and_spells_of_a_crossbow_skill_deal_more_damage() {
     assert_eq!(area.st.reload_crossbows().len(), 0, "no client, nothing to send");
 }
 
+/// Damage stops at the largest value instead of turning negative (damage-overflow-fix).
+#[test]
+fn damage_does_not_wrap_past_the_limit() {
+    use crate::monster::defense::{apply_defensive_reduction, stat::FIRERESIST};
+    const HUGE: i32 = 1_500_000_000;
+    for (profile, total, resisted) in [(VANILLA, HUGE.wrapping_mul(2), (HUGE / 100).wrapping_mul(200)), (ESR, i32::MAX, i32::MAX)] {
+        area(profile).with_ctx(|ctx| {
+            let mut hit = Damage { phys: HUGE, fire: HUGE, result_flags: 1, ..Default::default() };
+            apply_defensive_reduction(ctx, PLAYER, ZOMBIE, &mut hit);
+            assert_eq!(hit.dmg_total, total, "{profile}");
+            ctx.um(ZOMBIE).set(FIRERESIST, -100);
+            let mut hit = Damage { fire: HUGE, result_flags: 1, ..Default::default() };
+            apply_defensive_reduction(ctx, PLAYER, ZOMBIE, &mut hit);
+            assert_eq!(hit.fire, resisted, "{profile}");
+        });
+    }
+}
+
 /// A skill that freezes stops a monster only until the state ends (engine-stability).
 #[test]
 fn a_monster_frozen_by_a_skill_thinks_again() {
@@ -1296,6 +1405,22 @@ fn a_monster_frozen_by_a_skill_thinks_again() {
             assert_eq!(ctx.timers.pending(TimerFamily::Monster, ZOMBIE, EVENT_AI_THINK) > 0, thinks, "{profile}");
         });
     }
+}
+
+/// A flag of the hit lets its elements leech too, up to the life the target has left.
+#[test]
+fn a_hit_can_leech_from_its_elements() {
+    let mut area = area(ESR);
+    area.st.rules.class.drain = [100; 3];
+    area.with_ctx(|ctx| {
+        for (hit_flags, fire, healed) in [(0, 40 << 8, 10 << 8), (0x40, 40 << 8, 50 << 8), (0x40, 400 << 8, 100 << 8)] {
+            ctx.um(ZOMBIE).set(stat::HITPOINTS, 100 << 8);
+            ctx.um(PLAYER).set(stat::HITPOINTS, 1 << 8);
+            let mut hit = Damage { phys: 10 << 8, fire, hit_flags, life_leech: 100, ..Default::default() };
+            ctx.apply_life_and_mana_leech(ZOMBIE, PLAYER, &mut hit);
+            assert_eq!(ctx.u(PLAYER).stat(stat::HITPOINTS) - (1 << 8), healed, "{hit_flags} {fire}");
+        }
+    });
 }
 
 /// Life near the largest number must not wrap below zero when it is healed (monster-life-cap).

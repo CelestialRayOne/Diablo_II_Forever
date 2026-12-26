@@ -290,29 +290,28 @@ impl Ctx<'_> {
             let skill = self.fixed(BLOOD_BOIL);
             let cost = self.skill_calc_from(reader, caster, |c| c.calc(cost_calc, skill, level));
             let radius = self.skill_calc_from(reader, caster, |c| c.calc(row.aurarangecalc, skill, level));
-            if cost <= 0 || radius <= 0 {
-                continue;
-            }
             let hp = self.u(pet).stat(stat::HITPOINTS);
             let loss = apply_percent(self.u(pet).stat(stat::MAXHP), cost, 100);
             let at = self.u(pet).pos;
-            if hp - loss >= 256 {
-                self.um(pet).set(stat::HITPOINTS, hp - loss);
-                self.send_pet_ally_info(caster, pet);
-            } else if lethal {
-                self.kill_monster_by(pet, None, false);
-            } else {
+            if hp <= loss.saturating_add(1) && !lethal {
                 continue;
+            }
+            // The sacrifice is a hit of the caster that nothing reduces. A demon left with less than one point dies.
+            if cost > 0 {
+                let mut sacrifice = Damage { hit_flags: 0x1000, result_flags: 0x21, dmg_total: loss, ..Damage::default() };
+                self.apply_unblocked_damage(caster, pet, &mut sacrifice, false);
+                if !self.mode_zero_death(pet) {
+                    self.send_pet_ally_info(caster, pet);
+                }
             }
             self.warlock_success(caster, self.fixed(BLOOD_BOIL), Some(pet));
             applied = true;
-            let mut damage = Damage { result_flags: 1, ..Damage::default() };
+            let mut damage = Damage { result_flags: 0x4001 | row.result_flags as u16, hit_flags: row.hit_flags, ..Damage::default() };
             self.add_random_skill_damage(caster, &mut damage, self.fixed(BLOOD_BOIL), level);
             self.set_damage_on_event(caster, &mut damage, self.fixed(BLOOD_BOIL), level, row);
             // Skip recent hits so overlapping explosions respect the hit delay.
             self.apply_area_effect(caster, at, radius, ENEMIES | 0x80000, false, |ctx, target| {
-                let mut hit = damage.clone();
-                ctx.apply_damage_to_target(caster, target, &mut hit);
+                ctx.apply_unblocked_damage(caster, target, &mut damage.clone(), true);
                 if delay > 0 && ctx.tracks_hits() {
                     ctx.mark_recent_hit(ctx.cast_id(caster), target, delay);
                 } else if delay > 0 && !ctx.mode_zero_death(target) {

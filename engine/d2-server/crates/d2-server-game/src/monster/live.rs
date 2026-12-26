@@ -1687,6 +1687,8 @@ trait TimerApi {
     /// Remove timers of the given kind. Zero matches every first argument.
     fn cancel_arg(&mut self, family: TimerFamily, unit: UnitId, kind: u8, arg1: i32);
     fn pending(&self, family: TimerFamily, unit: UnitId, kind: u8) -> i32;
+    /// Give the pending timers of the given kind and first argument a new second one. False when there is none.
+    fn renew(&mut self, family: TimerFamily, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> bool;
 }
 
 fn timer(family: TimerFamily, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> LiveTimer {
@@ -1705,6 +1707,9 @@ impl TimerApi for UnitTimerEdits<'_, UnitId, TimerCallback> {
     }
     fn pending(&self, family: TimerFamily, unit: UnitId, kind: u8) -> i32 {
         self.pending_frame(family, &unit, kind)
+    }
+    fn renew(&mut self, family: TimerFamily, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> bool {
+        UnitTimerEdits::renew(self, family, &unit, kind, arg1, arg2)
     }
 }
 
@@ -1725,6 +1730,9 @@ impl TimerApi for QueueAt<'_> {
     }
     fn pending(&self, family: TimerFamily, unit: UnitId, kind: u8) -> i32 {
         self.queue.pending_frame(family, &unit, kind)
+    }
+    fn renew(&mut self, family: TimerFamily, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> bool {
+        self.queue.renew(family, &unit, kind, arg1, arg2)
     }
 }
 
@@ -1956,6 +1964,11 @@ impl Area {
 
     pub(crate) fn set_population_tables(&mut self, tables: Arc<PopulationTables>) {
         self.st.population_tables = Some(tables);
+    }
+
+    /// How the terror zone changes the modifier chances of a level's packs.
+    pub(crate) fn terror_boosts(&self, level: i32) -> &[crate::terror_zone::UmodBoost] {
+        self.st.terror_zone.as_ref().map_or(&[], |(zone, _)| zone.umod_boosts_at(level as u32))
     }
 
     /// ESR's stat 530 lets a player walk through monsters. Masks set by a skill stay as they are.
@@ -5731,6 +5744,11 @@ impl Ctx<'_> {
         self.timers.cancel_arg(family, unit, kind, arg1);
     }
 
+    pub(super) fn renew_event(&mut self, unit: UnitId, kind: u8, arg1: i32, arg2: i32) -> bool {
+        let family = family(self.u(unit).kind);
+        self.timers.renew(family, unit, kind, arg1, arg2)
+    }
+
     fn link_player_for_update(&mut self, unit: UnitId) {
         if let Some(game) = self.game.as_deref() {
             self.st.link_player_for_update(game, unit);
@@ -6828,16 +6846,8 @@ impl Ctx<'_> {
                 damage::calculate_offensive_damage(self, attacker, target, damage, 0, scale);
             }
             defense::apply_defensive_reduction(self, attacker, target, damage);
-            let mut total = damage
-                .pois
-                .wrapping_add(damage.cold)
-                .wrapping_add(damage.mag)
-                .wrapping_add(damage.ltng)
-                .wrapping_add(damage.fire)
-                .wrapping_add(damage.phys);
-            if self.u(attacker).kind == UNIT_MONSTER {
-                total = total.wrapping_add(damage.life_leech);
-            }
+            let a = damage::Arith::new(DamageHost::wide_damage(self));
+            let total = damage.life_total(a, damage.pois, self.u(attacker).kind == UNIT_MONSTER);
             if (total & !0xFF) > (self.u(target).stat(stat::HITPOINTS) & !0xFF) {
                 damage.result_flags |= 2;
             }
@@ -7046,7 +7056,10 @@ impl Ctx<'_> {
             }
         }
         let hp = self.u(victim).stat(stat::HITPOINTS);
-        damage.phys = damage.phys.min(hp);
+        // Resurrected limits only what the leech counts.
+        if !self.st.rules.uses_d2r34_rules() {
+            damage.phys = damage.phys.min(hp);
+        }
         self.apply_life_and_mana_leech(victim, attacker, damage);
         if self.u(attacker).kind == UNIT_MONSTER && damage.result_flags & 1 != 0 {
             self.umod_dispatch(attacker, combat::umod::UmodPhase::AttackHit);
@@ -8550,12 +8563,15 @@ impl DamageHost for Ctx<'_> {
     fn set_overlay(&mut self, unit: UnitId, overlay: u32, _arg: i32) {
         self.set_unit_overlay(unit, overlay as i32);
     }
-    fn uses_classic_113c_rules(&self) -> bool {
-        self.st.rules.uses_classic_113c_rules()
+    fn wide_damage(&self) -> bool {
+        self.st.rules.uses_classic_113c_rules() || self.esr_combat()
     }
 }
 
 impl DefenseHost for Ctx<'_> {
+    fn saturates(&self) -> bool {
+        DamageHost::wide_damage(self)
+    }
     fn resistance_floor(&self) -> i32 {
         if self.esr_combat() { combat::esr_combat::RESISTANCE_FLOOR } else { -100 }
     }
@@ -8647,6 +8663,9 @@ struct ObjectDamageHost<'a, 'b> {
 }
 
 impl DefenseHost for ObjectDamageHost<'_, '_> {
+    fn saturates(&self) -> bool {
+        DefenseHost::saturates(self.ctx)
+    }
     fn resistance_floor(&self) -> i32 {
         DefenseHost::resistance_floor(self.ctx)
     }

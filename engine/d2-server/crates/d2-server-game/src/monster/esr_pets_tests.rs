@@ -60,6 +60,7 @@ fn a_demon_binds_scales_and_comes_back() {
     let (before, aura) = area.with_ctx(|ctx| {
         let demon = bind(ctx, 104);
         assert!(ctx.scaled_demon(demon));
+        assert!(ctx.u(demon).stat(stat::LEVEL) <= ctx.u(OWNER).stat(stat::LEVEL), "its level is not above its owner's");
         // 3,000 life, and Bind Demon's 25% a level.
         assert!(ctx.u(demon).stat(stat::MAXHP) >= (3000 * (100 + 15 * 25) / 100) << 8);
         (pets(ctx), ctx.st.combat.right_skill.get(&demon).copied())

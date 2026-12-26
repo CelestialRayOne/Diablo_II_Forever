@@ -169,14 +169,23 @@ fn native_d2r_calendar_herald_tiers_follow_the_enabled_difficulty_and_cap() {
     let hell = &mut config["game_difficulties"]["rotw"]["hell"];
     hell["max_herald_tiers"] = json!(1);
     hell["defaults"]["herald_tiers"] = json!([
-        {"herald_health_boost_percent": 20, "herald_damage_boost_percent": 12},
+        {"herald_health_boost_percent": 20, "herald_damage_boost_percent": 12, "min_unique_mods": 4, "minion_behavior": 1,
+         "minions": [{"minion_type": 1, "chance": 2, "min": 6, "max": 8}],
+         "unique_mod_chance_boosts": [{"unique_mod": 30, "boost": 1, "behavior": 1}]},
         {"herald_health_boost_percent": 40, "herald_damage_boost_percent": 25}
     ]);
+    hell["defaults"]["unique_mod_chance_boosts"] = json!([{"unique_mod": 30, "boost": 6, "behavior": 0}]);
     let calendar = Calendar::parse(&document(config.clone())).unwrap();
     assert!(calendar.active(0, "expansion", 0, true).unwrap().herald_tiers.is_empty());
     assert!(calendar.active(0, "rotw", 2, true).is_none());
     let zone = calendar.active(0, "rotw", 2, false).unwrap();
-    assert_eq!(zone.herald_tiers, [HeraldTier { health_percent: 20, damage_percent: 12, ..Default::default() }]);
+    assert_eq!(zone.herald_tiers, [HeraldTier {
+        health_percent: 20, damage_percent: 12, min_unique_mods: 4, minion_behavior: 1,
+        minions: vec![HeraldMinions { minion_type: 1, chance: 2, min: 6, max: 8, ..Default::default() }],
+        umod_boosts: vec![UmodBoost { unique_mod: 30, boost: 1, behavior: 1 }],
+        ..Default::default()
+    }]);
+    assert_eq!(zone.umod_boosts, [UmodBoost { unique_mod: 30, boost: 6, behavior: 0 }]);
     assert_eq!(zone.herald_chance(19, 1, 50, 100), None);
     assert_eq!(calendar.manual_group(0, "rotw", 2, false, 4).unwrap().herald_tiers, zone.herald_tiers);
     config["game_difficulties"]["rotw"]["hell"]["max_herald_tiers"] = json!(3);
@@ -313,6 +322,6 @@ fn native_d2r_calendar_levels_override_the_defaults_and_carry_the_modifier_rules
     assert_eq!(zone.always_umods, [AlwaysUmod { unique_mod: 5, chance: 15 }]);
     let tier = &zone.herald_tiers[0];
     assert_eq!((tier.minion_health_percent, tier.min_unique_mods, tier.max_unique_mods), (7, 4, 5));
-    assert_eq!(tier.minions, [HeraldMinions { chance: 1, min: 6, max: 8 }]);
+    assert_eq!(tier.minions, [HeraldMinions { minion_type: 1, chance: 1, min: 6, max: 8, ..Default::default() }]);
     assert_eq!(tier.umod_boosts, [UmodBoost { unique_mod: 30, boost: 1, behavior: 1 }]);
 }

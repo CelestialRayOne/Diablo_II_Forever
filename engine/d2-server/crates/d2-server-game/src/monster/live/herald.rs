@@ -2,7 +2,7 @@
 //! of the corpse, which can disappear before placement.
 
 use super::*;
-use crate::terror_zone::HeraldMinions;
+use crate::terror_zone::{HeraldMinions, HeraldTier};
 use combat::{summon::{montype, uflag}, umod::UmodInit};
 
 const DELAY: u32 = 5 * 25;
@@ -112,6 +112,24 @@ impl State {
     }
 }
 
+/// A group that always comes goes first, up to its number. The others follow by chance.
+fn pick_group(seed: &mut Seed, groups: &[HeraldMinions], state: &[(i32, usize)]) -> Option<usize> {
+    let open = |&index: &usize| groups[index].max <= 0 || state[index].0 < groups[index].max;
+    let open: Vec<usize> = (0..groups.len()).filter(open).collect();
+    if let Some(&index) = open.iter().find(|&&index| groups[index].always_include) {
+        return Some(index);
+    }
+    let total: i32 = open.iter().map(|&index| groups[index].chance).sum();
+    if total <= 0 {
+        return None;
+    }
+    let mut roll = seed.draw_below(total) as i32;
+    open.into_iter().find(|&index| {
+        roll -= groups[index].chance;
+        roll < 0
+    })
+}
+
 impl Ctx<'_> {
     pub(super) fn herald_kill(&mut self, victim: UnitId, attacker: UnitId) {
         let Some((zone, _)) = &self.st.terror_zone else { return };
@@ -167,7 +185,7 @@ impl Ctx<'_> {
             let (difficulty, expansion) = (self.st.rules.difficulty, self.st.rules.expansion);
             let count = (bonus.min_unique_mods, bonus.max_unique_mods);
             tables.roll_unique_umods(&mut self.um(id).seed, class, difficulty, expansion, &mut modifiers, count, &boosts);
-            followers = self.spawn_herald_followers(id, &tables, &bonus.minions, &modifiers);
+            followers = self.spawn_herald_followers(id, &tables, bonus, &modifiers);
         }
         let modifiers: Vec<u8> = modifiers.into_iter().take_while(|&umod| umod != 0).collect();
         for umod in BASE_UMODS.into_iter().chain(modifiers.iter().copied()) {
@@ -187,35 +205,55 @@ impl Ctx<'_> {
         Some(id)
     }
 
-    /// One group of the tier's list, of the classes that follow the Herald's class or else of its own.
-    fn spawn_herald_followers(&mut self, herald: UnitId, tables: &PopulationTables, groups: &[HeraldMinions], umods: &[u8]) -> Vec<UnitId> {
-        let total: i32 = groups.iter().map(|group| group.chance.max(0)).sum();
-        let mut roll = self.um(herald).seed.draw_below(total) as i32;
-        let Some(group) = groups.iter().find(|group| {
-            roll -= group.chance.max(0);
-            roll < 0
-        }) else {
-            return Vec::new();
-        };
-        let count = group.min + self.um(herald).seed.draw_below(group.max - group.min + 1) as i32;
+    /// The followers of a Herald, which share some of its modifiers.
+    fn spawn_herald_followers(&mut self, herald: UnitId, tables: &PopulationTables, tier: &HeraldTier, umods: &[u8]) -> Vec<UnitId> {
         let class = self.u(herald).class_id;
-        let mut classes = tables.minions(class);
-        if classes.is_empty() {
-            classes.push(class);
-        }
-        let shared = tables.shared_umods(umods);
         let Some(room) = self.u(herald).room else { return Vec::new() };
+        let own = tables.minions(class);
+        let shared = tables.shared_umods(umods);
+        // How many of each group came, and which of the Herald's minion classes is next.
+        let mut state = vec![(0, 0); tier.minions.len()];
+        let mut left = match tier.minion_behavior {
+            1 => 1,
+            _ => self.draw_between(herald, tier.min_minions, tier.max_minions),
+        };
         let mut followers = Vec::new();
-        for class in classes.into_iter().cycle().take(count.max(0) as usize) {
-            let pos = self.u(herald).pos;
-            let Some(unit) = self.spawn_monster_at_room_pos(herald, room, pos, class, mode::NEUTRAL, 3, 8 | ELITE) else { continue };
-            self.st.combat.summon.umods.insert(unit, shared.clone());
-            self.assign_minion_owner(unit, Some(herald), false, false);
-            self.add_minion_to_list(herald, Some(unit));
-            self.set_monster_data_flags(unit, montype::MINION, true);
-            followers.push(unit);
+        while left > 0 {
+            let Some(index) = pick_group(&mut self.um(herald).seed, &tier.minions, &state) else { break };
+            let group = tier.minions[index];
+            let count = match tier.minion_behavior {
+                1 => self.draw_between(herald, group.min, group.max),
+                // An empty group still takes a place.
+                2 => self.draw_between(herald, group.min, group.max).min(left),
+                _ => 1,
+            };
+            left -= if tier.minion_behavior == 2 { count.max(1) } else { 1 };
+            for _ in 0..count {
+                let next = &mut state[index].1;
+                let class = match group.minion_type {
+                    0 => group.monster_id.unwrap_or(-1),
+                    1 if !own.is_empty() => {
+                        let class = own[*next];
+                        *next = (*next + 1) % own.len();
+                        class
+                    }
+                    _ => class,
+                };
+                let pos = self.u(herald).pos;
+                let Some(unit) = self.spawn_monster_at_room_pos(herald, room, pos, class, mode::NEUTRAL, 3, 8 | ELITE) else { continue };
+                self.st.combat.summon.umods.insert(unit, shared.clone());
+                self.assign_minion_owner(unit, Some(herald), false, false);
+                self.add_minion_to_list(herald, Some(unit));
+                self.set_monster_data_flags(unit, montype::MINION, true);
+                state[index].0 += 1;
+                followers.push(unit);
+            }
         }
         followers
+    }
+
+    fn draw_between(&mut self, unit: UnitId, min: i32, max: i32) -> i32 {
+        min + self.um(unit).seed.draw_below(max - min + 1) as i32
     }
 
     /// Give a returning Herald its modifiers again. Its name keeps the auras the same.

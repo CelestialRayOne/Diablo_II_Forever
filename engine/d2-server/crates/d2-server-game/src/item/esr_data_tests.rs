@@ -115,6 +115,15 @@ fn esr_data_superior_rows_follow_their_frequency_and_types() {
 
 #[test]
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_potions_follow_the_classes_own_share() {
+    // Amazon, Barbarian, Druid and Warlock, whose shares are not those of the plain game.
+    let classes = [0, 4, 5, 7];
+    assert_eq!(classes.map(|class| DATA.potion_percent(class, false)), [125, 150, 125, 125].map(Some));
+    assert_eq!(classes.map(|class| DATA.potion_percent(class, true)), [150, 100, 200, 175].map(Some));
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_data_charms_take_no_sockets_from_larzuk() {
     let charm = make_item(&DATA.tables, 1, b"cm3 ", mode::CONTAINER, 0, 0);
     assert!(!crate::npc::store::can_have_sockets(&DATA.tables, &charm));
@@ -209,6 +218,10 @@ fn esr_data_only_one_aegis_and_one_grouped_charm_work() {
     assert!(t.equip_once(&new));
     assert!(super::socket::can_wear(t, &new, &[], &[]));
     assert!(!super::socket::can_wear(t, &new, &[worn.clone()], &[]));
+    let aside = Item { body_loc: 12, ..worn.clone() };
+    assert!(super::socket::can_wear(t, &new, &[aside.clone()], &[]) && super::socket::can_wear(t, &aside, &[worn.clone()], &[]));
+    let second = Item { guid: 3, body_loc: 6, ..worn.clone() };
+    assert_eq!([&worn, &second].map(|own| super::socket::can_wear(t, own, &[worn.clone(), second.clone()], &[])), [true, false]);
     assert!(super::socket::can_wear(t, &new, &[worn], &[5]), "the new one replaces the old");
 
     let mut charm = |code: &[u8; 4], guid| {
@@ -218,7 +231,9 @@ fn esr_data_only_one_aegis_and_one_grouped_charm_work() {
     };
     let charms = [charm(b"c12 ", 5), charm(b"c11 ", 3), charm(b"cm1 ", 4)];
     let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, perks: 0, weapon_req_percent: 0, expansion: true };
-    assert_eq!(super::stats::grouped_charms(t, &charms, &wearer), [5], "the older of the two works");
+    let grouped = |working: &[u32]| super::stats::grouped_charms(t, &charms, &wearer, working);
+    assert_eq!(grouped(&[]), (vec![3], vec![5]), "the older of the two works");
+    assert_eq!(grouped(&[5]), (vec![5], vec![3]), "unless the other one already did");
 }
 
 #[test]
@@ -401,7 +416,7 @@ fn esr_data_socket_perks_raise_worn_items() {
     let received = |items: &mut Vec<Item>, ids: &[u32], at: usize| {
         let wearer = super::equip::Wearer { class_id: 0, level: 99, strength: 500, dexterity: 500, perks: perks(ids), weapon_req_percent: 0, expansion: true };
         let player = super::statlist::UnitRef { kind: super::statlist::unit_type::PLAYER, guid: 0, class_id: 0 };
-        let (g, _) = super::stats::player_graph(t, items, None, &wearer, player, &Default::default(), Default::default());
+        let (g, _) = super::stats::player_graph(t, items, None, &[], &wearer, player, &Default::default(), Default::default());
         for item in items.iter_mut() {
             item.shown = g.shown.iter().find(|one| one.0 == item.guid).map(|one| one.1.clone()).unwrap_or_default();
         }

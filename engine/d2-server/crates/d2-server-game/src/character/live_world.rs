@@ -247,7 +247,7 @@ fn restore_join_equipment(client: &mut Client, player: &LivePlayer, loot: &mut L
     }
     let env = Env { charstats: charstats_env(&loot.data.charstats), time: None };
     let tables = &loot.data.tables;
-    let (graph, root) = player_graph(tables, &inv.items, inv.primary_weapon, &wearer, owner, &base, env);
+    let (graph, root) = player_graph(tables, &inv.items, inv.primary_weapon, &inv.working_charms, &wearer, owner, &base, env);
     inv.item_stats = graph.bonuses(&tables.stat_costs, root);
     if !restored.is_empty() {
         // Insert in reverse so each record keeps its position among scroll, book and trade messages.

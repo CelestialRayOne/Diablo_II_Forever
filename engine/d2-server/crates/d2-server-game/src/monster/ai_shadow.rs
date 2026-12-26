@@ -408,15 +408,15 @@ const S_CLOSE: usize = 3;
 const S_OWNER_NEAREST: usize = 4;
 const S_OWNER_NEAREST_DIST: usize = 5;
 const S_OWNER_CLOSE: usize = 6;
-const S_IN_RANGE: usize = 7;
+pub(super) const S_IN_RANGE: usize = 7;
 const S_MINIONS: usize = 8;
 const S_RESURRECT: usize = 9;
 
 /// Evaluate a candidate for the Shadow Master.
-fn shadow_scan<H: AiHost>(h: &mut H, m: &mut AiMonster, other: UnitId, w: &mut Scan) -> Option<UnitId> {
+pub(super) fn shadow_scan<H: AiHost>(h: &mut H, m: &mut AiMonster, other: UnitId, w: &mut Scan) -> Option<UnitId> {
     let me = m.id as i32;
     let o = other as i32;
-    if other == m.id || h.call(B::CheckForModeZeroDeath, &[o]) != 0 {
+    if other == m.id || h.call(B::CheckForModeZeroDeath, &[o]) != 0 || super::ai_scan::ignored_by_allies(h, m, other) {
         return None;
     }
     if h.unit_type(other) == UNIT_MONSTER && h.call(B::IsAllyOf, &[me, o]) != 0 {

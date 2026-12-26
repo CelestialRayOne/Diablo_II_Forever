@@ -166,6 +166,29 @@ fn restored_leader_retains_its_name_and_stays_out_of_population_counts() {
 }
 
 #[test]
+fn a_heralds_minion_keeps_its_boost_when_the_room_comes_back() {
+    let (mut area, game) = fixture();
+    area.add_spawns(&game, &[spawn(1)], 1);
+    let before = area.st.units[1].stat(stat::MAXHP);
+    let regeneration = area.st.units[1].stat(stat::HPREGEN);
+    let damage = |unit: &Unit| ELEMENT_MASTERIES.map(|id| unit.stat(id));
+    let plain = damage(&area.st.units[1]);
+    area.with_ctx(|ctx| ctx.herald_bonus(1, 2, true, 150, 10, 4));
+    let check = |unit: &Unit| {
+        assert_eq!((unit.stat(stat::MAXHP), unit.stat(stat::HITPOINTS)), (before * 5 / 2, before * 5 / 2));
+        assert_eq!((damage(unit), unit.stat(HERALD_TIER)), (plain.map(|value| value + 10), 2));
+        assert_eq!((unit.stat(stat::HPREGEN), unit.state(HERALD)), (regeneration, false), "only the Herald stops healing");
+    };
+    check(&area.st.units[1]);
+    let save = inactive::SaveRules { save_monsters: true, restore: 1 };
+    let record = area.save_or_free_monster(1, &save, &mut || 0).unwrap();
+    let spec = SpawnSpec { x: record.pos.0, y: record.pos.1, ..spawn(record.guid) };
+    area.add_spawns_with_restores(&game, &[spec], 1, std::slice::from_ref(&record));
+    area.restore_monster(&record, &|_| false);
+    check(area.st.units.last().unwrap());
+}
+
+#[test]
 fn global_tier_survives_rotation_and_caps_at_five_even_with_living_leaders() {
     let (mut area, game) = fixture();
     for index in 1..=6 {
@@ -353,6 +376,64 @@ fn esr_data_a_herald_rolls_its_modifiers_and_leads_followers() {
 
 #[test]
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_terror_zones_change_the_modifier_chances() {
+    use crate::terror_zone::UmodBoost;
+    const AURA_ENCHANTED: u8 = 30;
+    let tables = PopulationTables::read(&mut crate::item::esr_data_tests::source()).unwrap();
+    let count = |boost, behavior| {
+        let boosts = [UmodBoost { unique_mod: AURA_ENCHANTED, boost, behavior }];
+        (0..1000).filter(|&seed| {
+            let mut umods = [0; 9];
+            tables.roll_unique_umods(&mut Seed::from_initial(seed), 5, 2, true, &mut umods, (3, 3), &boosts);
+            assert_eq!(umods.iter().filter(|&&umod| umod != 0).count(), 3);
+            umods.contains(&AURA_ENCHANTED)
+        }).count()
+    };
+    let (own, more) = (count(0, 0), count(6, 0));
+    assert!(own > 0 && more > own * 3 / 2, "{own} {more}");
+    assert_eq!((count(1, 1), count(1, 2)), (1000, 0));
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_a_first_tier_herald_has_its_pack_around_it() {
+    let (mut area, _, active) = esr_encounter();
+    let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
+    let leader = area.with_ctx(|ctx| ctx.spawn_herald(pending, 1)).unwrap();
+    assert_eq!(area.st.combat.summon.umods[&leader].len(), 4);
+    assert_eq!(area.st.combat.summon.minions[&leader].len(), active.herald_tiers[0].minions[0].max as usize);
+    let guid = area.st.units[leader as usize].guid;
+    for unit in &area.st.units[leader as usize + 1..] {
+        assert_eq!(unit.ai.as_ref().unwrap().ai.owner_ex_guid, guid);
+    }
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_the_pack_of_a_herald_follows_its_groups() {
+    let (mut area, _, _) = esr_encounter();
+    let tables = area.st.population_tables.clone().unwrap();
+    let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
+    let leader = area.with_ctx(|ctx| ctx.spawn_herald(pending, 1)).unwrap();
+    let group = |class, always_include, min, max| HeraldMinions { monster_id: Some(class), always_include, chance: 1, min, max, ..Default::default() };
+    let mut pack = |minion_behavior, number, minions: &[HeraldMinions]| {
+        let tier = HeraldTier { minion_behavior, min_minions: number, max_minions: number, minions: minions.to_vec(), ..Default::default() };
+        let followers = area.with_ctx(|ctx| ctx.spawn_herald_followers(leader, &tables, &tier, &[]));
+        followers.into_iter().map(|id| area.st.units[id as usize].class_id).collect::<Vec<_>>()
+    };
+    // The one that always comes is first, up to its number, whatever the order in the list.
+    assert_eq!(pack(0, 4, &[group(6, false, 1, 0), group(5, true, 1, 2)]), [5, 5, 6, 6]);
+    // One group ignores the number of the tier, whole groups end at it.
+    let pair = [group(5, false, 2, 0)];
+    assert_eq!([0, 1, 2].map(|behavior| pack(behavior, 5, &pair).len()), [5, 2, 5]);
+    // A group without anyone still takes a place, but a single follower does not ask for its number.
+    let nobody = [group(5, false, 0, 0)];
+    assert_eq!([0, 1, 2].map(|behavior| pack(behavior, 3, &nobody).len()), [3, 0, 0]);
+    assert!(pack(0, 3, &[HeraldMinions { chance: 1, ..Default::default() }]).is_empty(), "no class named");
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_data_a_herald_has_two_different_auras() {
     let (mut area, _, _) = esr_encounter();
     let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
@@ -367,6 +448,27 @@ fn esr_data_a_herald_has_two_different_auras() {
         let other = ctx.spawn_monster_at_room_pos(0, 0, (120, 110), 5, mode::NEUTRAL, 3, 0).unwrap();
         assert_eq!(ctx.affix_herald_aura(other, 90, 7, -1), None);
     });
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_the_last_boss_of_a_set_drops_its_unique() {
+    let data = std::sync::Arc::new(crate::item::ground::LootData::load(&mut crate::item::esr_data_tests::source()).unwrap());
+    let (mut area, game) = fixture();
+    area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(crate::DataProfile::D2rLoader);
+    area.st.loot = Some(crate::item::ground::Loot::new(data, 1));
+    area.add_spawns(&game, &[spawn(1)], 1);
+    area.with_ctx(|ctx| {
+        ctx.um(1).set(stat::LEVEL, 110);
+        for class in [976, 977, 978] {
+            ctx.um(1).class_id = class;
+            ctx.boss_set_death(1);
+        }
+    });
+    let loot = area.st.loot.as_ref().unwrap();
+    let [drop] = loot.items.as_slice() else { panic!("{} items", loot.items.len()) };
+    assert_eq!(drop.item.quality, crate::item::drop::quality::UNIQUE);
+    assert_eq!(loot.data.tables.uniques[drop.item.file_index as usize].name, b"Eternal Hourglass");
 }
 
 #[test]

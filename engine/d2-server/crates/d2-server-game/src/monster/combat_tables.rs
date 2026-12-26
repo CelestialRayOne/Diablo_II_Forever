@@ -75,6 +75,7 @@ impl MissileRow {
             max_lev_dam: five(0xCC),
             dmg_sym_per_calc: i32_at(r, 0xE0),
             physical_to_element: false,
+            saturates: false,
             etype: i32::from(r[0xE4]),
             emin: i32_at(r, 0xE8),
             emax: i32_at(r, 0xEC),

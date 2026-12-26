@@ -667,7 +667,16 @@ fn allies_never_pick_a_monster_esr_lists() {
             assert!(ai_scan::is_valid_target(v, &m, enemy));
         });
         area.st.units[2].class_id = 1110;
-        with_view(&mut area, 1, |v| assert_eq!(ai_scan::is_valid_target(v, &m, ai_id(2)), picks));
+        area.st.units[2].set(stat::HITPOINTS, 0x100);
+        with_view(&mut area, 1, |v| {
+            let enemy = ai_id(2);
+            assert_eq!(ai_scan::is_valid_target(v, &m, enemy), picks);
+            // The searches of the Shadow Master and of the Warlock's demons.
+            let mut slots = [0; 10];
+            crate::monster::ai_shadow::shadow_scan(v, &mut m, enemy, &mut slots);
+            assert_eq!(slots[crate::monster::ai_shadow::S_IN_RANGE], i32::from(picks));
+            assert_eq!(v.generic_pet_target(m.id, ai_id(0), 30), picks.then_some(enemy));
+        });
     }
 }
 

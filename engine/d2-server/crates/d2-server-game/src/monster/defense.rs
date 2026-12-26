@@ -1,7 +1,7 @@
 //! Reduce incoming damage in 1/256 hit points using 32-bit arithmetic.
 
 use super::ai::UnitId;
-use super::damage::Damage;
+use super::damage::{Arith, Damage};
 use super::hit::apply_percent;
 use super::states::{StateRules, UnitStates, flag};
 
@@ -164,6 +164,10 @@ pub(crate) trait DefenseHost {
     }
     /// Start a bleed from the physical damage a hit deals.
     fn apply_bleed(&mut self, _attacker: UnitId, _defender: UnitId, _physical: i32) {}
+    /// Whether damage stops at the `i32` limits instead of wrapping.
+    fn saturates(&self) -> bool {
+        false
+    }
     /// The lowest resistance that counts.
     fn resistance_floor(&self) -> i32 {
         -100
@@ -523,24 +527,15 @@ pub(crate) fn apply_defensive_reduction(host: &mut impl DefenseHost, attacker: U
         let resist = if bypass && resist > 0 { 0 } else { resist };
         if reduced > 0 && resist != 0 {
             let resist = if resist > 99 { 100 } else { resist };
-            reduced = apply_percent(reduced, 100 - resist, 100);
+            reduced = Arith::new(host.saturates()).stepped_percent(reduced, 100 - resist);
         }
         if !bypass {
             reduced = absorb(&*host, defender, damage, reduced, row.absorb_pct, row.absorb_flat);
         }
         row.field.set(damage, reduced);
     }
-    let mut total = damage
-        .phys
-        .wrapping_add(if host.poison_immune(defender) { 0 } else { damage.pois })
-        .wrapping_add(damage.cold)
-        .wrapping_add(damage.mag)
-        .wrapping_add(damage.ltng)
-        .wrapping_add(damage.fire);
-    if attacker_monster {
-        total = total.wrapping_add(damage.life_leech);
-    }
-    damage.dmg_total = total;
+    let poison = if host.poison_immune(defender) { 0 } else { damage.pois };
+    damage.dmg_total = damage.life_total(Arith::new(host.saturates()), poison, attacker_monster);
     host.apply_bleed(attacker, defender, damage.phys);
     host.dispatch_unit_events(UNIT_EVENT_ABSORB_RESISTED_DAMAGE, defender, attacker, damage);
 }

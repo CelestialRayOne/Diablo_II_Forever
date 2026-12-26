@@ -104,14 +104,14 @@ impl Ctx<'_> {
     }
 
     fn with_mastery(&self, unit: UnitId, element: i32, value: i32) -> i32 {
-        value.wrapping_add(apply_percent(value, mastery_stat(element, true).map_or(0, |id| self.u(unit).stat(id)), 100))
+        Arith::new(self.esr_combat()).raise(value, mastery_stat(element, true).map_or(0, |id| self.u(unit).stat(id)))
     }
 
     /// Move the physical damage of the cast to its element.
     pub(super) fn turn_skill_damage(&self, unit: UnitId, skill: i32, damage: &mut SkillDamage) {
         if let Some(element) = self.physical_element(skill) {
-            damage.emin = damage.emin.wrapping_add(self.with_mastery(unit, element, std::mem::take(&mut damage.min)));
-            damage.emax = damage.emax.wrapping_add(self.with_mastery(unit, element, std::mem::take(&mut damage.max)));
+            damage.emin = damage.emin.saturating_add(self.with_mastery(unit, element, std::mem::take(&mut damage.min)));
+            damage.emax = damage.emax.saturating_add(self.with_mastery(unit, element, std::mem::take(&mut damage.max)));
         }
     }
 

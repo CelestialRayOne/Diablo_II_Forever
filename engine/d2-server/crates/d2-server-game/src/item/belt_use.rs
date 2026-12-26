@@ -93,6 +93,8 @@ const BLOOD_GOLEM: i32 = 0x122;
 const SOUND_TOWN_PORTAL_FAILED: u16 = 0x18;
 /// Refusal sound for a quest consumable.
 const SOUND_QUEST_ITEM_REFUSED: u16 = 0x13;
+/// Resurrected's refusal of any item that cannot be used now.
+const SOUND_ITEM_REFUSED: u16 = 0x14;
 /// Carried gold limit per character level and the stash gold limit.
 /// Potion of Life grants 20 maximum life in fixed-point units.
 const POTION_OF_LIFE_MAXHP: i32 = 0x1400;
@@ -247,7 +249,7 @@ pub(crate) struct BeltUse {
     pub(crate) used: bool,
 }
 
-/// Scale life restoration by player class (`charstats.txt` `HealthPotionPercent`).
+/// Scale life restoration by player class, before `charstats.txt` had `HealthPotionPercent`.
 fn life_bonus(class_id: i32, value: i32) -> i32 {
     match class_id {
         0 | 3 | 6 | 7 => (value >> 1).wrapping_add(value),
@@ -256,7 +258,7 @@ fn life_bonus(class_id: i32, value: i32) -> i32 {
     }
 }
 
-/// Scale mana restoration by player class (`charstats.txt` `ManaPotionPercent`).
+/// Scale mana restoration by player class, before `charstats.txt` had `ManaPotionPercent`.
 fn mana_bonus(class_id: i32, value: i32) -> i32 {
     match class_id {
         1 | 2 | 5 | 7 => value.wrapping_mul(2),
@@ -337,6 +339,7 @@ impl Loot {
         if let Some(condition) = row.usage_condition()
             && calc::evaluate_item_formula(&data.items_code, condition, drinker) == 0
         {
+            self.inventory(client).set_owner_sound(SOUND_ITEM_REFUSED);
             return (0, false);
         }
         if self.dispatch_item_spell(client, drinker, index, out) == 0 {
@@ -422,7 +425,7 @@ impl Loot {
             _ => return (0, false),
         }
         let inventory = self.inventory(client);
-        inventory.set_owner_sound(SOUND_QUEST_ITEM_REFUSED);
+        inventory.set_owner_sound(if inventory.uses_d2r34_rules() { SOUND_ITEM_REFUSED } else { SOUND_QUEST_ITEM_REFUSED });
         out.link |= !inventory.uses_d2r34_rules();
         (1, false)
     }
@@ -490,6 +493,7 @@ impl Loot {
         if let Some(condition) = row.usage_condition()
             && calc::evaluate_item_formula(&data.items_code, condition, drinker) == 0
         {
+            self.inventory(client).set_owner_sound(SOUND_ITEM_REFUSED);
             return (0, false);
         }
         if drinker.trade_blocks_use {
@@ -1584,7 +1588,10 @@ fn apply_consumable_effects(
                     value = value.wrapping_shl(8);
                 }
                 if !simple {
-                    value = life_bonus(drinker.class_id, value);
+                    value = match data.potion_percent(drinker.class_id, false) {
+                        Some(percent) => super::affix::apply_percent(value, percent, 100),
+                        None => life_bonus(drinker.class_id, value),
+                    };
                 }
                 Some(unit_stat::VITALITY)
             }
@@ -1593,7 +1600,10 @@ fn apply_consumable_effects(
                     value = value.wrapping_shl(8);
                 }
                 if !simple {
-                    value = mana_bonus(drinker.class_id, value);
+                    value = match data.potion_percent(drinker.class_id, true) {
+                        Some(percent) => super::affix::apply_percent(value, percent, 100),
+                        None => mana_bonus(drinker.class_id, value),
+                    };
                 }
                 Some(unit_stat::ENERGY)
             }

@@ -364,6 +364,38 @@ pub(super) fn sequence_id(st: &State, unit: UnitId, skill: i32) -> i32 {
     (0..8).find(|&i| i32::from(ai.skills[i]) == skill).map_or(0, |i| i32::from(ai.sk_seq[i]))
 }
 
+/// What one of the Oblivion Knight's curses does to its target.
+#[derive(Debug, PartialEq)]
+struct RandomCurse {
+    stats: [i32; 6],
+    values: [i32; 6],
+    events: [(i32, i32); 4],
+    anim: bool,
+}
+
+/// Resurrected gives Life Tap, Decrepify and Lower Resist their own effects. Before, they had those of Iron
+/// Maiden, Life Tap and Decrepify.
+fn random_curse(resurrected: bool, index: usize, row: &SkillRow, level: i32) -> RandomCurse {
+    let mut curse = RandomCurse { stats: [-1; 6], values: [0; 6], events: [(-1, 0); 4], anim: false };
+    match (index, resurrected) {
+        (0, _) => (curse.stats[0], curse.values[0]) = (0x24, -100),
+        (1, _) => (curse.stats[0], curse.values[0]) = (0x19, -0x32),
+        (2, false) => curse.events[0] = (5, 4),
+        (2, true) | (3, false) => curse.events[..2].copy_from_slice(&[(1, 5), (2, 5)]),
+        (3, true) | (4, false) => {
+            curse.anim = true;
+            curse.stats[..4].copy_from_slice(&[0x43, 0x19, 0x24, 0x44]);
+            curse.values[..4].copy_from_slice(&[row.param[6], -0x32, -0x32, row.param[6]]);
+        }
+        _ => {
+            // Magic, fire, lightning, cold and poison.
+            curse.stats[..5].copy_from_slice(&[0x25, 0x27, 0x29, 0x2B, 0x2D]);
+            curse.values[..5].fill(-super::skills::diminishing(level, row.param[4], row.param[5]));
+        }
+    }
+    curse
+}
+
 impl Ctx<'_> {
     fn mon_has_seq(&self, unit: UnitId, anim_mode: u32) -> bool {
         super::super::has_anim_mode_sequence(&self.st.class_rules(unit).class, anim_mode)
@@ -606,10 +638,9 @@ impl Ctx<'_> {
         let Some(skill) = self.st.combat.current_skill.get(&unit).copied() else { return };
         let level = self.mon_skill_level(unit, skill, true);
         if level > 0 {
-            let mana = self.u(unit).stat(cstat::MANA);
             self.spawn_missile_function_at(unit, skill, level);
             if self.is_hireling(unit) {
-                self.skill_used_event(unit, skill, mana);
+                self.skill_used_event(unit, skill, true);
             }
         }
         self.set_periodic_skill_timer(unit, skill, level, false);
@@ -1443,38 +1474,7 @@ impl Ctx<'_> {
         self.set_sk_srv_done(unit, true);
         let radius = self.skill_calc_value(unit, row.aurarangecalc, curse_skill, level);
         let duration = self.skill_calc_value(unit, row.auralencalc, curse_skill, level);
-        let mut stats = [-1; 6];
-        let mut values = [0; 6];
-        let mut events = [(-1, 0); 4];
-        let mut anim = false;
-        match idx {
-            0 => {
-                stats[0] = 0x24;
-                values[0] = -100;
-            }
-            1 => {
-                stats[0] = 0x19;
-                values[0] = -0x32;
-            }
-            2 => {
-                events[0] = (5, 4);
-            }
-            3 => {
-                events[..2].copy_from_slice(&[(1, 5), (2, 5)]);
-            }
-            4 => {
-                anim = true;
-                stats[0] = 0x43;
-                values[0] = row.param[6];
-                stats[1] = 0x19;
-                values[1] = -0x32;
-                stats[2] = 0x24;
-                values[2] = -0x32;
-                stats[3] = 0x44;
-                values[3] = row.param[6];
-            }
-            _ => {}
-        }
+        let RandomCurse { stats, values, events, anim } = random_curse(self.st.rules.uses_d2r34_rules(), idx, &row, level);
         let args = super::skill_nec::CurseArgs {
             caster: unit,
             skill: curse_skill,
@@ -3661,5 +3661,26 @@ impl Ctx<'_> {
             self.set_unit_overlay(m, overlay);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod random_curse_tests {
+    use super::*;
+
+    #[test]
+    fn resurrected_gives_each_random_curse_its_own_effect() {
+        let mut row = SkillRow::default();
+        (row.param[4], row.param[5], row.param[6]) = (25, 70, -50);
+        let own = |index| random_curse(true, index, &row, 6);
+        assert_eq!(own(2).events[..2], [(1, 5), (2, 5)]);
+        assert_eq!((own(3).anim, own(3).values[..4].to_vec()), (true, vec![-50; 4]));
+        let lower = own(4);
+        assert_eq!((lower.stats, lower.anim), ([0x25, 0x27, 0x29, 0x2B, 0x2D, -1], false));
+        // 55% of the way from 25 to 70.
+        assert_eq!(lower.values, [-49, -49, -49, -49, -49, 0]);
+        let before = |index| random_curse(false, index, &row, 6);
+        assert_eq!((before(3), before(4)), (own(2), own(3)));
+        assert_eq!(before(2).events[0], (5, 4));
     }
 }

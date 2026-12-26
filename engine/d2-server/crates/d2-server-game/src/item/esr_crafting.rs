@@ -18,7 +18,7 @@ use crate::stat_key::StatKey;
 /// How an item comes to be.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Origin {
-    /// Made for a character: a reward, an imbued item.
+    /// Made for a character: a reward. An imbued item names nobody.
     #[default]
     Request,
     /// Its recipe's own modifiers follow.

@@ -14,7 +14,7 @@ use crate::unit_timers::TimerFamily;
 
 use crate::monster::ai::{STATE_STUNNED, UNIT_MONSTER, UNIT_PLAYER, UnitId, mode};
 use crate::monster::anim::{self, AnimState, EVENT_END_ANIM, EVENT_MODE_CHANGE};
-use crate::monster::damage::{self, Damage};
+use crate::monster::damage::{self, Arith, Damage};
 use crate::monster::experience;
 use crate::monster::hit::{self, HitHost, apply_percent};
 use crate::monster::tables::AnimRecord;
@@ -379,6 +379,8 @@ pub(crate) struct MissileRow {
     pub(crate) dmg_sym_per_calc: i32,
     /// The physical damage of this missile is dealt as `etype` (`esr_element`). Not a column.
     pub(crate) physical_to_element: bool,
+    /// Damage stops at the `i32` limits instead of wrapping (ESR). Not a column.
+    pub(crate) saturates: bool,
     pub(crate) etype: i32,
     pub(crate) emin: i32,
     pub(crate) emax: i32,
@@ -1694,6 +1696,10 @@ pub(crate) struct SkillDamage {
 }
 
 impl MissileRow {
+    pub(crate) fn arith(&self) -> Arith {
+        Arith::new(self.saturates)
+    }
+
     /// The skill whose damage the missile carries: `Skill`, or with flag 0x8000 the missile's
     /// own skill when positive; `None` for the plain path.
     pub(crate) fn damage_skill(&self, missile_skill: i32) -> Option<i32> {
@@ -1737,6 +1743,7 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
     mut source_unit: Option<SourceUnit<'_>>,
 ) -> MissileDamage {
     let stat = owner.stat;
+    let a = row.arith();
     let mut d = MissileDamage::default();
     let (source, src_miss_dmg, calc_min, calc_max, etype, emin, emax, elen);
     if let Some(skill) = owner.skill {
@@ -1758,8 +1765,8 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
             && let Some(id) = mastery_stat(row.etype, row.uses_d2r_schema())
         {
             let m = stat(id);
-            lo = lo.wrapping_add(apply_percent(lo, m, 100));
-            hi = hi.wrapping_add(apply_percent(hi, m, 100));
+            lo = a.raise(lo, m);
+            hi = a.raise(hi, m);
         }
         (emin, emax, elen) = (lo, hi, len);
     }
@@ -1801,8 +1808,8 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
             }
             (min_stat, max_stat) = (cstat::MINDAMAGE, cstat::MAXDAMAGE);
         }
-        d.min = (stat(min_stat) << 8).wrapping_mul(src) / 128;
-        d.max = (stat(max_stat) << 8).wrapping_mul(src) / 128;
+        d.min = a.mul_div(a.shl(stat(min_stat), 8), src, 128);
+        d.max = a.mul_div(a.shl(stat(max_stat), 8), src, 128);
         d.dmg_pct += stat(cstat::DAMAGEPERCENT) + bonus;
         item_min_pct = stat(cstat::ITEM_MINDAMAGE_PERCENT);
         item_max_pct = stat(cstat::ITEM_MAXDAMAGE_PERCENT);
@@ -1821,8 +1828,8 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
             d.flags |= 2;
         }
         let sstat = src_unit.stat;
-        d.min = sstat(cstat::MINDAMAGE).wrapping_mul(src_miss_dmg) / 128;
-        d.max = sstat(cstat::MAXDAMAGE).wrapping_mul(src_miss_dmg) / 128;
+        d.min = a.mul_div(sstat(cstat::MINDAMAGE), src_miss_dmg, 128);
+        d.max = a.mul_div(sstat(cstat::MAXDAMAGE), src_miss_dmg, 128);
         d.dmg_pct = sstat(cstat::DAMAGEPERCENT);
         item_min_pct = sstat(cstat::ITEM_MINDAMAGE_PERCENT);
         item_max_pct = sstat(cstat::ITEM_MAXDAMAGE_PERCENT);
@@ -1831,8 +1838,8 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
         d.target_ac += sstat(cstat::ITEM_DAMAGETARGETAC);
     }
     d.dmg_pct = (d.dmg_pct + item_min_pct.max(item_max_pct)).max(-90);
-    d.min = d.min.wrapping_add(calc_min);
-    d.max = d.max.wrapping_add(calc_max);
+    d.min = a.add(d.min, calc_min);
+    d.max = a.add(d.max, calc_max);
     match etype {
         1 => (d.fire_min, d.fire_max, d.fire_len) = (emin, emax, elen),
         2 => (d.light_min, d.light_max) = (emin, emax),
@@ -1850,13 +1857,13 @@ pub(crate) fn evaluate_missile_formula_with<'d>(
         d.stun_len = (i64::from(stat(cstat::STUNLENGTH)) * i64::from(source) / 128) as i32;
     }
     if src != 0 {
-        add_stats_to_damage(&mut d, stat, 8);
-        calculate_final_damage(&mut d, src);
+        add_stats_to_damage(&mut d, stat, 8, a);
+        calculate_final_damage(&mut d, src, stat, row);
     } else if src_miss_dmg != 0
         && let Some(src_unit) = source_unit
     {
-        add_stats_to_damage(&mut d, src_unit.stat, 0);
-        calculate_final_damage(&mut d, src_miss_dmg);
+        add_stats_to_damage(&mut d, src_unit.stat, 0, a);
+        calculate_final_damage(&mut d, src_miss_dmg, src_unit.stat, row);
     }
     d
 }
@@ -1902,15 +1909,15 @@ fn has_bonus_stats(owner: &Owner<'_>, seed: &mut Seed) -> bool {
 }
 
 /// Add the owner's damage stats at the requested shift.
-fn add_stats_to_damage(d: &mut MissileDamage, stat: &dyn Fn(u32) -> i32, shift: u32) {
-    d.fire_min += stat(cstat::FIREMINDAM) << shift;
-    d.fire_max += stat(cstat::FIREMAXDAM) << shift;
-    d.light_min += stat(cstat::LIGHTMINDAM) << shift;
-    d.light_max += stat(cstat::LIGHTMAXDAM) << shift;
-    d.magic_min += stat(cstat::MAGICMINDAM) << shift;
-    d.magic_max += stat(cstat::MAGICMAXDAM) << shift;
-    d.cold_min += stat(cstat::COLDMINDAM) << shift;
-    d.cold_max += stat(cstat::COLDMAXDAM) << shift;
+fn add_stats_to_damage(d: &mut MissileDamage, stat: &dyn Fn(u32) -> i32, shift: u32, a: Arith) {
+    d.fire_min = a.add(d.fire_min, a.shl(stat(cstat::FIREMINDAM), shift));
+    d.fire_max = a.add(d.fire_max, a.shl(stat(cstat::FIREMAXDAM), shift));
+    d.light_min = a.add(d.light_min, a.shl(stat(cstat::LIGHTMINDAM), shift));
+    d.light_max = a.add(d.light_max, a.shl(stat(cstat::LIGHTMAXDAM), shift));
+    d.magic_min = a.add(d.magic_min, a.shl(stat(cstat::MAGICMINDAM), shift));
+    d.magic_max = a.add(d.magic_max, a.shl(stat(cstat::MAGICMAXDAM), shift));
+    d.cold_min = a.add(d.cold_min, a.shl(stat(cstat::COLDMINDAM), shift));
+    d.cold_max = a.add(d.cold_max, a.shl(stat(cstat::COLDMAXDAM), shift));
     d.cold_len += stat(cstat::COLDLENGTH);
     d.pois_min += stat(cstat::POISONMINDAM);
     d.pois_max += stat(cstat::POISONMAXDAM);
@@ -1928,19 +1935,39 @@ fn add_stats_to_damage(d: &mut MissileDamage, stat: &dyn Fn(u32) -> i32, shift: 
     d.burn_len += stat(cstat::FIRELENGTH);
 }
 
-/// Below 0x80 scale elemental damage by `src / 128`.
-fn calculate_final_damage(d: &mut MissileDamage, src: i32) {
+/// Below 0x80 scale elemental damage by `src / 128`. Resurrected raises the elements by the unit's masteries first,
+/// also those of a skill that already has them, and keeps the fire and poison lengths and the largest drains.
+fn calculate_final_damage(d: &mut MissileDamage, src: i32, stat: &dyn Fn(u32) -> i32, row: &MissileRow) {
+    let (a, native) = (row.arith(), row.uses_d2r_schema());
+    if native {
+        for (id, bounds) in [
+            (cstat::PASSIVE_FIRE_MASTERY, [&mut d.fire_min, &mut d.fire_max]),
+            (cstat::PASSIVE_LTNG_MASTERY, [&mut d.light_min, &mut d.light_max]),
+            (cstat::PASSIVE_MAG_MASTERY, [&mut d.magic_min, &mut d.magic_max]),
+            (cstat::PASSIVE_COLD_MASTERY, [&mut d.cold_min, &mut d.cold_max]),
+            (cstat::PASSIVE_POIS_MASTERY, [&mut d.pois_min, &mut d.pois_max]),
+        ] {
+            let mastery = stat(id);
+            for value in bounds {
+                *value = a.raise(*value, mastery);
+            }
+        }
+    }
     if src == 0x80 {
         return;
     }
-    let scale = |v: &mut i32| *v = v.wrapping_mul(src) / 128;
+    let scale = |v: &mut i32| *v = a.mul_div(*v, src, 128);
     for v in [
-        &mut d.fire_min, &mut d.fire_max, &mut d.fire_len, &mut d.light_min, &mut d.light_max, &mut d.magic_min,
-        &mut d.magic_max, &mut d.cold_min, &mut d.cold_max, &mut d.cold_len, &mut d.pois_min, &mut d.pois_max,
-        &mut d.pois_len, &mut d.pois_count, &mut d.life_min, &mut d.life_max, &mut d.mana_min, &mut d.mana_max,
-        &mut d.stam_min, &mut d.stam_max, &mut d.burn_min, &mut d.burn_max, &mut d.burn_len,
+        &mut d.fire_min, &mut d.fire_max, &mut d.light_min, &mut d.light_max, &mut d.magic_min, &mut d.magic_max,
+        &mut d.cold_min, &mut d.cold_max, &mut d.cold_len, &mut d.pois_min, &mut d.pois_max, &mut d.pois_count,
+        &mut d.life_min, &mut d.mana_min, &mut d.burn_min, &mut d.burn_max, &mut d.burn_len,
     ] {
         scale(v);
+    }
+    if !native {
+        for v in [&mut d.fire_len, &mut d.pois_len, &mut d.life_max, &mut d.mana_max, &mut d.stam_min, &mut d.stam_max] {
+            scale(v);
+        }
     }
 }
 
@@ -2003,14 +2030,14 @@ pub(crate) fn set_damage_stats(d: &MissileDamage, level: i32) -> (BTreeMap<StatK
 
 /// Require positive bounds and swap them if reversed. Apply mastery to each bound before drawing
 /// from the missile seed with the upper bound excluded.
-fn roll_elemental_mastery(seed: &mut Seed, min: i32, max: i32, mastery: i32) -> i32 {
+fn roll_elemental_mastery(a: Arith, seed: &mut Seed, min: i32, max: i32, mastery: i32) -> i32 {
     if max <= 0 || min <= 0 {
         return 0;
     }
     let (mut min, mut max) = if min > max { (max, min) } else { (min, max) };
     if mastery != 0 {
-        min = min.wrapping_add(hit::apply_percent(min, mastery, 100));
-        max = max.wrapping_add(hit::apply_percent(max, mastery, 100));
+        min = a.raise(min, mastery);
+        max = a.raise(max, mastery);
     }
     seed.draw_below(max.wrapping_sub(min)) as i32 + min
 }
@@ -3152,7 +3179,7 @@ impl Ctx<'_> {
         let forced = self.charge_movement(player) || self.leap_movement(player);
         if forced || (kind == 1 || kind == 2) && !self.st.combat.do_done.contains(&player) {
             let current = self.st.combat.current_skill.get(&player).copied();
-            let mana = self.u(player).stat(cstat::MANA);
+            let payable = current.is_some_and(|skill| self.pays_on_release(player, skill, skill_level(self.st, self.u(player), skill)));
             match current {
                 Some(skill::ATTACK) => {
                     self.st.combat.do_done.insert(player);
@@ -3175,7 +3202,7 @@ impl Ctx<'_> {
                 None => {}
             }
             if let Some(skill) = current {
-                self.skill_used_event(player, skill, mana);
+                self.skill_used_event(player, skill, payable);
             }
         }
         true
@@ -3747,6 +3774,7 @@ impl Ctx<'_> {
 
         // A missile switches the active damage lists without resetting them after launch.
         self.recalc_dual_wield_weapon_stats(player, 0);
+        let row = &MissileRow { saturates: self.esr_combat(), ..*row };
         let skill = row.damage_skill(skill_id).map(|s| self.skill_damage(player, s, level));
         let (weapon, other) = if self.u(player).kind == UNIT_MONSTER {
             self.monster_missile_weapons(player)
@@ -4495,6 +4523,7 @@ impl Ctx<'_> {
     /// Roll physical and elemental damage on the missile seed. Apply the target bonus with a -90
     /// floor, deadly strike and bypass flags.
     pub(super) fn missile_set_damage(&mut self, flight: &mut Flight, target: Option<UnitId>) -> Damage {
+        let a = Arith::new(crate::monster::damage::DamageHost::wide_damage(self));
         let mut damage = Damage::default();
         let (mut min, mut max) = (flight.stat(cstat::MINDAMAGE), flight.stat(cstat::MAXDAMAGE));
         let mut phys = 0;
@@ -4507,7 +4536,7 @@ impl Ctx<'_> {
         let roll = |flight: &mut Flight, lo: u32, hi: u32, mastery: u32| {
             let (lo, hi) = (flight.stat(lo), flight.stat(hi));
             let m = flight.stat(mastery);
-            roll_elemental_mastery(&mut flight.seed, lo, hi, m)
+            roll_elemental_mastery(a, &mut flight.seed, lo, hi, m)
         };
         for (lo, hi, m, field) in [
             (cstat::FIREMINDAM, cstat::FIREMAXDAM, cstat::PASSIVE_FIRE_MASTERY, 0),
@@ -4555,7 +4584,7 @@ impl Ctx<'_> {
             }
         }
         let pct = pct.max(-90);
-        phys = phys.wrapping_mul(pct) / 100 + phys;
+        phys = a.add(a.mul_div(phys, pct, 100), phys);
         if flight.stat(cstat::DEADLYSTRIKE) != 0 {
             phys = if self.esr_combat() { esr_combat::critical_damage(phys, self.critical_percent(flight.owner)) } else { phys.wrapping_mul(2) };
             damage.result_flags |= 0x2000;
@@ -4651,6 +4680,15 @@ impl Ctx<'_> {
             }
             drain
         };
+        // Resurrected leeches from the hit up to the life its target has, elements included if the hit allows it.
+        let mut base = damage.phys;
+        if self.st.rules.uses_d2r34_rules() {
+            if damage.hit_flags & 0x40 != 0 {
+                let a = Arith::new(damage::DamageHost::wide_damage(self));
+                base = [damage.cold, damage.ltng, damage.fire, damage.mag].into_iter().fold(base, |sum, part| a.add(sum, part));
+            }
+            base = base.min(self.u(defender).stat(stat::HITPOINTS));
+        }
         damage.life_leech <<= 6;
         damage.mana_leech <<= 6;
         if self.u(attacker).kind == UNIT_PLAYER {
@@ -4669,7 +4707,7 @@ impl Ctx<'_> {
             let stamina = self.u(defender).stat(cstat::STAMINA);
             damage.life_leech /= 64;
             damage.mana_leech /= 64;
-            let life = damage.life_leech.min(damage.phys);
+            let life = damage.life_leech.min(base);
             let mana = damage.mana_leech.min(mana);
             let stam = damage.stam_leech.min(stamina);
             let mut amount = life + mana + stam;
@@ -4689,24 +4727,23 @@ impl Ctx<'_> {
             self.set_unit_overlay(attacker, i32::from(OVERLAY_LIFE_LEECH));
             return;
         }
-        let phys = damage.phys;
-        if phys <= 0 {
+        if base <= 0 {
             return;
         }
+        // Percents keep the rounding of the original's 32 bit steps.
+        let a = Arith::new(damage::DamageHost::wide_damage(self));
+        let share = |percent: i32| {
+            let amount = a.stepped_percent(base, percent);
+            if drain != 100 { a.stepped_percent(amount, drain) } else { amount }
+        };
         let mut overlay_player = true;
         if damage.mana_leech != 0 {
-            let mut amount = apply_percent(phys, damage.mana_leech, 100);
-            if drain != 100 {
-                amount = apply_percent(amount, drain, 100);
-            }
+            let amount = share(damage.mana_leech);
             self.apply_mana(attacker, amount / 64);
             overlay_player = false;
         }
         let overlay = if damage.life_leech != 0 {
-            let mut amount = apply_percent(phys, damage.life_leech, 100);
-            if drain != 100 {
-                amount = apply_percent(amount, drain, 100);
-            }
+            let amount = share(damage.life_leech);
             self.apply_healing(attacker, amount / 64);
             if overlay_player || self.um(attacker).seed.draw_below(2) == 0 { OVERLAY_LIFE_LEECH } else { OVERLAY_MANA_LEECH }
         } else {

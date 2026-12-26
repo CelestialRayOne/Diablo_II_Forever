@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 use super::{
     drop::{VictimKind, quality},
     generate::{drop_context, flag, stat},
-    ground::{DropGame, GroundItem, Loot, LootData, Victim},
+    ground::{DropGame, GroundItem, Loot, LootData, Victim, drops_cow_set},
     tc::{ParsedTc, TC_UNIQUE, TcEntry},
 };
 use crate::{
@@ -198,4 +198,10 @@ fn closed_non_ladder_excludes_ladder_only_uniques_while_open_and_ladder_allow_th
     assert_eq!(open_item.code, code);
     assert_eq!(open_item.quality, quality::UNIQUE);
     assert_eq!(open_item.file_index, ladder_index as i32);
+}
+
+#[test]
+fn the_cow_king_drops_the_cow_set() {
+    assert_eq!([735, 902, 764, 5].map(|class| drops_cow_set(false, class)), [true, false, false, false]);
+    assert_eq!([735, 902, 764, 5].map(|class| drops_cow_set(true, class)), [false, true, true, false]);
 }

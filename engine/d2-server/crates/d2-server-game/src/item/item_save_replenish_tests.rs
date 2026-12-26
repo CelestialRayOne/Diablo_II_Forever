@@ -196,7 +196,7 @@ fn reload_classic_stored_scepter(slot: u8, location: d2_items::items::BodyLoc) {
     assert_eq!(inv.at_body_loc(RIGHT_ARM), None);
     assert_eq!(inv.primary_weapon, None);
     let owner = UnitRef { kind: unit_type::PLAYER, guid: OWNER, class_id: 3 };
-    let (graph, root) = player_graph(&data.tables, &inv.items, inv.primary_weapon, &wearer, owner, &Default::default(), Default::default());
+    let (graph, root) = player_graph(&data.tables, &inv.items, inv.primary_weapon, &[], &wearer, owner, &Default::default(), Default::default());
     assert!(loaded_grant_updates(&data.skill_rules, 3, &[], &graph, root, &placed).is_empty());
 
     let guid = item.guid;

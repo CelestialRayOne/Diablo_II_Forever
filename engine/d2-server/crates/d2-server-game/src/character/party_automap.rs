@@ -306,7 +306,7 @@ fn equipped_life_percent(
     env.charstats.get(usize::try_from(wearer.class_id).ok()?)?;
     tables.stat_costs.get(stat::LEVEL as usize)?;
     let (graph, root) = player_graph(
-        tables, &inventory.items, inventory.primary_weapon, &wearer, player, base, env,
+        tables, &inventory.items, inventory.primary_weapon, &[], &wearer, player, base, env,
     );
     let costs = &tables.stat_costs;
     let bonus = graph.bonuses(costs, root);

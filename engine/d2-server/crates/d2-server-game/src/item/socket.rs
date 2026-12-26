@@ -51,9 +51,12 @@ pub(super) fn can_insert(tables: &ItemTables, inventory: &Inventory, parent: &It
 /// Check the equipment that will remain after the move. Some arm swaps
 /// also return the opposite item to the cursor or the backpack.
 pub(super) fn can_wear(tables: &ItemTables, item: &Item, items: &[Item], replacing: &[u8]) -> bool {
-    // ESR's `equip1` uniques can only be worn once.
-    if tables.equip_once(item) && items.iter().any(|other| {
-        other.mode == mode::EQUIPMENT && other.guid != item.guid && !replacing.contains(&other.body_loc)
+    // ESR's `equip1` uniques can only be worn once. The weapons put aside do not count, and of two that are worn, the
+    // one in the lower slot works.
+    let aside = |item: &Item| item.mode == mode::EQUIPMENT && matches!(item.body_loc, 11 | 12);
+    if tables.equip_once(item) && !aside(item) && items.iter().any(|other| {
+        other.mode == mode::EQUIPMENT && !aside(other) && other.guid != item.guid && !replacing.contains(&other.body_loc)
+            && (item.mode != mode::EQUIPMENT || other.body_loc < item.body_loc)
             && other.file_index == item.file_index && tables.equip_once(other)
     }) {
         return false;
@@ -608,7 +611,7 @@ mod tests {
             let mut restored = loot.restore_loaded(0, &records, 0, 1);
             assert!(loot.prepare_restored_player(0, &mut restored, &records, &list, false, Some(&wearer)));
             let items = &loot.inventory(0).items;
-            let (graph, root) = player_graph(tables, items, None, &wearer, owner, &Default::default(), Default::default());
+            let (graph, root) = player_graph(tables, items, None, &[], &wearer, owner, &Default::default(), Default::default());
             assert_eq!(loaded_grant_updates(&data.skill_rules, 0, &[], &graph, root, &restored), [(items[0].guid, 54, expected)]);
             loot.end_frame();
             list = loot.carried_item_list(0);

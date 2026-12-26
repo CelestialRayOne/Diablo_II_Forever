@@ -117,6 +117,14 @@ pub(crate) struct Damage {
     pub(crate) pull: (i32, i32),
 }
 
+impl Damage {
+    /// The life a hit takes. Life drained by a monster counts too.
+    pub(crate) fn life_total(&self, a: Arith, poison: i32, drains: bool) -> i32 {
+        let parts = [self.phys, poison, self.cold, self.mag, self.ltng, self.fire, if drains { self.life_leech } else { 0 }];
+        parts.into_iter().fold(0, |sum, part| a.add(sum, part))
+    }
+}
+
 /// Result flag: the victim is moved to a point instead of away from the attacker.
 pub(crate) const RESULT_PULL: u16 = 0x40;
 
@@ -169,8 +177,8 @@ pub(crate) trait DamageHost {
     fn dispatch_unit_events(&mut self, kind: u32, target: UnitId, unit: UnitId, damage: &mut Damage);
     /// Queue a unit overlay.
     fn set_overlay(&mut self, unit: UnitId, overlay: u32, arg: i32);
-    /// Classic 1.13c rules: percent, multiply and sum steps use `i64` and clamp to the `i32` range.
-    fn uses_classic_113c_rules(&self) -> bool {
+    /// Classic 1.13c rules and ESR (damage-overflow-fix): percent, multiply and sum steps use `i64` and clamp to the `i32` range.
+    fn wide_damage(&self) -> bool {
         false
     }
 }
@@ -191,7 +199,7 @@ impl Arith {
     }
 
     fn of(host: &impl DamageHost) -> Self {
-        Self::new(host.uses_classic_113c_rules())
+        Self::new(host.wide_damage())
     }
 
     pub(crate) fn add(self, a: i32, b: i32) -> i32 {
@@ -211,7 +219,7 @@ impl Arith {
     }
 
     /// `a * b / divisor` with the product in `i64` when wide.
-    fn mul_div(self, a: i32, b: i32, divisor: i32) -> i32 {
+    pub(crate) fn mul_div(self, a: i32, b: i32, divisor: i32) -> i32 {
         if self.wide { clamp_i32(i64::from(a) * i64::from(b) / i64::from(divisor)) } else { a.wrapping_mul(b) / divisor }
     }
 
@@ -221,6 +229,26 @@ impl Arith {
             (true, _) => self.mul_div(value, percent, hundred),
             (false, _) => apply_percent(value, percent, hundred),
         }
+    }
+
+    /// `value * percent / 100` in the order of the original's steps, which round large values down first.
+    pub(crate) fn stepped_percent(self, value: i32, percent: i32) -> i32 {
+        if !self.wide {
+            return apply_percent(value, percent, 100);
+        }
+        let (value, percent) = (i64::from(value), i64::from(percent));
+        clamp_i32(if value > 0x10_0000 {
+            value / 100 * percent
+        } else if percent > 0x1_0000 {
+            percent / 100 * value
+        } else {
+            value * percent / 100
+        })
+    }
+
+    /// `value` raised by `percent` percent.
+    pub(crate) fn raise(self, value: i32, percent: i32) -> i32 {
+        self.add(value, self.percent(value, percent, 100))
     }
 
     /// Add the unsigned accumulator and a signed amount.

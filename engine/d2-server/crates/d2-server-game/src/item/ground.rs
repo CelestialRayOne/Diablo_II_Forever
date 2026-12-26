@@ -67,6 +67,13 @@ impl LootData {
         super::walk::ClassMovement::from_row(self.charstats.get(at..at + ROW)?)
     }
 
+    /// The share of a life or mana potion class `class_id` gets, in percent. Older tables do not have the columns.
+    pub(crate) fn potion_percent(&self, class_id: i32, mana: bool) -> Option<i32> {
+        self.tables.native_drops.as_ref()?;
+        let at = usize::try_from(class_id).ok()? * 0xC4 + 0x38 + usize::from(mana);
+        self.charstats.get(at).map(|&percent| i32::from(percent))
+    }
+
     /// The compiled excel members from the installed archives.
     pub(crate) fn load(archives: &mut DataSource) -> std::io::Result<Self> {
         let strings = StringIds::for_game(archives).map_err(std::io::Error::other)?;
@@ -323,6 +330,12 @@ pub(crate) struct Victim {
     pub(crate) playercount: Option<i32>,
     /// Object victims skip the reload flag reserved for monsters of class 0x187.
     pub(crate) object: bool,
+}
+
+/// Hell Bovines are not the only cows whose drops can be the cow set: the Cow King of Resurrected is one, and ESR
+/// lists its own.
+pub(super) fn drops_cow_set(esr: bool, class: i32) -> bool {
+    if esr { matches!(class, 763..=772 | 902) } else { class == 735 }
 }
 
 impl Victim {
@@ -885,8 +898,7 @@ impl DropHost for Host<'_> {
             self.game.difficulty,
         );
         ctx.closed_non_ladder = self.game.closed_non_ladder;
-        // ESR has more kinds of cows that drop the cow set.
-        if self.loot.data.tables.data_profile().is_d2rloader() && matches!(self.victim.class_id, 763..=772 | 902) {
+        if drops_cow_set(self.loot.data.tables.data_profile().is_d2rloader(), self.victim.class_id) {
             ctx.flags |= generate::flag::RELOAD;
         }
         if self.victim.object {

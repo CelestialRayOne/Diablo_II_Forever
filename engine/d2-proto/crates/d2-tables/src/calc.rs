@@ -606,6 +606,10 @@ pub trait CalcHost {
     fn method(&mut self, index: usize, a: i32, b: i32, c: i32) -> i32;
     /// The method's argument count, `None` past the table.
     fn arg_count(&self, index: usize) -> Option<u8>;
+    /// Whether products stop at the `i32` limits instead of wrapping (ESR's damage-overflow-fix).
+    fn saturates(&self) -> bool {
+        false
+    }
 }
 
 struct ConstantHost;
@@ -707,9 +711,11 @@ pub fn eval_with_host<H: CalcHost + ?Sized>(code: &[u8], host: &mut H) -> i32 {
                     OP_NE => i32::from(a != b),
                     OP_ADD => a.wrapping_add(b),
                     OP_SUB => a.wrapping_sub(b),
+                    OP_MUL if host.saturates() => a.saturating_mul(b),
                     OP_MUL => a.wrapping_mul(b),
                     OP_DIV if b == 0 => 0,
                     OP_DIV => a.wrapping_div(b),
+                    _ if b > 0 && host.saturates() => (1..b).fold(a, |acc, _| acc.saturating_mul(a)),
                     _ if b > 0 => (1..b).fold(a, |acc, _| acc.wrapping_mul(a)),
                     _ => 1,
                 };
@@ -1106,6 +1112,37 @@ mod tests {
         assert_eq!(miss("skill('mana'.par1)"), [7, 4, 7, 8, 1, 3, 0]);
         assert_eq!(miss("sksrc(1,2)"), [7, 1, 7, 2, 1, 3, 0]);
         assert_eq!(miss("par1"), [4, 8, 0]);
+    }
+
+    #[test]
+    fn a_host_can_stop_products_at_the_limits() {
+        struct Host(bool);
+        impl CalcHost for Host {
+            fn param(&mut self, _: u8) -> i32 {
+                0
+            }
+            fn method(&mut self, _: usize, _: i32, _: i32, _: i32) -> i32 {
+                0
+            }
+            fn arg_count(&self, _: usize) -> Option<u8> {
+                None
+            }
+            fn saturates(&self) -> bool {
+                self.0
+            }
+        }
+        const BASE: i32 = 100_000;
+        for (op, other, wrapped, limit) in
+            [(OP_MUL, -BASE, BASE.wrapping_mul(-BASE), i32::MIN), (OP_POW, 3, BASE.wrapping_pow(3), i32::MAX)]
+        {
+            let mut code = vec![9];
+            code.extend(BASE.to_le_bytes());
+            code.push(9);
+            code.extend(other.to_le_bytes());
+            code.extend([op, 0]);
+            assert_eq!(eval_with_host(&code, &mut Host(false)), wrapped);
+            assert_eq!(eval_with_host(&code, &mut Host(true)), limit);
+        }
     }
 
     #[test]

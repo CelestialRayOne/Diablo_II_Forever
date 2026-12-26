@@ -79,10 +79,22 @@ pub struct AlwaysUmod {
 }
 
 /// One group of followers a Herald can bring.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct HeraldMinions {
+    /// 0 names a monster, 1 takes the Herald's own minion classes in turn, else its class.
+    #[serde(default)]
+    pub minion_type: i32,
+    #[serde(default)]
+    pub monster_id: Option<i32>,
+    /// Comes before the others until `max` of it are there.
+    #[serde(default)]
+    pub always_include: bool,
+    #[serde(default)]
     pub chance: i32,
+    #[serde(default)]
     pub min: i32,
+    /// 0 for no limit.
+    #[serde(default)]
     pub max: i32,
 }
 
@@ -103,6 +115,13 @@ pub struct HeraldTier {
     pub minion_damage_percent: i32,
     #[serde(default, rename = "minion_treasure_class_level_boost")]
     pub minion_treasure_level: i32,
+    /// 0 picks a group for every follower, 1 brings one group and 2 whole groups up to the number.
+    #[serde(default)]
+    pub minion_behavior: i32,
+    #[serde(default)]
+    pub min_minions: i32,
+    #[serde(default)]
+    pub max_minions: i32,
     #[serde(default)]
     pub minions: Vec<HeraldMinions>,
     #[serde(default)]

@@ -63,6 +63,17 @@ impl<K: PartialEq, C> UnitTimerQueue<K, C> {
         self.cancel_at_cursor(family, unit, kind, arg1, 0);
     }
 
+    /// Give the pending delayed timers with this `arg1` a new second argument. False when there is none.
+    pub fn renew(&mut self, family: TimerFamily, unit: &K, kind: u8, arg1: i32, arg2: i32) -> bool {
+        let pending = self.delayed.families[family as usize].values_mut().flatten();
+        let mut found = false;
+        for timer in pending.filter(|timer| &timer.unit == unit && timer.kind == kind && timer.arg1 == arg1) {
+            timer.arg2 = arg2;
+            found = true;
+        }
+        found
+    }
+
     /// Inspect live delayed registrations in exact-deadline order, then FIFO order.
     pub fn pending_delayed(
         &self,
@@ -222,6 +233,10 @@ impl<K: PartialEq, C> UnitTimerEdits<'_, K, C> {
         timer: UnitTimer<K, Option<C>>,
     ) -> Result<i32, TimerError> {
         self.queue.schedule(self.frame, requested, timer)
+    }
+
+    pub fn renew(&mut self, family: TimerFamily, unit: &K, kind: u8, arg1: i32, arg2: i32) -> bool {
+        self.queue.renew(family, unit, kind, arg1, arg2)
     }
 
     pub fn trigger(&mut self, timer: UnitTimer<K, Option<C>>) -> Result<(), TimerError> {

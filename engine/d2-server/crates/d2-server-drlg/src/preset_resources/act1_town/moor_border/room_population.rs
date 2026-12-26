@@ -651,6 +651,12 @@ impl PopulationTables {
         self.roll_more_umods(seed, class, difficulty, expansion, umods, champion, 0, &[])
     }
 
+    /// The same for a monster of a terror zone, which changes the weights.
+    #[allow(clippy::too_many_arguments)]
+    pub fn roll_terror_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], champion: bool, boosts: &[UmodBoost]) -> bool {
+        self.roll_more_umods(seed, class, difficulty, expansion, umods, champion, 0, boosts)
+    }
+
     /// Roll between `count.0` and `count.1` modifiers for a unique monster.
     #[allow(clippy::too_many_arguments)]
     pub fn roll_unique_umods(&self, seed: &mut Seed, class: i32, difficulty: u8, expansion: bool, umods: &mut [u8; 9], count: (u32, u32), boosts: &[UmodBoost]) {

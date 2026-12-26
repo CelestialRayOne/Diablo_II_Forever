@@ -959,11 +959,13 @@ fn apply_warping_shrine(world: &mut World<'_>, area: &mut Area, player_unit: Uni
     let class = area.st.units[target as usize].class_id;
     let (difficulty, expansion) = (area.st.rules.difficulty, world.population.expansion);
     let tables = world.population.shared_tables();
+    let terror = area.st.units[target as usize].desecrated();
+    let boosts = if terror { area.terror_boosts(level).to_vec() } else { Vec::new() };
     let population = &mut world.population;
     area.promote_monster_to_unique(
         target,
         |already_unique| population.count_unique_in_level(level, already_unique),
-        |seed, umods| tables.roll_and_assign_umods(seed, class, difficulty, expansion, umods, true),
+        |seed, umods| tables.roll_terror_umods(seed, class, difficulty, expansion, umods, true, &boosts),
     );
     Some(guid)
 }
