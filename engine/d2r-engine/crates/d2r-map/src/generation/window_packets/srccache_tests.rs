@@ -79,6 +79,18 @@ fn srccache_cap_evicts_least_recently_used_then_idle_release_empties_and_counts_
     println!("{DONE}");
 }
 
+/// Dropping such an entry frees nothing, and the next reader would load a second copy.
+#[test]
+fn an_entry_a_window_holds_stays_in_the_cache() {
+    let cache = Lru::<Arc<Vec<RawMesh>>>::default();
+    cache.map.lock().unwrap().insert("a".into(), (mesh(1, 16), 7, 16));
+    let held = cache.map.lock().unwrap()["a"].0.clone();
+    assert_eq!(cache.evict("a", 7), None);
+    drop(held);
+    assert_eq!(cache.evict("a", 6), None, "used since the pass listed it");
+    assert_eq!(cache.evict("a", 7), Some(16));
+}
+
 #[test]
 fn source_cache_use_epoch_advances_on_activity() {
     let e0 = source_cache_use_epoch();

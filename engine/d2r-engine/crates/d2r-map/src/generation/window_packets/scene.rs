@@ -645,6 +645,21 @@ struct Lru<V> {
     map: Mutex<HashMap<String, (V, u64, i64)>>,
 }
 
+/// Whether a cached value has holders besides the cache.
+trait Shared {
+    fn shared(&self) -> bool;
+}
+impl<T> Shared for Arc<T> {
+    fn shared(&self) -> bool {
+        Arc::strong_count(self) > 1
+    }
+}
+impl<T, E> Shared for std::result::Result<Arc<T>, E> {
+    fn shared(&self) -> bool {
+        self.as_ref().is_ok_and(Shared::shared)
+    }
+}
+
 impl<V> Default for Lru<V> {
     fn default() -> Self {
         Self { map: Mutex::new(HashMap::new()) }
@@ -678,10 +693,14 @@ impl<V: Clone> Lru<V> {
     fn entries(&self, kind: usize, out: &mut Vec<(u64, usize, String, i64)>) {
         out.extend(self.lock().iter().map(|(k, e)| (e.1, kind, k.clone(), e.2)));
     }
-    /// Removes `key` when it was not used after `used`; returns its bytes.
-    fn evict(&self, key: &str, used: u64) -> Option<i64> {
+    /// Removes `key` when it was not used after `used` and nobody else holds its value; returns its bytes. A value a
+    /// window's packet still holds would stay in memory, and the next window would read a second copy beside it.
+    fn evict(&self, key: &str, used: u64) -> Option<i64>
+    where
+        V: Shared,
+    {
         let mut m = self.lock();
-        if m.get(key).is_some_and(|e| e.1 == used) { m.remove(key).map(|e| e.2) } else { None }
+        if m.get(key).is_some_and(|e| e.1 == used && !e.0.shared()) { m.remove(key).map(|e| e.2) } else { None }
     }
     /// Empties the map; returns its keys and bytes, and moves the map into `sink` (its values are
     /// freed where the sink is dropped).
@@ -776,9 +795,9 @@ fn imported_bytes(i: &Imported) -> i64 {
 ///   parked while the world is static. While windows are still wanted they stay: one window
 ///   reads several hundred of these files and its neighbours share most of them (hold15: a
 ///   2 s release during the ramp re-read 2146 entries, about 9 ms each);
-/// - `D2R_SRCCACHE_CAP_MIB` (default 0 = none): optional byte cap while producing, least
-///   recently used first out. hold17: 384 MiB re-read 5198 entries and delayed the near set by
-///   49 % at 1080p, so it is off.
+/// - `D2R_SRCCACHE_CAP_MIB` (default 0 = none): optional byte cap while producing, least recently used
+///   first out, of the entries no prepared window holds. Two windows alone read more than 512 MiB, in
+///   several passes: with that cap 3065 entries were read again (18 s of loading). So it is off.
 /// `D2R_SRCCACHE_RELEASE=0`: the caches stay for the session (former).
 mod srccache {
     use std::collections::HashSet;
@@ -800,7 +819,8 @@ mod srccache {
     static LAST_USE_MS: AtomicU64 = AtomicU64::new(0);
     static USE_EPOCH: AtomicU64 = AtomicU64::new(0);
     static SEQ: AtomicU64 = AtomicU64::new(1);
-    static EVICTING: Mutex<()> = Mutex::new(());
+    /// The time of the last cap pass.
+    static EVICTING: Mutex<Option<Instant>> = Mutex::new(None);
     static RELEASED_KEYS: Mutex<Option<HashSet<(usize, String)>>> = Mutex::new(None);
 
     fn epoch() -> Instant {
@@ -873,7 +893,12 @@ mod srccache {
         if !on() || cap == 0 || live_bytes() <= cap {
             return;
         }
-        let Ok(_one) = EVICTING.try_lock() else { return };
+        // What is left above the cap may all be in use: a pass per admission would find nothing.
+        let Ok(mut last) = EVICTING.try_lock() else { return };
+        if last.is_some_and(|t| t.elapsed().as_millis() < 100) {
+            return;
+        }
+        *last = Some(Instant::now());
         let caches = caches();
         let mut all = Vec::new();
         for (i, c) in caches.iter().enumerate() {
