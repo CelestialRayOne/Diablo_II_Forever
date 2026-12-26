@@ -858,7 +858,11 @@ fn esr_quests_act_5() {
     let door = player.find(OBJECT, 547);
     player.enter(&door, 128);
 
-    // Eve of Destruction.
+    destroy_baal(player);
+}
+
+/// Eve of Destruction and the next difficulty.
+fn destroy_baal(player: &mut Player) {
     player.warp(131);
     player.find(MONSTER, 543);
     for _ in 0..90 {
@@ -879,7 +883,10 @@ fn esr_quests_act_5() {
     player.slay(544);
     player.wait(12_000);
     player.completed(40, "Eve of Destruction");
-    player.find(OBJECT, 565);
+    // Tyrael opens the way home when he has spoken.
+    player.talk(0x209);
+    let home = player.find(OBJECT, 565);
+    player.enter(&home, 109);
     let mods = required("D2_SERVER_ESR_MODS_DIR");
     let mut source = DataRoot::native_d2r(&required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     let tables = NativeTables::read(&mut source).unwrap();
