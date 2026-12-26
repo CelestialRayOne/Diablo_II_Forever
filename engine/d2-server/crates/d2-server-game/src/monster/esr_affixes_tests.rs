@@ -20,6 +20,7 @@ fn a_faster_action_keeps_its_least_frames_and_every_hit() {
     // Ten steps at one a frame take nine frames.
     assert_eq!(shorter_action(2560, 256, 50, 1), 512);
     assert_eq!(shorter_action(2560, 256, 100, 9), 256, "already at the least");
+    assert_eq!(shorter_action(0x90 << 8, 0x9000, 50, 0), 0x9000, "already above the usual limit");
     let hits = |steps: &[usize]| (0..16).map(|step| steps.contains(&step)).collect::<Vec<_>>();
     assert_eq!(shorter_sequence(&hits(&[8]), 256, 50, 5), 512);
     let two = shorter_sequence(&hits(&[7, 8]), 256, 75, 1);

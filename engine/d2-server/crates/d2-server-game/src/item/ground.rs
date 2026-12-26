@@ -143,6 +143,9 @@ impl LootData {
             tables.load_native_items(&read(crate::properties::PROPERTY_GROUPS_MEMBER)?)?;
             tables.load_native_stash_flags(&mut read)?;
             tables.load_property_names(&mut read)?;
+            tables.merc_wear = super::hireling::merc_wear(
+                &read(native::MONSTATS_EXT)?, &read(crate::monster::live::combat::merc_load::HIRELING_MEMBER)?,
+            )?;
             super::runeword::load_native_crafting(&mut tables.runes, &read(super::runeword::RUNES_EXT)?)?;
         }
         tbl::parse_gems_and_sets(&mut tables, &read(tbl::GEMS_MEMBER)?, &read(tbl::SETS_MEMBER)?)?;
@@ -168,6 +171,9 @@ impl LootData {
         data.cube_recipes = super::cube::parse_cubemain(&read(super::cube::CUBEMAIN_MEMBER)?)?;
         let charstats = read(tbl::CHARSTATS_MEMBER)?;
         data.charstats = crate::preset_resources::table_records(&charstats, "charstats.bin", 0xC4)?.1.to_vec();
+        if data.tables.uses_d2r_schema() {
+            data.tables.two_handed_off_hand = data.charstats.chunks_exact(0xC4).map(|r| i16::from_le_bytes([r[0x4A], r[0x4B]])).collect();
+        }
         data.field = match archives.read(EXPFIELD_MEMBER).map_err(std::io::Error::other)? {
             Some(member) => Some(ExpField::parse(&member.bytes)?),
             None => None,

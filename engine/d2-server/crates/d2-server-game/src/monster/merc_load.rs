@@ -19,7 +19,7 @@ use crate::monster::unit_queue::QueuedMsg;
 pub(crate) const HIRELING_MEMBER: &str = r"data\global\excel\hireling.bin";
 const SKILLS_MEMBER: &str = r"data\global\excel\skills.bin";
 /// Packed hireling record size.
-const HIRELING_STRIDE: usize = 0x118;
+pub(crate) const HIRELING_STRIDE: usize = 0x118;
 /// Skill record size and offset of the 16-bit required level.
 const SKILLS_STRIDE: usize = 0x23C;
 const SKILLS_REQLEVEL: usize = 0x174;

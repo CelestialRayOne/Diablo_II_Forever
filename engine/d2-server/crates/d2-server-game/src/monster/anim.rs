@@ -167,12 +167,14 @@ pub(crate) struct SpeedStats {
 pub(crate) const DIMINISHED_STATS: [(u32, i32); 5] = [(93, 0x78), (99, 0x78), (105, 0x78), (102, 0x78), (96, 0x96)];
 
 /// Compute `base * value / (base + value)` with truncating 32-bit division.
+/// The original divides by zero at `-base`. That value counts as the slowest rate here.
 pub(crate) fn diminished(index: usize, value: i32) -> i32 {
     if value == 0 {
         return 0;
     }
     let base = DIMINISHED_STATS[index].1;
-    base.wrapping_mul(value) / base.wrapping_add(value)
+    let sum = base.wrapping_add(value);
+    base.wrapping_mul(value) / if sum == 0 { 1 } else { sum }
 }
 
 impl Default for SpeedStats {

@@ -269,10 +269,14 @@ pub(crate) fn roll_attack_hit(
     } else {
         100
     };
-    // The level sum must be nonzero for this division.
+    // Two units of level 0 get the lowest chance.
+    let levels = match defender_level.wrapping_add(attacker_level) {
+        0 => 1,
+        levels => levels,
+    };
     let chance = (2 * attacker_level)
         .wrapping_mul(factor)
-        .wrapping_div(defender_level.wrapping_add(attacker_level))
+        .wrapping_div(levels)
         .clamp(host.limits().hit_chance.0, host.limits().hit_chance.1.max(host.limits().hit_chance.0));
     let chance = host.modded_hit_chance(attacker, defender, rating, armor).unwrap_or(chance);
     let roll = (host.seed_mut(attacker).draw() % 100) as i32;

@@ -1045,6 +1045,8 @@ fn diminished_stats_follow_the_source_formula() {
     assert_eq!(anim::diminished(0, 20), 2400 / 140);
     assert_eq!(anim::diminished(0, -20), -2400 / 100);
     assert_eq!(anim::diminished(4, 50), 7500 / 200);
+    assert_eq!(anim::diminished(0, -0x78), -0x78 * 0x78, "a sum of zero must not end the game");
+    assert_eq!(live::combat::skills::diminishing(-6, 10, 20), 10);
     assert_eq!(anim::DIMINISHED_STATS.map(|(id, _)| id), [93, 99, 105, 102, 96]);
 }
 

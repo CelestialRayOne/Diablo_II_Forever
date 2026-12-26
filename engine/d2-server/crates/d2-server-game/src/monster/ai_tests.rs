@@ -98,6 +98,8 @@ pub(super) struct AiVector {
 }
 
 const MONSTER: UnitId = 1;
+/// A monster whose row says `petIgnore`.
+const TRAP: i32 = 900;
 const ROOM: u32 = 1;
 const TOWN: u32 = 2;
 const ADJACENT: [u32; 2] = [10, 11];
@@ -150,6 +152,12 @@ impl AiHost for ScriptedHost {
         } else {
             1
         }
+    }
+    fn unit_class(&self, unit: UnitId) -> i32 {
+        unit as i32
+    }
+    fn monster_stats(&self, class: i32) -> Option<MonStatsAi> {
+        (class == TRAP).then(|| MonStatsAi { flags: [0, 0, 8, 0], ..MonStatsAi::default() })
     }
     fn unit_act(&self, unit: UnitId) -> u8 {
         self.player(unit).map_or(0, |p| p.act)
@@ -395,6 +403,13 @@ fn any_speed_bonus_from_the_tables_is_taken_as_it_is() {
     }
     let expected = bonuses.map(|velocity| Call::PathOverride { path_type: 0, velocity, steps: 0 });
     assert_eq!(host.calls.into_inner(), expected);
+}
+
+#[test]
+fn pets_do_not_attack_an_ignored_class_for_their_owner() {
+    let host = ScriptedHost { v: &VECTORS[0], calls: RefCell::new(Vec::new()) };
+    assert!(super::ai_hire::ignored_by_pets(&host, TRAP as UnitId));
+    assert!(!super::ai_hire::ignored_by_pets(&host, MONSTER));
 }
 
 #[test]

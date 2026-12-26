@@ -161,7 +161,7 @@ fn every_skill_function_has_a_handler() {
         if row.srvdofunc <= 0 && row.srvstfunc <= 0 {
             continue;
         }
-        for by_monster in [false, true] {
+        for (by_monster, level) in [(false, 10), (true, 10), (false, 99), (true, 99)] {
             if by_monster && row.charclass < 7 && row.charclass >= 0 {
                 continue;
             }
@@ -181,13 +181,13 @@ fn every_skill_function_has_a_handler() {
                         OWNER
                     };
                     let target = ctx.spawn_monster_at_room_pos(OWNER, 0, (102, 100), 20, mode::NEUTRAL, 0, 0).unwrap();
-                    ctx.st.combat.set_player_skill(OWNER, skill, 10);
+                    ctx.st.combat.set_player_skill(OWNER, skill, level);
                     ctx.um(OWNER).set(cstat::MANA, 30_000 << 8);
                     ctx.um(caster).target = Some(if by_monster { OWNER } else { target });
                     ctx.st.combat.current_skill.insert(caster, skill);
                     let from = ctx.st.events.len();
                     let started = ctx.srv_start_skill(caster, skill);
-                    let done = row.srvdofunc <= 0 || ctx.dispatch_srvdofunc(caster, skill, 10, row.srvdofunc);
+                    let done = row.srvdofunc <= 0 || ctx.dispatch_srvdofunc(caster, skill, level, row.srvdofunc);
                     let notes = ctx.st.events[from..].iter()
                         .filter_map(|e| if let Event::Unported { what, .. } = *e { Some(what) } else { None }).collect::<Vec<_>>();
                     (started && done, notes)
@@ -203,7 +203,7 @@ fn every_skill_function_has_a_handler() {
                         idle.entry((by_monster, row.srvstfunc, row.srvdofunc)).or_default().push(skill);
                     }
                 }
-                Err(_) => panics.push((skill, by_monster, row.srvstfunc, row.srvdofunc)),
+                Err(_) => panics.push((skill, by_monster, level, row.srvstfunc, row.srvdofunc)),
             }
         }
     }
@@ -353,7 +353,8 @@ fn culling_strike_kills_weak_monsters() {
     });
 }
 
-/// Every monster of ESR lives next to a player for ten seconds.
+/// Every monster of ESR lives near a player for ten seconds: beside it, at a distance and in each difficulty.
+/// No number of its rows may end the game.
 #[test]
 #[ignore = "requires ESR's package"]
 fn every_monster_can_fight() {
@@ -363,8 +364,10 @@ fn every_monster_can_fight() {
     let mut missing = std::collections::BTreeMap::<&'static str, Vec<i32>>::new();
     let (mut panics, mut absent, mut passive) = (Vec::new(), 0, Vec::new());
     let only = std::env::var("ESR_MONSTER").ok().map(|s| s.split(',').map(|c| c.parse().unwrap()).collect::<Vec<i32>>());
-    for class in only.clone().unwrap_or_else(|| (0..2000).collect()) {
-        let live = LiveGame { difficulty: 2, expansion: true, multiplayer: true };
+    let classes = only.clone().unwrap_or_else(|| (0..2000).collect());
+    let places = [(2u8, 4), (0, 12), (1, 18), (2, 12)];
+    for (class, (difficulty, distance)) in classes.into_iter().flat_map(|class| places.map(|place| (class, place))) {
+        let live = LiveGame { difficulty, expansion: true, multiplayer: true };
         let Ok(rules) = combat.summon.classes.as_ref().unwrap().rules(class, live) else {
             absent += 1;
             continue;
@@ -391,12 +394,12 @@ fn every_monster_can_fight() {
             }
             let (now, first) = (area.st.frame, area.st.units.len());
             area.with_ctx(|ctx| {
-                if let Some(id) = ctx.spawn_monster_at_room_pos(OWNER, 0, (104, 100), class, mode::NEUTRAL, 0, 0) {
+                if let Some(id) = ctx.spawn_monster_at_room_pos(OWNER, 0, (100 + distance, 100), class, mode::NEUTRAL, 0, 0) {
                     ctx.set_event_kind(id, crate::monster::live::EVENT_AI_THINK, now + 1, 0, 0);
                 }
             });
             if area.st.units.len() == first {
-                return (-1, false, Default::default());
+                return (-1, distance > 4, Default::default());
             }
             let ai = area.st.units[first].ai.as_ref().map_or(-1, |ai| i32::from(ai.stats.ai));
             let mut acted = false;
@@ -425,7 +428,7 @@ fn every_monster_can_fight() {
                     passive.push((ai, class));
                 }
             }
-            Err(_) => panics.push(class),
+            Err(_) => panics.push((class, difficulty, distance)),
         }
     }
     for (note, classes) in &missing {
@@ -439,6 +442,7 @@ fn every_monster_can_fight() {
         println!("IDLE ai {ai}: {} {:?}", classes.len(), &classes[..classes.len().min(8)]);
     }
     println!("PANICS {panics:?}, {absent} numbers without a monster");
+    assert!(panics.is_empty());
 }
 
 /// Who hits whom decides how much of the damage counts, from `DifficultyLevels.txt`.

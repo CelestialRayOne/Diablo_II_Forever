@@ -586,3 +586,50 @@ fn esr_data_archaeology_perks_change_crafts() {
         assert_eq!(super::runeword::calculate_runeword(t, item).is_some(), works);
     }
 }
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_the_warlock_holds_a_two_handed_weapon_beside_a_grimoire() {
+    use super::equip::{Wearer, body, equip_action_skip_requirements, find_best_body_loc};
+    let tables = &DATA.tables;
+    let make = |code: &[u8; 4], loc| make_item(tables, 1, code, mode::EQUIPMENT, 0, loc);
+    let action = |held: &Item, new: &Item, loc, class| equip_action_skip_requirements(tables, loc, new, std::slice::from_ref(held), class);
+    let staff = make(b"sst ", body::RIGHT_ARM);
+    let grimoire = make(b"wa1 ", body::LEFT_ARM);
+    let shield = make(b"buc ", body::LEFT_ARM);
+    let bow = make(b"sbw ", body::RIGHT_ARM);
+    let sword = make(b"ssd ", body::LEFT_ARM);
+    let (warlock, sorceress) = (7, 1);
+    let only = i32::from(tables.two_handed_off_hand[7]);
+    assert!(only > 0 && tables.is_a(grimoire.class_id, only) && !tables.is_a(shield.class_id, only));
+    // 1 puts the item beside the other one, 2 needs that one taken off.
+    assert_eq!(action(&staff, &grimoire, body::LEFT_ARM, warlock), 1);
+    assert_eq!(action(&grimoire, &staff, body::RIGHT_ARM, warlock), 1);
+    assert_eq!(action(&staff, &shield, body::LEFT_ARM, warlock), 2, "only a grimoire");
+    assert_eq!(action(&bow, &grimoire, body::LEFT_ARM, warlock), 2, "only a melee weapon");
+    assert_eq!(action(&staff, &sword, body::LEFT_ARM, warlock), 2, "never two weapons");
+    assert_eq!(action(&staff, &shield, body::LEFT_ARM, sorceress), 2);
+    let wearer = Wearer { class_id: warlock, level: 99, strength: 999, dexterity: 999, perks: 0, weapon_req_percent: 0, expansion: true };
+    let identified = |mut item: Item| { item.flags |= generate::flag::IDENTIFIED; item };
+    let (grimoire, shield) = (identified(grimoire), identified(shield));
+    assert_eq!(find_best_body_loc(tables, &grimoire, std::slice::from_ref(&staff), &wearer), body::LEFT_ARM);
+    assert_eq!(find_best_body_loc(tables, &shield, &[staff], &wearer), 0);
+}
+
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_hirelings_hold_what_their_monster_row_names() {
+    use super::hireling::{merc_can_equip_type, merc_equip_body_loc};
+    let tables = &DATA.tables;
+    let make = |code: &[u8; 4]| make_item(tables, 1, code, mode::CURSOR, 0, 0);
+    let may = |class, code: &[u8; 4]| merc_can_equip_type(tables, class, &make(code));
+    let (rogue, wolf, barbarian) = (271, 359, 561);
+    assert!(may(rogue, b"sbw ") && may(rogue, b"aqv "));
+    assert!(may(rogue, b"am1 "), "her class's own bow");
+    assert!(may(wolf, b"ssd ") && !may(wolf, b"2hs ") && may(wolf, b"buc "));
+    assert!(may(barbarian, b"2hs ") && may(barbarian, b"ssd ") && !may(barbarian, b"hax "));
+    assert!(may(barbarian, b"ba1 ") && !may(barbarian, b"dr1 ") && !may(wolf, b"ba1 "), "class helms");
+    assert_eq!(merc_equip_body_loc(tables, rogue, &make(b"aqv "), &[]), 5);
+    assert_eq!(merc_equip_body_loc(tables, wolf, &make(b"buc "), &[]), 5);
+    assert_eq!(merc_equip_body_loc(tables, wolf, &make(b"ssd "), &[]), 4);
+}

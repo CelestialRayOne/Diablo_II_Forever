@@ -85,6 +85,7 @@ pub(crate) mod item_type {
     pub(crate) const MISSILE_POTION: i32 = 38;
     pub(crate) const BODY_PART: i32 = 40;
     pub(crate) const WEAPON: i32 = 45;
+    pub(crate) const MELEE_WEAPON: i32 = 46;
     pub(crate) const ANY_ARMOR: i32 = 50;
     pub(crate) const MISCELLANEOUS: i32 = 52;
     pub(crate) const SOCKET_FILLER: i32 = 53;
@@ -593,6 +594,10 @@ pub(crate) struct ItemTables {
     pub(crate) gem_offsets: std::collections::BTreeMap<i32, usize>,
     /// Set rows with membership assigned during loading.
     pub(crate) set_defs: Vec<SetDef>,
+    /// The item type each class may hold beside a two-handed melee weapon (`TwoHandedOffHandRestrictItemType`).
+    pub(crate) two_handed_off_hand: Vec<i16>,
+    /// What each hireling's monster class may hold; empty without the native tables.
+    pub(crate) merc_wear: std::collections::BTreeMap<i32, super::hireling::MercWear>,
 }
 
 /// Set member count, eight partial bonus slots from 0x10 and eight full bonus slots from 0x90.
@@ -878,6 +883,8 @@ impl ItemTables {
             gems: Vec::new(),
             gem_offsets: std::collections::BTreeMap::new(),
             set_defs: Vec::new(),
+            two_handed_off_hand: Vec::new(),
+            merc_wear: Default::default(),
         };
         tables.build_equivalence();
         Ok(tables)
@@ -910,6 +917,8 @@ impl ItemTables {
             gems: Vec::new(),
             gem_offsets: std::collections::BTreeMap::new(),
             set_defs: Vec::new(),
+            two_handed_off_hand: Vec::new(),
+            merc_wear: Default::default(),
         };
         tables.build_equivalence();
         tables
