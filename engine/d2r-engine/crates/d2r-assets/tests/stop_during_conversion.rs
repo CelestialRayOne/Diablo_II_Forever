@@ -6,6 +6,7 @@
 
 use d2r_assets::prepared::{Cache, ExtractedRoots, Inputs, Mode, Outputs, Preparer};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// A conversion of ITEMS items of STEP each (50 s in all), checking the stop request per item like
@@ -13,6 +14,8 @@ use std::time::{Duration, Instant};
 struct Slow;
 const ITEMS: usize = 10_000;
 const STEP: Duration = Duration::from_millis(5);
+/// Items worked on after the stop was asked for.
+static LATE: AtomicUsize = AtomicUsize::new(0);
 
 impl Preparer for Slow {
     fn kind(&self) -> String {
@@ -31,6 +34,9 @@ impl Preparer for Slow {
                 out.put_streamed(&format!("part{i:05}"), a.to_vec())?;
             }
             std::thread::sleep(STEP);
+            if d2r_assets::stop::requested() {
+                LATE.fetch_add(1, Ordering::SeqCst);
+            }
         }
         out.put("done", b"1".to_vec())
     }
@@ -58,9 +64,8 @@ fn exit_during_conversion_returns_bounded_and_leaves_no_entry() {
     let job = std::thread::spawn(move || Cache::open(&c, Mode::On).unwrap().ensure(&Slow, &ExtractedRoots(vec![g])).map(|_| ()));
 
     // The conversion is running and has streamed parts into its temporary folder.
-    let t = Instant::now();
     let mut seen_tmp = false;
-    while t.elapsed() < Duration::from_secs(20) && !seen_tmp {
+    while !job.is_finished() && !seen_tmp {
         std::thread::sleep(Duration::from_millis(50));
         let mut n = Vec::new();
         names(&cache_dir, &mut n);
@@ -74,7 +79,8 @@ fn exit_during_conversion_returns_bounded_and_leaves_no_entry() {
     let asked = Instant::now();
     let r = job.join().unwrap();
     let took = asked.elapsed();
-    assert!(took < Duration::from_secs(2), "the conversion ends within 2 s of the request (took {took:?}; the whole conversion is 50 s)");
+    assert!(LATE.load(Ordering::SeqCst) <= 1, "the item in work is the last one");
+    assert!(took < Duration::from_secs(20), "the conversion ends soon after the request (took {took:?}; the whole conversion is 50 s)");
     let e = r.expect_err("a stopped conversion is an error, not an entry");
     assert!(e.0.contains(d2r_assets::stop::STOPPED) && e.0.contains("not published"), "{}", e.0);
 

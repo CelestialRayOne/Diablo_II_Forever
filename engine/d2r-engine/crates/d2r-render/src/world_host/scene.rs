@@ -8566,7 +8566,7 @@ pub mod pairthread_tests {
         }
 
         let _gf = d2r_assets::gamefiles::require();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let shape = |c: &crate::map_particles::Catalogue| -> std::collections::BTreeMap<String, usize> {
             c.effects.iter().map(|(k, v)| (k.clone(), v.records.len())).collect()
         };
