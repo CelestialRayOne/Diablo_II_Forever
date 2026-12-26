@@ -24,7 +24,7 @@ impl Skill {
     }
 }
 
-fn read_table(name: &str) -> Vec<BTreeMap<String, String>> {
+pub(super) fn read_table(name: &str) -> Vec<BTreeMap<String, String>> {
     let path = required("D2_SERVER_ESR_MODS_DIR").join("esr/data/global/excel").join(name);
     let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
     let mut lines = text.lines();
@@ -55,11 +55,11 @@ fn gear(class: usize, skill: &Skill) -> [&'static str; 2] {
     }
 }
 
-struct Player {
-    control: Control,
-    wire: Wire,
-    name: &'static str,
-    owner: u32,
+pub(super) struct Player {
+    pub(super) control: Control,
+    pub(super) wire: Wire,
+    pub(super) name: &'static str,
+    pub(super) owner: u32,
     /// The items in the hands.
     worn: BTreeMap<u32, u32>,
     /// The states that began and did not end, by their ids.
@@ -67,21 +67,21 @@ struct Player {
 }
 
 impl Player {
-    fn debug(&mut self, mut operation: Value) -> Value {
+    pub(super) fn debug(&mut self, mut operation: Value) -> Value {
         operation["name"] = json!(self.name);
         self.control.debug(operation)
     }
 
-    fn guid(&mut self, operation: Value) -> u32 {
+    pub(super) fn guid(&mut self, operation: Value) -> u32 {
         self.debug(operation)["guid"].as_u64().unwrap() as u32
     }
 
-    fn wait(&mut self, ms: u64) {
+    pub(super) fn wait(&mut self, ms: u64) {
         self.wire.settle(Duration::from_millis(ms));
     }
 
     /// The steps of all units since the last call.
-    fn steps(&mut self) -> Vec<String> {
+    pub(super) fn steps(&mut self) -> Vec<String> {
         let steps: Vec<_> = self.debug(json!({"op": "trace"}))["lines"].as_str().unwrap().lines().map(String::from).collect();
         let own = format!("0:{}", self.owner);
         for step in &steps {
@@ -94,7 +94,7 @@ impl Player {
         steps
     }
 
-    fn at(&mut self) -> (u16, u16) {
+    pub(super) fn at(&mut self) -> (u16, u16) {
         let at = self.debug(json!({"op": "player"}));
         (at["x"].as_u64().unwrap() as u16, at["y"].as_u64().unwrap() as u16)
     }
@@ -133,7 +133,7 @@ impl Player {
         }
     }
 
-    fn refill(&mut self) {
+    pub(super) fn refill(&mut self) {
         for stat in [6, 7, 8, 9] {
             self.debug(json!({"op": "stat", "stat": stat, "set": 30_000 << 8}));
         }
@@ -142,6 +142,12 @@ impl Player {
 
 /// Joins an own server with a level 99 character that knows every skill of its class.
 fn veteran(class: usize, difficulty: &str) -> Player {
+    // Hell is open to it.
+    veteran_with(class, difficulty, |save| save.head.header.progression = 10)
+}
+
+/// The same with changes to its save.
+pub(super) fn veteran_with(class: usize, difficulty: &str, edit: impl FnOnce(&mut D2rSave)) -> Player {
     let name = CLASSES[class];
     let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
     let (control, address) = Control::spawn_game(&game, &mods, difficulty);
@@ -154,8 +160,6 @@ fn veteran(class: usize, difficulty: &str) -> Player {
     save.items.player.count = 0;
     save.skills.ranks.fill(20);
     save.head.header.level = 99;
-    // Hell is open to it.
-    save.head.header.progression = 10;
     for stat in &mut save.stats.stats {
         match stat.id {
             0..=3 => stat.value = Some(500),
@@ -164,6 +168,7 @@ fn veteran(class: usize, difficulty: &str) -> Player {
             _ => {}
         }
     }
+    edit(&mut save);
     let mut wire = Wire::connect(address);
     let owner = wire.join(name, class as u8, &save.encode_extended(tables.save_tables()).unwrap(), false);
     wire.settle(Duration::from_millis(500));
