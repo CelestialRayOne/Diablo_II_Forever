@@ -41,7 +41,8 @@ use d2_bnet::{
 };
 use d2_transport::{PeerStream, TransportPolicy, udp::validate_endpoint_ip};
 
-const MAX_CONNECTIONS: usize = 256;
+/// The 512 players of 64 full games keep two connections each; the rest is for those who come back.
+pub(crate) const MAX_CONNECTIONS: usize = 1200;
 const INCOMPLETE_TIMEOUT: Duration = Duration::from_secs(30);
 // A final reply on a QUIC stream must reach the peer before the stream is dropped.
 const FINAL_DRAIN: Duration = Duration::from_secs(2);

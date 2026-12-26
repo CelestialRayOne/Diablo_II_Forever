@@ -51,6 +51,7 @@ struct Totals {
     rtt_ms: Vec<f32>,
     /// How often players came back over a new connection.
     returns: u64,
+    returns_leaving: u64,
     errors: Vec<String>,
 }
 
@@ -153,6 +154,7 @@ fn play(session: &mut Session, plan: &Plan, seed: u64, end: Instant, out: &mut T
             return Err("never finished loading".into());
         }
         if now >= end && !leaving {
+            out.returns = session.link_watch().map_or(0, |line| line.returns());
             session.send(Command::Leave).map_err(e("leave"))?;
             leaving = true;
         }
@@ -378,7 +380,7 @@ fn bot(plan: &Plan, i: usize, gate: &Barrier, start: &Barrier, out: &Mutex<Total
         let end = Instant::now() + Duration::from_secs(plan.secs);
         mine.joined += 1;
         let played = play(&mut s, plan, seed, end, &mut mine);
-        mine.returns = s.link_watch().map_or(0, |line| line.returns());
+        mine.returns_leaving = s.link_watch().map_or(0, |line| line.returns()) - mine.returns;
         played
     });
     match result {
@@ -390,6 +392,7 @@ fn bot(plan: &Plan, i: usize, gate: &Barrier, start: &Barrier, out: &Mutex<Total
     all.finished += mine.finished;
     all.bytes += mine.bytes;
     all.returns += mine.returns;
+    all.returns_leaving += mine.returns_leaving;
     all.kills += mine.kills;
     all.deaths += mine.deaths;
     all.reached_moor += mine.reached_moor;
@@ -444,8 +447,8 @@ fn main() {
     let pct = |p: f64| t.rtt_ms.get(((t.rtt_ms.len() as f64 - 1.0).max(0.0) * p) as usize).copied().unwrap_or(-1.0);
     let errors: Vec<String> = t.errors.iter().take(4).map(|x| format!("{x:?}")).collect();
     println!(
-        "{{\"players\":{},\"joined\":{},\"finished\":{},\"reached_moor\":{},\"kills\":{},\"deaths\":{},\"monsters_seen\":{},\"bytes\":{},\"pings\":{},\"rtt_p50\":{:.1},\"rtt_p95\":{:.1},\"rtt_p99\":{:.1},\"rtt_max\":{:.1},\"returns\":{},\"errors\":{},\"first_errors\":[{}]}}",
+        "{{\"players\":{},\"joined\":{},\"finished\":{},\"reached_moor\":{},\"kills\":{},\"deaths\":{},\"monsters_seen\":{},\"bytes\":{},\"pings\":{},\"rtt_p50\":{:.1},\"rtt_p95\":{:.1},\"rtt_p99\":{:.1},\"rtt_max\":{:.1},\"returns\":{},\"returns_leaving\":{},\"errors\":{},\"first_errors\":[{}]}}",
         plan.players, t.joined, t.finished, t.reached_moor, t.kills, t.deaths, t.monsters_seen, t.bytes,
-        t.rtt_ms.len(), pct(0.5), pct(0.95), pct(0.99), pct(1.0), t.returns, t.errors.len(), errors.join(",")
+        t.rtt_ms.len(), pct(0.5), pct(0.95), pct(0.99), pct(1.0), t.returns, t.returns_leaving, t.errors.len(), errors.join(",")
     );
 }
