@@ -101,7 +101,10 @@ try:
                     if os.environ.get("ESR_WARP"):
                         time.sleep(float(os.environ.get("ESR_WARP_S","12"))); server.send({"cmd":"debug","op":"warp","name":name,"level":int(os.environ["ESR_WARP"])}); say("warped")
                     for op in os.environ.get("ESR_DEBUG","").split(";"):  # "seconds {json};…" after the join
-                        if op.strip(): wait,cmd=op.strip().split(" ",1); time.sleep(float(wait)); debug(json.loads(cmd))
+                        if not op.strip(): continue
+                        wait,cmd=op.strip().split(" ",1)
+                        try: client.wait(timeout=float(wait)); break  # an ended client leaves its slot at once
+                        except subprocess.TimeoutExpired: debug(json.loads(cmd))
             rc=client.wait(timeout=cap+30 if joined else 1)
         except subprocess.TimeoutExpired: say("client did not end; stopping it")
 finally:
