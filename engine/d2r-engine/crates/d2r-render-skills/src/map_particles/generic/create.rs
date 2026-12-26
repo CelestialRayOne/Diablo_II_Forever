@@ -2,8 +2,9 @@
 use super::{Create, Ctx, Launch, Registry, Tables};
 use crate::map_particles::castapi::{modelmissile, CastInput};
 use crate::map_particles::cast::{
-    caster_programs, explosion_plan, overlay_on_caster, hd_missile, int, missile_unit_plan_at, sorceress_hit_overlay_plan, wall_hit_missiles, Creation, MissilePlan, Read, SubPlan, SubRole, MISSILES_TXT, SKILLS_TXT,
+    caster_programs, explosion_plan, overlay_on_caster, hd_missile, int, missile_unit_plan_at, sorceress_hit_overlay_plan, wall_hit_missiles, CasterPlan, Creation, MissilePlan, Read, SubPlan, SubRole, MISSILES_TXT, SKILLS_TXT,
 };
+use crate::map_particles::entity_vfx::EntityVfx;
 use crate::map_particles::diablo::{classic_subtiles_per_frame, CLASSIC_HZ};
 use crate::skill_identity::retail;
 
@@ -269,6 +270,20 @@ pub(crate) fn table_chain(cx: &Ctx, creation: Creation, column: &str, extra_vel:
     table_chain_with_options(cx, creation, column, extra_vel, false)
 }
 
+/// The overlays of a cast: start function 15 shows its prgoverlay along with the castoverlay.
+fn start_overlays(read: Read, s: &std::collections::BTreeMap<String, String>) -> Result<Option<(CasterPlan, Vec<EntityVfx>)>, String> {
+    let cast = caster_programs(read, s)?;
+    let Some(channel) = s.get("prgoverlay").filter(|v| !v.is_empty() && int(s, "cltstfunc") == Some(15)) else { return Ok(cast) };
+    let (caster, programs) = overlay_on_caster(read, s, channel)?;
+    Ok(Some(match cast {
+        Some((first, mut all)) => {
+            all.extend(programs);
+            (first, all)
+        }
+        None => (caster, programs),
+    }))
+}
+
 fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_vel: i32, allow_empty: bool) -> Result<MissilePlan, String> {
     let (read, s, skill, lvl) = (cx.read, cx.skill, cx.id, cx.lvl as i32);
     let name = cx.name.to_string();
@@ -407,19 +422,7 @@ fn table_chain_with_options(cx: &Ctx, creation: Creation, column: &str, extra_ve
             }
         }
     }
-    // Start function 15 shows its prgoverlay along with the overlay of the cast.
-    let channel = s.get("prgoverlay").filter(|v| !v.is_empty() && int(s, "cltstfunc") == Some(15) && !retail(skill));
-    let overlays = caster_programs(read, s).and_then(|cast| {
-        let Some(channel) = channel else { return Ok(cast) };
-        let (caster, programs) = overlay_on_caster(read, s, channel)?;
-        Ok(Some(match cast {
-            Some((first, mut all)) => {
-                all.extend(programs);
-                (first, all)
-            }
-            None => (caster, programs),
-        }))
-    });
+    let overlays = if retail(skill) { caster_programs(read, s) } else { start_overlays(read, s) };
     match overlays {
         Ok(Some((caster, programs))) => {
             plan.caster = Some(caster);
@@ -506,6 +509,26 @@ mod tests {
         assert_eq!((plan.creation, plan.missile.as_str(), plan.vel, plan.range_frames), (Creation::Single, "genbolt", 16 + 8 * 8 / 8, 30.0));
         assert!(plan.subs.is_empty(), "cltmissile naming the same missile adds nothing");
         assert_eq!(plan.program, "fx/bolt.particles");
+    }
+
+    #[test]
+    fn start_function_15_adds_its_overlay_to_the_overlay_of_the_cast() {
+        let mut files = files();
+        let entity = |name: &str| serde_json::json!({"entities": [{"name": "root", "components": [{"type": "VfxDefinitionComponent", "filename": name}]}]}).to_string().into_bytes();
+        files.insert(crate::map_particles::castapi::castoverlay::OVERLAY_TXT.into(), b"overlay\tCharacter\ncast\tcommon\nchannel\tcommon\n".to_vec());
+        files.insert("data/hd/overlays/common/cast.json".into(), entity("fx/cast.particles"));
+        files.insert("data/hd/overlays/common/channel.json".into(), entity("fx/channel.particles"));
+        let rows = "skill\t*Id\tsrvmissile\tcltstfunc\tcastoverlay\tprgoverlay\na\t901\tgenbolt\t15\tcast\tchannel\nb\t902\tgenbolt\t15\t\tchannel\nc\t903\tgenbolt\t1\tcast\tchannel\n";
+        files.insert(SKILLS_TXT.into(), rows.into());
+        let read = |rel: &str| files.get(rel).cloned().ok_or(format!("{rel}: missing"));
+        let tables = Tables::read(&read).unwrap();
+        let shown = |skill| {
+            let (_, programs) = start_overlays(&read, tables.skill(skill).unwrap()).unwrap().unwrap();
+            programs.into_iter().map(|vfx| vfx.program).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(901), ["fx/cast.particles", "fx/channel.particles"]);
+        assert_eq!(shown(902), ["fx/channel.particles"]);
+        assert_eq!(shown(903), ["fx/cast.particles"]);
     }
 
     #[test]

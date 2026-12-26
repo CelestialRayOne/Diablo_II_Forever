@@ -2274,6 +2274,28 @@ mod tests {
     }
 
     #[test]
+    fn a_skull_and_an_imps_flame_vary_by_monster_and_flame() {
+        assert_eq!([148, 149, 150].map(body_part), [Some(10), Some(11), None]);
+
+        let plan = |name: &str, vel, range| {
+            let mut plan = super::super::diabclip::clip_plan(71, name, "", 1.0);
+            (plan.missile, plan.vel, plan.range_frames) = (name.to_owned(), vel, range);
+            plan
+        };
+        let (first, second) = (plan("one", 20, 30.0), MonsterMissileSpec::Particle(plan("two", 10, 90.0)));
+        let mut seed = super::super::diablight::Seed { low: 7, high: 666 };
+        let flames: Vec<_> = (0..64).map(|_| imp_flame(&first, Some(&second), &mut seed)).collect();
+        assert!(["one", "two"].iter().all(|name| flames.iter().any(|flame| flame.missile == *name)));
+        assert!(flames.iter().all(|flame| flame.range_frames == 30.0), "both live as long as the first");
+        let speed = |vel: i32| classic_subtiles_per_frame(vel) * 2.0 * CLASSIC_HZ;
+        for flame in &flames {
+            let vel = if flame.missile == "one" { 20 } else { 10 };
+            assert!((vel - 2..=vel + 2).any(|vel| flame.speed_world_per_s == speed(vel)), "{}", flame.speed_world_per_s);
+        }
+        assert!((0..64).all(|_| imp_flame(&first, None, &mut seed).missile == "one"));
+    }
+
+    #[test]
     fn monster_pack_missiles_excludes_dummy_and_includes_bosses() {
         assert!(!MONSTER_PACK_MISSILES.contains(&"mummy1"), "mummy1 is a 0-layer dummy");
         for want in [

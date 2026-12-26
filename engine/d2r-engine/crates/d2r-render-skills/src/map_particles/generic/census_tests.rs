@@ -55,6 +55,8 @@ fn mod_cast_overlays_resolve() {
         for overlay in row.get("castoverlay").into_iter().chain(channel).filter(|name| !name.is_empty()) {
             match crate::map_particles::cast::overlay_on_caster(&read, row, overlay) {
                 Ok(_) => drawn += 1,
+                // The definition itself is empty.
+                Err(e) if e.ends_with("no program") => {}
                 Err(e) => missing.push(format!("{:?} {overlay}: {e}", row.get("skill"))),
             }
         }
