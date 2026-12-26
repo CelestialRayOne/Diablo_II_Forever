@@ -91,7 +91,7 @@ impl Player {
         let own = format!("0:{}", self.owner);
         for step in &steps {
             match step.split(' ').collect::<Vec<_>>()[..] {
-                [_, "state", who, state] if who == own => _ = self.states.insert(state.into()),
+                [_, "state", who, state, ..] if who == own => _ = self.states.insert(state.into()),
                 [_, "end", who, state] if who == own => _ = self.states.remove(state),
                 _ => {}
             }
@@ -130,17 +130,10 @@ impl Player {
         }
     }
 
-    /// A zombie that nothing kills. A pet may be faster than the call that gives it its life.
+    /// A zombie that nothing kills.
     fn enemy(&mut self, dx: i32, dy: i32) -> Option<u32> {
-        for _ in 0..10 {
-            let spawned = self.control.debug_quietly(json!({"op": "spawn-monster", "name": self.name, "class": ZOMBIE, "dx": dx, "dy": dy}))?;
-            let guid = spawned["guid"].as_u64().unwrap() as u32;
-            let made = self.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
-            if made["mode"] != 0 && made["mode"] != 12 {
-                return Some(guid);
-            }
-        }
-        panic!("every enemy dies at once");
+        let spawned = self.control.debug_quietly(json!({"op": "spawn-monster", "name": self.name, "class": ZOMBIE, "dx": dx, "dy": dy, "life": LIFE}))?;
+        Some(spawned["guid"].as_u64().unwrap() as u32)
     }
 
     /// Holds the right button on `target` for a while, as a player does.
@@ -311,6 +304,8 @@ fn use_every_skill(class: usize) {
             // Dragon Tail's explosion is only shown by the client; the server deals its damage at once.
             .filter(|_| skill.text("srvdofunc") != "50").filter_map(|column| at(&missiles, column)).collect();
         let (aura, on_target, summon) = (at(&states, "aurastate"), at(&states, "auratargetstate"), at(&monsters, "summon"));
+        // Find Treasure and the like use up the corpse.
+        let opened = states.iter().position(|state| state == "corpse_noselect").map(|at| at.to_string()).filter(|_| skill.is("TargetCorpse"));
         let promised = !own_missiles.is_empty() || aura.is_some() || on_target.is_some() || summon.is_some();
         // An aura runs while it is selected, without a use.
         let used = skill.is("aura") || steps.iter().any(|step| step.ends_with(&format!(" skill {owned} {}", skill.id)));
@@ -321,7 +316,7 @@ fn use_every_skill(class: usize) {
             match word[1] {
                 "missile" => word[2] == owned && own_missiles.iter().any(|own| own == word[3]),
                 // Some give their state to the demons.
-                "state" => (word[2] == owned || skill.is("requirespettype") && !enemy()) && is(&aura) || enemy() && is(&on_target),
+                "state" => (word[2] == owned || skill.is("requirespettype") && !enemy()) && is(&aura) || enemy() && is(&on_target) || !promised && is(&opened),
                 "unit" => is(&summon),
                 "life" => !promised && enemy() && word[3].parse::<i32>().unwrap() > word[4].parse().unwrap(),
                 _ => false,
@@ -459,7 +454,7 @@ fn mercenaries_fight(act: usize) {
                 let used = aura || steps.iter().any(|step| step.ends_with(&format!(" skill {merc} {id}")));
                 !(used && steps.iter().map(word).any(|word| match &word[1..] {
                     [what, who, number, ..] if what == "missile" => *who == merc && shots.contains(&Some(number.clone())),
-                    [what, _, number] if what == "state" => marks.contains(&Some(number.clone())),
+                    [what, _, number, ..] if what == "state" => marks.contains(&Some(number.clone())),
                     _ => false,
                 }))
             });

@@ -94,7 +94,7 @@ impl LiveWorld {
                 for i in 0..count as i32 {
                     // Rows of seven beside the hero.
                     let offset = [4 + 2 * (i / 7), 2 * (i % 7) - 6];
-                    let made = self.debug_command(peer, &DebugCommand::SpawnMonster { class, offset, dead: false });
+                    let made = self.debug_command(peer, &DebugCommand::SpawnMonster { class, offset, dead: false, life: None });
                     // Later ones may find no room.
                     if i == 0 {
                         made?;

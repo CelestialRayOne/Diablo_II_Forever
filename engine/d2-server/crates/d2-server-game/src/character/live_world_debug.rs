@@ -24,6 +24,7 @@ pub enum DebugCommand {
         class: i32,
         offset: [i32; 2],
         dead: bool,
+        life: Option<i32>,
     },
     /// One or more dead monster corpses (`mode::DEAD` = 12) of MonStats row `class` at either
     /// explicit `position` or the player's position moved by `offset`.
@@ -89,11 +90,12 @@ impl LiveWorld {
                 class,
                 offset,
                 dead,
+                life,
             } => {
                 if dead {
                     self.debug_spawn_corpse(index, class, offset, None, 1)
                 } else {
-                    self.debug_spawn_monster(index, class, offset)
+                    self.debug_spawn_monster(index, class, offset, life)
                 }
             }
             DebugCommand::SpawnCorpse {
@@ -140,14 +142,7 @@ impl LiveWorld {
                 self.debug_monster(guid)
             }
             DebugCommand::Monster { guid, life } => {
-                if let Some(life) = life {
-                    self.area.with_game_ctx(Some(&mut self.game), |ctx| {
-                        if let Some(monster) = ctx.find_monster(guid) {
-                            ctx.um(monster).set(stat::MAXHP, life);
-                            ctx.um(monster).set(stat::HITPOINTS, life);
-                        }
-                    });
-                }
+                self.debug_life(guid, life);
                 self.debug_monster(guid)
             }
             DebugCommand::Trace => Ok(vec![("lines", DebugValue::Text(self.read_trace().join("\n")))]),
@@ -175,6 +170,7 @@ impl LiveWorld {
         index: usize,
         class: i32,
         offset: [i32; 2],
+        life: Option<i32>,
     ) -> Result<DebugReply, String> {
         if !self.area.has_monstats_row(class) {
             return Err(format!("no monster class {class}"));
@@ -183,7 +179,19 @@ impl LiveWorld {
         let guid = self
             .spawn_quest_monster(class, Some(room), x + offset[0], y + offset[1])
             .ok_or_else(|| format!("no monster of class {class} was placed"))?;
+        self.debug_life(guid, life);
         self.debug_monster(guid)
+    }
+
+    fn debug_life(&mut self, guid: u32, life: Option<i32>) {
+        if let Some(life) = life {
+            self.area.with_game_ctx(Some(&mut self.game), |ctx| {
+                if let Some(monster) = ctx.find_monster(guid) {
+                    ctx.um(monster).set(stat::MAXHP, life);
+                    ctx.um(monster).set(stat::HITPOINTS, life);
+                }
+            });
+        }
     }
 
     fn debug_spawn_corpse(

@@ -87,7 +87,12 @@ impl LiveWorld {
             }
             let none = BTreeSet::new();
             let old = reader.units.get(&unit.id).map_or(&none, |before| &before.states);
-            reader.lines.extend(now.states.difference(old).map(|state| format!("{frame} state {who} {state}")));
+            for state in now.states.difference(old) {
+                // The frames it lasts; 0 without an end.
+                let timed = unit.states.lists.iter().rev().find(|list| list.state == *state).filter(|list| list.flags & 2 != 0);
+                let left = timed.map_or(0, |list| list.timeout.wrapping_sub(frame as i32));
+                reader.lines.push(format!("{frame} state {who} {state} {left}"));
+            }
             reader.lines.extend(old.difference(&now.states).map(|state| format!("{frame} end {who} {state}")));
             seen.insert(unit.id, now);
         }
