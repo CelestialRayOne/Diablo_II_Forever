@@ -4839,7 +4839,7 @@ impl Network {
     }
 
     fn pointer_hold_context(&self, gesture: crate::casts::PointerHoldGesture) -> bool {
-        use crate::casts::{PointerHoldKind, hero_in_town_at, hero_level_at, os_button_down, os_key_down, town_level};
+        use crate::casts::{PointerHoldKind, hero_in_town_at, hero_level_at, town_level};
         let hud = &self.world.hud;
         let drawn = self.movement.request_focus(self.now_ms());
         let teleport = gesture.kind == PointerHoldKind::RightTeleport;
@@ -5109,7 +5109,7 @@ impl Network {
             } else if let Some((last_ground, last_run)) = self.melee.rmb_ground_walk()
                 && self.melee.continuous_melee_attack()
                 && kind.hand() == CastHand::Right
-                && crate::casts::os_key_down(0x10) != Some(true)
+                && os_key_down(0x10) != Some(true)
                 && self.is_rmb_melee_walk_skill(kind.skill())
                 && !crate::casts::hero_in_town_at(&self.world, self.movement.request_focus(now))
             {
@@ -5146,8 +5146,8 @@ impl Network {
     fn left_ground_context(&self, gesture: crate::casts::LeftGroundGesture) -> bool {
         let hud = &self.world.hud;
         self.movement.life == movement::LifeState::Alive
-            && crate::casts::os_button_down(false) != Some(false)
-            && crate::casts::os_key_down(0x10) != Some(false)
+            && os_button_down(false) != Some(false)
+            && os_key_down(0x10) != Some(false)
             && self.pointer.identity() == Some(gesture.world)
             && self.world.current_level() == gesture.level
             && self.movement.is_current_placement(gesture.placement_epoch)
@@ -11726,6 +11726,15 @@ fn npc_plan_spot(name: &str) -> Option<(u16, u16)> {
         let _ = name;
         None
     }
+}
+
+/// What the user holds down right now. Unknown in tests: they must not depend on the real mouse and keyboard.
+fn os_key_down(vk: u16) -> Option<bool> {
+    if cfg!(test) { None } else { crate::casts::os_key_down(vk) }
+}
+
+fn os_button_down(right: bool) -> Option<bool> {
+    if cfg!(test) { None } else { crate::casts::os_button_down(right) }
 }
 
 #[cfg(all(test, feature = "world"))]

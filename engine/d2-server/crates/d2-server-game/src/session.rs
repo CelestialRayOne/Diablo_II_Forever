@@ -5246,7 +5246,7 @@ pub(crate) mod tests {
             for frame in initial + 1..checkpoint + 8 {
                 clock.store(frame_at(frame), Ordering::Relaxed);
                 // Paced calls on frames 8192..8196, part 0 on 8197 and part 1 on 8203.
-                match frame - checkpoint {
+                match frame.wrapping_sub(checkpoint) {
                     5 => expect_packet(&mut peer, part(1, 0)),
                     _ => {}
                 }

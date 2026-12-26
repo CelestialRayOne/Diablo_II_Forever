@@ -1,8 +1,8 @@
 """Runs a command when it is its turn: a few at once, first come first served, and only while the machine has CPU and memory to spare.
-QUEUE=<name> uses a queue of its own (the game client: one at a time). A command is stopped before memory runs out."""
+QUEUE=<name> uses a queue of its own (the game client: one at a time; running tests: three). A command is stopped before memory runs out."""
 import ctypes, msvcrt, os, pathlib, subprocess, sys, time
 NAME = os.environ.get("QUEUE", "")
-SLOTS = 1 if NAME else int(os.environ.get("BUILD_SLOTS", "2"))
+SLOTS = int(os.environ.get("BUILD_SLOTS", "1" if NAME else "2"))
 BUSY = float(os.environ.get("BUSY_PERCENT", "90")); NEED_GB = 9; APART_S = 20
 STOP_GB = float(os.environ.get("STOP_GB", "2"))  # free memory, page file included
 home = pathlib.Path(__file__).resolve().parent.parent / "run" / ("build-slots" + (f"-{NAME}" if NAME else ""))

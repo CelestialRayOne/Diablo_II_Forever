@@ -24,6 +24,7 @@ fn expected_scaled(value: i32, old_max: i32, new_max: i32) -> i32 {
 /// additively with equipment percentages over direct (base + flat item) maxima, and keep
 /// independent stamina percentage stats truncated separately.
 #[test]
+#[ignore = "requires a local Legacy Diablo II install via D2_SERVER_TEST_DATA"]
 fn state_vital_percent_stacks_without_double_counting_equipment() {
     let mut area = area_with_zombie();
     let player = &mut area.st.units[0];
