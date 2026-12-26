@@ -394,6 +394,12 @@ impl LiveWorld {
         };
         let Some(npc) = self.area.npc_view(guid) else { return };
         let Some((_, at, room, _)) = self.area.npc_player(index) else { return };
+        let asked = crate::mod_hooks::ask(crate::mod_hooks::NPC_SERVICE, || {
+            serde_json::json!({ "player": self.game.clients[index].guid, "npc": guid, "npc_class": npc.class, "service": menu })
+        });
+        if asked.is_none() {
+            return;
+        }
         // Room coordinates can overlap across loaded acts. A missing room maps to Act I.
         let act = |room: Option<u32>| room.map_or(0, |id| self.area.st.map.room_act(id as usize));
         if act(room) != act(npc.room) || (at.0 - npc.pos.0).abs() > MENU_RANGE || (at.1 - npc.pos.1).abs() > MENU_RANGE {

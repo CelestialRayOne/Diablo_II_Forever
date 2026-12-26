@@ -774,6 +774,7 @@ pub fn ensure_host_bridges() {
     crate::ui::mod_panel_bridge::register_host_services(d2_mod::global_hooks(), &panel_host());
 }
 
+    crate::ui::mod_client_services::offer(d2_mod::global_hooks());
 /// Publishes what the mod manifests declare to the host: default loot filters, reference panels, and keybinds for the Controls rows.
 fn install_declared_assets(manager: &ModManager) {
     let enabled = directory_manifests(manager, true);

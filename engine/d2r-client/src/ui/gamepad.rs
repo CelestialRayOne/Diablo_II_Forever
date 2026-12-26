@@ -364,6 +364,10 @@ impl<B: GamepadBackend> GamepadLayer<B> {
 
     fn apply(&mut self, event: PadEvent) {
         match event {
+    pub fn is_connected(&self) -> bool {
+        self.backend.is_connected()
+    }
+
             PadEvent::Button { button, pressed } => {
                 if pressed {
                     self.buttons |= button.mask();

@@ -11005,6 +11005,23 @@ impl App {
         if let Some(cue) = ui.swap_cue.frame(ui.snapshot.weapon_set) {
             out.sounds.push(cue.to_owned());
         }
+        if d2_mod::has_global_hooks() {
+            use crate::ui::mod_client_services::{Now, frame, sounds};
+            let now = Now {
+                size: [w, h],
+                pointer: ui.cursor,
+                focused: window_focused,
+                gamepad: ui.pad.device.layer.as_ref().is_some_and(|layer| layer.is_connected()),
+                panel_open: ui.overlay.screen != Screen::Closed || ui.has_open_game_panel(),
+            };
+            let assets = &ui.overlay.assets;
+            let done = frame(d2_mod::global_hooks(), &now, |key| assets.strings.get(key).cloned(), crate::loot::store::copy_text);
+            out.sounds.extend(done.sounds);
+            for line in done.lines {
+                ui.message_log.push_local(line, 4);
+            }
+            sounds(d2_mod::global_hooks(), &mut out.sounds);
+        }
         // items: the inventory panel's local pick / put-back, for the item route's sounds.
         let carry = ui.panel.take_carry();
         if let Some(tx) = &config.ui_sounds {

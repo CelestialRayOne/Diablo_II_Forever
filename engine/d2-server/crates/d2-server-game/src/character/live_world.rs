@@ -4537,6 +4537,7 @@ impl LiveWorld {
     /// Run one frame and process death requests. Return peers that entered connection state 4.
     pub fn frame(&mut self, game_frame: u32, room_output: BTreeMap<Peer, Vec<ServerMessage>>) -> io::Result<Vec<Peer>> {
         if d2_mod::has_global_hooks() {
+            live_world_services::offer();
             let mut outbox = std::mem::take(&mut self.mod_outbox);
             let mut injections = std::mem::take(&mut self.packet_injections);
             if d2_server_drlg::ragdoll_mod::is_ragdoll_active() {
@@ -4551,6 +4552,7 @@ impl LiveWorld {
                 });
             });
             let result = crate::mods::with_mod_frame_io(&mut outbox, &mut injections, None, || {
+                self.answer_mod_requests();
                 self.frame_inner(game_frame, room_output)
             });
             outbox.append(&mut self.mod_outbox);
@@ -5212,6 +5214,10 @@ mod live_world_ascendancies;
 mod live_world_specializations;
 #[path = "live_world_trace.rs"]
 mod live_world_trace;
+#[path = "live_world_services.rs"]
+pub mod live_world_services;
+#[path = "live_world_debug_ops.rs"]
+pub mod live_world_debug_ops;
 #[path = "live_world_debug.rs"]
 mod live_world_debug;
 #[path = "live_world_console.rs"]

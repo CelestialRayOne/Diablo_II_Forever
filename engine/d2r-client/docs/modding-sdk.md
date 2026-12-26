@@ -546,6 +546,76 @@ exact field layouts and hook IDs.
 
 ---
 
+## 6. Services of the Running Game and of the Client
+
+A mod asks with `dispatch_hook` and is answered through a hook it registered. Both sides take JSON.
+
+| Ask with | Answer | Where | Test |
+| --- | --- | --- | --- |
+| `mod:game.request` | `server.reply` | the server that runs the game | `character/live_world_services_tests.rs` |
+| `mod:client.request` | `client.reply` | the player's client | `ui/mod_client_services.rs` |
+
+A request has an `op`, the fields of that operation and an `id` of the mod's choice. The answer has `to` (the mod), the
+same `id` and `op`, and `result` or `error`. A `unit` is `[kind, id]`: kind 0 is a hero, 1 a monster.
+
+Operations of the game: `session`, `players`, `units`, `unit`, `stats`, `stat` (`set`, `add`), `skills`, `set-state`,
+`end-state`, `cast`, `missile`, `damage`, `heal`, `kill`, `items`, `belt`, `move-item`, `destroy-item`, `make-item`,
+`make-kit`, `make-monster`, `warp`, `experience`, `waypoints`, `quest`, `say`, `sound`.
+
+Operations of the client: `state`, `text`, `sound`, `print`, `copy`.
+
+What a mod can hear and change in the game: `server.hit.roll`, `server.combat.hit`, `server.state.given`,
+`server.skill.cast`, `server.skill.cost`, `server.missile.made`, `server.monster.made`, `server.unit.killed`,
+`server.drop.roll`, `server.cube.transmute`, `server.object.used`, `server.npc.service`, `server.vendor.price` and
+`server.events` (everything that happened in a frame). In the client: `client.sounds`.
+
+### What each kind of service is here
+
+| Service | Here |
+| --- | --- |
+| Lifecycle, shared events, unloading | `lifecycle.*` hooks; a mod's hooks go with it |
+| Resources, plugin files and data | `read_asset`, `[[asset_overlays]]`, `[config]` of `mod.toml` |
+| Data tables, custom tables | `[data_patches]`, `table.parse_tsv`, custom tables of the package |
+| Game rules | `[d2rloader]` settings and `[config]` |
+| Panels, widgets | `mod:ui.panel.*`, `ui.panel.event` |
+| Overlay | `mod:hud.*`, `hud.tick`, `mod:automap.*` |
+| Input, controller, key bindings | `[[keybinds]]`, `input.action`, `input.pad`, `state` |
+| Clipboard | `copy`; reading is left out on purpose |
+| Localization | `localization.resolve`, `text` |
+| Sound | `sound` on both sides, `client.sounds` |
+| Network, talk between mods | the `0xEC` channel, packet subscriptions, `mod:<name>.<event>` hooks |
+| Chat commands | `[[chat_commands]]`, `chat.command` |
+| Inventory, items, item interactions | `items`, `belt`, `move-item`, `make-item`, `destroy-item`, `server.object.used`, `server.cube.transmute` |
+| Combat, stats, units, skills | the operations and hooks above |
+| Mutations, encounters, world | `make-monster`, `warp`, `set-state`, `server.monster.made` |
+| Diagnostics | `log`, `print`, the notices of the client |
+| Threads | none: a mod runs inside the frame with a limit on its work, so it cannot stall or race the game |
+| Web requests | none: a mod cannot send anything about the player to a third party |
+| Drawing with the graphics card, functions of the original program | none: there is no original program to call into, and shaders are replaced through `shader.resolve_wgsl` |
+
+---
+
+## 7. Hero Models
+
+A mod can hold other models for heroes in `models/<folder>/`: `d2rlm.json` and the files under
+`data/hd/character/custom/<id>/`. The player chooses one when he makes a hero, or types `/model <id>` in a game. The
+choice is kept in `<hero>.d2s.model` beside the save.
+
+```json
+{ "format": 1, "id": "old_knight", "name": "Old Knight", "playable": true,
+  "classes": { "paladin": { "unit": "data/hd/character/custom/old_knight/paladin.json" } },
+  "equipment": { "hide": ["helmet"], "parts": [{ "name": "hood", "show": "no_helmet", "layer": 64 }] } }
+```
+
+`frontend` beside `unit` names another file for the character screens. `hide` and `show` know `helmet`, `armor`,
+`weapon`, `offhand` and `shield`. A package that replaces files of the game says `"replaces": true`.
+
+For the other players of a game to see the model, they and the host need a mod with
+`builtin_plugin = "hero-models"` and `[config.hero-models] enabled = true`. A player without the package sees the
+class's own model.
+
+---
+
 ## Complete Core Wasm ABI Reference (Layer 1)
 
 ### Host Imports (module `"d2r_host"`)

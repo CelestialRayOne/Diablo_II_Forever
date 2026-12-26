@@ -52,6 +52,8 @@ pub(crate) mod ai_view;
 
 mod herald;
 mod mod_bridge;
+mod mod_services;
+pub(crate) use mod_services::{UnitOp, unit_facts};
 pub(crate) use mod_bridge::{BridgeEffects, BridgeHost, SharedStashView, VendorServices};
 mod monster_status;
 
@@ -6339,6 +6341,9 @@ impl Ctx<'_> {
             self.register_colossal_ancient(unit);
         }
         ai_view::attach_ai(self, unit, 0);
+        if crate::mod_hooks::heard(crate::mod_hooks::MONSTER_MADE) {
+            crate::mod_hooks::tell(crate::mod_hooks::MONSTER_MADE, unit_facts(self.u(unit)));
+        }
         unit
     }
 
@@ -8173,6 +8178,13 @@ impl HitHost for Ctx<'_> {
     fn modded_hit_chance(&self, attacker: UnitId, defender: UnitId, rating: i32, armor: i32) -> Option<i32> {
         self.esr_hit_chance(attacker, defender, rating, armor)
     }
+    fn hit_chance_of_mods(&self, attacker: UnitId, defender: UnitId, chance: i32) -> i32 {
+        crate::mod_hooks::ask(crate::mod_hooks::HIT_ROLL, || {
+            let name = |unit: UnitId| [self.u(unit).kind, self.u(unit).guid];
+            serde_json::json!({ "attacker": name(attacker), "defender": name(defender), "chance": chance })
+        })
+        .map_or(0, |asked| crate::mod_hooks::whole(&asked, "chance", chance))
+    }
     fn limits(&self) -> &'static d2_tables::settings::RuleSettings {
         &self.st.rules.data_profile().settings().rules
     }
@@ -8324,6 +8336,15 @@ impl Ctx<'_> {
         if self.u(target).kind == UNIT_MONSTER && (rules.class.flag(flag::NPC) || !rules.class.flag2(flag::IS_ATT)) {
             return None;
         }
+        let asked = crate::mod_hooks::ask(crate::mod_hooks::STATE_GIVEN, || {
+            let name = |unit: UnitId| [self.u(unit).kind, self.u(unit).guid];
+            serde_json::json!({ "from": name(args.unit), "unit": name(target), "state": args.state, "frames": args.duration_frames, "stat": args.stat as i32, "value": args.skill_calc })
+        })?;
+        let args = StateArgs {
+            duration_frames: crate::mod_hooks::whole(&asked, "frames", args.duration_frames),
+            skill_calc: crate::mod_hooks::whole(&asked, "value", args.skill_calc),
+            ..args
+        };
         let mut duration = args.duration_frames;
         let curse = rules.states.flag(args.state, states::flag::CURSE);
         if curse {

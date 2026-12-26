@@ -312,6 +312,14 @@ pub(crate) fn gamble_price(t: &ItemTables, level: i32, item: &Item) -> i32 {
 
 /// Calculate the requested transaction price.
 pub(crate) fn transaction_cost(t: &ItemTables, n: &NpcTables, ctx: &PriceCtx<'_>, item: &Item, npc_class: i32, kind: i32) -> i32 {
+    let price = own_transaction_cost(t, n, ctx, item, npc_class, kind);
+    crate::mod_hooks::ask(crate::mod_hooks::VENDOR_PRICE, || {
+        serde_json::json!({ "item": item.guid, "item_class": item.class_id, "quality": item.quality, "npc_class": npc_class, "deal": kind, "price": price })
+    })
+    .map_or(price, |asked| crate::mod_hooks::whole(&asked, "price", price).max(0))
+}
+
+fn own_transaction_cost(t: &ItemTables, n: &NpcTables, ctx: &PriceCtx<'_>, item: &Item, npc_class: i32, kind: i32) -> i32 {
     if kind == REPAIR && !can_be_repaired(t, item) {
         return 0;
     }
