@@ -9,6 +9,9 @@ use d2_tables::conversions::{Conversions, Output};
 use super::*;
 use crate::item::generate;
 
+/// The cube's page in item data.
+const CUBE_PAGE: u8 = 4;
+
 /// Makes items and rolls for a change to the stash.
 pub(super) trait Workshop {
     /// A new item of `class`, of item level 1.
@@ -83,7 +86,7 @@ impl Counts {
 }
 
 /// The free cell a new item takes: the leftmost column first.
-fn free_cell(grid: &mut Grid, size: (u8, u8), bounds: (u8, u8)) -> Option<(u8, u8)> {
+pub(super) fn free_cell(grid: &mut Grid, size: (u8, u8), bounds: (u8, u8)) -> Option<(u8, u8)> {
     (0..bounds.0).flat_map(|x| (0..bounds.1).map(move |y| (x, y))).find(|&at| grid.reserve(at, size, bounds))
 }
 
@@ -174,14 +177,24 @@ impl Draft {
 
     /// Take up to `count` units of a stack to the belt, and what finds no cell there to the backpack.
     pub(super) fn to_belt(&mut self, tables: &ItemTables, shop: &mut dyn Workshop, class: u16, count: u32) -> io::Result<bool> {
+        self.take_units(tables, shop, class, count, false)
+    }
+
+    /// Take up to `count` units of a stack to the cube, which the player must have.
+    pub(super) fn to_cube(&mut self, tables: &ItemTables, shop: &mut dyn Workshop, class: u16, count: u32) -> io::Result<bool> {
+        let owned = self.backpack.iter().chain(&self.personal).any(|r| item_code(&r.item).is_ok_and(|code| code == *b"box "));
+        if owned { self.take_units(tables, shop, class, count, true) } else { Ok(false) }
+    }
+
+    fn take_units(&mut self, tables: &ItemTables, shop: &mut dyn Workshop, class: u16, count: u32, cube: bool) -> io::Result<bool> {
         let id = i32::from(class);
         let stacks = &mut self.stash.materials.items;
         let Some(index) = stacks.iter().position(|r| self::class(tables, r).ok() == Some(id)) else { return Ok(false) };
         let have = stack_count(&stacks[index].item)?.unwrap_or(0);
         let wanted = count.min(have);
-        let cells = shop.belt_cells(id, wanted)?;
-        let bounds = self.backpack_bounds;
-        let mut grid = Grid::load(tables, &self.backpack, Tab::Backpack, bounds)?;
+        let cells = if cube { Vec::new() } else { shop.belt_cells(id, wanted)? };
+        let (page, items, bounds) = if cube { (CUBE_PAGE, &mut self.cube, self.cube_bounds) } else { (1, &mut self.backpack, self.backpack_bounds) };
+        let mut grid = Grid::wide().fill(tables, items, page, bounds)?;
         let mut moved = 0;
         while moved < wanted {
             let mut unit = leaving(tables, shop, &stacks[index])?;
@@ -195,7 +208,8 @@ impl Draft {
                 None => {
                     let Some((x, y)) = free_cell(&mut grid, shape(tables, &unit)?, bounds) else { break };
                     place(&mut unit, Tab::Backpack, x, y)?;
-                    self.backpack.push(unit);
+                    unit.item.stored.as_mut().ok_or_else(|| invalid("missing stored position"))?.page = page;
+                    items.push(unit);
                 }
             }
             moved += 1;

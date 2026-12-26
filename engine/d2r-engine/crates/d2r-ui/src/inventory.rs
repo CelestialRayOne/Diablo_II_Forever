@@ -112,7 +112,7 @@ impl InventoryLayout {
         if let Some(hinge) = &self.hinge {
             out.push(&hinge.sheet);
         }
-        for btn in [&self.gold_button, &self.send_stash_button, &self.inv_tabs_button, &self.close].into_iter().flatten() {
+        for btn in [&self.gold_button, &self.send_stash_button, &self.transfer_button, &self.inv_tabs_button, &self.close].into_iter().flatten() {
             out.push(&btn.sheet);
         }
         if let Some(gem) = &self.grid.gem_socket {
@@ -576,6 +576,10 @@ pub struct InventoryPanel {
     send_to_stash: Option<SendToStash>,
     /// bulk send request queued by clicking the Send-to-Stash button with nothing carried
     send_all_to_stash: bool,
+    /// Transfer to Stash is there (the stash is open)
+    transfer_available: bool,
+    /// a click on Transfer to Stash, with whether Shift was held
+    transfer: Option<bool>,
     /// the server's confirmed cursor item (module note): no local carry while it exists
     server_cursor: Option<ServerCursor>,
     /// the click that asked to place the server cursor item, until the host takes it
@@ -637,6 +641,7 @@ impl InventoryPanel {
             self.to_belt = None;
             self.send_to_stash = None;
             self.send_all_to_stash = false;
+            self.transfer = None;
             self.cursor_place = None;
             self.carry = None;
             self.item_press = None;
@@ -692,6 +697,15 @@ impl InventoryPanel {
     /// Whether the Send-to-Stash button was clicked with nothing carried on the last drawn frame, once.
     pub fn take_send_all_to_stash(&mut self) -> bool {
         std::mem::take(&mut self.send_all_to_stash)
+    }
+
+    pub fn set_transfer_available(&mut self, available: bool) {
+        self.transfer_available = available;
+    }
+
+    /// A click on Transfer to Stash on the last drawn frame, once: true with Shift held.
+    pub fn take_transfer(&mut self) -> Option<bool> {
+        self.transfer.take()
     }
 
     /// The request a Ctrl + right-click on `target` makes: an active send, an open panel that takes input, a bag cell
@@ -1069,6 +1083,11 @@ impl InventoryPanel {
             }
         }
         self.draw_send_button(ui, layout, inventory, transform);
+        if let Some(b) = layout.transfer_button.as_ref().filter(|_| self.transfer_available) {
+            if text_button(ui, "inventory.transfer_to_stash", b, transform.point(b.at)) {
+                self.transfer = Some(self.shift);
+            }
+        }
         if let Some(b) = &layout.close {
             let p = transform.point(b.at);
             if button(ui, "inventory.close", b, p) {
@@ -1551,6 +1570,11 @@ pub(crate) fn button_enabled(ui: &mut Ui<'_>, wid: &str, b: &ButtonLayout, at: [
         });
     let style = crate::text::Style::new(crate::assets::Face::Exocet, 26., crate::style::WHITE);
     let resp = ui.button(wid, &b.sheet, frames, at, "", &style, enabled, false, b.sound.as_deref());
+    button_tooltip(ui, wid, b, at, frames);
+    resp.clicked
+}
+
+fn button_tooltip(ui: &mut Ui<'_>, wid: &str, b: &ButtonLayout, at: [f32; 2], frames: Frames) {
     if !b.tooltip.is_empty() {
         let size = ui.sheet_frame_px(&b.sheet, frames.normal);
         let tip = crate::options::tip_style(ui, &b.fields);
@@ -1560,6 +1584,23 @@ pub(crate) fn button_enabled(ui: &mut Ui<'_>, wid: &str, b: &ButtonLayout, at: [
         ui.tooltip(id(&[wid, "tooltip"]), Rect::new(at[0], at[1], size[0], size[1]), &text, &tip);
         ui.scale = panel_scale;
     }
+}
+
+/// A `ButtonWidget` with a `textString` in the layout's own colours. True on a click.
+pub(crate) fn text_button(ui: &mut Ui<'_>, wid: &str, b: &ButtonLayout, at: [f32; 2]) -> bool {
+    let Some(sheet) = ui.sheet(&b.sheet) else { return false };
+    let frames = resolve_button_frames(ui, b, &sheet);
+    let size = ui.sheet_frame_px(&b.sheet, frames.normal);
+    let area = Rect::new(at[0], at[1], size[0], size[1]);
+    let resp = ui.button(wid, &b.sheet, frames, at, "", &crate::style::button_text(&b.fields), true, false, b.sound.as_deref());
+    let label = b.fields.get("textString").and_then(serde_json::Value::as_str).map(|text| ui.assets.text(text)).unwrap_or_default();
+    let mut style = crate::style::button_text(&b.fields).align(crate::text::HAlign::Center, crate::text::VAlign::Center);
+    if resp.hovered && let Some(color) = crate::jsonc::color_of(b.fields.get("textHoverColor")) {
+        style.color = color;
+    }
+    let shift = if resp.held { crate::jsonc::xy_of(b.fields.get("pressLabelOffset")) } else { [0.; 2] };
+    ui.text(&label, &style, Rect { x: area.x + ui.px(shift[0]), y: area.y + ui.px(shift[1]), ..area });
+    button_tooltip(ui, wid, b, at, frames);
     resp.clicked
 }
 
@@ -2042,6 +2083,7 @@ mod tests {
             gold_amount: None,
             gold_button: None,
             send_stash_button: None,
+            transfer_button: None,
             inv_tabs_button: None,
             close: None,
             grid: GridLayout { origin: [93., 897.], cells: [10, 4], cell: [98., 98.], scale: 1., gem_socket: None },
@@ -2130,6 +2172,7 @@ mod tests {
             gold_amount: None,
             gold_button: None,
             send_stash_button: None,
+            transfer_button: None,
             inv_tabs_button: None,
             close: None,
             grid: GridLayout { origin: [93., 897.], cells: [10, 4], cell: [98., 98.], scale: 1., gem_socket: socket.clone() },
@@ -3037,6 +3080,7 @@ mod send_to_stash_tests {
                 fields: serde_json::Value::Null,
             }),
             send_stash_button: None,
+            transfer_button: None,
             inv_tabs_button: None,
             close: None,
             grid: GridLayout { origin: [93., 897.], cells: [10, 4], cell: [98., 98.], scale: 1., gem_socket: None },
@@ -3204,6 +3248,32 @@ mod send_to_stash_tests {
         assert!(rig.hover(&mut panel, at).over_button);
         rig.click(&mut panel, at);
         assert!(panel.take_send_all_to_stash());
+    }
+
+    #[test]
+    fn transfer_to_stash_is_there_with_the_stash_and_tells_a_shift_click() {
+        let mut rig = Rig::new();
+        rig.assets.insert_sheet("transfer", Sheet::solid("transfer", 368, 58, 4, [200, 180, 90, 255]));
+        rig.layout.transfer_button = Some(ButtonLayout {
+            at: [70., 1350.],
+            sheet: "transfer".into(),
+            hovered_frame: 3,
+            tooltip: String::new(),
+            sound: None,
+            message: String::new(),
+            fields: serde_json::json!({"normalFrame": 0, "hoveredFrame": 3, "textString": "Transfer to Stash"}),
+        });
+        let mut panel = InventoryPanel::default();
+        panel.set_open(true);
+        let at = rig.layout.transform([SIZE.0 as f32, SIZE.1 as f32]).point([70. + 184., 1350. + 29.]);
+        rig.click(&mut panel, at);
+        assert_eq!(panel.take_transfer(), None, "no stash, no button");
+        panel.set_transfer_available(true);
+        for shift in [false, true] {
+            panel.set_shift(shift);
+            assert_eq!(rig.click(&mut panel, at), None);
+            assert_eq!((panel.take_transfer(), panel.take_transfer()), (Some(shift), None));
+        }
     }
 
     #[test]

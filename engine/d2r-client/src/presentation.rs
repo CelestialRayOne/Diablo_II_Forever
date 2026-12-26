@@ -1337,8 +1337,9 @@ pub enum Action {
     CloseCube { opened: u32 },
     /// ui: an armed Transmute click (cube panel `activate_transmute`, [`CubeView::transmute_ready`]). The game
     /// state owner checks it again (`crate::cube_actions::CubeButtons::transmute`) and sends client 0x4F button 24;
-    /// the server answers with item updates or, for an invalid recipe, nothing.
-    CubeTransmute,
+    /// the server answers with item updates or, for an invalid recipe, nothing. `key`: ESR's transmute key, which also
+    /// works with the cube closed, repeats while held and gets no word about an invalid recipe.
+    CubeTransmute { key: bool },
     /// A destination of the open waypoint menu (`WaypointsAction::Choose`, Unlocked only). The game state owner checks
     /// it against its open menu (`d2_gs::waypoints::WaypointGuard`) and sends client 0x49. The menu closes
     /// when it is sent, and the snapshot then drops it.

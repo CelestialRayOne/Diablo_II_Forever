@@ -235,6 +235,11 @@ pub(crate) fn use_esr_settings() {
                  aura_enchanted_skills = [{ skill = 1608, divisor = 1 }]\n",
             ),
             file("treasure-goblin", "[treasure_goblin]\ndespawn_seconds = 25\nportal_wait_seconds = 5\n"),
+            file(
+                "left-click-auras",
+                "left_slot_auras = true\nsingle_emanation = true\nlive_level = true\nitem_refresh_keeps_auras = true\n\
+                 level_up_in_place = true\ntakeover_in_place = true\n",
+            ),
             file("dynamic-etype", "[dynamic_etype]\ncalc_column = 9\n"),
             file("bound-baal-ai", "[bound_baal_ai]\ntargeting = true\nclone = true\ntentacles = true\n"),
             file("sandraider-ai", "[sandraider_ai]\ngather_distance = 1\ngather_ticks = 5\nwindup = false\ncharge_skill = \"self\"\n"),

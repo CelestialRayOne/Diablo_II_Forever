@@ -71,6 +71,8 @@ pub(super) const MOVE: &str = "InventoryItemTooltipAppenderMove";
 pub(super) const MOVE_INVENTORY: &str = "InventoryItemTooltipAppenderMoveInventory";
 pub(super) const MOVE_CUBE: &str = "InventoryItemTooltipAppenderMoveCube";
 pub(super) const CTRL_LEFT_CLICK: &str = "InventoryItemTooltipKeyComboCtrlLC";
+pub(super) const CTRL_SHIFT_LEFT_CLICK: &str = "InventoryItemTooltipKeyComboCtrlShiftLC";
+pub(super) const RIGHT_CLICK_MOVES: &str = "InventoryItemTooltipAppenderBulkMovePostfix";
 pub(super) const HOLD_SHIFT: &str = "holdShift";
 pub(super) const CURRENTLY_EQUIPPED: &str = "currentEquip";
 pub(super) const VIEWING: &str = "CurrentTooltipInfo";
@@ -180,6 +182,18 @@ fn grid_cell_for(occupied: Vec<(u32, [u8; 2], [u8; 2])>, grid: [u8; 2], size: [u
         return Some(at);
     }
     (0..=gw - sw).flat_map(|x| (0..=gh - sh).map(move |y| [x, y])).find(|at| free(*at))
+}
+
+/// Whether one more item of `size` fits between `items`.
+pub(super) fn has_room(items: &[ItemView], grid: [u8; 2], size: [u8; 2]) -> bool {
+    let occupied = items
+        .iter()
+        .filter_map(|i| match i.location {
+            Location::Bag { column, row } => Some((i.id, [column, row], i.size)),
+            Location::Equipment(_) => None,
+        })
+        .collect();
+    grid_cell_for(occupied, grid, size, None).is_some()
 }
 
 /// The body location a Shift equip of `item` takes and the worn item it displaces (module note): a worn item of the

@@ -724,8 +724,18 @@ impl Area {
                 vitals.no_mana_regen = false;
             }
         }
-        if right_selected || (selected && self.st.combat.right_skill.get(&unit).copied() != previous_right) {
+        let right_changed = self.st.combat.right_skill.get(&unit).copied() != previous_right;
+        if (right_selected || (selected && right_changed)) && !self.with_ctx(|ctx| ctx.right_aura_survived_items(unit, previous_right)) {
             self.init_right_aura(Some(game), unit, previous_right);
+        }
+        if self.st.rules.data_profile().is_d2rloader() {
+            self.with_game_ctx(Some(game), |ctx| {
+                let stopped = ctx.select_left_aura(unit);
+                // The pets were counted while an aura that is gone now still gave its skill levels.
+                if stopped || right_changed && previous_right.is_some_and(|skill| ctx.skill_row(skill).aura()) {
+                    ctx.recalc_pet_limits(unit);
+                }
+            });
         }
     }
 

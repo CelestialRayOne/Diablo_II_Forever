@@ -1097,6 +1097,15 @@ impl StashTabs {
         self.tab
     }
 
+    /// The advanced tab and sub-page with a slot for `code`.
+    pub fn slot_page(&self, code: &str) -> Option<(usize, usize)> {
+        let tabs = &self.installed_layout()?.advanced_tabs;
+        tabs.iter().find_map(|t| {
+            let holds = |page: &SlotPage| page.slots.iter().any(|slot| slot.code.trim().eq_ignore_ascii_case(code.trim()));
+            Some((t.tab, t.pages.iter().position(holds)?))
+        })
+    }
+
     /// The remembered Shared page only belongs to the Shared tab.
     pub(crate) fn target(&self) -> (usize, u16) {
         if let Some(named) = self.named_selected {
@@ -1403,7 +1412,7 @@ impl StashTabs {
 
     /// Draws the chosen extra tab (nothing on Personal). Returns true when the Personal grid must not be drawn.
     pub fn draw(&mut self, ui: &mut Ui<'_>, transform: PanelTransform) -> (bool, Option<TabsEvent>) {
-        (self.tab != PERSONAL || self.named_selected.is_some(), self.draw_slots(ui, transform, None, None).event)
+        (self.tab != PERSONAL || self.named_selected.is_some(), self.draw_slots(ui, transform, None, None, None).event)
     }
 
     pub(crate) fn draw_slots(
@@ -1412,6 +1421,7 @@ impl StashTabs {
         transform: PanelTransform,
         modifiers: Option<(bool, bool)>,
         mut cube_ctx: Option<EmbeddedCubeDrawCtx<'_, '_>>,
+        mut search: Option<&mut crate::stash_search::StashSearch>,
     ) -> DrawSlotsResult {
         self.hovered_slot = None;
         if let Some(ctx) = cube_ctx.as_mut() {
@@ -1491,7 +1501,11 @@ impl StashTabs {
                     size = [size[0] * fit, size[1] * fit];
                 }
                 let at = [area.x + (area.w - size[0]) * 0.5, area.y + (area.h - size[1]) * 0.5];
-                let tint = if count == 0 { [0.35, 0.35, 0.35, 0.6] } else { [1.; 4] };
+                let opacity = search.as_deref_mut().map_or(1., |search| {
+                    search.draw_glow(ui, &crate::stash_search::Glow::Slot(slot.code.trim().to_owned()), area);
+                    search.slot_opacity(&slot.code)
+                });
+                let tint = if count == 0 { [0.35, 0.35, 0.35, 0.6] } else { [1., 1., 1., opacity] };
                 ui.image_in(&sheet, 0, Rect::new(at[0], at[1], size[0], size[1]), tint);
             }
             if let Some(label) = format_stack_count(count) {

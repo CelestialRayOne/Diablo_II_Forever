@@ -548,6 +548,8 @@ fn apply_selection_in_game(st: &mut State, client: usize, game: Option<&crate::e
         st.link_player_for_update(game, id);
     }
     let rules = &st.rules.states;
+    // ESR decides after the selection: the left button's aura may use the same state, or the aura may come back.
+    let auras = if st.rules.data_profile().is_d2rloader() { Vec::new() } else { auras };
     let unit = &mut st.units[player];
     if clear_regen {
         unit.states.set(rules, STATE_NOMANAREGEN, false);

@@ -649,7 +649,7 @@ impl Ctx<'_> {
     fn prayer(&mut self, unit: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
         let cost = skills::mana_cost(row, level);
         let mana = self.u(unit).stat(cstat::MANA);
-        let mut arg = AuraArg { skill: skill_id, level, delay: self.aura_delay(unit, row, skill_id, level), ..AuraArg::default() };
+        let mut arg = AuraArg { skill: skill_id, level, delay: self.aura_delay(unit, row, skill_id, level), in_place: self.esr_combat(), ..AuraArg::default() };
         if row.passivestate > 0 {
             arg.flag = row.passivestate;
         }

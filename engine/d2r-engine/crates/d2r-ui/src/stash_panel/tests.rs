@@ -1201,3 +1201,114 @@ fn classic_grid_icon_centering_4frame_button_hover_and_tab_tooltip_scale() {
     let tip_box = tip_ui.top.quads.iter().find(|q| matches!(q.tex, Tex::White)).expect("classic disabled-tab tooltip");
     assert!(tip_box.dst[3] > 10. && tip_box.dst[3] < 60., "classic tab tooltip height {} stays scaled to classic proportions", tip_box.dst[3]);
 }
+
+#[test]
+fn a_layout_can_move_the_gold_onto_plates_of_its_own() {
+    use crate::assets::GameReader;
+    let assets = Assets::load(Box::new(GameReader::new().expect("installed game files"))).unwrap();
+    let mut tree = crate::inventory_layout::merged(&assets, layout_file_for(Variant::Expansion, UiMode::Hd), 0);
+    let read = |tree: &serde_json::Value| StashLayout::from_tree(tree, &assets.profile, Variant::Expansion).unwrap();
+    let own = read(&tree);
+    let contained = crate::jsonc::find(&tree, "basicstash_container").and_then(|c| crate::jsonc::fields(c, &assets.profile, "gold_amount")).unwrap();
+    assert_eq!(own.gold_amount.unwrap().rect, crate::jsonc::rect_of(contained.get("rect")), "the game's own stays");
+    assert!(own.plates.is_none());
+    let children = tree["children"].as_array_mut().unwrap();
+    children.insert(0, serde_json::json!({"name": "gold_amount", "fields": {"rect": {"x": 489, "y": 1596}}}));
+    children.insert(0, serde_json::json!({"name": "GoldSearchPlates", "fields": {"rect": {"x": 362, "y": 1527}, "filename": "plates"}}));
+    let moved = read(&tree);
+    assert_eq!((moved.gold_amount.unwrap().rect.x, moved.plates.as_ref().unwrap().at), (489., [362., 1527.]));
+}
+
+#[test]
+fn the_stash_search_shows_rows_over_the_grid_and_fades_the_rest() {
+    use crate::assets::{GameReader, Sheet};
+    use crate::stash_search::{Glow, SearchLayout};
+    use crate::stash_tabs::StashCaps;
+    use crate::text::Fonts;
+    use crate::ui::{Input, UiState};
+    use std::collections::HashSet;
+
+    let assets = Assets::load(Box::new(GameReader::new().expect("installed game files"))).unwrap();
+    for (name, w, h) in [("row", 440, 54), ("rowbutton", 413, 54), ("edge", 440, 29)] {
+        assets.insert_sheet(name, Sheet::solid(name, w, h, 4, [10, 20, 30, 255]));
+    }
+    let row = |i: u32| serde_json::json!({"type": "Widget", "name": format!("StashSearchRow{i}"),
+        "fields": {"rect": {"x": 800, "y": 1000 + 54 * i, "width": 440, "height": 54}},
+        "children": [
+            {"name": "Background", "fields": {"rect": {"x": 0, "y": 0}, "filename": "row"}},
+            {"name": "Text", "fields": {"rect": {"x": 24, "y": 0, "width": 389, "height": 54}, "style": {"pointSize": 30}}},
+            {"name": "Button", "fields": {"rect": {"x": 12, "y": 0}, "filename": "rowbutton"}},
+        ]});
+    let edge = |name: &str, y: u32| serde_json::json!({"name": name, "fields": {"rect": {"x": 800, "y": y}, "filename": "edge"}});
+    let tree = serde_json::json!({"children": [
+        {"name": "StashSearchInput", "fields": {"rect": {"x": 830, "y": 1592, "width": 368, "height": 54}, "maxStringLength": 40}},
+        {"name": "StashSearchDropdown", "fields": {"rect": {"x": 100_000, "y": 0}}, "children": [
+            edge("StashSearchFrameTop", 971), row(0), row(1), row(2), edge("StashSearchFrameBottom", 1162)]},
+    ]});
+    let mut layout = StashLayout::load(&assets, Variant::Expansion).unwrap();
+    assert!(layout.search.is_none(), "the game's own layout has no search");
+    layout.search = SearchLayout::from_tree(&tree, &assets.profile);
+    assert_eq!(layout.search.as_ref().unwrap().rows(), 3);
+
+    let mut fonts = Fonts::new(&assets).unwrap();
+    let mut state = UiState::default();
+    let transform = layout.transform([3840., 2160.]);
+    let items = [item(1, [1, 1], Location::Bag { column: 0, row: 0 }), item(2, [1, 1], Location::Bag { column: 9, row: 9 })];
+    let stash = Inventory { size: [10, 10], equipment: &[], items: &items };
+    let frame = StashFrame { stash: &stash, gold_bank: None, carried: None, inventory: None };
+    let mut panel = StashPanel::default();
+    panel.set_open(true);
+    panel.tabs.set_caps(StashCaps { shared_pages: 2, ..Default::default() });
+    let clock = std::cell::Cell::new(10.);
+    let mut draw = |panel: &mut StashPanel, cursor: [f32; 2], pressed: bool| {
+        let input = Input { cursor, pressed, down: pressed, released: !pressed, ..Default::default() };
+        let mut ui = Ui::new(&assets, &mut fonts, &input, &mut state, 3840, 2160);
+        ui.st.time = clock.get();
+        panel.draw_confirmed(&mut ui, &layout, &frame, Some((PERSONAL, 0)), false, false);
+        ui.list.quads.iter().map(|q| (q.dst, q.tint)).collect::<Vec<_>>()
+    };
+    let (input, row) = (transform.point([1000., 1619.]), transform.point([900., 1135.]));
+    draw(&mut panel, input, true);
+    assert!(panel.search.captures_keyboard());
+    for key in "ab".chars().map(crate::search_list::Key::Char) {
+        assert!(panel.search.key(&key));
+    }
+    assert!(!panel.search.key(&crate::search_list::Key::Escape), "it still closes the stash");
+    assert_eq!(panel.search.query(), "ab");
+
+    let show = |panel: &mut StashPanel| panel.search.show(vec!["Abc".into(), "Cab".into()], true, HashSet::from([1]), HashSet::new(), 0.3);
+    let plain = draw(&mut panel, input, false);
+    show(&mut panel);
+    let faded = draw(&mut panel, input, false);
+    let slot = transform.rect(layout.grid.footprint(0, 0, [1, 1]));
+    let icon = |quads: &[([f32; 4], [f32; 4])], tint: f32| quads.iter().filter(|(r, t)| slot.contains([r[0] + 1., r[1] + r[3] * 0.5]) && t[3] == tint).count();
+    assert!(icon(&faded, 0.3) > 0 && icon(&plain, 0.3) == 0, "the item that does not match fades");
+
+    // Two of three rows, next to the box. They keep the pointer from the grid below.
+    let [x, y] = transform.point([800., 1054.]);
+    let at = |quads: &[([f32; 4], [f32; 4])], y: f32| quads.iter().any(|(r, _)| (r[0] - x).abs() < 1. && (r[1] - y).abs() < 1. && (r[2] - 440. * transform.scale()).abs() < 1.);
+    let faded = draw(&mut panel, row, false);
+    assert!(at(&faded, y) && !at(&faded, transform.point([800., 1000.])[1]), "from the second row on");
+    assert_eq!((panel.hovered_item(), panel.search.take_chosen()), (None, None));
+    draw(&mut panel, row, true);
+    draw(&mut panel, row, false);
+    assert_eq!((panel.search.take_chosen(), panel.search.take_chosen()), (Some(1), None));
+    assert!(!panel.search.captures_keyboard());
+    let closed = draw(&mut panel, row, false);
+    assert!(!at(&closed, y), "a choice closes the rows");
+
+    // The chosen item glows; a click into the box brings the rows back, one elsewhere closes them.
+    panel.search.glow(Glow::Item(2));
+    let gold = |quads: &[([f32; 4], [f32; 4])]| quads.iter().filter(|(_, t)| t[0] == 1. && t[1] == 200. / 255.).count();
+    draw(&mut panel, input, true);
+    clock.set(10.6);
+    assert_eq!(gold(&draw(&mut panel, input, true)), 12);
+    clock.set(12.5);
+    assert_eq!(gold(&draw(&mut panel, input, true)), 0, "after two pulses");
+    assert!(at(&draw(&mut panel, input, false), y));
+    draw(&mut panel, [5., 5.], true);
+    assert!(!panel.search.captures_keyboard() && !at(&draw(&mut panel, [5., 5.], false), y));
+
+    panel.set_open(false);
+    assert_eq!(panel.search.query(), "", "closing the stash ends the search");
+}

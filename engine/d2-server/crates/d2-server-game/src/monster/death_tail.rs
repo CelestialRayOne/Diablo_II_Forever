@@ -540,6 +540,7 @@ impl Area {
                 vitals.no_mana_regen = false;
             }
             self.init_right_aura(Some(game), player, previous);
+            self.with_game_ctx(Some(game), |ctx| ctx.select_left_aura(player));
         }
     }
 }

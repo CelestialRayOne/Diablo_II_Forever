@@ -253,7 +253,7 @@ impl CubePresenter {
                 if trace {
                     eprintln!("d2r-client ui: transmute requested");
                 }
-                self.moves.push(Action::CubeTransmute);
+                self.moves.push(Action::CubeTransmute { key: false });
             }
         }
     }
@@ -381,7 +381,7 @@ mod tests {
         let e = p.panel.activate_transmute().expect("armed");
         p.on_event(e, Some(&v), false);
         assert_eq!(p.panel.activate_transmute(), None, "the arming is used up until the next published view");
-        assert_eq!(p.take_requests(false), vec![Action::CubeTransmute]);
+        assert_eq!(p.take_requests(false), vec![Action::CubeTransmute { key: false }]);
         assert_eq!(p.take_requests(false), vec![], "once");
     }
 

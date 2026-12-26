@@ -1042,6 +1042,10 @@ pub fn copy_profile(profile: &Profile) -> Result<(), String> {
     clipboard::write(text)
 }
 
+pub fn clipboard_text() -> Option<String> {
+    clipboard::read().ok()
+}
+
 // There is no clipboard exchange off Windows: the Paste and Copy actions report this, never panic.
 #[cfg(unix)]
 mod clipboard {

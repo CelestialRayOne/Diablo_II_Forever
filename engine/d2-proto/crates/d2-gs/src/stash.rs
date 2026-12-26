@@ -165,6 +165,11 @@ pub enum Action {
     Convert { class: u16, down: bool, all: bool },
     /// Take units of a material to the belt, and what has no room there to the backpack.
     ToBelt { class: u16, count: u8 },
+    /// Send the materials of the backpack and the cube to their stacks, and with `everything` the other items to the
+    /// first shared tab with room.
+    Transfer { everything: bool },
+    /// Take units of a material to the cube.
+    ToCube { class: u16, count: u8 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,13 +229,17 @@ impl Request {
                 req.source = Slot::material(class).wire()?;
                 req.count = u32::from(down) | u32::from(all) << 1;
             }
-            Action::ToBelt { class, count } => {
+            Action::ToBelt { class, count } | Action::ToCube { class, count } => {
                 if count == 0 {
                     return Err(invalid("invalid stack move"));
                 }
-                req.action = 8;
+                req.action = if matches!(self.action, Action::ToBelt { .. }) { 8 } else { 10 };
                 req.source = Slot::material(class).wire()?;
                 req.count = count.into();
+            }
+            Action::Transfer { everything } => {
+                req.action = 9;
+                req.count = everything.into();
             }
         }
         Ok(Control {
@@ -250,14 +259,16 @@ impl Request {
             4 => Action::Sort { tab: from.tab },
             5 => Action::Gold { tab: from.tab, amount: r.amount },
             6 if matches!(r.amount, 0 | 1) => Action::Reward { state: r.count, enabled: r.amount != 0 },
-            7 | 8 => {
+            7 | 8 | 10 => {
                 let class = from.material_class().ok_or_else(|| invalid("invalid material"))?;
-                if r.action == 7 {
-                    Action::Convert { class, down: r.count & 1 != 0, all: r.count & 2 != 0 }
-                } else {
-                    Action::ToBelt { class, count: r.count.try_into().map_err(invalid)? }
+                let count = || r.count.try_into().map_err(invalid);
+                match r.action {
+                    7 => Action::Convert { class, down: r.count & 1 != 0, all: r.count & 2 != 0 },
+                    8 => Action::ToBelt { class, count: count()? },
+                    _ => Action::ToCube { class, count: count()? },
                 }
             }
+            9 if r.count <= 1 => Action::Transfer { everything: r.count == 1 },
             _ => return Err(invalid("unknown stash action")),
         };
         let request = Self { nonce: r.nonce, generation: msg.header.generation, action };

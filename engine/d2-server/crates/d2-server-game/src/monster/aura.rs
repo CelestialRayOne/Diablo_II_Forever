@@ -79,12 +79,14 @@ pub(crate) struct AuraArg {
     pub(crate) expire: Option<Expire>,
     /// Area damage for offensive auras.
     pub(crate) damage: Option<Damage>,
+    /// A state of the same aura at a lower level may keep its bonuses (ESR).
+    pub(crate) in_place: bool,
 }
 
 impl Default for AuraArg {
     fn default() -> Self {
         // A slot without a stat holds -1: stat 0 is strength.
-        Self { skill: 0, level: 0, delay: 0, state: 0, stats: [-1; 14], calcs: [0; 14], flag: 0, applied: 0, list: None, expire: None, damage: None }
+        Self { skill: 0, level: 0, delay: 0, state: 0, stats: [-1; 14], calcs: [0; 14], flag: 0, applied: 0, list: None, expire: None, damage: None, in_place: false }
     }
 }
 
@@ -109,12 +111,17 @@ impl Ctx<'_> {
     /// Schedule the next tick. Argument 1 is -1 for the right-hand aura. Other timers store skill
     /// and level.
     pub(crate) fn set_periodic_skill_timer(&mut self, unit: UnitId, skill: i32, level: i32, reset: bool) {
+        self.set_aura_timer(unit, if reset { -1 } else { skill }, skill, level);
+    }
+
+    /// `arg1` tells the timers apart: -1 for the right button's aura, `LEFT_TIMER` for the left one's, else the skill.
+    pub(super) fn set_aura_timer(&mut self, unit: UnitId, arg1: i32, skill: i32, level: i32) {
         let row = self.skill_row(skill);
         if !(row.periodic() || row.aura()) {
             return;
         }
         let frame = self.calc_per_delay_interval(unit, &row, skill, level);
-        let (arg1, arg2) = if reset { (-1, 0) } else { (skill, level) };
+        let arg2 = if arg1 < 0 { 0 } else { level };
         self.remove_kind_arg(unit, EVENT_PERIODIC_SKILLS, arg1);
         self.set_event_kind(unit, EVENT_PERIODIC_SKILLS, frame as u32, arg1, arg2);
         let now = self.now();
@@ -141,6 +148,9 @@ impl Ctx<'_> {
             }
             self.remove_kind_arg(unit, EVENT_PERIODIC_SKILLS, -1);
             return;
+        }
+        if skill == esr_left_aura::LEFT_TIMER {
+            return self.left_aura_tick(unit);
         }
         if skill <= 0 {
             return;
@@ -271,13 +281,20 @@ impl Ctx<'_> {
     /// An aura needs a valid state and positive level. Immediate auras run at once, others attach a
     /// state list. Both schedule the next tick.
     pub(crate) fn init_aura_skill(&mut self, unit: UnitId, skill: i32) {
+        if let Some(level) = self.start_aura(unit, skill) {
+            self.set_periodic_skill_timer(unit, skill, level, true);
+        }
+    }
+
+    /// Everything but the timer. Gives the level it started at.
+    pub(super) fn start_aura(&mut self, unit: UnitId, skill: i32) -> Option<i32> {
         let row = self.skill_row(skill);
         if !row.aura() || row.aurastate < 0 || !self.st.rules.states.valid(row.aurastate as u32) {
-            return;
+            return None;
         }
         let level = skill_level(self.st, self.u(unit), skill);
         if level <= 0 {
-            return;
+            return None;
         }
         let state = row.aurastate as u32;
         if row.immediate() {
@@ -304,7 +321,21 @@ impl Ctx<'_> {
             list.set_stat(MODIFIERLIST_LEVEL, level, 0);
             self.um(unit).states.attach(list);
         }
-        self.set_periodic_skill_timer(unit, skill, level, true);
+        Some(level)
+    }
+
+    pub(super) fn clear_aura_state(&mut self, unit: UnitId, state: u32) {
+        if let Some(index) = self.u(unit).states.by_state(state) {
+            if self.st.rules.uses_d2r34_rules() {
+                self.um(unit).states.lists.remove(index);
+                self.reconcile_state_vitals(unit);
+            } else {
+                // Detaching the aura restores suppressed passives even when
+                // the same skill is immediately selected again.
+                self.remove_stat_list(unit, index);
+            }
+        }
+        self.set_state(unit, state, false);
     }
 
     /// Switching right-hand skills clears the previous aura's list, state and timers before
@@ -317,17 +348,9 @@ impl Ctx<'_> {
             let row = self.skill_row(previous);
             if row.aura() && row.aurastate >= 0 {
                 let state = row.aurastate as u32;
-                if let Some(index) = self.u(unit).states.by_state(state) {
-                    if self.st.rules.uses_d2r34_rules() {
-                        self.um(unit).states.lists.remove(index);
-                        self.reconcile_state_vitals(unit);
-                    } else {
-                        // Detaching the aura restores suppressed passives even when
-                        // the same skill is immediately selected again.
-                        self.remove_stat_list(unit, index);
-                    }
+                if !self.left_aura_holds(unit, state) {
+                    self.clear_aura_state(unit, state);
                 }
-                self.set_state(unit, state, false);
                 self.remove_kind_arg(unit, EVENT_PERIODIC_SKILLS, -1);
             }
         }
@@ -521,7 +544,12 @@ impl Ctx<'_> {
             skill_calc: 0,
             state,
         };
-        let Some(index) = self.set_state_with_expiry_list(args, expire) else { return false };
+        let raised = self.raise_aura_in_place(caster, target, arg);
+        let list = self.set_state_with_expiry_list(args, expire);
+        if let Some(raised) = raised {
+            self.finish_raise(caster, target, arg, raised, expire, list.is_some());
+        }
+        let Some(index) = list else { return false };
         arg.list = Some(index);
         let esr = self.esr_combat();
         let count = self.st.rules.states.stats.len() as i32;

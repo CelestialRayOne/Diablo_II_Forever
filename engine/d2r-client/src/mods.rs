@@ -574,7 +574,12 @@ pub fn declared_keybinds() -> Vec<ModKeybindSet> {
     let declared = DECLARED_KEYBINDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     declared
         .into_iter()
-        .map(|(mod_id, decls)| ModKeybindSet { enabled: package_enabled(&mod_id), mod_id, decls })
+        .map(|(mod_id, mut decls)| {
+            if mod_id == crate::ui::esr_keys::PACKAGE {
+                decls.extend(crate::ui::esr_keys::rows(&crate::native_profile::data_profile().settings()));
+            }
+            ModKeybindSet { enabled: package_enabled(&mod_id), mod_id, decls }
+        })
         .chain(feature_keys::declared(crate::native_profile::data_profile().settings()))
         .collect()
 }

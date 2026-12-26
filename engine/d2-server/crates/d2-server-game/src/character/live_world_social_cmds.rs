@@ -400,6 +400,16 @@ impl LiveWorld {
             }
             return true;
         }
+        // weapon-swap-queue repeats a swap that was refused. It names the set it leaves, so it never swaps back.
+        if let [b'/', b's', b'w', b'a', b'p', b' ', set @ (b'0' | b'1')] = command
+            && self.area.st.rules.data_profile().is_d2rloader()
+        {
+            let swapped = self.area.st.loot.as_mut().is_some_and(|loot| loot.inventory(index).hands.weapon_swapped);
+            if swapped == (*set == b'1') {
+                self.move_trade_item(index, &[0x60]);
+            }
+            return true;
+        }
         false
     }
 
