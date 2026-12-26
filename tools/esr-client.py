@@ -1,5 +1,6 @@
 """Starts the ESR server and the graphical client on this PC, plays a scripted route and keeps screenshots.
-usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_CAP=seconds in the game] [ESR_LAG=ping,jitter,loss%] [ESR_CUT=at,for in seconds] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
+usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_CAP=seconds in the game] [ESR_SEED=game seed] [ESR_LAG=ping,jitter,loss%] [ESR_CUT=at,for in seconds] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
+With ESR_HEADLESS=1 a player without a window plays a fixed route instead and writes D2R_HAND_LOG.
 The server listens on 127.0.0.1 only. The client keeps its settings and caches in run/client-home.
 Its private memory is written to memory.csv; above STOP_MB it is ended, so that it cannot take the machine down."""
 import ctypes,json,os,subprocess,sys,threading,time
@@ -69,7 +70,7 @@ try:
         server.send({"cmd":"create-character","id":"new","name":name,"class":cls,"seed":7})
         made=server.wait_event(lambda e:e.get("id")=="new",timeout_s=30,label="created")
         (saves/f"{name}.d2s").write_bytes(bytes.fromhex(made["save"]))
-    server.host(port,game_name="Esr",difficulty="normal"); say("hosting")
+    server.host(port,game_name="Esr",difficulty="normal",game_seed=int(os.environ["ESR_SEED"]) if os.environ.get("ESR_SEED") else None); say("hosting")
     if LAG: lag=Lag(join,port,*LAG); say("lag",*LAG)
     if CUT: lag=Cut(join,port,*CUT)
     env=base_env({"LOCALAPPDATA":HOME,"APPDATA":HOME,"D2R_GAME":GAME,"D2R_STABLE_PATH":"0","D2R_NO_STAR_PROMPT":"1",
@@ -80,7 +81,8 @@ try:
         "D2R_MOVE_STEP_TIMEOUT_MS":"20000","D2R_MOVE_DEADLINE_MS":"150000","D2R_CLIENT_EXIT_AFTER_WORLD_S":cap,"RUST_BACKTRACE":"1"})
     env.update({k:v for k,v in os.environ.items() if k.startswith("D2R_")})  # one-off switches from the caller
     with open(out/"client.log","wb") as log:
-        client=subprocess.Popen([str(CLIENT),"--mods-dir",str(MODS),"--d2r","realm","--test-drivers"],cwd=out,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+        play=["headless-play",f"127.0.0.1:{join}",name,str(cls),str(saves/f"{name}.d2s"),env["D2R_HAND_LOG"]] if os.environ.get("ESR_HEADLESS") else ["realm","--test-drivers"]
+        client=subprocess.Popen([str(CLIENT),"--mods-dir",str(MODS),"--d2r",*play],cwd=out,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
         threading.Thread(target=watch,args=(client,out/"memory.csv"),daemon=True).start()
         try:
             deadline=time.time()+JOIN; joined=False

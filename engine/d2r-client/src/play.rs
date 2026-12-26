@@ -135,6 +135,8 @@ mod melee_approach; // A melee skill at a monster out of reach walks to it first
 mod remote_move_targets;
 #[cfg(d2r_world_host)]
 mod attached_network;
+#[cfg(d2r_world_host)]
+pub(crate) use attached_network::headless::run as headless_play;
 #[cfg(d2r_private_overlay)]
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/.workspace/private/src/_hook_play.rs"));
 #[cfg(d2r_world_host)]

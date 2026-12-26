@@ -1,6 +1,7 @@
 //! D2GS entry for the realm window's attached gameplay path.
 
 mod job;
+pub(crate) mod headless;
 #[cfg(all(test, windows))]
 mod admission_tests;
 #[cfg(d2r_private_overlay)]
