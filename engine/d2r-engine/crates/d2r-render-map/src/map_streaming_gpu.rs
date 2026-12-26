@@ -927,6 +927,8 @@ fn loading_threads()->usize{
 thread_local!{
     /// The staging scratch of a thread that found the store's scratch in use by another upload thread.
     static STAGE_SCRATCH:std::cell::RefCell<Vec<u8>>=const{std::cell::RefCell::new(Vec::new())};
+    /// The file of the last staged copy: the next mips of the texture come from it, and it is read once.
+    static STAGED_FILE:std::cell::RefCell<Vec<Arc<dyn AsRef<[u8]>+Send+Sync>>>=const{std::cell::RefCell::new(Vec::new())};
 }
 /// loadperf build 14: see `Store::stage`.
 fn stage_direct()->bool{
@@ -1359,6 +1361,8 @@ impl Store{
             }
         };
         lap(0,&mut t);
+        let file=copy.view.hold();
+        STAGED_FILE.with(|f|f.replace(file));
         {
             // Reused scratch (no per-chunk allocation); mapped memory is write-only.
             lap(1,&mut t);

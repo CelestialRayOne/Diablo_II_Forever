@@ -66,14 +66,14 @@ fn srccache_cap_evicts_least_recently_used_then_idle_release_empties_and_counts_
     assert_eq!(reads(), before + 1);
 
     // Idle release (idle time 0) empties every map; the caller's Arc keeps the exact bytes.
-    let tex = Arc::new(TextureFile { bytes: vec![1u8; 8192], tag: 0, width: 1, height: 1, levels: vec![], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new() });
+    let tex = Arc::new(TextureFile { bytes: vec![1u8; 8192], tag: 0, width: 1, height: 1, levels: vec![], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new(), file: None });
     caches.textures.insert(srccache::TEXTURES, "srccache-test/tex", tex, 8192, t0);
     assert!(source_cache_idle_tick(false).is_none(), "no release while windows are wanted");
     let line = source_cache_idle_tick(true).expect("a release with idle time 0");
     assert!(line.starts_with("srccache: released"), "{line}");
     assert!(caches.raw.lock().is_empty() && caches.textures.lock().is_empty());
     assert_eq!(a[0].vertices.as_ref().unwrap().bytes, vec![1u8; kib]);
-    caches.textures.insert(srccache::TEXTURES, "srccache-test/tex", Arc::new(TextureFile { bytes: vec![], tag: 0, width: 1, height: 1, levels: vec![], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new() }), 0, t0);
+    caches.textures.insert(srccache::TEXTURES, "srccache-test/tex", Arc::new(TextureFile { bytes: vec![], tag: 0, width: 1, height: 1, levels: vec![], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new(), file: None }), 0, t0);
     assert_eq!(reads(), before + 2);
     drop(caches);
     println!("{DONE}");
@@ -89,6 +89,21 @@ fn an_entry_a_window_holds_stays_in_the_cache() {
     drop(held);
     assert_eq!(cache.evict("a", 6), None, "used since the pass listed it");
     assert_eq!(cache.evict("a", 7), Some(16));
+}
+
+/// The GPU has the texture then; a window that holds it keeps the entry, or it would be read twice.
+#[test]
+fn an_uploaded_texture_leaves_the_cache_unless_a_window_holds_it() {
+    let cache = Lru::<Arc<Vec<RawMesh>>>::default();
+    cache.map.lock().unwrap().insert("a".into(), (mesh(1, 16), 7, 16));
+    let held = cache.peek("a", true).expect("cached");
+    assert_eq!(held.1, Some(16));
+    assert!(cache.peek("a", true).is_none());
+    cache.map.lock().unwrap().insert("a".into(), (held.0.clone(), 7, 16));
+    assert_eq!(cache.peek("a", true).unwrap().1, None, "a window holds it");
+    drop(held);
+    assert_eq!(cache.peek("a", false).unwrap().1, None, "nothing leaves while there is room");
+    assert_eq!(cache.map.lock().unwrap()["a"].1, 7, "an upload is no use by a production");
 }
 
 #[test]
