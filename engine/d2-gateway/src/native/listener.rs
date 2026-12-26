@@ -202,7 +202,7 @@ impl Read for Connection<'_> {
             if self.deadline.is_some_and(|end| Instant::now() >= end) {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            match self.stream.read(buf) {
+            match d2_transport::read_waiting(&self.stream, buf) {
                 Err(e)
                     if matches!(
                         e.kind(),

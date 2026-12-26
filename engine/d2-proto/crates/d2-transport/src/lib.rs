@@ -477,10 +477,24 @@ fn drain_until<S: Read>(
     }
 }
 
+/// Reads what has come, waiting as long as the socket's read timeout says. On Windows now and then such a wait ends
+/// with "I/O is in progress" and leaves open what became of the bytes, so the wait is a look that takes none.
+pub fn read_waiting(mut stream: &TcpStream, buf: &mut [u8]) -> io::Result<usize> {
+    if cfg!(windows) {
+        waited(stream.peek(&mut [0]))?;
+    }
+    stream.read(buf)
+}
+
+fn waited(looked: io::Result<usize>) -> io::Result<usize> {
+    const WSA_IO_PENDING: i32 = 997;
+    looked.map_err(|error| if error.raw_os_error() == Some(WSA_IO_PENDING) { io::ErrorKind::TimedOut.into() } else { error })
+}
+
 impl Read for PeerStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            Self::Tcp(stream) => stream.read(buf),
+            Self::Tcp(stream) => read_waiting(stream, buf),
             Self::Resumable(stream) => stream.read(buf),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.read(buf),
@@ -667,6 +681,19 @@ impl PeerListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_that_windows_leaves_open_is_a_quiet_line() {
+        assert_eq!(waited(Err(io::Error::from_raw_os_error(997))).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let (mut near, mut far) = PeerStream::test_pair().unwrap();
+        near.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let mut got = [0; 8];
+        let error = near.read(&mut got).unwrap_err();
+        assert!(matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{error:?}");
+        far.write_all(b"abc").unwrap();
+        assert_eq!(near.read(&mut got).unwrap(), 3);
+        assert_eq!(&got[..3], b"abc");
+    }
 
     #[test]
     fn policy_round_trips() {

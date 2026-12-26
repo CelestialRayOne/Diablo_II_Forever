@@ -239,7 +239,7 @@ impl State {
             Some(wait) => (|| {
                 raw.set_nonblocking(false)?;
                 raw.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
-                let read = raw.read(&mut chunk);
+                let read = crate::read_waiting(raw, &mut chunk);
                 raw.set_nonblocking(true)?;
                 read
             })(),
