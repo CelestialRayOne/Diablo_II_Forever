@@ -465,6 +465,7 @@ dependencies = [
  "d2r-assets",
  "d2r-audio",
  "d2r-ui",
+ "lz4_flex",
  "matroska-demuxer",
  "oximedia-codec",
  "png",
@@ -931,6 +932,7 @@ dependencies = [
  "d2r-bestiary",
  "d2r-legacy",
  "d2r-options",
+ "lz4_flex",
  "png",
  "serde",
  "serde_json",
@@ -1913,9 +1915,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "pkg-config"

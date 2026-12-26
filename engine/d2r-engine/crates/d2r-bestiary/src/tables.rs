@@ -161,7 +161,7 @@ impl Tables {
         if let (Some(s), Some(f)) = (sounds.col("Sound"), sounds.col("FileName")) {
             for r in &sounds.rows {
                 if let Some(name) = r.get(s).filter(|v| !v.is_empty()) {
-                    t.sound_files.entry(name.clone()).or_insert_with(|| r.get(f).cloned().unwrap_or_default());
+                    t.sound_files.entry(name.to_owned()).or_insert_with(|| r.get(f).unwrap_or_default().to_owned());
                 }
             }
         }
