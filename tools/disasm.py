@@ -1,5 +1,6 @@
 """Disassemble D2RCore.dll as dumped. usage: disasm.py <address> [instructions] | disasm.py --calls <address> | disasm.py --str <text>"""
 import sys,struct,re
+import memlimit
 sys.path.insert(0,"E:/diablo 2 forever/run/pytools")
 from capstone import *
 import os
