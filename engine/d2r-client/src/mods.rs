@@ -595,7 +595,9 @@ pub fn declared_keybinds() -> Vec<ModKeybindSet> {
 }
 
 fn bind_client_plugin_if_needed(manifest: &mut ModManifest, raw_toml: Option<&str>) {
-    if manifest.builtin_plugin.is_some() || manifest.wasm_module.is_some() {
+    // The one for its models is only a default.
+    let named = manifest.builtin_plugin.as_deref().is_some_and(|plugin| plugin != d2_mod::hero_models::BUILTIN);
+    if named || manifest.wasm_module.is_some() {
         return;
     }
     if let Some(plugin) = raw_toml.and_then(ragdoll_physics::extract_toml_client_plugin) {

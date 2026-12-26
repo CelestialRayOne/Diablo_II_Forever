@@ -112,7 +112,8 @@ fn live(item: SavedItem) -> LiveSave {
 }
 
 fn live_items(player: Vec<SavedItem>) -> LiveSave {
-    let snapshot = Snapshot { player, corpse: None, merc: None, equipment: Vec::new(), golem: None, pets: None };
+    let player = Items(Arc::new(ItemsCell { live: Mutex::new(None), saved: OnceLock::from(Ok(player)) }));
+    let snapshot = Snapshot { player, large: false, corpse: None, merc: None, equipment: Vec::new(), golem: None, pets: None };
     LiveSave { native_items: Some(Ok(snapshot)), ..Default::default() }
 }
 
@@ -136,7 +137,7 @@ fn native_trade_rollback_and_transfer_keep_socket_metadata_with_new_guids() {
     assert_eq!(native::snapshot(&data.tables, restored).unwrap(), original);
     restored.page = PAGE_TRADE_OWN;
     let mut receiver = loaded.clone();
-    receiver.player.clear();
+    receiver.player = Arc::default();
     receiver.restore_player(&mut loot, 1, 0, 2).unwrap();
     assert!(loot.move_trade_offer(0, 1, 1, 2));
     assert!(loot.inventory(0).items.is_empty());
@@ -172,7 +173,7 @@ fn native_write_rejects_loss_and_keeps_unrelated_sections() {
     assert_eq!(save.items.tail.as_ref().unwrap().demon, untouched.items.tail.unwrap().demon);
     assert_eq!(save.head.header.merc.flags, MERC_DEAD);
     let loaded = load(&save, &Tables).unwrap();
-    assert_eq!(loaded.player, [moved]);
+    assert_eq!(*loaded.player, [moved]);
     assert_eq!(loaded.corpse.as_deref(), Some(std::slice::from_ref(&equipped)));
     assert_eq!(loaded.equipment, [equipped.clone()]);
     assert_eq!(loaded.golem, Some(equipped));
@@ -184,10 +185,43 @@ fn native_restore_rejects_overlaps_and_invalid_socket_modes() {
     let original = tree(&loot.data.tables);
     let mut save = native_save(&original);
     let mut loaded = load(&save, &Tables).unwrap();
-    loaded.player.push(original);
+    Arc::make_mut(&mut loaded.player).push(original);
     assert!(loaded.restore_player(&mut loot, 0, 0, 1).is_err());
     save.items.player.items[0].socketed[0].item.mode = mode::CURSOR;
     assert!(load(&save, &Tables).is_err());
+}
+
+#[test]
+fn items_placed_beside_the_game_are_the_ones_placed_in_it() {
+    let mut beside = loot();
+    let data = Arc::clone(&beside.data);
+    let mut second = tree(&data.tables);
+    second.item.x = 1;
+    let mut save = native_save(&tree(&data.tables));
+    save.items.player = list(&[tree(&data.tables), second], &Tables).unwrap();
+    let loaded = load(&save, &Tables).unwrap();
+    assert_eq!(loaded.guids_needed(), 4);
+
+    let desk = Desk { data: Arc::clone(&data), first_guid: 500, runtime_profile: None, frame: 7 };
+    let placed = loaded.place(&desk, 20, 1).unwrap();
+    let saved = placed.arrived.items.get().unwrap().to_vec();
+    beside.current_frame = 9;
+    let told = placed.install(&mut beside, 3);
+
+    let mut inside = loot();
+    inside.current_frame = 9;
+    let guids = crate::unit_guids::UnitGuids::default();
+    guids.set(UnitType::Item, 499);
+    inside.guids = Some(guids);
+    let expected = loaded.restore_player(&mut inside, 3, 20, 1).unwrap();
+    assert_eq!(format!("{told:?}"), format!("{expected:?}"));
+    let (a, b) = (beside.inventory(3).clone(), inside.inventory(3).clone());
+    assert_eq!((a.client, a.native, a.expansion), (b.client, b.native, b.expansion));
+    let ids = |inv: &Inventory| inv.items.iter().flat_map(|i| std::iter::once(i.guid).chain(i.socketed.iter().map(|s| s.guid))).collect::<Vec<_>>();
+    assert_eq!(ids(&a), ids(&b));
+    assert!(ids(&a).iter().all(|id| (500..504).contains(id)), "only the IDs set aside: {:?}", ids(&a));
+    assert_eq!(inventory(&data.tables, &a.items).unwrap(), inventory(&data.tables, &b.items).unwrap());
+    assert_eq!(saved, *loaded.player);
 }
 
 #[test]
@@ -239,7 +273,7 @@ fn native_extra_page_item_round_trips_through_save_and_reload() {
 
     let save = native_save(&captured[0]);
     let loaded = load(&save, &Tables).unwrap();
-    assert_eq!(loaded.player, captured);
+    assert_eq!(*loaded.player, captured);
     loaded.restore_player(&mut with_extra, 0, 0, 1).unwrap();
     let restored = with_extra.inventory(0).items[0].clone();
     assert_eq!((restored.mode, restored.page, restored.pos), (mode::CONTAINER, 6, (3, 4)));

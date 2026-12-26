@@ -5906,7 +5906,7 @@ impl Ctx<'_> {
             Expire::ClearState => self.set_state(unit, list.state, false),
             Expire::DeathSpawn => return self.on_death_spawn_expire(unit, list),
             Expire::ClearStateSetFlag => self.ass_clear_state_set_flag(unit, list.state),
-            Expire::BindChannel => self.bind_expired(unit, list.state),
+            Expire::Channel => self.channel_expired(unit, list),
             Expire::AssConversion => self.on_ass_conversion_expire(unit, list.state),
             // Restore full stamina even if the state persists.
             Expire::ShrineStamina => {

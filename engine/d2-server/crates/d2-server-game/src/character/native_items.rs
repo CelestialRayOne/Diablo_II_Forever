@@ -1,7 +1,10 @@
 //! Native item sections for live admission and writeback. The game owns item units and
 //! snapshots, while the shared save layouts own the bit stream and the edition-specific tail.
 
-use std::{io, sync::Arc};
+use std::{
+    io,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
 
 use d2_gs::d2gs_messages::ServerMessage;
 use d2_items::{
@@ -20,9 +23,11 @@ use d2_tables::SaveTables;
 
 use super::{live_world::{LivePlayer, LiveSave}, native_write::encode_save};
 use crate::{
+    later::MANY_ITEMS,
+    seed::streams::UnitType,
     item::{
         generate::{Item, mode},
-        ground::Loot,
+        ground::{Loot, LootData},
         native,
         pickup::Inventory,
         tables::ItemTables,
@@ -50,7 +55,9 @@ pub(crate) struct NativeItems {
     pub(super) stash_source: Option<(Arc<d2_tables::TxtSaveTables>, Arc<D2rSave>)>,
     edition: u8,
     class: u8,
-    player: Vec<SavedItem>,
+    pub(super) player: Arc<Vec<SavedItem>>,
+    /// The player's items, placed beside the game. The admission takes them.
+    pub(crate) placed: Option<Arc<Mutex<Option<Placed>>>>,
     corpse: Option<Vec<SavedItem>>,
     mercenary: bool,
     equipment: Vec<SavedItem>,
@@ -100,7 +107,8 @@ pub(crate) fn load(save: &D2rSave, tables: &dyn SaveTables) -> io::Result<Native
         stash_source: None,
         edition: save.game_version(),
         class: save.class(),
-        player: list(&save.items.player)?,
+        placed: None,
+        player: Arc::new(list(&save.items.player)?),
         corpse: save.items.corpses.corpses.first().map(|body| list(&body.items)).transpose()?,
         mercenary: save.has_mercenary(),
         equipment: equipment.map(list).transpose()?.unwrap_or_default(),
@@ -112,7 +120,7 @@ pub(crate) fn load(save: &D2rSave, tables: &dyn SaveTables) -> io::Result<Native
 impl NativeItems {
     /// Check every placement in an isolated item area before allocating shared GUIDs,
     /// advancing the game's random stream or announcing the player to other clients.
-    pub(super) fn preflight(&self, area: &Area, player: &LivePlayer, class: u8) -> io::Result<()> {
+    pub(super) fn preflight(&self, area: &Area, player: &LivePlayer, class: u8, placed: bool) -> io::Result<()> {
         if self.class != class || (self.edition != 1) != area.st.rules.expansion || player.expansion != area.st.rules.expansion {
             return Err(invalid("native inventory owner or expansion mismatch"));
         }
@@ -130,11 +138,42 @@ impl NativeItems {
         }
         let data = &area.st.loot.as_ref().ok_or_else(|| invalid("missing native loot tables"))?.data;
         let mut probe = Loot::new(Arc::clone(data), 1);
-        self.restore_player(&mut probe, 0, player.gold, 1)?;
+        if !placed {
+            self.restore_player(&mut probe, 0, player.gold, 1)?;
+        }
         self.restore_corpse(&mut probe, 0, 2)?;
         self.restore_merc(&mut probe, 0, 3)?;
         self.restore_golem(&mut probe)?;
         Ok(())
+    }
+
+    /// Place the hero's items beside the game, with item IDs that the game set aside for them.
+    pub(crate) fn place(&self, desk: &Desk, gold: i32, owner: u32) -> io::Result<Placed> {
+        let mut loot = Loot::new(Arc::clone(&desk.data), desk.first_guid | 1);
+        let guids = crate::unit_guids::UnitGuids::default();
+        guids.set(UnitType::Item, desk.first_guid.wrapping_sub(1));
+        loot.guids = Some(guids);
+        loot.runtime_profile = desk.runtime_profile;
+        loot.current_frame = desk.frame;
+        let messages = self.restore_player(&mut loot, 0, gold, owner)?;
+        let inventory = std::mem::take(loot.inventory(0));
+        let ordered = Arc::new(native::ordered(&inventory.items, inventory.primary_weapon));
+        let items = Items::new(&loot.data, Arc::clone(&ordered));
+        items.get().map_err(invalid)?;
+        Ok(Placed { inventory, timers: loot.replenish_timers, frame: desk.frame, messages, arrived: Arrived { items, ordered } })
+    }
+
+    pub(super) fn take_placed(&self) -> Option<Placed> {
+        self.placed.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// How many item IDs the hero's own items need.
+    pub(crate) fn guids_needed(&self) -> u32 {
+        self.player.iter().map(|item| 1 + item.socketed.len() as u32).sum()
+    }
+
+    pub(crate) fn is_large(&self) -> bool {
+        self.player.len() >= MANY_ITEMS
     }
 
     fn restore_list(&self, loot: &mut Loot, client: usize, gold: i32, owner: u32, records: &[SavedItem]) -> io::Result<()> {
@@ -153,7 +192,9 @@ impl NativeItems {
     pub(super) fn restore_player(&self, loot: &mut Loot, client: usize, gold: i32, owner: u32) -> io::Result<Vec<ServerMessage>> {
         self.restore_list(loot, client, gold, owner, &self.player)?;
         let reported = loot.unported.len();
+        let messages_span = crate::stall_profile::span("hero messages");
         let messages = loot.updated_item_messages(client, owner);
+        drop(messages_span);
         if loot.unported.len() != reported {
             return Err(invalid("native inventory cannot be sent to the player"));
         }
@@ -206,6 +247,82 @@ impl NativeItems {
     }
 }
 
+/// What placing items needs of the game.
+pub struct Desk {
+    pub(super) data: Arc<LootData>,
+    pub(super) first_guid: u32,
+    pub(super) runtime_profile: Option<crate::RuntimeProfile>,
+    pub(super) frame: u32,
+}
+
+/// A hero's items as the game holds them, ready to go in.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    inventory: Inventory,
+    timers: std::collections::BTreeMap<u32, u32>,
+    frame: u32,
+    messages: Vec<ServerMessage>,
+    pub(super) arrived: Arrived,
+}
+
+/// The items a hero came with, in the order of its save.
+#[derive(Clone, Debug)]
+pub(crate) struct Arrived {
+    pub(super) items: Items,
+    pub(super) ordered: Arc<Vec<Item>>,
+}
+
+impl Placed {
+    /// Hand the items to the player `client`, and return what tells the player of them.
+    pub(super) fn install(self, loot: &mut Loot, client: usize) -> Vec<ServerMessage> {
+        let waited = loot.current_frame.wrapping_sub(self.frame);
+        loot.replenish_timers.extend(self.timers.into_iter().map(|(guid, due)| (guid, due.wrapping_add(waited))));
+        let mut inventory = self.inventory;
+        inventory.client = client;
+        inventory.expansion = loot.inventory(client).expansion;
+        *loot.inventory(client) = inventory;
+        self.messages
+    }
+}
+
+/// The carried items of one instant. Many of them take long to turn into their saved form, so whoever writes the hero
+/// does that, away from the game's frame.
+#[derive(Clone)]
+pub(crate) struct Items(Arc<ItemsCell>);
+
+struct ItemsCell {
+    live: Mutex<Option<(Arc<LootData>, Arc<Vec<Item>>)>>,
+    saved: OnceLock<Result<Vec<SavedItem>, String>>,
+}
+
+impl Items {
+    fn new(data: &Arc<LootData>, items: Arc<Vec<Item>>) -> Self {
+        Self(Arc::new(ItemsCell { live: Mutex::new(Some((Arc::clone(data), items))), saved: OnceLock::new() }))
+    }
+
+    pub(super) fn get(&self) -> Result<&[SavedItem], String> {
+        let saved = self.0.saved.get_or_init(|| {
+            let _span = crate::stall_profile::span("items convert");
+            let live = self.0.live.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let (data, items) = live.ok_or("the carried items were taken")?;
+            inventory(&data.tables, &items)
+        });
+        saved.as_deref().map_err(Clone::clone)
+    }
+}
+
+impl PartialEq for Items {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.get() == other.get()
+    }
+}
+
+impl std::fmt::Debug for Items {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().fmt(f)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Body {
     guid: u32,
@@ -216,7 +333,9 @@ struct Body {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Snapshot {
-    player: Vec<SavedItem>,
+    player: Items,
+    /// Many items: write this hero beside the game.
+    pub(crate) large: bool,
     corpse: Option<Body>,
     merc: Option<MercSaveData>,
     equipment: Vec<SavedItem>,
@@ -240,7 +359,13 @@ fn inventory(tables: &ItemTables, items: &[Item]) -> Result<Vec<SavedItem>, Stri
         .collect()
 }
 
-pub(super) fn capture(area: &Area, client: usize, player: &[Item], body: Option<(u32, (i32, i32))>, pets: Option<Vec<u8>>) -> Result<Snapshot, String> {
+/// The carried items of a capture: a copy of the live ones, or the ones that came with the hero just now.
+pub(super) enum Carried {
+    Copy(Arc<Vec<Item>>),
+    Ready(Items),
+}
+
+pub(super) fn capture(area: &Area, client: usize, player: Carried, body: Option<(u32, (i32, i32))>, pets: Option<Vec<u8>>) -> Result<Snapshot, String> {
     let loot = area.st.loot.as_ref().ok_or("missing native item state")?;
     let tables = &loot.data.tables;
     if !loot.inventories.iter().any(|inv| inv.client == client && inv.native && !inv.trade.native_restore_failed) {
@@ -265,8 +390,20 @@ pub(super) fn capture(area: &Area, client: usize, player: &[Item], body: Option<
     } else {
         Vec::new()
     };
+    let (player, large) = match player {
+        Carried::Ready(items) => (items, true),
+        Carried::Copy(items) => {
+            let large = items.len() >= MANY_ITEMS;
+            let items = Items::new(&loot.data, items);
+            if !large {
+                items.get()?;
+            }
+            (items, large)
+        }
+    };
     Ok(Snapshot {
-        player: inventory(tables, player)?,
+        player,
+        large,
         corpse,
         merc,
         equipment,
@@ -297,7 +434,7 @@ fn snapshot(live: &LiveSave) -> io::Result<&Snapshot> {
 
 /// Refuse an incomplete inventory before retaining the live admission baseline.
 pub fn validate(live: &LiveSave) -> io::Result<()> {
-    snapshot(live).map(|_| ())
+    snapshot(live)?.player.get().map(|_| ()).map_err(invalid)
 }
 
 /// Write only changed sections. Preserve the loaded body's position and unknown word when
@@ -313,6 +450,7 @@ pub(crate) fn apply(save: &mut D2rSave, baseline: &LiveSave, live: &LiveSave, ta
         return Ok(());
     }
     let (before, now) = (snapshot(baseline)?, snapshot(live)?);
+    let (carried, first) = (now.player.get().map_err(invalid)?, before.player.get().map_err(invalid)?);
     // The save itself says what is stored: a pet that could not come back must not stay in it.
     let trailing = &save.items.trailing;
     let pets = now.pets.as_ref().filter(|pets| *pets != trailing && (trailing.is_empty() || esr_pets::is_block(trailing)));
@@ -320,8 +458,8 @@ pub(crate) fn apply(save: &mut D2rSave, baseline: &LiveSave, live: &LiveSave, ta
         return Ok(());
     }
     let mut next = save.clone();
-    if now.player != before.player {
-        next.items.player = list(&now.player, tables)?;
+    if carried != first {
+        next.items.player = list(carried, tables)?;
     }
     if now.corpse != before.corpse {
         let bodies = &mut next.items.corpses;

@@ -4,6 +4,7 @@
 use super::skill_sor::{Other, UnitEvent};
 use super::*;
 use crate::monster::ai::AiHost;
+use crate::monster::damage::calculate_physical_damage;
 use crate::monster::hit::StateArgs;
 
 pub(crate) const LEVITATE: i32 = 383;
@@ -52,6 +53,37 @@ impl Ctx<'_> {
             _ => false,
         };
         i32::from(applied)
+    }
+
+    /// Event 32 (0x14042eea0 in the 3.4 program): the skill's damage to everybody around its bearer, `aurarangecalc`
+    /// wide. An event of his own melee hit takes the damage of the weapon, each other event the skill's own.
+    pub(super) fn explode_on_event(&mut self, kind: u8, unit: UnitId, other: Other, by: Option<&Damage>, event: UnitEvent) -> i32 {
+        const MELEE_HIT: u8 = 5;
+        let Other::Unit(other) = other else { return 0 };
+        if !matches!(self.u(other).kind, UNIT_PLAYER | UNIT_MONSTER) || by.is_some_and(|by| by.phys <= 0) {
+            return 0;
+        }
+        let (skill, level) = (event.skill_id(), if event.level < 0 { 1 } else { event.level });
+        if skill <= 0 || skill >= self.skill_count() {
+            return 0;
+        }
+        let row = self.skill_row(skill);
+        let mut damage = Damage {
+            result_flags: 1 | row.result_flags as u16, hit_flags: row.hit_flags, hit_class: row.hit_class, ..Damage::default()
+        };
+        if kind == MELEE_HIT {
+            self.apply_progressive_damage(unit, &mut damage);
+            damage.phys = calculate_physical_damage(self, unit, true, None, 0, 0, damage.en_dmg_pct, 0, row.src_dam as u8) as i32;
+            self.dispatch_charge_up_damage(unit, &mut damage);
+        } else {
+            damage.hit_flags |= 1;
+            let (min, max) = self.skill_calc(unit, |c| (c.calc_min_damage(skill, level), c.calc_max_damage(skill, level)));
+            damage.phys = min.wrapping_add(self.um(unit).seed.draw_below(max.wrapping_sub(min)) as i32);
+            self.set_damage_on_event(unit, &mut damage, skill, level, &row);
+        }
+        let radius = self.skill_calc_value(unit, row.aurarangecalc, skill, level);
+        let at = self.u(unit).pos;
+        i32::from(self.apply_area_damage(unit, at, radius, &damage))
     }
 
     /// The ward holds fixed-point life. Only immediate damage consumes the

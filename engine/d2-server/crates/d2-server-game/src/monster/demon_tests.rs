@@ -8,6 +8,8 @@ use crate::live_handoff::LiveGame;
 mod esr_data_pets;
 #[path = "bind_tests.rs"]
 mod bind_tests;
+#[path = "mod_functions_tests.rs"]
+mod mod_functions_tests;
 #[path = "blood_oath_tests.rs"]
 mod blood_oath_tests;
 

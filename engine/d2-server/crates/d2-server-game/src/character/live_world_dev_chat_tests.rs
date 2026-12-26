@@ -169,6 +169,7 @@ fn synthetic_world() -> LiveWorld {
             items_live: false,
             native_items: false,
             stash_source: None,
+            arrived_with: None,
             shared_gold: 0,
             shared_gold_spent: 0,
             orb_press: None,

@@ -503,7 +503,7 @@ pub struct Look {
     /// The 11 statstring item color transform bytes (0xFF: none)
     pub colors: [u8; 11],
     /// Exact active (code, body location) pairs from this local return only.
-    /// Empty for realm characters, cold listings and unconfirmed saves.
+    /// Empty for realm characters, cold listings and unconfirmed saves. Another model of the hero is in it too.
     pub worn: Vec<(String, String)>,
     /// Last observed game act, falling back to the saved act from the optional Rust gateway.
     pub confirmed_act: Option<ConfirmedAct>,

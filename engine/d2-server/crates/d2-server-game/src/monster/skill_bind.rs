@@ -16,6 +16,8 @@ const CHANNEL: usize = 724;
 const CHANNEL_STATE: u32 = 216;
 const CHANNEL_TARGET: u32 = 84;
 const CHANNEL_TICK: u32 = 363;
+/// The next cast has to come within this many frames.
+const CHANNEL_GAP: u8 = 7;
 
 pub(super) fn channel_missile(skill: i32, id: usize, func: i32) -> bool {
     skill == BIND && matches!((id, func), (CHANNEL_MAKER, 43) | (CHANNEL, 4))
@@ -192,6 +194,58 @@ impl Ctx<'_> {
             return false;
         }
         let Some((target, _, _)) = self.bind_attempt(caster, level, row, None) else { return false };
+        let Some((index, tick)) = self.hold_channel(caster, self.fixed(BIND), target) else { return false };
+        self.set_skill_params(caster, [self.u(target).guid as i32, tick, 0]);
+        self.st.combat.do_done.remove(&caster);
+        // The channel references the one-frame maker. Its dispatched link
+        // has a separate lifetime and stays attached to the original target.
+        let source = self.u(caster).states.lists[index].base(summon::STAT_SOURCE_UNIT_ID) as u32;
+        let maker = row.srvmissile[1];
+        if maker as usize == self.fixed_missile(CHANNEL_MAKER) && self.missile_row(self.fixed_missile(CHANNEL_MAKER)).is_some_and(|r| r.srv_do_func == 43)
+            && !self.st.combat.flights.get(&source).is_some_and(|f| f.owner == caster && f.missile == self.fixed_missile(CHANNEL_MAKER))
+            && let Some(id) = self.launch_bind_missile(caster, target, level, maker, self.u(target).pos, 0)
+        {
+            self.link_channel(caster, index, id);
+        }
+        true
+    }
+
+    /// Start 30 (0x14042f570 in the 3.4 program): a channel for any skill. It lasts while the casts on the same target
+    /// follow each other, and `srvmissilea` links the two for as long.
+    pub(super) fn channel_start(&mut self, caster: UnitId, skill: i32, level: i32, row: &SkillRow) -> bool {
+        if self.u(caster).kind != UNIT_PLAYER {
+            return false;
+        }
+        let Some(target) = self.u(caster).target.filter(|&id| registered_actor(self.st, id).is_some()) else { return false };
+        let Some((index, _)) = self.hold_channel(caster, skill, target) else { return false };
+        let missile = row.srvmissile[1];
+        if missile < 0 {
+            return true;
+        }
+        let linked = self.u(caster).states.lists[index].base(summon::STAT_SOURCE_UNIT_ID) as u32;
+        if let Some(link) = self.st.combat.flights.get_mut(&linked).filter(|f| f.owner == caster && f.missile == missile as usize) {
+            // Until the next cast has to come.
+            let more = (i32::from(CHANNEL_GAP) - link.remaining).max(0);
+            link.total += more;
+            link.remaining += more;
+        } else if let Some(id) = self.create_missile_at_target(caster, missile, skill, level, self.u(target).pos) {
+            if let Some(link) = self.st.combat.flights.get_mut(&id) {
+                link.target = Some(target);
+            }
+            self.link_channel(caster, index, id);
+        }
+        true
+    }
+
+    fn link_channel(&mut self, caster: UnitId, index: usize, missile: u32) {
+        let list = &mut self.um(caster).states.lists[index];
+        list.set_stat(summon::STAT_SOURCE_UNIT_TYPE, 3, 0);
+        list.set_stat(summon::STAT_SOURCE_UNIT_ID, missile as i32, 0);
+    }
+
+    /// Starts the channel or keeps it going: its state list and how many casts it has had. A cast on another target
+    /// ends it.
+    fn hold_channel(&mut self, caster: UnitId, skill: i32, target: UnitId) -> Option<(usize, i32)> {
         let guid = self.u(target).guid as i32;
         let now = self.now();
         let states = &self.u(caster).states;
@@ -199,10 +253,10 @@ impl Ctx<'_> {
             let list = &states.lists[index];
             if list.base(CHANNEL_TARGET) != guid {
                 self.set_state(caster, CHANNEL_STATE, false);
-                return false;
+                return None;
             }
             let tick = list.base(CHANNEL_TICK).wrapping_add(1);
-            let timeout = now.wrapping_add(7);
+            let timeout = now.wrapping_add(u32::from(CHANNEL_GAP));
             let list = &mut self.um(caster).states.lists[index];
             list.set_timeout(timeout as i32);
             list.set_stat(CHANNEL_TICK, tick, 0);
@@ -214,8 +268,8 @@ impl Ctx<'_> {
             let timeout = now.wrapping_add(20);
             let mut list = StatList::new(2, timeout as i32, UNIT_PLAYER, self.u(caster).guid);
             list.state = CHANNEL_STATE;
-            list.expire = Expire::BindChannel;
-            list.set_stat(aura::MODIFIERLIST_SKILL, self.fixed(BIND), 0);
+            list.expire = Expire::Channel;
+            list.set_stat(aura::MODIFIERLIST_SKILL, skill, 0);
             list.set_stat(CHANNEL_TARGET, guid, 0);
             list.set_stat(CHANNEL_TICK, 1, 0);
             let index = states.lists.len();
@@ -224,26 +278,12 @@ impl Ctx<'_> {
             (index, 1, timeout)
         };
         self.set_event_kind(caster, EVENT_REMOVE_STATE, timeout, 0, 0);
-        self.set_skill_params(caster, [guid, tick, 0]);
-        self.st.combat.do_done.remove(&caster);
-        // The channel references the one-frame maker. Its dispatched link
-        // has a separate lifetime and stays attached to the original target.
-        let source = self.u(caster).states.lists[index].base(summon::STAT_SOURCE_UNIT_ID) as u32;
-        let maker = row.srvmissile[1];
-        if maker as usize == self.fixed_missile(CHANNEL_MAKER) && self.missile_row(self.fixed_missile(CHANNEL_MAKER)).is_some_and(|r| r.srv_do_func == 43)
-            && !self.st.combat.flights.get(&source).is_some_and(|f| f.owner == caster && f.missile == self.fixed_missile(CHANNEL_MAKER))
-            && let Some(id) = self.launch_bind_missile(caster, target, level, maker, self.u(target).pos, 0)
-        {
-            let list = &mut self.um(caster).states.lists[index];
-            list.set_stat(summon::STAT_SOURCE_UNIT_TYPE, 3, 0);
-            list.set_stat(summon::STAT_SOURCE_UNIT_ID, id as i32, 0);
-        }
-        true
+        Some((index, tick))
     }
 
-    pub(in crate::monster::live) fn bind_expired(&mut self, caster: UnitId, state: u32) {
-        self.set_state(caster, state, false);
-        if self.st.combat.current_skill.get(&caster) == Some(&self.fixed(BIND)) {
+    pub(in crate::monster::live) fn channel_expired(&mut self, caster: UnitId, list: &StatList) {
+        self.set_state(caster, list.state, false);
+        if self.st.combat.current_skill.get(&caster) == Some(&list.base(aura::MODIFIERLIST_SKILL)) {
             self.st.combat.do_done.insert(caster);
             self.st.combat.skill_params.remove(&caster);
         }

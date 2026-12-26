@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-/// A frame at least this long prints its span breakdown:
+/// A frame at least this long (or as `D2_SERVER_SLOW_FRAME_MS` says) prints its span breakdown:
 /// `slow {label} {number}: {wall} ms (cpu {cpu} ms, process cpu {cpu} ms): {span} {ms} ms [xN],
 /// ..., other {ms} ms`. `cpu` is the frame thread's own CPU time, `process cpu` that of every
 /// thread of the process; `other` is the time no outermost span covered.
@@ -48,7 +48,10 @@ pub struct Frame {
 impl Frame {
     /// Opens a profiled frame; `label` and `number` name it in the report.
     pub fn open(label: &'static str, number: u64) -> Self {
-        Self::with_threshold(label, number, SLOW_FRAME_MILLIS)
+        static CHOSEN: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
+            std::env::var("D2_SERVER_SLOW_FRAME_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(SLOW_FRAME_MILLIS)
+        });
+        Self::with_threshold(label, number, *CHOSEN)
     }
 
     pub fn with_threshold(label: &'static str, number: u64, threshold: u128) -> Self {

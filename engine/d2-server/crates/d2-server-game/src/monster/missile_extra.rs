@@ -6,7 +6,7 @@
 use super::*;
 
 /// Flight handlers implemented here.
-pub(crate) const EXTRA_PORTED_DO: [i32; 19] = [8, 9, 11, 12, 14, 17, 18, 19, 21, 22, 24, 26, 29, 31, 32, 33, 34, 36, 37];
+pub(crate) const EXTRA_PORTED_DO: [i32; 20] = [8, 9, 11, 12, 14, 17, 18, 19, 21, 22, 24, 26, 29, 31, 32, 33, 34, 36, 37, 40];
 
 /// Horizontal and vertical offsets for directional missiles.
 const DIR_SPREAD_X: [i32; 8] = [0, 2, 2, 2, 0, -2, -2, -2];
@@ -137,11 +137,25 @@ impl Ctx<'_> {
             34 => self.baal_taunt_control(guid, row),
             36 => self.baal_fx_control(guid),
             37 => self.timed_sub_missiles(guid, row),
+            40 => self.first_sub_missile(guid, row),
             _ => {}
         }
     }
 
     // ---- Do functions ----
+
+    /// Flight 40 (0x140455450 in the 3.4 program) leaves its first child where it is, once in its life.
+    fn first_sub_missile(&mut self, guid: u32, row: &MissileRow) {
+        const LEFT: u32 = 4;
+        let Some(flight) = self.st.combat.flights.get_mut(&guid) else { return };
+        if row.sub_missile[0] < 0 || flight.unit_flags & LEFT != 0 {
+            return;
+        }
+        flight.unit_flags |= LEFT;
+        let (owner, at) = (flight.owner, cell(flight.fixed));
+        let child = simple_args(row.sub_missile[0], flight, at, at);
+        self.creating_missile(owner, &child);
+    }
 
     /// Flight 8 expands the blizzard radius and shortens its period as level increases. Keep the
     /// period at three frames or more.

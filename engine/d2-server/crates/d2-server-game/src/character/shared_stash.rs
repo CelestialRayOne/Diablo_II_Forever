@@ -20,6 +20,7 @@ use crate::{
         pickup::{Inventory, UPDATE_PUT_IN_CONTAINER},
         tables::ItemTables,
     },
+    later::MANY_ITEMS,
     monster::live::stat,
     world::shrines::distance_to_xy,
 };
@@ -32,6 +33,7 @@ mod transfer;
 
 pub(super) struct Source {
     pub(super) tables: Arc<TxtSaveTables>,
+    /// The hero's save, without its items when it has very many.
     pub(super) save: Arc<d2_save::d2r::D2rSave>,
     pub(super) original: super::LiveSave,
 }
@@ -974,8 +976,22 @@ impl LiveWorld {
         Some(ready)
     }
 
-    fn stash_checkpoint(&mut self, index: usize, peer: Peer, inventory: &Inventory, bank: i32) -> io::Result<()> {
-        let mut live = self.save_state_with_inventory(peer, Some(inventory));
+    /// Checks that the hero can be saved with `inventory`. Of a hero with very many items only those that the stash can
+    /// move are looked at, because the game waits for this.
+    fn stash_checkpoint(&mut self, index: usize, peer: Peer, inventory: &mut Inventory, bank: i32) -> io::Result<()> {
+        if inventory.items.len() < MANY_ITEMS {
+            return self.can_be_saved(index, peer, inventory, bank);
+        }
+        let near = |item: &&crate::item::generate::Item| item.mode != mode::CONTAINER || matches!(item.page, 0 | 3 | 4);
+        let few = inventory.items.iter().filter(near).cloned().collect();
+        let all = std::mem::replace(&mut inventory.items, few);
+        let result = self.can_be_saved(index, peer, inventory, bank);
+        inventory.items = all;
+        result
+    }
+
+    fn can_be_saved(&mut self, index: usize, peer: Peer, inventory: &Inventory, bank: i32) -> io::Result<()> {
+        let mut live = self.save_state_with_inventory(peer, Some(inventory), None);
         for (id, value) in &mut live.stats {
             if *id == STAT_GOLDBANK {
                 *value = bank;
@@ -1072,7 +1088,7 @@ impl LiveWorld {
             };
             let mut staged = inv.clone();
             staged.gold = gold;
-            self.stash_checkpoint(index, peer, &staged, if page.is_some() { personal } else { stored })?;
+            self.stash_checkpoint(index, peer, &mut staged, if page.is_some() { personal } else { stored })?;
             if let Some(page) = page.take() {
                 page.gold = stored as u32;
             } else {
@@ -1139,7 +1155,7 @@ impl LiveWorld {
             if stash.excerpt(&pages) == draft.stash {
                 return Ok(false);
             }
-            self.stash_checkpoint(index, peer, &staged, personal)?;
+            self.stash_checkpoint(index, peer, &mut staged, personal)?;
             self.shared_guids.set(UnitType::Item, probe.rng.guid_counter(UnitType::Item));
             keep_draws(&mut self.area.st.loot.as_mut().expect("checked stash inventory").rng, probe.rng);
             stash.adopt(draft.stash, &pages);
@@ -1179,7 +1195,7 @@ impl LiveWorld {
             return Err(invalid("unsupported native stash update"));
         }
         let mut inventory = probe.inventories.pop().expect("staged inventory");
-        self.stash_checkpoint(index, peer, &inventory, personal)?;
+        self.stash_checkpoint(index, peer, &mut inventory, personal)?;
         let direct = std::mem::take(&mut inventory.direct);
         let loot = self.area.st.loot.as_mut().expect("checked stash inventory");
         let removed_items: Vec<_> = {

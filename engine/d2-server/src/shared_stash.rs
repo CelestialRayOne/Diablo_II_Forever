@@ -185,9 +185,14 @@ impl SharedStash {
         self.due || terminal
     }
 
-    /// The caller obtains the live character immediately before delivery.
-    /// No pre-action character buffer may accompany a newer stash.
-    pub(crate) fn output(&mut self, terminal: bool, character: Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
+    #[cfg(test)]
+    fn output(&mut self, terminal: bool, character: Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
+        self.checkpoint_now(terminal)?.map_or(Ok(Vec::new()), |checkpoint| checkpoint.frames(character))
+    }
+
+    /// What goes to the owner next. The caller captures the live character at the same instant: no pre-action
+    /// character may accompany a newer stash.
+    pub(crate) fn checkpoint_now(&mut self, terminal: bool) -> io::Result<Option<Checkpoint>> {
         self.image.check()?;
         if self.closed {
             return Err(invalid("stash stream is closed"));
@@ -196,31 +201,61 @@ impl SharedStash {
             return if terminal {
                 Err(invalid("realm write still unconfirmed"))
             } else {
-                Ok(Vec::new())
+                Ok(None)
             };
         }
-        let mut batch = Vec::new();
+        let mut checkpoint = Checkpoint { result: None, stash: None, realm: self.realm };
         if let Some((request, accepted)) = &self.result {
-            batch.push(request.result(self.generation, *accepted)?);
+            checkpoint.result = Some(request.result(self.generation, *accepted)?);
         }
         if self.needs_snapshot(terminal) {
-            if character.is_empty() != self.realm {
-                return Err(invalid("invalid character for this stash session"));
-            }
             let generation = self.generation.checked_add(1).ok_or_else(|| invalid("stash generation exhausted"))?;
-            let snapshot = Snapshot {
-                generation,
-                final_save: terminal,
-                character,
-                stash: self.image.bytes.to_vec(),
-            };
-            batch.extend(snapshot.frames_after(&self.sent)?);
-            self.sent = Arc::clone(&self.image.bytes);
+            let now = Arc::clone(&self.image.bytes);
+            let before = std::mem::replace(&mut self.sent, Arc::clone(&now));
+            checkpoint.stash = Some(CheckpointStash { generation, terminal, now, before });
             self.generation = generation;
             self.due = false;
             self.closed = terminal;
         }
         self.result = None;
+        Ok((checkpoint.result.is_some() || checkpoint.stash.is_some()).then_some(checkpoint))
+    }
+}
+
+/// One output of the account storage. It needs nothing of the game any more, so it may be written beside it.
+pub(crate) struct Checkpoint {
+    result: Option<Vec<u8>>,
+    stash: Option<CheckpointStash>,
+    realm: bool,
+}
+
+struct CheckpointStash {
+    generation: u64,
+    terminal: bool,
+    now: Arc<[u8]>,
+    /// What the owner has when this arrives.
+    before: Arc<[u8]>,
+}
+
+impl Checkpoint {
+    pub(crate) fn wants_character(&self) -> bool {
+        self.stash.is_some() && !self.realm
+    }
+
+    pub(crate) fn frames(self, character: Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
+        let mut batch: Vec<_> = self.result.into_iter().collect();
+        if let Some(stash) = self.stash {
+            if character.is_empty() != self.realm {
+                return Err(invalid("invalid character for this stash session"));
+            }
+            let snapshot = Snapshot {
+                generation: stash.generation,
+                final_save: stash.terminal,
+                character,
+                stash: stash.now.to_vec(),
+            };
+            batch.extend(snapshot.frames_after(&stash.before)?);
+        }
         Ok(batch)
     }
 }

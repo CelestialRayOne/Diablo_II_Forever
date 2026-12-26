@@ -46,6 +46,7 @@ use d2_gs::{d2gs::Position, d2gs_messages::{ClientMessage, ServerMessage, c2s::{
 use crate::{
     host::StopHandle,
     in_game_dispatch::{FIRST_SETUP_ID, GameActivity},
+    later::Later,
     session::{
         ApplicationLoad, IdleWatchdog, JoinTicket, MAX_REPLIES_PER_PEER,
         RealmCatalogue, SOCKET_POLL, SessionEnd, admission_timeout, graceful_leave_tail, greet_connection,
@@ -389,6 +390,12 @@ pub trait MultiPeerApplication {
         Ok(Vec::new())
     }
 
+    /// The final checkpoint, behind one that is still being written.
+    fn final_stash_output(&mut self, peer: Peer) -> io::Result<Vec<Later<Vec<Vec<u8>>>>> {
+        let batch = self.stash_output(peer, true)?;
+        Ok(if batch.is_empty() { Vec::new() } else { vec![Later::done(Ok(batch))] })
+    }
+
     /// A classic 0x6C part of the save an admitted client uploads before its JoinAct. `false` ends
     /// the session.
     fn receive_save_upload(
@@ -414,6 +421,11 @@ pub trait MultiPeerApplication {
     /// leaver's save parts, sent direct before its 0xB0.
     fn leave_save_parts(&mut self, _peer: Peer) -> io::Result<Vec<s2c::SavePart>> {
         Ok(Vec::new())
+    }
+
+    /// [`Self::leave_save_parts`] of a hero that is written beside the game. The player may be removed at once.
+    fn leave_save_later(&mut self, _peer: Peer) -> io::Result<Option<Later<Vec<s2c::SavePart>>>> {
+        Ok(None)
     }
 
     /// The last frame requested every player's save file at once: each peer's save parts,
@@ -2713,8 +2725,10 @@ impl Session<'_> {
         if !self.io.shared_stash || !self.loaded {
             return Some(Vec::new());
         }
-        match application.stash_output(self.peer, true) {
-            Ok(batch) if !batch.is_empty() => return Some(vec![Frame::Stash(batch)]),
+        match application.final_stash_output(self.peer) {
+            Ok(batches) if !batches.is_empty() => {
+                return Some(batches.into_iter().map(Frame::StashLater).collect());
+            }
             Ok(_) => eprintln!("peer {:?}: missing final shared checkpoint", self.peer.connection),
             Err(error) => eprintln!("peer {:?}: final shared checkpoint failed: {error}", self.peer.connection),
         }
@@ -3581,6 +3595,15 @@ impl Session<'_> {
             game.remove(application, id);
             self.io.drain_after_save();
             frames.push(Frame::Packet(terminated()));
+            frames.extend(nodes.into_iter().map(Frame::QueuedGroup));
+            self.write_terminal_with_receipts(Terminal::Leave, frames, receipts);
+            return Ok(());
+        }
+        if let Some(save) = application.leave_save_later(self.peer)? {
+            let (nodes, receipts) = game.flush(application, id, false);
+            game.remove(application, id);
+            self.io.drain_after_save();
+            let mut frames = vec![Frame::D2rSaveLater(save), Frame::Packet(terminated())];
             frames.extend(nodes.into_iter().map(Frame::QueuedGroup));
             self.write_terminal_with_receipts(Terminal::Leave, frames, receipts);
             return Ok(());
