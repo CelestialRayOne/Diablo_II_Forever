@@ -27,7 +27,7 @@ pub fn split_body_loc(body_loc: u8, field: u8) -> (u8, Option<u8>) {
 
 /// The page of a stored item; 0xFF: none.
 pub fn stored_page(field: u8, body_loc: u8) -> u8 {
-    field.wrapping_sub(1).wrapping_add(if field == LAST_FIELD { body_loc } else { 0 })
+    if field == LAST_FIELD { LAST_FIELD_PAGE.saturating_add(body_loc) } else { field.wrapping_sub(1) }
 }
 
 #[cfg(test)]
@@ -43,6 +43,7 @@ mod tests {
             assert_eq!(further.is_some(), (21..u8::MAX).contains(&page), "a near page keeps its short record");
             assert_eq!(stored_page(field, first + further.unwrap_or(0)), page);
         }
+        assert_eq!(stored_page(7, u8::MAX), u8::MAX, "a record of a stranger names no page of the game");
         assert_eq!((stored_fields(6, 3), stored_fields(4, 3)), ((0, 7), (3, 5)), "the pages of older saves keep their fields");
     }
 }

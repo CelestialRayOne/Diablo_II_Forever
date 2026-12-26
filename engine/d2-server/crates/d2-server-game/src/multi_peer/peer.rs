@@ -40,6 +40,8 @@ const WRITER_JOBS: usize = 8;
 /// socket using the Windows default `SO_SNDBUF`. The actual limit also depends on the
 /// receiver's window.
 pub(super) const SOCKET_SEND_BUFFER_BYTES: usize = 64 * 1024;
+/// How long a client may take for a burst of at most half that buffer: a line of 100 kbit/s does it.
+const BURST_TIME: Duration = Duration::from_secs(5);
 /// How long the writer waits for the bootstrap before it checks the socket for its end.
 const BOOTSTRAP_SOCKET_CHECK: Duration = Duration::from_millis(50);
 const PACKET_BYTES: usize = 8_192;
@@ -232,6 +234,8 @@ pub(super) struct PeerIo<'scope> {
     pings_taken: Cell<u64>,
     /// Consecutive egress flushes that found the socket refusing the writer's bytes.
     refused_flushes: Cell<u32>,
+    /// Until when the last burst may stay unwritten.
+    burst_until: Cell<Option<Instant>>,
     pub handler: ScopedJoinHandle<'scope, PeerExit>,
 }
 
@@ -359,6 +363,7 @@ pub(super) fn spawn<'scope, 'env: 'scope>(
         state,
         pings_taken: Cell::new(0),
         refused_flushes: Cell::new(0),
+        burst_until: Cell::new(None),
         handler,
     })
 }
@@ -543,6 +548,28 @@ impl PeerIo<'_> {
     /// client stopped reading.
     pub fn send_timed_out(&self) -> bool {
         self.state.send_timed_out.load(Ordering::Acquire)
+    }
+
+    /// `sends` go out in one flush. Many of them take a slow client longer than the three flushes after which a
+    /// refusing socket is closed.
+    pub(super) fn note_burst(&self, sends: usize) {
+        if sends > crate::egress::flush::FLUSH_NODES {
+            self.burst_until.set(Some(Instant::now() + BURST_TIME));
+        }
+    }
+
+    /// The last burst is still on its way. Its flushes neither add to it nor count as refused.
+    pub(super) fn burst_underway(&self) -> bool {
+        let underway = self.backlog() > 0 && self.burst_until.get().is_some_and(|until| Instant::now() < until);
+        if !underway {
+            self.burst_until.set(None);
+        }
+        underway
+    }
+
+    #[cfg(test)]
+    pub(super) fn end_burst_time_for_test(&self) {
+        self.burst_until.set(self.burst_until.get().map(|_| Instant::now()));
     }
 
     /// Records one egress flush: the number of consecutive flushes, this one included, that

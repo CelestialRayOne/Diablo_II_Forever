@@ -195,6 +195,8 @@ pub(crate) struct InventoryGrids {
     layout: Layout,
     rows: Vec<(u8, u8)>,
     extra_pages: Vec<ExtraPage>,
+    /// Place in `extra_pages` by page id. Every item is looked up here each frame, with up to 249 pages.
+    page_at: Vec<Option<u8>>,
     /// Charms of the backpack give nothing, because they have a page of their own.
     idle_backpack_charms: bool,
 }
@@ -221,7 +223,7 @@ impl InventoryGrids {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid inventory.bin count or stride"));
         }
         let rows = bytes[4..].chunks_exact(STRIDE).map(|row| (row[0x10], row[0x11])).collect();
-        Ok(Self { layout, rows, extra_pages: Vec::new(), idle_backpack_charms: false })
+        Ok(Self { layout, rows, ..Self::default() })
     }
 
     pub(crate) fn from_table(table: &Table, layout: Layout) -> Self {
@@ -233,13 +235,17 @@ impl InventoryGrids {
             let dimension = |name| table.get(row, name).trim().parse::<u8>().unwrap_or(0);
             (dimension("gridX"), dimension("gridY"))
         }).collect();
-        Self { layout, rows, extra_pages: Vec::new(), idle_backpack_charms: false }
+        Self { layout, rows, ..Self::default() }
     }
 
     /// Replace the extra player pages with a mod package's configuration. No page id repeats.
     pub(crate) fn with_extra_pages(mut self, pages: Vec<ExtraPage>) -> Result<Self, ExtraPageError> {
         if let Some(duplicate) = pages.iter().enumerate().find_map(|(i, page)| pages[..i].iter().any(|p| p.page_id == page.page_id).then_some(page.page_id)) {
             return Err(ExtraPageError::DuplicatePage(duplicate));
+        }
+        self.page_at = vec![None; 256];
+        for (at, page) in (0u8..).zip(&pages) {
+            self.page_at[usize::from(page.page_id)] = Some(at);
         }
         self.extra_pages = pages;
         Ok(self)
@@ -248,6 +254,11 @@ impl InventoryGrids {
     pub(crate) fn with_idle_backpack_charms(mut self, idle: bool) -> Self {
         self.idle_backpack_charms = idle;
         self
+    }
+
+    /// Whether charms work anywhere on this page.
+    pub(crate) fn page_works(&self, page: u8) -> bool {
+        page == super::pickup::PAGE_INVENTORY || self.extra_page(page).is_some_and(|extra| !extra.charm_rects().is_empty())
     }
 
     /// Whether a charm with this footprint lies where charms work.
@@ -261,7 +272,7 @@ impl InventoryGrids {
     }
 
     pub(crate) fn extra_page(&self, page: u8) -> Option<&ExtraPage> {
-        self.extra_pages.iter().find(|extra| extra.page_id == page)
+        self.page_at.get(usize::from(page)).copied().flatten().map(|at| &self.extra_pages[usize::from(at)])
     }
 
     /// Whether `page` is a configured extra page. A vanilla profile has none.
@@ -485,6 +496,7 @@ pub(crate) mod extra_page_tests {
     fn vanilla_profiles_have_no_extra_pages() {
         let plain = extra_grids(Vec::new());
         assert!(plain.extra_pages().is_empty() && !plain.is_extra_page(6));
+        assert!(plain.page_works(0) && !plain.page_works(6));
         assert!(plain.extra_placement_allowed(6, 0, 0, 1, 1, false) && !plain.in_charm_rect(6, 0, 0, 1, 1));
         let extra = extra_grids(extra_config());
         assert_eq!(extra.extra_pages().iter().map(ExtraPage::page_id).collect::<Vec<_>>(), [5, 6]);
@@ -494,6 +506,7 @@ pub(crate) mod extra_page_tests {
         assert_eq!((extra.page(7, 5, true, true), extra.page(7, 6, true, true)), (Some((8, 4)), Some((16, 16))));
         assert_eq!(plain.page(7, 6, true, true), plain.page(7, 0, true, true));
         assert_eq!(extra.extra_page(6).unwrap().charm_rects(), [GridRect::new(0, 0, 10, 6)]);
+        assert_eq!([0, 4, 5, 6, 7].map(|page| extra.page_works(page)), [true, false, false, true, false]);
     }
 
     #[test]
