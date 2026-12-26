@@ -41,6 +41,10 @@ pub mod ids {
     /// What the guests of a public hosted game read about it, and what they must type to join.
     pub const TCPIP_DESCRIPTION: &str = "online.tcpip_description";
     pub const TCPIP_PASSWORD: &str = "online.tcpip_password";
+    /// The address of the public game list. Empty: none is asked, neither for games nor about the own game.
+    pub const GAME_LIST: &str = "online.game_list";
+    /// The own public games appear in that list, with the internet address of this player.
+    pub const LIST_GAME: &str = "online.list_game";
 }
 
 /// The page's widget -> option id (the widget names of the installed page).
@@ -80,6 +84,8 @@ pub fn defs() -> Vec<Def> {
         Def { id: ids::TCPIP_PORT, kind: Kind::Int { min: 1, max: 65535 }, default: json!(4000), env: None },
         Def { id: ids::TCPIP_DESCRIPTION, kind: Kind::Text { max: 60 }, default: json!(""), env: None },
         Def { id: ids::TCPIP_PASSWORD, kind: Kind::Text { max: 32 }, default: json!(""), env: None },
+        Def { id: ids::GAME_LIST, kind: Kind::Text { max: 80 }, default: json!(""), env: None },
+        flag(ids::LIST_GAME, false),
     ]
 }
 

@@ -22,6 +22,7 @@ use d2_gs::open_game::{D2R_UPLOAD_LIMIT, OPEN_GAME_ID, UPLOAD_LIMIT};
 use super::game_return::{Game, GameReturns};
 use super::{Cmd, GameGeneration, JoinedGame, Reply, ReturnTo, ReturnedGame, Worker};
 use crate::own_games;
+use crate::own_games::reach::{Hosted, Router, Watch};
 use d2r_ui::options::store::extras;
 use crate::open_game::{self as open, OpenGame, SaveSink, SinkReport};
 use crate::realm_ui::offline_roster::{self, LocalCharacter};
@@ -108,7 +109,7 @@ impl Worker {
             .name("tcpip worker".into())
             .spawn(move || {
                 let warm = Warm::new(Spawner(config.clone()), config.ready_timeout);
-                run(Tcpip { warm, saves, listed: Vec::new(), returns: GameReturns::default(), game: None }, cmd_rx, reply_tx)
+                run(Tcpip { program: config.exe.clone(), warm, saves, listed: Vec::new(), returns: GameReturns::default(), game: None }, cmd_rx, reply_tx)
             })
             .ok();
         Self { commands, replies, thread }
@@ -120,6 +121,8 @@ struct HostedRun {
     id: String,
     plan: StopPlan,
     character: String,
+    /// Tells whether players reach a public game, and keeps it in the public list. Ends before the port closes.
+    _watch: Option<own_games::reach::Watch>,
     /// The router's port of a public game, closed with the game.
     _port: Option<own_games::router::OpenPort>,
 }
@@ -132,6 +135,8 @@ struct OpenRun {
 }
 
 struct Tcpip<L: server::Launch = Spawner> {
+    /// The program of the game server.
+    program: PathBuf,
     warm: Warm<L>,
     saves: Saves,
     // The UI sends only a name. Keep the exact rows it was given across Host and Join rescans.
@@ -358,12 +363,33 @@ fn host_spec(c: &LocalCharacter, difficulty: u8, choice: HostChoice, requested: 
         name: c.row.name.clone(),
         terror_zones: !classic
             && requested
+/// What strangers read about the game in the public list. Not the password, only that there is one.
+fn listed_game(c: &LocalCharacter, difficulty: u8, door: &d2_gs::d2r_door::Host) -> d2_mod::game_list::Game {
+    let (mod_name, version) = own_games::origin::playing();
+    d2_mod::game_list::Game {
+        host: c.row.name.clone(),
+        level: c.row.level,
+        description: door.description.clone(),
+        mod_name,
+        version,
+        difficulty,
+        hardcore: c.row.hardcore,
+        locked: !door.password.is_empty(),
+        levels_apart: door.levels_apart.try_into().unwrap_or(u8::MAX),
+        players: 1,
+        seats: SEATS,
+    }
+}
+
+/// How many players a public game takes.
+const SEATS: u8 = 8;
+
             && c.terror_difficulties().is_some_and(|d| d.get(usize::from(difficulty)) == Some(&true)),
         wide_item_drop: tcpip::wide_item_drop(),
     });
     HostSpec {
         bind: tcpip::bind(choice),
-        seats: if choice.public { 8 } else { 1 },
+        seats: if choice.public { SEATS } else { 1 },
         map_seed: None,
         game: GameSpec {
             name: server::game_name(&c.row.name),
@@ -440,19 +466,29 @@ impl<L: server::Launch> Tcpip<L> {
             self.warm.stop_host(&hosted.id, StopPlan::PUBLIC);
             return failure(format!("The game server listens on {}, not an IPv4 address.", hosted.addr));
         };
+        let shown = door.clone();
         eprintln!("tcpip-ui: game {} listening on {} after {} ms", hosted.id, hosted.addr, started.elapsed().as_millis());
         let plan = if choice.public { StopPlan::PUBLIC } else { StopPlan::PRIVATE };
         let local = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
         let lan = own_games::lan_address().filter(|_| choice.public).map(|ip| std::net::SocketAddrV4::new(ip, port));
         own_games::announce(lan);
         let mapped = lan.is_some() && extras::on(extras::ids::PORT_MAPPING);
-        let _port = mapped.then(|| own_games::router::OpenPort::start(port, |outside| {
+        let (router, answers) = mpsc::channel();
+        let _port = mapped.then(|| own_games::router::OpenPort::start(port, move |outside| {
             // Behind a second router the address of the own network is the better one.
-            if own_games::router::reachable(*outside.ip()) {
-                own_games::announce(Some(outside));
+            if let Some(outside) = outside.as_ref().ok().filter(|at| own_games::router::reachable(*at.ip())) {
+                own_games::announce(Some(*outside));
             }
         })).flatten();
-        let run = HostedRun { id: hosted.id, plan, character: c.row.name.clone(), _port };
+        let _watch = choice.public.then(|| {
+            let watched = Hosted {
+                port, program: self.program.clone(), asks_router: _port.is_some(), list: own_games::game_list::server(),
+                game: tcpip::list_game().then(|| listed_game(&c, difficulty, &shown)),
+            };
+            own_games::reach::set_players(1);
+            Watch::start(watched, answers)
+        }).flatten();
+        let run = HostedRun { id: hosted.id, plan, character: c.row.name.clone(), _watch, _port };
         let policy = if choice.public { d2_mod::SessionPolicy::LanHost } else { d2_mod::SessionPolicy::SinglePlayer };
         self.hand_over(game, &c, save, local, Some(run), policy)
     }
@@ -461,6 +497,7 @@ impl<L: server::Launch> Tcpip<L> {
     fn copy_saves(&self, c: &LocalCharacter) {
         #[cfg(d2r_world_host)]
         let stash = c.native_edition.and_then(|edition| open::stash_path(&c.path, edition, c.row.hardcore));
+            let _ = router.send(outside.map_or_else(Router::Closed, Router::Open));
         #[cfg(not(d2r_world_host))]
         let stash: Option<PathBuf> = None;
         own_games::backups::before_game(&c.path, stash.as_deref());
@@ -1084,7 +1121,12 @@ fn run(mut t: Tcpip, rx: Receiver<Cmd>, tx: Sender<Reply>) {
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => t.warm.tick(),
+            Err(RecvTimeoutError::Timeout) => {
+                t.warm.tick();
+                if t.game.as_ref().is_some_and(|run| run.hosted.is_some()) {
+                    own_games::reach::set_players(t.warm.game().map_or(0, server::GameLog::present));
+                }
+            }
             Ok(Cmd::HostTcpip { .. } | Cmd::JoinTcpip { .. }) if !EMBEDDED => {
                 let _ = tx.send(failure("This build has no embedded game; a TCP/IP game needs it."));
             }
@@ -1822,6 +1864,7 @@ mod hosted_accounting_tests {
                 saves: Saves::In(vec![]),
                 listed: vec![],
                 returns: GameReturns::default(),
+                program: std::path::PathBuf::new(),
                 game: None,
             };
             let spec = HostSpec {
@@ -1863,6 +1906,7 @@ mod hosted_accounting_tests {
             let checksum = d2_save::save_header::checksum(&updated);
             updated[12..16].copy_from_slice(&checksum.to_le_bytes());
             let expected = if joined {
+                    _watch: None,
                 game.sink.left();
                 for part in d2_gs::open_game::return_parts(&updated) {
                     game.sink.frame(&ServerMessage::SavePart(part).encode());

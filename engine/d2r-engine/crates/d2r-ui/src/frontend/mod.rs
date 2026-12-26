@@ -26,6 +26,7 @@ pub mod game_chat; // The in-game chat window (refs 31 to 36)
 pub mod friends;
 pub mod ladder;
 pub mod stage3d;
+pub mod game_browser;
 pub mod host_panel;
 pub mod tcpip; // tcpip-ui: the offline TCP/IP host and join controls
 pub mod lobby;

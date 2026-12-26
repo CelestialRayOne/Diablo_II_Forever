@@ -78,6 +78,13 @@ fn enabled_mods() -> Vec<Mod> {
     manifests.map(|m| Mod { id: m.id, version: m.version, name: m.name }).collect()
 }
 
+/// The mods of this client in one line, and their versions: what the public list shows about a game.
+pub fn playing() -> (String, String) {
+    let mods = enabled_mods();
+    let joined = |of: fn(&Mod) -> &str| mods.iter().map(of).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" + ");
+    (joined(|m| &m.name), joined(|m| &m.version))
+}
+
 fn older(now: &str, then: &str) -> bool {
     matches!(d2_gs::d2r::compare_semver(now, then), Ok(std::cmp::Ordering::Less))
 }

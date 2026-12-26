@@ -416,6 +416,7 @@ mod tests {
             warm: Warm::new(Spawner(config), Duration::from_secs(1)),
             saves: Saves::In(dirs),
             listed: Vec::new(),
+            program: std::path::PathBuf::new(),
             returns: GameReturns::default(),
             game: None,
         }

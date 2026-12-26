@@ -243,6 +243,11 @@ impl GameLog {
         self.saves.iter().filter(|(n, ..)| n.eq_ignore_ascii_case(name)).count()
     }
 
+    /// How many players are in the game now.
+    pub fn present(&self) -> usize {
+        self.visits.iter().filter(|v| v.departure.is_none()).count()
+    }
+
     fn join(&mut self, seat: u8, name: &str) {
         self.joined.push(name.into());
         self.visits.push(Visit {

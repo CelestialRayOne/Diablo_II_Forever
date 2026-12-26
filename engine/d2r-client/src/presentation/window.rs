@@ -7808,7 +7808,7 @@ impl App {
                 local_party_row,
                 party_trace,
             );
-            if party.draw_ways_in(u, crate::own_games::ways_in).is_some_and(|r| r.contains(u.input.cursor)) {
+            if party.draw_ways_in(u, crate::own_games::ways_in, crate::own_games::reach::light().as_ref()).is_some_and(|r| r.contains(u.input.cursor)) {
                 over_panel = true;
             }
             // The player trade panel (left place) while the server keeps a trade page open.

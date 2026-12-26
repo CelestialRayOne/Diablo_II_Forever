@@ -721,6 +721,7 @@ mod tests {
             };
             let mut worker = Tcpip {
                 warm: Warm::new(Spawner(config), Duration::ZERO),
+                program: std::path::PathBuf::new(),
                 saves: self.clone(),
                 listed: previous.to_vec(),
                 returns: GameReturns::default(),
@@ -1377,6 +1378,7 @@ mod tests {
         };
         let mut worker = Tcpip {
             warm: Warm::new(Spawner(config), Duration::ZERO),
+            program: std::path::PathBuf::new(),
             saves: Saves::In(vec![dir.clone()]),
             listed: Vec::new(),
             returns: GameReturns::default(),

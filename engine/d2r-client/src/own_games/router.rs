@@ -47,28 +47,31 @@ pub struct OpenPort {
 }
 
 impl OpenPort {
-    /// Opens `port` in the background. `opened` gets the address for players once the router agreed.
-    pub fn start(port: u16, opened: impl FnOnce(SocketAddrV4) + Send + 'static) -> Option<Self> {
+    /// Opens `port` in the background. `answered` gets the address for players, or why the router did not agree.
+    pub fn start(port: u16, answered: impl FnOnce(Result<SocketAddrV4, String>) + Send + 'static) -> Option<Self> {
         let here = super::lan_address()?;
         let network = Network { here, router: gateway().map(|ip| SocketAddrV4::new(ip, PMP_PORT)), ssdp: SSDP };
-        Self::start_in(network, port, opened)
+        Self::start_in(network, port, answered)
     }
 
-    fn start_in(network: Network, port: u16, opened: impl FnOnce(SocketAddrV4) + Send + 'static) -> Option<Self> {
+    fn start_in(network: Network, port: u16, answered: impl FnOnce(Result<SocketAddrV4, String>) + Send + 'static) -> Option<Self> {
         let (stop, stopped) = mpsc::channel();
         let (done, closed) = mpsc::channel();
         let run = move || {
             let _done = done;
             let mut opening = match open(&network, port) {
                 Ok(opening) => opening,
-                Err(why) => return tell(Level::Warning, format!("The router did not open port {port}, so only players in your own network can join: {why}")),
+                Err(why) => {
+                    tell(Level::Warning, format!("The router did not open port {port}, so only players in your own network can join: {why}"));
+                    return answered(Err(why));
+                }
             };
             tell(Level::Info, format!("The router opened {} ({}).", opening.outside, opening.way.name()));
             if !reachable(*opening.outside.ip()) {
                 tell(Level::Warning, format!("{} is not an address of the internet: another router or your provider is in front, so others cannot join from outside.", opening.outside.ip()));
             }
             if stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
-                opened(opening.outside);
+                answered(Ok(opening.outside));
                 while stopped.recv_timeout(Duration::from_secs(u64::from(LEASE_S / 2))) == Err(RecvTimeoutError::Timeout) {
                     match opening.way.renew(&network, port, opening.outside.port()) {
                         Ok(again) => opening = again,
@@ -442,7 +445,7 @@ mod tests {
     /// Opens a port, waits for its address and closes it again.
     fn open_and_close(network: Network) -> SocketAddrV4 {
         let (tell, told) = mpsc::channel();
-        let port = OpenPort::start_in(network, 4000, move |at| tell.send(at).unwrap()).unwrap();
+        let port = OpenPort::start_in(network, 4000, move |at| tell.send(at.unwrap()).unwrap()).unwrap();
         let at = told.recv_timeout(Duration::from_secs(10)).expect("the port was opened");
         drop(port);
         at
