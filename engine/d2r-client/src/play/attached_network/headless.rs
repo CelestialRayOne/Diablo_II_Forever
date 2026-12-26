@@ -68,6 +68,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (address, save) = (address.parse::<SocketAddr>()?, std::fs::read(save)?);
     d2r_client_core::play::open_game_files()?;
     crate::ruleset::bind_installed_profile()?;
+    // The window does this in the background; without it the first cast would wait for the tables.
+    crate::play::prewarm_bin_tables();
     let caps = SessionCaps::new(crate::ruleset::set_negotiated_caps);
     let logon = GameLogon { game_hash: 0, game_token: d2_gs::open_game::OPEN_GAME_ID, character_class: class.parse()?, locale: 0, character_name: character };
     let policy = crate::realm_proof::transport_policy();

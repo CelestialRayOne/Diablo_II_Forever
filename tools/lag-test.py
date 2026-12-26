@@ -46,11 +46,13 @@ for lag in sets:
         if i and s!=rows[i-1][2]: off.append(min(far(s,h) for _,h,_ in rows[j:i+1]))
     apart=[far(h,s) for _,h,s in rows] or [0]
     full=[r for r in csv.DictReader(lines[first:]) if r.get("casts")]
-    waits=[]; pressed=None; shown=None
+    # the n-th cast shown answers the n-th click, also when it came after the next one
+    clicked=[]; showed=[]
     for a,b in zip(full,full[1:]):
-        if a["right"]=="0" and b["right"]=="1": pressed,shown=float(b["ms"]),int(a["casts"])
-        if pressed is not None and int(b["casts"])>shown: waits.append(float(b["ms"])-pressed); pressed=None
-    presses=sum(a["right"]=="0" and b["right"]=="1" for a,b in zip(full,full[1:]))
+        if a["right"]=="0" and b["right"]=="1": clicked.append(float(b["ms"]))
+        showed+=[float(b["ms"])]*(int(b["casts"])-int(a["casts"]))
+    waits=[b-a for a,b in zip(clicked,showed)]
+    presses=len(clicked)
     leaps=[]; watched=0
     places=lambda row: {m.split(":")[0]:tuple(map(float,m.split(":")[1:])) for m in (row["monsters"] or "").split("|") if m}
     before=places(full[0]) if full else {}
