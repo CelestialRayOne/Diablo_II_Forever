@@ -3,7 +3,7 @@
 # usage: [ESR_SAVE=… ESR_NAME=… CLASS=1] tools/esr-look.sh <D2R_HAND script> [seconds before each shot…]
 cd "/e/diablo 2 forever"; hand="$1"; shift; O="run/esr-client${LANE:+-$LANE}"; mkdir -p "$O"; class="${CLASS:-1}"
 { echo "town 600 AwaitLevel ${ESR_WARP:-1}"; n=0; for s in "${@:-6}"; do n=$((n+1)); echo "s$n ${s}000 Shot"; done; echo "leave 300 Leave"; } > $O/look.steps
-D2R_HAND="$hand" timeout 400 python tools/esr-client.py "$class" $O/look.steps 2>&1 | tail -1 | cut -c1-60
+D2R_HAND="$hand" QUEUE=client python tools/build-slot.py timeout 400 python tools/esr-client.py "$class" $O/look.steps 2>&1 | tail -1 | cut -c1-60
 python - "$class" "$O" <<'P'
 import glob,sys
 from PIL import Image
