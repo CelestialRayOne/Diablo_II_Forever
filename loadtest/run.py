@@ -256,6 +256,7 @@ def main():
     gw, store, bncs = start_gateway(db, port)
     srv = bot = None
     try:
+        time.sleep(5)  # the gateway's helper reads its tables first; both at once is a needless peak
         t = time.time()
         os.environ["D2_FRAME_TIMES"] = "1"
         guard = Guard()

@@ -5943,10 +5943,12 @@ mod tests {
             });
             seat.unwrap()
         };
-        let join = Join { account: owner.account.clone(), character: owner.character.clone(), ..fixture_join() };
-        fixture.bank.lock().unwrap().note_newcomer(&Join { account: "Thief".into(), ..join.clone() });
+        let join = |account: &str| Join {
+            account: account.into(), character: owner.character.clone(), game_id: 0, token: 0, guild_tag: Vec::new(),
+        };
+        fixture.bank.lock().unwrap().note_newcomer(&join("Thief"));
         assert!(app.take_newcomers().is_empty());
-        fixture.bank.lock().unwrap().note_newcomer(&join);
+        fixture.bank.lock().unwrap().note_newcomer(&join(&owner.account));
         assert_eq!(app.take_newcomers(), [hero.peer]);
         assert!(app.take_newcomers().is_empty());
     }
