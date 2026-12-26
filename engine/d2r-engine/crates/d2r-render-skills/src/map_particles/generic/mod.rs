@@ -85,6 +85,11 @@ fn bits_of(functions: &[u32]) -> u64 {
     functions.iter().fold(0, |bits, func| bits | 1u64.checked_shl(*func).unwrap_or(0))
 }
 
+/// Whether the server sends the bolts of this hit function.
+pub(crate) fn synced(func: u32) -> bool {
+    SYNCED.load(std::sync::atomic::Ordering::Relaxed) & bits_of(&[func]) != 0
+}
+
 fn bolts_are_synced(row: &Row) -> bool {
     sent_by_the_server(row, SYNCED.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -900,6 +905,7 @@ fn plan_row(read: Read, tables: &Tables, row: &Row, skill: u32, lvl: u32) -> Res
         let layer = lookup(FuncKind::CltDo, f, cltdos(), |h| h.ids(), |h| h.refused()).and_then(|h| Ok(Some(Bound::CltDo(h, h.plan(&cx, f)?))));
         layers.extend(tolerate(layer)?);
     }
+    layers.extend(tolerate(cltdo_a::start_layer(&cx))?);
     let first_layer_plan = |layers: &[Bound]| layers.iter().flat_map(|b| b.parts().1.plans.first()).next().cloned();
     let (create, base, client_only) = match creator_of(row).and_then(|create| create.plan(&cx).map(|base| (create, base))) {
         Ok((create, base)) => (create, base, false),
