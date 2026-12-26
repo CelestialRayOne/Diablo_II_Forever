@@ -60,6 +60,16 @@ pub enum DebugCommand {
     Monster { guid: u32, life: Option<i32> },
     /// What every unit did since the last trace.
     Trace,
+    /// The rooms of the player's level.
+    Rooms,
+    /// Puts the player on the nearest free spot to a point of its act.
+    Go { at: [i32; 2] },
+    /// Every unit in the player's level.
+    Units,
+    /// The items the player carries.
+    Items,
+    /// The player's quest words of this difficulty.
+    Quests,
 }
 
 /// A value of a command's result.
@@ -146,7 +156,66 @@ impl LiveWorld {
                 self.debug_monster(guid)
             }
             DebugCommand::Trace => Ok(vec![("lines", DebugValue::Text(self.read_trace().join("\n")))]),
+            DebugCommand::Rooms => {
+                let level = self.debug_level(index)?;
+                let world = &self.act_slot(self.client_act(index)).world;
+                let rooms = world.rooms.iter().filter(|room| room.level == level);
+                Ok(vec![("rooms", DebugValue::Numbers(rooms.flat_map(|room| [room.origin, room.size].concat()).map(|tile| i64::from(tile) * 5).collect()))])
+            }
+            DebugCommand::Go { at } => {
+                let room = self.act_slot(self.client_act(index)).world.room_at(at).ok_or_else(|| format!("no room at {at:?}"))?;
+                let room = self.act_slot(self.client_act(index)).world.global_room(room);
+                self.with_frame_state(|state, area, game| super::relocate(state, area, game, index, room, at))
+                    .and_then(|moved| moved)
+                    .map_err(|error| error.to_string())?;
+                self.debug_player(index)
+            }
+            DebugCommand::Units => {
+                let lines = self.debug_units(index)?;
+                Ok(vec![("lines", DebugValue::Text(lines.join("\n")))])
+            }
+            DebugCommand::Items => {
+                let items = &self.area.st.loot.as_mut().ok_or("the game has no items")?.inventory(index).items;
+                let lines = items.iter().map(|item| {
+                    let code = item.code.to_le_bytes();
+                    format!("{} {} {} {} {} {}", item.guid, String::from_utf8_lossy(&code).trim_end(), item.mode, item.page, item.quality, item.file_index)
+                });
+                Ok(vec![("lines", DebugValue::Text(lines.collect::<Vec<_>>().join("\n")))])
+            }
+            DebugCommand::Quests => {
+                let quests = self.area.quests_mut().ok_or("the game has no quests")?;
+                let player = quests.player_by_client(index).ok_or("the player has no quests")?;
+                let words = quests.players[player].record.iter().map(|&word| i64::from(word)).collect();
+                let regions = quests.regions.iter().map(|(level, region)| format!("{level} {} {} {} {}", region.spawn, region.kill, region.rooms_count, region.level_rooms));
+                Ok(vec![("words", DebugValue::Numbers(words)), ("lines", DebugValue::Text(regions.collect::<Vec<_>>().join("\n")))])
+            }
         }
+    }
+
+    fn debug_level(&self, index: usize) -> Result<i32, String> {
+        let (_, _, room) = self.debug_player_unit(index)?;
+        self.room_level(room as usize).ok_or_else(|| "the player is in no level".to_owned())
+    }
+
+    /// One line for each unit in the player's level: `<kind> <class> <guid> <x> <y> <mode>`, with an item's code as its
+    /// class and a portal's level as its mode.
+    fn debug_units(&self, index: usize) -> Result<Vec<String>, String> {
+        let level = self.debug_level(index)?;
+        let world = &self.act_slot(self.client_act(index)).world;
+        let here = |room: Option<u32>| room.and_then(|room| self.room_level(room as usize)) == Some(level);
+        let monsters = self.area.st.units.iter().filter(|unit| unit.kind == UNIT_MONSTER && here(unit.room))
+            .map(|unit| format!("1 {} {} {} {} {}", unit.class_id, unit.guid, unit.pos.0, unit.pos.1, unit.mode));
+        let objects = world.objects.iter().filter(|object| world.rooms[object.room].level == level).map(|object| {
+            let mode = if [59, 60].contains(&object.class) { object.shrine } else { object.mode };
+            format!("2 {} {} {} {} {mode}", object.class, object.guid, object.position[0], object.position[1])
+        });
+        let items = self.area.st.loot.iter().flat_map(|loot| &loot.items).filter(|ground| here(ground.room)).map(|ground| {
+            let code = ground.item.code.to_le_bytes();
+            format!("4 {} {} {} {} {}", String::from_utf8_lossy(&code).trim_end(), ground.item.guid, ground.item.pos.0, ground.item.pos.1, ground.item.quality)
+        });
+        let warps = world.warps.iter().filter(|warp| world.rooms[warp.room].level == level)
+            .map(|warp| format!("5 {} {} {} {} 0", warp.class, warp.guid, warp.position[0], warp.position[1]));
+        Ok(monsters.chain(objects).chain(items).chain(warps).collect())
     }
 
     /// The player's unit id, its position and its global room, as its walk holds them.
@@ -320,6 +389,7 @@ impl LiveWorld {
             ("y", number(y)),
             ("life", number(life)),
             ("max_life", number(max_life)),
+            ("mode", number(player.map_or(0, |unit| unit.mode))),
         ])
     }
 

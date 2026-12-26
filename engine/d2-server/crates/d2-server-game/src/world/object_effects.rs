@@ -1912,7 +1912,10 @@ pub(crate) fn cube_portal_output(
             super::host::link_objects(world, game, &linked);
             true
         }
-        _ => {
+        refused => {
+            if let Err(error) = refused {
+                eprintln!("live world: cube portal {output:?} failed: {error}");
+            }
             queue_refusal(game);
             false
         }

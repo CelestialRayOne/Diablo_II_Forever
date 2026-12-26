@@ -263,7 +263,7 @@ fn read_frame(inbound: &mut Inbound<TcpStream>) -> Result<Msg, String> {
         let mut byte = [0];
         inbound.read_exact(&mut byte).map_err(|e| format!("{e} after {buffer:02x?}"))?;
         buffer.push(byte[0]);
-        if matches!(buffer[0], d2r::TERROR_ZONE | d2r::WARLOCK_STATE | d2r::WARLOCK_SKILL_SUCCESS | d2r::MONSTER_STATUS | d2r::HIRELING_SPEEDS | d2r::DIFFICULTY_SCALING | d2r::MOD_MESSAGE) {
+        if matches!(buffer[0], d2r::TERROR_ZONE | d2r::WARLOCK_STATE | d2r::WARLOCK_SKILL_SUCCESS | d2r::MONSTER_STATUS | d2r::HIRELING_SPEEDS | d2r::DIFFICULTY_SCALING | d2r::MONSTER_DETAILS | d2r::SHEET_HANDS | d2r::MOD_MESSAGE) {
             if d2r::frame_len(&buffer).map_err(|e| e.to_string())?.is_some() {
                 return d2r::Event::decode(&buffer).map(|_| Msg::Native).map_err(|e| e.to_string());
             }

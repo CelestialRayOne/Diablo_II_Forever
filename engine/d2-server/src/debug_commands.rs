@@ -21,7 +21,13 @@
 //! * `player`: the player's unit;
 //! * `monster` `guid` [`life`]: a monster by unit id; `life` first gives it that much life;
 //! * `trace`: what every unit did since the last `trace` (the first one starts it), one line for each step:
-//!   `<frame> missile|hit|life|mode|skill|state|end|unit|unported <unit kind>:<unit id> ...`.
+//!   `<frame> missile|hit|life|mode|skill|state|end|unit|unported <unit kind>:<unit id> ...`;
+//! * `rooms`: the rooms of the player's level, four numbers each: x, y, width and height;
+//! * `go` `x` `y`: the player stands on the nearest free spot to that point of its act;
+//! * `units`: the units of the player's level that are there now, one line each:
+//!   `<kind> <class or item code> <unit id> <x> <y> <mode, item quality or a portal's level>`;
+//! * `items`: what the player carries: `<unit id> <code> <mode> <page> <quality> <row>`;
+//! * `quests`: the player's 48 quest words of this difficulty, and per level the monsters, kills, visited rooms and rooms.
 
 use serde_json::{Map, Value};
 
@@ -135,6 +141,11 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
             life,
         },
         "trace" => DebugCommand::Trace,
+        "rooms" => DebugCommand::Rooms,
+        "go" => DebugCommand::Go { at: [whole("x", None)?, whole("y", None)?] },
+        "units" => DebugCommand::Units,
+        "items" => DebugCommand::Items,
+        "quests" => DebugCommand::Quests,
         other => return Err(format!("unknown debug op {other:?}")),
     };
     Ok((name.to_owned(), operation))
