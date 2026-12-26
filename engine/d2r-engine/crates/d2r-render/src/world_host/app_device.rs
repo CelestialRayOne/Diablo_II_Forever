@@ -150,6 +150,13 @@ pub struct ImmutableRetention {
     uploads: gpu::RetainedStore,
     images: Arc<AppImages>,
 }
+impl ImmutableRetention {
+    /// The closed scene's uploads go with it. A character select keeps 470 MB of its map in the store otherwise, and the
+    /// world that opens next shares next to nothing with it.
+    pub(super) fn release_uploads(&self) {
+        self.uploads.release();
+    }
+}
 pub struct SceneTicket {
     retained: Arc<ImmutableRetention>,
     serial: u64,

@@ -164,6 +164,8 @@ pub fn buffer_key(v:&ByteView,role:BufferRole)->Result<Key>{
 fn align(n:u64,a:u64)->Result<u64>{
     n.checked_add(a-1).map(|n|n/a*a).ok_or_else(||bad("upload size overflow"))
 }
+/// Where the copy after one of `bytes` at `at` starts in a shared staging page.
+fn next_in_page(at:u64,bytes:u64)->Result<u64>{align(at+bytes,crate::map_assets::TEXTURE_OFFSET_ALIGN)}
 fn format(f:src::TextureFormat)->(wgpu::TextureFormat,u32,u32){
     use src::TextureFormat::*;
     match f{
@@ -1048,6 +1050,11 @@ fn arena_prewarm_copies(requested:usize)->usize{
 pub(crate) fn prewarm_copies(requested:usize,cap:usize)->usize{if cap==0{requested}else{requested.min(cap)}}
 /// 900c: arena chunk size when no prewarm sized the usage class.
 const ARENA_CHUNK_DEFAULT:u64=64<<20;
+/// The first chunk of an arena; each further one doubles up to the arena's chunk size. A small scene (character
+/// select) fills a few MiB of three arenas.
+const ARENA_CHUNK_FIRST:u64=16<<20;
+/// Bytes of the next chunk of an arena with `chunks` chunks, for a range of `need` bytes.
+fn next_chunk(chunks:usize,chunk_bytes:u64,need:u64)->u64{(ARENA_CHUNK_FIRST<<chunks.min(8)).max(need.next_multiple_of(1<<20)).min(chunk_bytes)}
 /// 900c: largest arena chunk (and the cap for prewarm-sized chunks).
 const ARENA_CHUNK_MAX:u64=256<<20;
 fn pool_key(raw:&Raw)->PoolKey{match raw{Raw::Buffer(b)=>PoolKey::Buffer(b.buffer.size(),b.usage()),Raw::Texture(t)=>PoolKey::Texture(t.size(),t.mip_level_count(),t.format(),t.dimension())}}
@@ -1339,7 +1346,7 @@ impl Store{
             }
             if let Some(page) = open {
                 let at = page.next;
-                page.next = align(at + copy.staging_bytes, 256)?;
+                page.next = next_in_page(at, copy.staging_bytes)?;
                 shared = Some((page.allocation.clone(), at));
             }
         }
@@ -1428,7 +1435,7 @@ impl Store{
                 Some(r)=>r,
                 None=>{
                     self.allocs[0].fetch_add(1,Ordering::Relaxed);
-                    a.chunks.push(ArenaChunk::new(&self.device,usage,a.chunk_bytes));
+                    a.chunks.push(ArenaChunk::new(&self.device,usage,next_chunk(a.chunks.len(),a.chunk_bytes,need)));
                     a.alloc(need).ok_or_else(||bad("arena chunk smaller than its class"))?
                 }
             };
@@ -1936,6 +1943,12 @@ impl RetainedStore {
         }else{*slot=Some(q.store.clone());}
         q.reset_for_session();
         Ok(())
+    }
+    /// Frees what the closed scenes uploaded, now or when its last lease ends.
+    pub fn release(&self) {
+        if let Some(store) = self.0.lock().ok().and_then(|slot| slot.clone()) {
+            UploadQueue { owner_epoch: UploadOwner::default(), priority: UploadPriority::Fixed(false), store }.reclaim_under_pressure();
+        }
     }
     pub fn status(&self)->std::result::Result<(),String>{
         let slot=self.0.lock().map_err(|_|"app upload retention poisoned")?;

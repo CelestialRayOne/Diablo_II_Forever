@@ -100,6 +100,28 @@ fn idle_trim_empties_the_pool_and_wholly_free_arena_chunks_once_per_idle_stretch
 
 #[test]
 #[ignore = "D3D12 WARP device (CPU)"]
+fn the_uploads_of_a_closed_scene_are_released() {
+    let (device, queue) = warp();
+    let up = unsafe { UploadQueue::new(device.clone(), queue, 1, Arc::new(Healthy), limits()) }.unwrap();
+    let retained = RetainedStore::default();
+    retained.release(); // nothing is bound yet
+    retained.bind(&up).unwrap();
+    let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+    let range = up.store.arena_range(usage, 1024).unwrap();
+    up.store.free_range(&range, false);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("closed scene"), size: 4096, usage, mapped_at_creation: false });
+    up.store.pool_return(Raw::Buffer(BufferRange { buffer, offset: 0, size: 4096, arena: false }));
+    assert_eq!((up.pool_stats()[0], up.arena_stats()[0]), (1, 1), "kept for the next window");
+    retained.release();
+    let start = std::time::Instant::now();
+    while (up.pool_stats()[0], up.arena_stats()[0]) != (0, 0) {
+        assert!(start.elapsed() < Duration::from_secs(8), "the store kept a closed scene's uploads");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "D3D12 WARP device (CPU)"]
 fn idle_pressure_reclaims_delayed_returns_without_reclaiming_shared_live_ranges() {
     let (device, queue) = warp();
     let up = unsafe { UploadQueue::new(device.clone(), queue, 1, Arc::new(Healthy), limits()) }.unwrap();
