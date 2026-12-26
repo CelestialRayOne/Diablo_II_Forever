@@ -130,10 +130,12 @@ impl Player {
                     break;
                 }
                 here = room;
+                self.refill();
             }
             if here == goal {
                 seen.insert(goal);
-                self.refill();
+                let mode = self.debug(json!({"op": "player"}))["mode"].as_i64().unwrap();
+                assert!(mode != 0 && mode != 17, "the player died in level {}", self.level());
                 if stop(self) {
                     return;
                 }
@@ -303,7 +305,10 @@ impl Player {
 
     #[track_caller]
     fn carried(&mut self, code: &str) -> u32 {
-        self.holds(code).unwrap_or_else(|| panic!("{code} is not carried: {:?}", self.lines("items")))
+        self.holds(code).unwrap_or_else(|| {
+            let player = self.debug(json!({"op": "player"}));
+            panic!("{code} is not carried: {:?}, player {player}", self.lines("items"))
+        })
     }
 
     fn use_item(&mut self, code: &str) {
@@ -341,7 +346,16 @@ impl Player {
 
     /// Holds an item in the right hand.
     fn wield(&mut self, code: &str) {
-        let item_id = self.lift(code);
+        let item_id = self.carried(code);
+        let in_cube = self.lines("items").iter().any(|line| line[0] == item_id.to_string() && line[3] == "3");
+        if in_cube {
+            // Nothing can be taken out of a closed cube.
+            self.use_item("box");
+        }
+        self.lift(code);
+        if in_cube {
+            self.wire.send(ClientMessage::UiButton(c2s::UiButton { button: 0x17, param_high: 0, param_low: 0 }));
+        }
         self.wire.send(ClientMessage::ItemToBody(c2s::ItemToBody { item_id, body_loc: 4 }));
         self.wait(500);
     }
@@ -362,6 +376,9 @@ impl Player {
             if self.quest(quest) & 1 != 0 {
                 return code;
             }
+            // A refused weapon stays on the cursor.
+            self.wire.send(ClientMessage::DropItem(c2s::DropItem { item_id }));
+            self.wait(500);
         }
         panic!("{class} refuses every weapon");
     }
@@ -409,7 +426,16 @@ impl Player {
 /// A level 99 Sorceress in `difficulty` whose first `words` quests of it are done.
 fn hero(difficulty: &str, words: usize) -> Player {
     let at = ["normal", "nightmare", "hell"].iter().position(|name| *name == difficulty).unwrap();
+    // The first kill sets the level that the experience allows.
+    let table = super::play::read_table("experience.txt");
+    let experience: u64 = table.iter().find(|row| row["Level"] == "98").unwrap()["Sorceress"].parse().unwrap();
     let mut player = veteran_with(SORCERESS, difficulty, |save| {
+        let stats = &mut save.stats.stats;
+        let mut own = stats[0].clone();
+        (own.id, own.value) = (13, Some(experience as _));
+        stats.retain(|stat| stat.id != 13);
+        stats.push(own);
+        stats.sort_by_key(|stat| stat.id);
         save.head.header.progression = 5 * at as u8;
         for (index, record) in save.head.quests.records.iter_mut().enumerate() {
             record.words.fill(0);
@@ -433,6 +459,8 @@ fn esr_quests_act_1() {
     // The Den of Evil.
     player.talk(akara);
     player.warp(8);
+    // The last kill counts only when every room has been seen.
+    player.tour(|_| false);
     player.clear_level();
     player.warp(1);
     let points = player.stat(NEW_SKILLS);
@@ -686,7 +714,7 @@ fn esr_quests_act_3() {
 
     // The Guardian.
     player.warp(83);
-    let stairs = player.find(WARP, 65);
+    let stairs = player.find(WARP, 64);
     player.interact(&stairs);
     player.arrives(100);
     player.warp(102);
@@ -833,13 +861,17 @@ fn esr_quests_act_5() {
     // Eve of Destruction.
     player.warp(131);
     player.find(MONSTER, 543);
-    for _ in 0..30 {
-        player.slay_all_near();
-        player.wait(2000);
-        player.refill();
-        if player.units().iter().all(|unit| unit.class != "543") {
+    for _ in 0..90 {
+        // Baal on his throne cannot be fought. He leaves after his five waves.
+        let units = player.units();
+        if units.iter().all(|unit| unit.kind != MONSTER || unit.class != "543") {
             break;
         }
+        for unit in units.iter().filter(|unit| unit.kind == MONSTER && unit.class != "543" && ![0, 12].contains(&unit.mode)) {
+            player.control.debug_quietly(json!({"op": "kill", "name": player.name, "guid": unit.guid}));
+        }
+        player.wait(2000);
+        player.refill();
     }
     player.wait(3000);
     let portal = player.find(OBJECT, 563);
@@ -908,15 +940,27 @@ impl Player {
             if self.level() != level {
                 self.warp(level);
             }
-            self.go((exit.at.0 + 2, exit.at.1 + 2));
+            // Only the rooms around the player are there, so the way back is walked.
+            self.tour(|player| {
+                let (x, y) = player.at();
+                x.abs_diff(exit.at.0) < 40 && y.abs_diff(exit.at.1) < 40
+            });
+            // One side of the stairs is always a wall.
+            for (x, y) in [(2, 2), (-3, 3), (3, -3), (4, 0), (0, 4), (-4, 0), (0, -4)] {
+                if self.go((exit.at.0.wrapping_add_signed(x), exit.at.1.wrapping_add_signed(y))) {
+                    break;
+                }
+            }
             // A warp gets a new unit id with its room.
-            if let Some(warp) = self.units().into_iter().find(|unit| unit.kind == WARP && unit.at == exit.at) {
-                self.interact(&warp);
+            let warp = self.units().into_iter().find(|unit| unit.kind == WARP && unit.at == exit.at);
+            if let Some(warp) = &warp {
+                self.interact(warp);
                 self.wait(1500);
             }
             let next = self.level();
             if next == level {
-                out.push(format!("level {level}: exit {} leads nowhere", exit.class));
+                out.push(format!("level {level}: exit {} at {:?} leads nowhere", exit.class, exit.at));
+                eprintln!("ESR DATA {} with {warp:?} and the player {}", out.last().unwrap(), self.debug(json!({"op": "player"})));
             } else if !seen.contains(&next) {
                 self.explore(seen, out);
             }
@@ -927,6 +971,11 @@ impl Player {
 /// A Hell hero of Act V with a Cube.
 fn champion() -> Player {
     let mut player = hero("hell", 41);
+    // The monsters of the hardest maps kill a player who only stands there: take most of the damage away.
+    let guard = [(34, 30_000), (35, 30_000), (36, 50), (37, 75), (39, 300), (41, 300), (43, 300), (45, 300), (110, 100)];
+    for (stat, value) in guard {
+        player.debug(json!({"op": "stat", "stat": stat, "set": value}));
+    }
     player.warp(109);
     player.receive("box");
     player
@@ -949,7 +998,8 @@ fn maps(tier: u32, codes: std::ops::RangeInclusive<u32>) {
         let mut linked = BTreeSet::from([i64::from(portal.mode)]);
         loop {
             let exits = linked.iter().flat_map(|&id| (0..8).map(move |k| (id, k))).map(|(id, k)| row(id)[&format!("Vis{k}")].parse().unwrap_or(0));
-            let new: Vec<i64> = exits.filter(|id| *id != 0 && !linked.contains(id)).collect();
+            // Its table leads from the crypt (143) into the next map (144), but a crypt has no stairs down.
+            let new: Vec<i64> = exits.filter(|id| ![0, 144].contains(id) && !linked.contains(id)).collect();
             if new.is_empty() {
                 break;
             }
