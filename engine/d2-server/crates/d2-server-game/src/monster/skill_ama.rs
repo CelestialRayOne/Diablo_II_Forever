@@ -300,7 +300,7 @@ impl Ctx<'_> {
         if self.returns_to_caster(owner, at, radius, most, skill.aurafilter) {
             let aim = self.u(owner).pos;
             let args = MissileArgs { id: sub as usize, skill: skill_id, level, origin: Some(at), aim, activate: None, flag2: false, quantity: -1, velocity: None, frames: None, sub_loop: None };
-            self.creating_missile(owner, &args);
+            self.fury_bolt(owner, &args);
             let frame = self.now();
             self.ama_log(AmaEvent::AtFrame { frame, guid, targets: vec![owner] });
             return 3;
@@ -313,13 +313,23 @@ impl Ctx<'_> {
             }
             let aim = ctx.u(unit).pos;
             let args = MissileArgs { id: sub as usize, skill: skill_id, level, origin: Some(at), aim, activate: None, flag2: false, quantity: -1, velocity: None, frames: None, sub_loop: None };
-            ctx.creating_missile(owner, &args);
+            ctx.fury_bolt(owner, &args);
             targets.push(unit);
             true
         });
         let frame = self.now();
         self.ama_log(AmaEvent::AtFrame { frame, guid, targets });
         3
+    }
+
+    /// Creates a bolt of hit 20. With `sync_bolts` every client that sees its room is told of it, because none draws its own.
+    fn fury_bolt(&mut self, owner: UnitId, args: &MissileArgs) {
+        let Some(guid) = self.creating_missile(owner, args) else { return };
+        let settings = self.st.rules.data_profile().settings();
+        let sync = settings.plugin("lf-caster-priority", "lf-bolt-sync").and_then(|t| t.get("sync_bolts")?.as_bool());
+        if self.esr_combat() && sync == Some(true) {
+            self.show_bolt(guid, args.aim);
+        }
     }
 }
 

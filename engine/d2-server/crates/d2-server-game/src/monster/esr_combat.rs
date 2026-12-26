@@ -397,7 +397,7 @@ impl Ctx<'_> {
         let sides = skills.map(|skill| {
             let level = super::skill_level(self.st, self.u(player), skill);
             let own = self.skill_calc(player, |c| c.calc_to_hit(skill, level));
-            let bounds = self.shield_bash_bounds(player, skill, level).unwrap_or_else(|| physical_bounds(self, player, true, None, (0, 0), 0));
+            let bounds = self.shield_bash_bounds(player, skill, level).or_else(|| self.kick_sheet_bounds(player, skill, level)).unwrap_or_else(|| physical_bounds(self, player, true, None, (0, 0), 0));
             SheetHand {
                 rating: rating.wrapping_add(apply_percent(rating, weapon.wrapping_add(own), 100)).max(0) as u32,
                 physical: [bounds.min, bounds.max].map(|bound| bound.max(0) as u32),
