@@ -276,7 +276,9 @@ fn native_header(bytes: &[u8], expected_save_version: u32) -> Option<Header> {
     }
     let mut reader = Reader::new(bytes);
     let header = D2rHead::read(&mut reader, &Params {}).ok()?.header;
-    reader.contents(b"gf", "character stats").ok()?;
+    // Either marker of the section: Eastern Sun's saves keep the size of each number.
+    let mut other = reader.clone();
+    reader.contents(b"gf", "character stats").or_else(|_| other.contents(b"gF", "character stats")).ok()?;
     let HeaderLadder::LadderV104(ladder) = &header.ladder else {
         return None;
     };
@@ -919,6 +921,20 @@ mod tests {
         let mut vanilla_over = inspection();
         vanilla_over["level"] = json!(100);
         assert!(decode_inspection(vanilla_over.to_string().as_bytes(), DEFAULT_VERSION).is_none());
+    }
+
+    #[test]
+    fn both_forms_of_the_stat_section_are_a_character() {
+        let sealed = |marker: &[u8]| {
+            let mut head = D2rHead::read(&mut Reader::new(&sealed_head(DEFAULT_VERSION, game_version::EXPANSION, "Hero", 0, 0)), &Params {}).unwrap();
+            head.trailing = marker.to_vec();
+            head.header.checksum = 0;
+            head.header.checksum = checksum(&head.encode());
+            head.encode()
+        };
+        assert!(native_header(&sealed(b"gf\0"), DEFAULT_VERSION).is_some());
+        assert!(native_header(&sealed(b"gF\0"), DEFAULT_VERSION).is_some());
+        assert!(native_header(&sealed(b"gG\0"), DEFAULT_VERSION).is_none());
     }
 
     #[cfg(unix)]

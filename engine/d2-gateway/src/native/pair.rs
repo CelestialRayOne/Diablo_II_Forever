@@ -35,8 +35,10 @@ fn mode(image: &[u8], name: &[u8], expected_save_version: u32) -> Result<&'stati
     let h = D2rHead::read(&mut reader, &Params {})
         .map_err(|_| BAD_IMAGE)?
         .header;
+    let mut other = reader.clone();
     reader
         .contents(b"gf", "character stats")
+        .or_else(|_| other.contents(b"gF", "character stats"))
         .map_err(|_| BAD_IMAGE)?;
     let HeaderLadder::LadderV104(ladder) = &h.ladder else {
         return Err(BAD_IMAGE);
