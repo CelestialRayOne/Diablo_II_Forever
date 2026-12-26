@@ -179,12 +179,15 @@ pub struct SkillMode {
 pub struct SkillModes {
     pub by_class: BTreeMap<String, Vec<SkillMode>>,
     pub mode_of: std::sync::Arc<BTreeMap<u32, String>>,
+    /// The skills whose client function is a leap (cltdofunc 43 and 44).
+    pub leaps: std::sync::Arc<std::collections::BTreeSet<u32>>,
 }
 
 impl SkillModes {
     pub fn from_rows(rows: &[BTreeMap<String, String>]) -> Self {
         let mut out = Self::default();
         let mut mode_of = BTreeMap::new();
+        let mut leaps = std::collections::BTreeSet::new();
         for r in rows {
             let get = |k: &str| r.get(k).map_or("", |v| v.trim());
             let (Ok(id), mode) = (get("*Id").parse::<u32>(), get("anim")) else { continue };
@@ -192,12 +195,16 @@ impl SkillModes {
                 continue;
             }
             mode_of.insert(id, mode.to_string());
+            if matches!(get("cltdofunc"), "43" | "44") {
+                leaps.insert(id);
+            }
             if get("passive") == "1" || get("charclass").is_empty() {
                 continue;
             }
             out.by_class.entry(get("charclass").to_string()).or_default().push(SkillMode { id, mode: mode.to_string() });
         }
         out.mode_of = std::sync::Arc::new(mode_of);
+        out.leaps = std::sync::Arc::new(leaps);
         out
     }
 }
@@ -221,7 +228,7 @@ fn binding(s: &Value, family: &str) -> Option<(String, bool)> {
 pub fn skill_action(states: &Value, plrmode: &[BTreeMap<String, String>], id: u32, mode: &str, family: &str) -> Result<(String, String, bool), String> {
     let list = states["states"].as_array().ok_or("state machine has no states")?;
     let own: Vec<&Value> = list.iter().filter(|s| s["skillIndex"].as_i64() == Some(i64::from(id)) && s["stepIndex"].as_u64().is_none_or(|k| k == 0)).collect();
-    if let [s] = own.as_slice() {
+    if let Some(s) = own.first() {
         if let Some((clip, fallback)) = binding(s, family) {
             let label = s["_name"].as_str().filter(|n| !n.is_empty()).or_else(|| s["name"].as_str()).unwrap_or_default();
             return Ok((label.to_string(), clip, fallback));
@@ -239,6 +246,7 @@ pub struct Actions {
     pub notes: Vec<String>,
     /// skills.txt `anim` of every row (a skill of another class: item charges, oskills).
     pub mode_of: std::sync::Arc<BTreeMap<u32, String>>,
+    pub leaps: std::sync::Arc<std::collections::BTreeSet<u32>>,
     /// The installed steps (stepIndex order, each (state label, clip)) of a skill whose own states have
     /// more than one step (Barbarian Leap 132: windup, air, land; Leap Attack 143: windup, air, land, land without
     /// a target).
@@ -275,7 +283,7 @@ impl Actions {
 
 /// The action clips of a class (`charclass` code) in `family`.
 pub fn actions(states: &Value, plrmode: &[BTreeMap<String, String>], skills: &SkillModes, class_code: &str, family: &str) -> Actions {
-    let mut out = Actions { mode_of: skills.mode_of.clone(), ..Default::default() };
+    let mut out = Actions { mode_of: skills.mode_of.clone(), leaps: skills.leaps.clone(), ..Default::default() };
     for m in ACTION_MODES {
         match crate::locomotion::family_clip(states, plrmode, m, family) {
             Ok((label, clip, fallback)) => {
@@ -287,7 +295,13 @@ pub fn actions(states: &Value, plrmode: &[BTreeMap<String, String>], skills: &Sk
             Err(e) => out.notes.push(format!("mode {m} withheld ({e})")),
         }
     }
-    for s in skills.by_class.get(class_code).into_iter().flatten() {
+    let own = skills.by_class.get(class_code).map_or(&[][..], Vec::as_slice);
+    // Skills that an item gives: the class has a state for some of them.
+    let given: std::collections::BTreeSet<u32> = states["states"].as_array().into_iter().flatten()
+        .filter_map(|s| s["skillIndex"].as_u64()?.try_into().ok())
+        .filter(|id| own.iter().all(|s| s.id != *id)).collect();
+    let given = given.into_iter().filter_map(|id| Some(SkillMode { id, mode: skills.mode_of.get(&id)?.clone() }));
+    for s in own.iter().cloned().chain(given) {
         match skill_action(states, plrmode, s.id, &s.mode, family) {
             Ok((label, clip, fallback)) => {
                 // Generic states are already listed; only skill-own clips are kept per skill.
@@ -309,7 +323,8 @@ pub fn actions(states: &Value, plrmode: &[BTreeMap<String, String>], skills: &Sk
 }
 
 /// The (state label, clip) of every own step of skill `id` in stepIndex order, when the skill has more than
-/// one step and every step binds a clip in `family` (else its `hth` clip); None otherwise.
+/// one step and every step binds a clip in `family` (else its `hth` clip); None otherwise. A step that the machine
+/// names twice counts once, and one that it leaves out is no step.
 pub fn skill_steps(states: &Value, id: u32, family: &str) -> Option<Vec<(String, String)>> {
     let mut own: Vec<(u64, &Value)> = states["states"].as_array()?.iter()
         .filter(|s| s["skillIndex"].as_i64() == Some(i64::from(id)))
@@ -318,7 +333,8 @@ pub fn skill_steps(states: &Value, id: u32, family: &str) -> Option<Vec<(String,
         return None;
     }
     own.sort_by_key(|(i, _)| *i);
-    if own.iter().enumerate().any(|(k, (i, _))| *i != k as u64) {
+    own.dedup_by_key(|(i, _)| *i);
+    if own.len() < 2 || own[0].0 != 0 {
         return None;
     }
     own.iter().map(|(_, s)| {

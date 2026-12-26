@@ -180,6 +180,7 @@ pub fn resolve_hero(source: &mut dyn AssetSource, classes: &[HeroClass], spec: &
         }
     }
     let states: Value = serde_json::from_slice(&read_bytes(source, &definition.state_machine)?).map_err(|e| format!("{}: {e}", definition.state_machine))?;
+    let states = crate::skill_identity::drawn_states(states);
     let (state, clip, loop_count) = pose_clip(&states, &spec.pose).map_err(|e| format!("{}: {e}", class.name))?;
     let state_id = states["states"].as_array().and_then(|list| {
         list.iter()
