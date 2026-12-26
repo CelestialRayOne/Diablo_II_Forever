@@ -2466,7 +2466,7 @@ mod gate_tests {
     fn warlock_start_dispatch_follows_added_content_not_the_d2r34_mechanics() {
         for (profile, routed) in PROFILES {
             // A routed demon or Bind start refuses without a pet type or target; a null start function of an unrouted row succeeds.
-            let rows = [(373, row(0, 56)), (382, row(0, 158)), (375, row(0, 155))];
+            let rows = [(373, row(0, 56)), (382, row(0, 158)), (375, SkillRow { pettype: 1, ..row(0, 155) })];
             let mut area = area(profile, &rows, &[]);
             area.with_ctx(|ctx| {
                 for skill in [373, 382, 375] {
@@ -2474,6 +2474,17 @@ mod gate_tests {
                     assert_eq!(ctx.start_item_effect_skill(PLAYER, skill, 1), !routed, "{profile} item effect {skill}");
                 }
             });
+        }
+    }
+
+    #[test]
+    fn a_d2r_skill_takes_a_corpse_by_its_target_corpse_column() {
+        for (profile, takes) in PROFILES {
+            let mut area = area(profile, &[(7, SkillRow { flags: 0x400 | 1 << 24, ..row(0, 56) }), (8, row(0, 28))], &[]);
+            for (skill, corpse) in [(7, takes), (8, false)] {
+                area.st.combat.right_skill.insert(PLAYER, skill);
+                assert_eq!(area.with_ctx(|ctx| ctx.corpse_skill_selected_hand(PLAYER, false)), corpse, "{profile} skill {skill}");
+            }
         }
     }
 

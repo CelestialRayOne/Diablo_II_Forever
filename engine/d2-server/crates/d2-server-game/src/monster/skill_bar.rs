@@ -547,7 +547,12 @@ impl Ctx<'_> {
     pub(crate) fn corpse_skill_selected_hand(&self, player: UnitId, left: bool) -> bool {
         let selected = if left { self.st.combat.left_skill.get(&player) } else { self.st.combat.right_skill.get(&player) };
         let Some(&skill_id) = selected else { return false };
-        self.combat_rules().is_some() && matches!(self.skill_row(skill_id).srvstfunc, 15 | 17 | 21 | 33 | 34)
+        if self.combat_rules().is_none() {
+            return false;
+        }
+        let row = self.skill_row(skill_id);
+        // D2R goes by the TargetCorpse column, whatever the start function.
+        matches!(row.srvstfunc, 15 | 17 | 21 | 33 | 34) || self.runs_d2r_added_skill(&row) && (row.flags >> 24) & 1 != 0
     }
 
     // ---- start functions ----
@@ -1105,6 +1110,14 @@ impl Ctx<'_> {
         self.aura_stats_into(target, target, index, skill_id, level, row);
     }
 
+    fn missile_ring(&mut self, player: UnitId, missile: i32, skill_id: i32, level: i32) {
+        let at = self.u(player).pos;
+        for k in 0..64 {
+            let aim = (at.0 + missile_fns::SPREAD_X[k], at.1 + missile_fns::SPREAD_Y[k]);
+            self.creating_missile(player, &args(missile, skill_id, level, Some(at), aim));
+        }
+    }
+
     /// Emit a 64-point missile ring before applying the warcry to the caster.
     fn war_cry(&mut self, player: UnitId, skill_id: i32, level: i32, _row: &SkillRow) -> bool {
         self.st.combat.do_done.insert(player);
@@ -1113,10 +1126,7 @@ impl Ctx<'_> {
             return false;
         }
         let at = self.u(player).pos;
-        for k in 0..64 {
-            let aim = (at.0 + missile_fns::SPREAD_X[k], at.1 + missile_fns::SPREAD_Y[k]);
-            self.creating_missile(player, &args(missile, skill_id, level, Some(at), aim));
-        }
+        self.missile_ring(player, missile, skill_id, level);
         self.apply_war_cry_buff(player, player, skill_id, level);
         if skill_id == i32::from(d2_server_drlg::ragdoll_mod::SKILL_WAR_CRY)
             && d2_server_drlg::ragdoll_mod::is_ragdoll_active()
@@ -2048,6 +2058,13 @@ impl Ctx<'_> {
         let flags = self.bskill(player, skill_id).flags;
         if flags & sflag::LEAP_FLIGHT != 0 {
             if self.update_leap(player, skill_id) {
+                // D2R sends the skill's missile all around where a player lands.
+                if self.uses_d2r34_skill(row) && self.u(player).kind == UNIT_PLAYER {
+                    let missile = self.charge_up_missile(player, skill_id);
+                    if missile >= 0 {
+                        self.missile_ring(player, missile, skill_id, level);
+                    }
+                }
                 // The monster sequence owns its remaining strike markers.
                 // Replacing its repeating timer with player events loses them.
                 if row.srvdofunc == 170 && self.u(player).kind == UNIT_MONSTER {

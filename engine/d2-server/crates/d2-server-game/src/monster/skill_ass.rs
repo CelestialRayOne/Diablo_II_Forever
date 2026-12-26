@@ -1250,7 +1250,9 @@ impl Ctx<'_> {
         let mut cells = Vec::new();
         for point in points {
             let args = missile_args(missile, skill_id, level, None, point);
-            if self.creating_missile(player, &args).is_some() {
+            if let Some(guid) = self.creating_missile(player, &args) {
+                // Flags 0x420: it lands on the point.
+                self.create_missile_from_unit_frames(guid, point);
                 cells.push(point);
             }
         }

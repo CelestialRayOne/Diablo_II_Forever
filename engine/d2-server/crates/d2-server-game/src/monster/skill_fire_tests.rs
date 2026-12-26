@@ -90,16 +90,22 @@ fn wave(combat: &CombatRules) {
     cast(&mut area, WAVE, 1);
     assert_eq!(area.with_ctx(|ctx| ctx.can_use_skill(0, WAVE)), can_use::CANUSE_DELAY);
     assert_eq!(area.st.combat.flights.values().next().unwrap().missile, 708);
-    for _ in 0..17 {
+    let columns = |area: &Area| area.st.combat.flights.values().filter(|f| f.missile == 690).map(|f| cell(f.fixed)).collect::<Vec<_>>();
+    for _ in 0..18 {
         step(&mut area);
     }
-    let front = &area.st.combat.flights;
-    assert_eq!(front.len(), 9);
-    assert!(front.values().all(|f| f.missile == 690 && f.total == 40 && cell(f.fixed).0 == 100));
-    assert_eq!(front.values().map(|f| cell(f.fixed).1).collect::<BTreeSet<_>>(), (96..=104).collect());
+    assert!(area.st.combat.flights.values().all(|f| f.missile == 690 && f.total == 40));
+    assert_eq!(columns(&area).into_iter().collect::<BTreeSet<_>>(), (96..=104).map(|y| (100, y)).collect());
+    // The outer segments were made a frame later and wait as long.
     step(&mut area);
-    assert!(area.st.combat.flights.values().all(|f| cell(f.fixed).0 == 101));
-    step(&mut area);
+    assert!(columns(&area).iter().all(|&(x, y)| x == if (98..=102).contains(&y) { 101 } else { 100 }), "{:?}", columns(&area));
+    for _ in 0..6 {
+        step(&mut area);
+    }
+    // Each cell burns; the longer fires are few.
+    let count = |area: &Area, id: usize| area.st.combat.flights.values().filter(|f| f.missile == id).count();
+    assert!(count(&area, 695) >= 27, "{}", count(&area, 695));
+    assert!((1..=9).contains(&count(&area, 716)), "{}", count(&area, 716));
     let fire = area.st.combat.flights.values().find(|f| f.missile == 716).unwrap();
     assert_eq!((fire.total, fire.stat(cstat::FIREMINDAM), fire.stat(cstat::FIREMAXDAM)), (75, 7 << 8, 10 << 8));
     for _ in 0..10 {
