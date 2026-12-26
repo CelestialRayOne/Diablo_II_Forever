@@ -1311,21 +1311,32 @@ mod tests {
     }
 
     pub(super) fn fixtures() -> ItemTables {
+        fixtures_with(&[])
+    }
+
+    /// The tables of the tests with more kinds of materials.
+    fn fixtures_with(materials: &[[u8; 4]]) -> ItemTables {
         let row = |code: &[u8; 4], w, h| {
             let mut bytes = vec![0; ITEMS_STRIDE];
             bytes[0x80..0x84].copy_from_slice(code);
             bytes[0x10f..=0x110].copy_from_slice(&[w, h]);
             ItemRow(bytes)
         };
-        let mut tables = ItemTables::synthetic(vec![row(b"axe ", 2, 3), row(b"cap ", 2, 2), row(b"r01 ", 1, 1)], vec![], vec![]);
+        let mut rows = vec![row(b"axe ", 2, 3), row(b"cap ", 2, 2), row(b"r01 ", 1, 1)];
+        rows.extend(materials.iter().map(|code| row(code, 1, 1)));
+        let mut tables = ItemTables::synthetic(rows, vec![], vec![]);
         tables.weapons = 1;
         tables.armor = 1;
         tables.load_native_items(&[0; 4]).unwrap();
+        let mut misc = "code\tAdvancedStashStackable\r\nr01\t1\r\n".to_owned();
+        for code in materials {
+            misc += &format!("{}\t1\r\n", std::str::from_utf8(code).unwrap().trim_end());
+        }
         let mut source = |file: &str| {
             let rows = match file {
                 "weapons.txt" => "code\tAdvancedStashStackable\r\naxe\t0\r\n",
                 "armor.txt" => "code\tAdvancedStashStackable\r\ncap\t0\r\n",
-                "misc.txt" => "code\tAdvancedStashStackable\r\nr01\t1\r\n",
+                "misc.txt" => &misc,
                 _ => "*comment\r\nrow\r\n",
             };
             Some(rows.as_bytes().to_vec())
@@ -1376,6 +1387,67 @@ mod tests {
             assert!(!draft.edit(&tables, &[], &mut Shelf(&tables), Action::Deposit { from: from(1) }).unwrap());
             assert_eq!(draft.stash.materials.projection().unwrap()[0].count, limit);
         }
+    }
+
+    /// ESR has 773 kinds of materials.
+    #[test]
+    fn a_stash_takes_far_more_kinds_of_materials_than_any_mod_has() {
+        use d2_gs::stash::{Inbox, Snapshot, Update};
+        use d2_tables::{BaseColumns, SaveTables, StatColumns};
+
+        const KINDS: usize = 10_000;
+        struct Save;
+        impl SaveTables for Save {
+            fn base(&self, _: [u8; 4]) -> Option<BaseColumns> {
+                Some(BaseColumns { advanced_stash_stackable: true, ..Default::default() })
+            }
+            fn stat(&self, _: u16) -> Option<StatColumns> {
+                None
+            }
+            fn data_profile(&self) -> d2_tables::DataProfile {
+                d2_tables::DataProfile::D2rLoader
+            }
+        }
+        let codes: Vec<[u8; 4]> = (0..KINDS).map(|i| format!("{i:04}").into_bytes().try_into().unwrap()).collect();
+        let mut tables = fixtures_with(&codes);
+        tables.set_runtime_profile(crate::RuntimeProfile { data_profile: d2_tables::DataProfile::D2rLoader, ..tables.runtime_profile() });
+        let material = |code: &[u8; 4]| {
+            let mut r = stored(code, 1, 0);
+            r.item.flags |= 0x80000;
+            r.item.wide_format = Some(6);
+            set_stack_count(&mut r.item, Some(0)).unwrap();
+            r
+        };
+        let mut draft = Draft {
+            backpack: Vec::new(),
+            personal: Vec::new(),
+            backpack_bounds: (10, 4),
+            personal_bounds: (10, 10),
+            stash: Stash::empty_for(d2_save::d2r::D2RLOADER_VERSION),
+            local_moves: Vec::new(),
+            belt: Vec::new(),
+        };
+        // The last kinds still go into a stash with all the others, and a second one of a kind joins its stack.
+        draft.stash.materials.items = codes[..KINDS - 3].iter().map(|code| {
+            let mut r = material(code);
+            set_stack_count(&mut r.item, Some(1)).unwrap();
+            r
+        }).collect();
+        for code in codes[KINDS - 3..].iter().chain(&codes[KINDS - 3..]) {
+            draft.backpack = vec![material(code)];
+            let from = Slot { tab: Tab::Backpack, x: 0, y: 0 };
+            assert!(draft.edit(&tables, &[], &mut Shelf(&tables), Action::Deposit { from }).unwrap(), "{code:?}");
+        }
+        assert_eq!(draft.stash.materials.items.len(), KINDS);
+        let stash = draft.stash.encode_native(&Save).unwrap();
+        let back = Stash::parse_native(&stash, &Save).unwrap();
+        assert_eq!(back.materials.projection().unwrap(), draft.stash.materials.projection().unwrap());
+        assert_eq!(back.materials.projection().unwrap().iter().map(|stack| stack.count as usize).sum::<usize>(), KINDS + 3);
+        // The whole stash also fits the messages to the player.
+        let snapshot = Snapshot { generation: 1, final_save: false, character: Vec::new(), stash };
+        let mut inbox = Inbox::realm();
+        let got: Vec<_> = snapshot.frames_after(&[]).unwrap().iter().filter_map(|frame| inbox.push(frame).unwrap()).collect();
+        assert_eq!(got, [Update::Snapshot(snapshot)]);
     }
 
     #[test]
