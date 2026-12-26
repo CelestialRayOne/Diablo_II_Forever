@@ -47,6 +47,8 @@ fn audio_fixture_net(session: Session, world: ClientWorld, sounds: ItemSounds) -
     let party_game = session.flags;
     Box::new(Network {
         fury_observer: None,
+        #[cfg(feature = "world")]
+        terror_names: None,
         whirlwind: whirlwind_intake::Intake::new(),
         session,
         world,
