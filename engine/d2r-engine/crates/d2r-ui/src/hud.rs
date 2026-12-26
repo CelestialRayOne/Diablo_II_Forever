@@ -221,8 +221,8 @@ pub fn silent_server_overlay(ui: &mut Ui<'_>, seconds: u32) {
     ui.text(&silent_server_line(seconds), &style, rect);
 }
 
-/// Draws the `/fps` clean top-left corner overlay ([`fps_ping_lines`]).
-pub fn fps_ping_overlay(ui: &mut Ui<'_>, fps: f32, ping_ms: Option<u32>, corrections: u32) {
+/// Draws the `/fps` clean top-left corner overlay ([`fps_ping_lines`]), with `more` lines below.
+pub fn fps_ping_overlay(ui: &mut Ui<'_>, fps: f32, ping_ms: Option<u32>, corrections: u32, more: &[String]) {
     let (pt, pad, pitch_u, shadow_off) = if ui.mode.is_classic() {
         (9.0, 8.0, 14.0, [1., 1.])
     } else {
@@ -238,7 +238,7 @@ pub fn fps_ping_overlay(ui: &mut Ui<'_>, fps: f32, ping_ms: Option<u32>, correct
     let pitch = ui.px(pitch_u);
     let w = (vp.right() - x).max(0.);
     let h = pitch;
-    for (idx, line) in fps_ping_lines(fps, ping_ms, corrections).iter().enumerate() {
+    for (idx, line) in fps_ping_lines(fps, ping_ms, corrections).iter().chain(more).enumerate() {
         ui.text(line, &style, Rect::new(x, y0 + (idx as f32) * pitch, w, h));
     }
 }

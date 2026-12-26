@@ -1,0 +1,10 @@
+doc = "Client-to-server answer to the door frame (0xF0)."
+seq = [
+  { id = "opcode", contents = [0xf1] },
+  { id = "level", type = "u2", doc = "The hero's level; 0: not known." },
+  { id = "key", size = 32, doc = "SHA-256 of the salt and the password." },
+]
+
+[meta]
+id = "d2r_door_key"
+endian = "le"

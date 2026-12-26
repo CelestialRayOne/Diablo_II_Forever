@@ -50,6 +50,11 @@ pub fn write_native(
     {
         save.set_skill_spends(spends).map_err(invalid)?;
     }
+    if is_extended_version(save.version())
+        && let Some(data) = &live.mod_data
+    {
+        save.set_mod_data(data).map_err(invalid)?;
+    }
     patch_progress(&mut save, live, difficulty)?;
     native_items::apply(&mut save, original, live, tables)?;
     patch_bindings(&mut save, live)?;

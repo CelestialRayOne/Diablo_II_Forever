@@ -1007,6 +1007,8 @@ pub(crate) struct Unit {
     /// Authoritative in-transport flag for a dead monster corpse (untargetable while airborne).
     pub(crate) airborne: bool,
     pub(crate) god_mode: bool,
+    /// A monster to try a hero on.
+    pub(crate) training: Option<Box<super::training::Training>>,
     /// The level of the room a world spawn was made in: its death and resurrection count in
     /// that level's monster region wherever it walked since.
     pub(crate) level: Option<i32>,
@@ -5045,6 +5047,7 @@ fn blank_unit(id: UnitId, kind: u32, guid: u32, class_id: i32, seed: Seed) -> Un
         airborne: false,
         arrival_protect_until: None,
         god_mode: false,
+        training: None,
     }
 }
 
@@ -6125,6 +6128,9 @@ impl Ctx<'_> {
 
     /// Run the monster's AI decision.
     fn execute_ai(&mut self, unit: UnitId) {
+        if self.u(unit).training.is_some() {
+            return;
+        }
         let Some(mut monster) = self.u(unit).ai.clone() else { return };
         monster.mode = self.u(unit).mode;
         monster.seed = self.u(unit).seed.clone();
@@ -6959,7 +6965,7 @@ impl Ctx<'_> {
     }
 
     /// Apply leech and healing before life loss, then drain resources and apply status effects.
-    fn apply_damage_to_unit(&mut self, attacker: UnitId, victim: UnitId, damage: &mut Damage, apply: bool) {
+    pub(crate) fn apply_damage_to_unit(&mut self, attacker: UnitId, victim: UnitId, damage: &mut Damage, apply: bool) {
         if (!HitHost::can_attack(self, attacker, victim) && damage.hit_flags & 0x1000 == 0) || self.u(victim).room.is_none() {
             damage.result_flags &= !3;
             return;
@@ -7075,6 +7081,7 @@ impl Ctx<'_> {
             }
             new_hp = self.life_after_hit(victim, hp, new_hp);
             self.um(victim).set(stat::HITPOINTS, new_hp);
+            self.note_training_hit(victim, damage);
         }
         self.drain(victim, combat::cstat::MANA, damage.mana_leech);
         self.drain(victim, combat::cstat::STAMINA, damage.stam_leech);

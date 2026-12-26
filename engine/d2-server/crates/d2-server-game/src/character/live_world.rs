@@ -152,6 +152,8 @@ pub struct LivePlayer {
     pub(crate) skills: Vec<(i32, i32)>,
     /// Exact points spent per skill rank, newest last, when the save recorded them.
     pub(crate) skill_spends: BTreeMap<i32, Vec<i32>>,
+    /// What the mods keep in the save, by mod.
+    pub(crate) mod_data: BTreeMap<String, String>,
     /// Saved Iron Golem item (0x666b), including socket contents.
     pub(crate) golem: Option<SavedItem>,
     /// Saved hireling items (0x666a), including socket contents.
@@ -328,6 +330,7 @@ pub struct LiveSave {
     pub(crate) skills: Option<Vec<u8>>,
     /// Exact points spent per skill rank, saved with `skills` so a respec refunds them after a reload.
     pub(crate) skill_spends: Option<BTreeMap<u16, Vec<i32>>>,
+    pub(crate) mod_data: Option<BTreeMap<String, String>>,
     /// Current act (0 through 4), stored as `act
     ///
     ///  0x80` for this difficulty.
@@ -532,6 +535,7 @@ struct Slot {
     pub(super) cutscene_pending: bool,
     /// Skill allocation or a respec changed the base ranks.
     pub(super) skills_dirty: bool,
+    pub(super) mod_data: BTreeMap<String, String>,
     progression: u8,
     pub(super) waypoints_all_difficulties: Option<[u16; 8]>,
     pub(super) unlock_act_tabs_all_difficulties: bool,
@@ -2587,7 +2591,7 @@ impl LiveWorld {
     }
 
     pub(super) fn dev_chat_commands_allowed(&self) -> bool {
-        self.session_policy.is_player_owned() && self.dev_chat_enabled()
+        self.session_policy.is_player_owned() && self.dev_chat_enabled() && self.area.st.rules.data_profile().settings().cheats
     }
 
     pub fn player_god_mode(&self, peer: Peer) -> bool {
@@ -3023,6 +3027,7 @@ impl LiveWorld {
             hotkeys: live_hotkeys,
             cutscene_pending: false,
             skills_dirty: false,
+            mod_data: BTreeMap::new(),
             progression: 0,
             waypoints_all_difficulties: None,
             unlock_act_tabs_all_difficulties: false,
@@ -3102,6 +3107,7 @@ impl LiveWorld {
         if !player.skill_spends.is_empty() {
             self.area.st.combat.skill_spends.insert(unit, player.skill_spends.clone());
         }
+        self.load_mod_data(index, player.mod_data.clone());
         let rechecked = sync_loaded_equipment(&mut self.area.st, unit, index);
         self.area.with_game_ctx(Some(&mut self.game), |ctx| ctx.sync_item_auras(unit, &BTreeMap::new()));
         // Initialize unarmed combat stats, then sync equipped and carried weapons for damage,
@@ -4988,12 +4994,38 @@ impl LiveWorld {
         self.save_state_with_inventory(peer, None)
     }
 
+    /// Shows the mods what they kept in the hero's save.
+    fn load_mod_data(&mut self, index: usize, mut data: BTreeMap<String, String>) {
+        let Some(unit) = self.player_unit_id(index) else { return };
+        let name = String::from_utf8_lossy(&self.game.clients[index].char_name).into_owned();
+        crate::mod_hooks::dispatch_character_data::<d2_mod::CharacterLoad>(unit, &name, &mut data);
+        if let Some(slot) = &mut self.slots[index] {
+            slot.mod_data = data;
+        }
+    }
+
+    /// What the mods want to keep in the hero's save. Too much is not kept: the hero matters more.
+    fn mod_data_to_save(&mut self, index: usize) -> Option<BTreeMap<String, String>> {
+        let unit = self.player_unit_id(index)?;
+        let name = String::from_utf8_lossy(&self.game.clients[index].char_name).into_owned();
+        let slot = self.slots[index].as_mut()?;
+        let mut data = slot.mod_data.clone();
+        crate::mod_hooks::dispatch_character_data::<d2_mod::CharacterSave>(unit, &name, &mut data);
+        if data.iter().map(|(id, text)| id.len() + text.len() + 8).sum::<usize>() > d2_save::d2r::MAX_MOD_DATA {
+            eprintln!("mods: they keep more in a save than fits; the data of the last save stays");
+        } else {
+            slot.mod_data = data;
+        }
+        Some(slot.mod_data.clone())
+    }
+
     fn save_state_with_inventory(&mut self, peer: Peer, staged: Option<&crate::item::pickup::Inventory>) -> LiveSave {
         let Some(index) = self.index(peer) else {
             return self.departed.get(&peer).cloned().unwrap_or_default();
         };
         let items_live = self.slots[index].as_ref().is_some_and(|slot| slot.items_live);
         let mut save = LiveSave { init_seed: Some(self.rng.map_seed()), ..LiveSave::default() };
+        save.mod_data = self.mod_data_to_save(index);
         let pets = self.area.kept_pets(index);
         // A player can still change selections without a restored item list. No live item
         // ID can refer to a carried index in that case.

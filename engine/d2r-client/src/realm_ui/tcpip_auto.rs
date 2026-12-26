@@ -212,7 +212,7 @@ impl TcpipAuto {
                 front.tcpip_address = address.clone();
                 front.join_wait = Some(JoinModal::Wait);
                 eprintln!("tcpip-auto: join {character} at {address} (game {}, try {})", self.played + 1, self.tries + 1);
-                front.send(Cmd::JoinTcpip { character, address: address.clone() });
+                front.send(Cmd::JoinTcpip { character, address: address.clone(), wait: false });
             }
         }
     }

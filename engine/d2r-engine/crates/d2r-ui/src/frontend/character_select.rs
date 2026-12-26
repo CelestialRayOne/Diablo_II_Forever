@@ -727,6 +727,29 @@ fn draw_row(ui: &mut Ui<'_>, t: &Tree, list: usize, off: [f32; 2], row: &Charact
             _ => {}
         }
     }
+    draw_mod_mark(ui, &t.nodes[tpl], off, &row.mods);
+}
+
+/// The mods of the character's last game, in the right half of the strip below its class. A coloured bar and text tell that
+/// this game may read the save differently.
+fn draw_mod_mark(ui: &mut Ui<'_>, row: &tree::Node, off: [f32; 2], mods: &super::ModMark) {
+    use crate::text::{HAlign, Style, VAlign};
+    const PLAIN: [f32; 4] = [0.60, 0.70, 0.74, 1.];
+    const CHANGED: [f32; 4] = [0.93, 0.62, 0.35, 1.];
+    let changed = !mods.warnings.is_empty();
+    if mods.names.is_empty() && !changed {
+        return;
+    }
+    let color = if changed { CHANGED } else { PLAIN };
+    let name = if mods.names.is_empty() { "other files" } else { mods.names.as_str() };
+    let r = tree::rect(ui, row, off);
+    let style = Style::new(crate::assets::Face::Formal, 18., color).align(HAlign::Right, VAlign::Center);
+    let line = Rect::new(r.x + ui.px(30.), r.y + ui.px(154.), r.w - ui.px(60.), ui.px(26.));
+    let text = crate::mod_panel::ellipsized(name, line.w, &|t| ui.text_width(t, &style));
+    ui.text(&text, &style, line);
+    if changed {
+        ui.fill(Rect::new(line.x + line.w + ui.px(8.), line.y + ui.px(3.), ui.px(4.), line.h - ui.px(6.)), color);
+    }
 }
 
 #[cfg(all(test, feature = "gpu"))]
@@ -853,6 +876,26 @@ This is a longer test line that wraps at the width of the message of the day tex
         assert_eq!(sounds.first().map(String::as_str), Some("cursor_movement_hd"), "selection change sound: {sounds:?}");
         assert_eq!(assets.text("@MatriarchPlayerTitle").replace("%s", "").trim(), super::super::title_text(&assets, "@MatriarchPlayerTitle"));
         assert!(assets.missing.borrow().iter().all(|m| !m.contains("sprite")), "missing sprites: {:?}", assets.missing.borrow());
+    }
+
+    /// Writes `select-mods.png`: one row played with a mod, one with other mod files.
+    #[test]
+    fn installed_rows_show_the_mods_of_the_last_game() {
+        let (assets, mut fonts) = installed();
+        let l = Layouts::load(&assets).expect("installed realm layouts");
+        let count = |names: &str, warnings: &[&str], fonts: &mut crate::text::Fonts| {
+            let mut rows = rows();
+            rows[1].mods = super::super::ModMark { names: names.into(), warnings: warnings.iter().map(|w| w.to_string()).collect() };
+            let list = frames(&assets, fonts, &mut UiState::default(), &[idle()], 1920, 1080, |ui, _| {
+                CharacterSelect::default().draw(ui, &l, &rows, false, &[]);
+            });
+            dump("select-mods.png", &list, fonts, 1920, 1080);
+            list.quads.len()
+        };
+        let none = count("", &[], &mut fonts);
+        let plain = count("Eastern Sun Resurrected +1", &[], &mut fonts);
+        let changed = count("Eastern Sun Resurrected +1", &["Rows moved in skills."], &mut fonts);
+        assert!(none < plain && plain < changed, "{none} {plain} {changed}");
     }
 
     #[test]

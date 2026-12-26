@@ -64,9 +64,11 @@ pub fn extract_profile_flags(
 /// Reads the `d2rloader/config` settings of the enabled mods. Returns the values that are not usable.
 pub fn install_mod_settings(mods_dir: &Path, enabled_ids: &[String]) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
-    for (dir, _) in enabled_manifests(mods_dir, enabled_ids)? {
-        problems.extend(d2_tables::settings::install_from(&dir)?);
+    let packages: Vec<_> = enabled_manifests(mods_dir, enabled_ids)?.into_iter().map(|(dir, _)| dir).collect();
+    for dir in &packages {
+        problems.extend(d2_tables::settings::install_from(dir)?);
     }
+    d2_tables::environment::set_packages(packages);
     Ok(problems)
 }
 

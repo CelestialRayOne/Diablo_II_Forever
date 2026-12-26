@@ -80,7 +80,7 @@ fn fixture() -> Frontend {
     f.screen = Screen::Lobby;
     f.busy = false;
     f.status.clear();
-    f.rows = vec![(CharacterRow { name: "Fixturesorc".into(), class: 1, level: 81, hardcore: false, dead: false, expansion: true, ladder: false, title: None }, 2)];
+    f.rows = vec![(CharacterRow { name: "Fixturesorc".into(), class: 1, level: 81, hardcore: false, dead: false, expansion: true, ladder: false, title: None, mods: Default::default() }, 2)];
     f.chosen = Some(0);
     f.lobby = Lobby::open(TAB_JOIN);
     f.account = "fixtureaccount".into();
@@ -417,9 +417,9 @@ fn login_states(s: &mut Shots) -> Result<(), String> {
     f.screen = Screen::Select;
     f.chosen = None;
     f.rows = vec![
-        (CharacterRow { name: "Fixturesorc".into(), class: 1, level: 81, hardcore: false, dead: false, expansion: true, ladder: false, title: None }, 2),
-        (CharacterRow { name: "Fixturepal".into(), class: 3, level: 92, hardcore: true, dead: false, expansion: true, ladder: true, title: None }, 2),
-        (CharacterRow { name: "Fixtureold".into(), class: 4, level: 30, hardcore: false, dead: false, expansion: false, ladder: false, title: None }, 0),
+        (CharacterRow { name: "Fixturesorc".into(), class: 1, level: 81, hardcore: false, dead: false, expansion: true, ladder: false, title: None, mods: Default::default() }, 2),
+        (CharacterRow { name: "Fixturepal".into(), class: 3, level: 92, hardcore: true, dead: false, expansion: true, ladder: true, title: None, mods: Default::default() }, 2),
+        (CharacterRow { name: "Fixtureold".into(), class: 4, level: 30, hardcore: false, dead: false, expansion: false, ladder: false, title: None, mods: Default::default() }, 0),
     ];
     s.shoot(&mut f, "43-character-select", &[])?;
     Ok(())

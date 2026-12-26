@@ -1,8 +1,9 @@
 //! Inventory records stay in the order of the selected data bank. Each screen
 //! layout has its own class, trade, cube, bank and hireling records.
 
-use std::{fmt, io, ops::RangeInclusive};
+use std::{fmt, io};
 
+use d2_tables::extra_pages::EXTRA_PAGES;
 use d2_tables::table::Table;
 
 use super::tables::INVENTORY_MEMBER;
@@ -12,8 +13,6 @@ const STRIDE: usize = 0xf0;
 
 /// Saved item records carry four-bit coordinates, so no page is wider or taller than 16 cells.
 pub(crate) const EXTRA_PAGE_MAX_EDGE: u8 = 16;
-/// Pages 0 through 4 are the vanilla grids. The saved page field holds `page + 1` in three bits.
-pub(crate) const EXTRA_PAGE_IDS: RangeInclusive<u8> = 5..=6;
 
 /// A cell rectangle on an extra page. A zero width or height is unplaced and contains nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,7 +62,7 @@ pub(crate) enum ExtraPageError {
 impl fmt::Display for ExtraPageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::ReservedPage(page) => write!(f, "page {page} is not an extra page id ({EXTRA_PAGE_IDS:?})"),
+            Self::ReservedPage(page) => write!(f, "page {page} is not an extra page id ({EXTRA_PAGES:?})"),
             Self::DuplicatePage(page) => write!(f, "page {page} is configured twice"),
             Self::BadSize { page } => write!(f, "page {page} must be 1..={EXTRA_PAGE_MAX_EDGE} cells in each direction"),
             Self::BadCharmRect { page, index } => write!(f, "page {page} charm rect {index} is empty or leaves the page"),
@@ -93,7 +92,7 @@ impl ExtraPage {
     }
 
     pub(crate) fn new(page_id: u8, cols: u8, rows: u8, charm_rects: Vec<GridRect>) -> Result<Self, ExtraPageError> {
-        if !EXTRA_PAGE_IDS.contains(&page_id) {
+        if !EXTRA_PAGES.contains(&page_id) {
             return Err(ExtraPageError::ReservedPage(page_id));
         }
         if !(1..=EXTRA_PAGE_MAX_EDGE).contains(&cols) || !(1..=EXTRA_PAGE_MAX_EDGE).contains(&rows) {
@@ -438,7 +437,7 @@ pub(crate) mod extra_page_tests {
     #[test]
     fn extra_page_configuration_is_validated() {
         let rect = |x, y, w, h| GridRect::new(x, y, w, h);
-        for id in [0, 1, 2, 3, 4, 7, 255] {
+        for id in [0, 1, 2, 3, 4, 22, 255] {
             assert_eq!(ExtraPage::new(id, 4, 4, vec![]), Err(ExtraPageError::ReservedPage(id)));
         }
         for (cols, rows) in [(0, 4), (4, 0), (17, 4), (4, 17)] {
@@ -598,6 +597,11 @@ pub(crate) mod extra_page_tests {
         assert_eq!(restored.iter().map(|r| r.record).collect::<Vec<_>>(), [0, 3]);
         let pages: Vec<_> = loot.inventory(0).items.iter().map(|i| (i.page, i.pos)).collect();
         assert_eq!(pages, [(6, (15, 15)), (5, (7, 3))]);
+        let mut worn_before = stored(12, 12, 7);
+        worn_before.body_loc = 1;
+        let mut loot = extra_loot(extra_config());
+        loot.restore_carried(0, &[worn_before], 0);
+        assert_eq!(loot.inventory(0).items[0].page, 6, "a body slot that an older save kept is no further page");
         let charm = {
             let mut item = compact(CHARM, MODE_STORED, 4, 4);
             item.page = 7;

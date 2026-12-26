@@ -127,6 +127,7 @@ use d2r_assets::item_catalog::{
 };
 use d2r_ui::chronicle::model::{Key, Kind};
 use d2r_ui::inventory_layout::GridDims;
+use d2_tables::extra_pages::EXTRA_PAGES;
 use d2_gs::item_commands::{self as cmd, GridCell, ItemCommand, ItemGuid, StoragePage};
 use d2_items::item_stats::{ItemStat, ItemStats, StatDef, StatDefs, StatListKind, decode_item_stats};
 use d2_items::items::{
@@ -1365,7 +1366,7 @@ impl LiveItems {
             matches!(packet.item.location, Some(ItemLocation::Stored { page: Some(InvPage::Trade | InvPage::TradeOffer), .. }));
         let personal_grid = match packet.item.location {
             Some(ItemLocation::Stored { page: Some(InvPage::Cube | InvPage::Inventory | InvPage::Stash | InvPage::Belt), .. }) => true,
-            Some(ItemLocation::Stored { page: Some(InvPage::Other(page)), .. }) => page == EXTRA_PAGE_IDS[1],
+            Some(ItemLocation::Stored { page: Some(InvPage::Other(page)), .. }) => EXTRA_PAGES.contains(&page),
             _ => false,
         };
         // Newly created items carry 0x2000 (ITEMFLAG_NEW / IN_STORE) until save/reload; trade grid
@@ -2787,8 +2788,8 @@ impl LiveItems {
     }
 }
 
-/// Wire page ids of the extra pages; the page field holds `page + 1`, so id 5 decodes as `InvPage::Belt` and 6 as `Other(6)`.
-const EXTRA_PAGE_IDS: [u8; 2] = [5, 6];
+/// The first extra page, which has the page field of the belt.
+const FIRST_EXTRA_PAGE: u8 = *EXTRA_PAGES.start();
 
 fn place_of(packet: &ItemPacket, shop: bool) -> Option<Place> {
     let mode = packet.item.mode?;
@@ -2812,8 +2813,8 @@ fn place_of(packet: &ItemPacket, shop: bool) -> Option<Place> {
             Some(InvPage::Stash) => Place::Stash { x, y },
             Some(InvPage::Trade) => Place::Trade { x, y },
             Some(InvPage::TradeOffer) => Place::TradeOffer { x, y }, // Partner's trade grid.
-            Some(InvPage::Belt) => Place::Extra { page: EXTRA_PAGE_IDS[0], x, y },
-            Some(InvPage::Other(page)) if page == EXTRA_PAGE_IDS[1] => Place::Extra { page, x, y },
+            Some(InvPage::Belt) => Place::Extra { page: FIRST_EXTRA_PAGE, x, y },
+            Some(InvPage::Other(page)) if EXTRA_PAGES.contains(&page) => Place::Extra { page, x, y },
             _ => Place::Unplaced,
         },
         _ => Place::Unplaced,
@@ -6679,8 +6680,10 @@ Odd	odd	1	1	x
         assert_eq!(decoded(5), Some(stored(3, 2, Some(InvPage::Belt))), "id 5 is field 6");
         assert_eq!(decoded(6), Some(stored(3, 2, Some(InvPage::Other(6)))), "id 6 is field 7");
         // Other page fields stay unplaced, and a belt-mode item keeps its belt slot.
-        l.apply(&world(ItemAction::PutInContainer, 206, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(5)))), ..stored_wire(0, 1, 0, 0) }));
+        l.apply(&world(ItemAction::PutInContainer, 206, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(22)))), ..stored_wire(0, 1, 0, 0) }));
         assert_eq!(l.get(206).unwrap().place, Place::Unplaced);
+        l.apply(&world(ItemAction::PutInContainer, 208, ItemBits { location: Some(stored(1, 0, Some(InvPage::Other(21)))), ..stored_wire(0, 1, 0, 0) }));
+        assert_eq!(l.get(208).unwrap().place, Place::Extra { page: 21, x: 1, y: 0 });
         l.apply(&world(ItemAction::PutInContainer, 207, bits(F, ItemMode::InBelt, stored(2, 0, None), code(b"hp1 "))));
         assert_eq!(l.get(207).unwrap().place, Place::Belt(2));
     }
@@ -6764,7 +6767,7 @@ Odd	odd	1	1	x
             (InvPage::Inventory, Place::Bag { x: 2, y: 1 }, 301u32, 311u32, 2u8, 1u8),
             (InvPage::Stash, Place::Stash { x: 1, y: 2 }, 302, 312, 1, 2),
             (InvPage::Cube, Place::Cube { x: 0, y: 0 }, 303, 313, 0, 0),
-            (InvPage::Belt, Place::Extra { page: EXTRA_PAGE_IDS[0], x: 1, y: 1 }, 304, 314, 1, 1),
+            (InvPage::Belt, Place::Extra { page: FIRST_EXTRA_PAGE, x: 1, y: 1 }, 304, 314, 1, 1),
         ];
 
         for (page, expected_place, parent_id, filler_id, x, y) in cases {

@@ -53,6 +53,10 @@ pub const EXTENDED_SKILL_SPENDS_MAGIC: [u8; 4] = *b"XSK1";
 const EXTENDED_SKILL_SPENDS_FOOTER: [u8; 4] = *b"XSKE";
 /// Bytes of the block around its payload: magic, payload length, total length and footer magic.
 const SKILL_SPENDS_FRAME: usize = 16;
+/// The block of [`D2rSave::mod_data`] closes the file, after the skill spends: payload, payload length, magic.
+const MOD_DATA_MAGIC: [u8; 4] = *b"XMOD";
+/// The most text all mods together keep in one save.
+pub const MAX_MOD_DATA: usize = 1 << 20;
 
 /// Returns the isolated save subdirectory for `profile`, or `None` for vanilla/legacy profiles.
 pub const fn save_subdir(profile: DataProfile) -> Option<&'static str> {
@@ -317,6 +321,16 @@ fn take_bytes<const N: usize>(input: &mut &[u8]) -> Option<[u8; N]> {
     Some(*head)
 }
 
+/// `trailing` before the mods' block, and the payload of that block.
+fn split_mod_data(trailing: &[u8]) -> Result<(&[u8], Option<&[u8]>), D2rError> {
+    let Some(rest) = trailing.strip_suffix(&MOD_DATA_MAGIC) else { return Ok((trailing, None)) };
+    let framed = rest.split_last_chunk::<4>().and_then(|(rest, length)| {
+        let start = rest.len().checked_sub(u32::from_le_bytes(*length) as usize)?;
+        Some(rest.split_at(start))
+    });
+    framed.map(|(before, payload)| (before, Some(payload))).ok_or_else(|| invalid("mod data", "invalid block length"))
+}
+
 /// Where the skill-spend block starts in `trailing`, if its footer or an opening magic is there. A block that
 /// does not frame exactly is an error rather than unrelated trailing bytes.
 fn skill_spends_start(trailing: &[u8]) -> Result<Option<usize>, D2rError> {
@@ -568,7 +582,7 @@ impl D2rSave {
         if !is_extended_version(self.version()) {
             return Ok(None);
         }
-        let trailing = self.items.trailing.as_slice();
+        let trailing = split_mod_data(&self.items.trailing)?.0;
         let Some(start) = skill_spends_start(trailing)? else { return Ok(None) };
         let bad = |reason| invalid("skill spends", reason);
         let mut payload = &trailing[start + 8..trailing.len() - 8];
@@ -609,10 +623,13 @@ impl D2rSave {
         if spends.values().any(|ranks| ranks.iter().any(|&cost| cost < 0)) {
             return Err(bad("negative rank cost"));
         }
+        let end = split_mod_data(&self.items.trailing)?.0.len();
+        let of_mods = self.items.trailing.split_off(end);
         if let Some(start) = skill_spends_start(&self.items.trailing)? {
             self.items.trailing.truncate(start);
         }
         if spends.is_empty() {
+            self.items.trailing.extend(of_mods);
             return Ok(());
         }
         let mut payload = Vec::new();
@@ -630,6 +647,52 @@ impl D2rSave {
         trailing.extend_from_slice(&payload);
         trailing.extend_from_slice(&total.to_le_bytes());
         trailing.extend_from_slice(&EXTENDED_SKILL_SPENDS_FOOTER);
+        trailing.extend(of_mods);
+        Ok(())
+    }
+
+    /// What each mod keeps in this save, by the id of the mod.
+    pub fn mod_data(&self) -> Result<BTreeMap<String, String>, D2rError> {
+        let mut data = BTreeMap::new();
+        if !is_extended_version(self.version()) {
+            return Ok(data);
+        }
+        let bad = || invalid("mod data", "truncated entry");
+        let mut payload = split_mod_data(&self.items.trailing)?.1.unwrap_or_default();
+        while !payload.is_empty() {
+            let mut text = || {
+                let length = u32::from_le_bytes(take_bytes(&mut payload)?) as usize;
+                let (text, rest) = payload.split_at_checked(length)?;
+                payload = rest;
+                String::from_utf8(text.to_vec()).ok()
+            };
+            let (id, value) = (text().ok_or_else(bad)?, text().ok_or_else(bad)?);
+            data.insert(id, value);
+        }
+        Ok(data)
+    }
+
+    /// Replaces what the mods keep in this save. Only extended saves take it.
+    pub fn set_mod_data(&mut self, data: &BTreeMap<String, String>) -> Result<(), D2rError> {
+        if !is_extended_version(self.version()) {
+            return if data.is_empty() { Ok(()) } else { Err(FormatError::Version(self.version()).into()) };
+        }
+        let end = split_mod_data(&self.items.trailing)?.0.len();
+        self.items.trailing.truncate(end);
+        if data.is_empty() {
+            return Ok(());
+        }
+        let mut payload = Vec::new();
+        for text in data.iter().flat_map(|(id, value)| [id, value]) {
+            payload.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            payload.extend_from_slice(text.as_bytes());
+        }
+        if payload.len() > MAX_MOD_DATA {
+            return Err(invalid("mod data", "more than the save takes"));
+        }
+        self.items.trailing.extend_from_slice(&payload);
+        self.items.trailing.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        self.items.trailing.extend_from_slice(&MOD_DATA_MAGIC);
         Ok(())
     }
 

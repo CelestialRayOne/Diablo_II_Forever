@@ -122,12 +122,11 @@ fn position(w: &mut BitWriter, item: &Item) {
         w.write((item.pos.0 as u32).min(0xFFFF), 16);
         w.write((item.pos.1 as u32).min(0xFFFF), 16);
     } else {
-        w.write(u32::from(item.body_loc).min(0xF), 4);
+        let (body_loc, page) = item.stored_fields();
+        w.write(u32::from(body_loc).min(0xF), 4);
         w.write((item.pos.0 as u32).min(0xF), 4);
         w.write((item.pos.1 as u32).min(0xF), 4);
-        // Add one to the page byte so 0xFF wraps to zero.
-        let page = item.page.wrapping_add(1) as i8;
-        w.write((page as i32 as u32).min(7), 3);
+        w.write(u32::from(page).min(7), 3);
     }
 }
 

@@ -16,7 +16,8 @@
 //!   the other slot) already uses clears it there; a command with both slots empty shows "None" in
 //!   `allUnboundColor` red (SOURCE colour, keybindingmenuhd.json).
 //! - Defaults: today's keys (no F keys; the F1-F8 / F9 aliases stay as hidden pass-through keys).
-//! - Gamepad: [`PadBindings`] (two inputs per command, conflicts per [`PadContext`]) is saved under `pad_bindings`.
+//! - Gamepad: the commands of [`PAD_COMMANDS`] are rows of [`ModBindings`] under [`PAD_OWNER`], so they are shown, changed and
+//!   saved like the keys of a mod. A button can be a combination with another one held ([`PadChord`]).
 use serde_json::{json, Value};
 
 /// The original game commands and key file for the standalone client (semantic lookup).
@@ -39,6 +40,8 @@ pub enum Input {
     ShiftKey(u16),
     /// Ctrl held + a keyboard key (Windows virtual-key code).
     CtrlKey(u16),
+    /// A gamepad button or stick direction, alone or with a held button.
+    Pad(PadChord),
 }
 
 /// Windows virtual-key codes of Shift (either, left, right).
@@ -67,9 +70,13 @@ impl Input {
             Input::WheelDown => "wheel:down".into(),
             Input::ShiftKey(vk) => format!("shift+key:{vk:#04x}"),
             Input::CtrlKey(vk) => format!("ctrl+key:{vk:#04x}"),
+            Input::Pad(chord) => chord.token(),
         }
     }
     pub fn from_token(t: &str) -> Option<Input> {
+        if t.starts_with("pad:") {
+            return PadChord::from_token(t).map(Input::Pad);
+        }
         if let Some(rest) = t.strip_prefix("shift+") {
             return match Input::from_token(rest)? {
                 Input::Key(vk) if !VK_SHIFTS.contains(&vk) => Some(Input::ShiftKey(vk)),
@@ -105,6 +112,7 @@ impl Input {
             Input::WheelDown => s("KeyWheelDown"),
             Input::ShiftKey(vk) => NameKey::Shift(Box::new(Input::Key(vk).name_key())),
             Input::CtrlKey(vk) => NameKey::Ctrl(Box::new(Input::Key(vk).name_key())),
+            Input::Pad(chord) => NameKey::Lit(chord.shown()),
             Input::Key(vk) => match vk {
                 0x30..=0x39 | 0x41..=0x5A => NameKey::Lit((vk as u8 as char).to_string()),
                 0x08 => s("KeyBack"),
@@ -635,6 +643,7 @@ impl Bindings {
                     Input::WheelUp => wheel_bound[0] = true,
                     Input::WheelDown => wheel_bound[1] = true,
                     Input::Mouse(b) => mouse_bound[(*b as usize).min(5)] = true,
+                    Input::Pad(_) => {}
                 }
             }
         }
@@ -683,6 +692,7 @@ impl Bindings {
                 Input::Mouse(b) => phys.mouse_held.get(*b as usize).copied().unwrap_or(false),
                 Input::WheelUp => c.kind == Kind::Held && phys.wheel > 0,
                 Input::WheelDown => c.kind == Kind::Held && phys.wheel < 0,
+                Input::Pad(_) => false,
             });
             let presses: i32 = s
                 .iter()
@@ -694,9 +704,11 @@ impl Bindings {
                     Input::Mouse(b) => phys.mouse_pressed.iter().filter(|&&p| p == *b).count() as i32,
                     Input::WheelUp => phys.wheel.max(0),
                     Input::WheelDown => (-phys.wheel).max(0),
+                    Input::Pad(_) => 0,
                 })
                 .sum();
             match c.legacy {
+                Input::Pad(_) => {}
                 Input::Key(v) => {
                     if held {
                         out.keys[v as usize & 0xFF] = true;
@@ -885,8 +897,13 @@ const KEY_NAMES: &[(&str, u16)] = &[
 ];
 
 impl Input {
-    /// A key from its manifest name (`F5`, `M`, `Space`, `Numpad3`, `Mouse 4`, `WheelUp`, `Shift+P`; case and spaces ignored), or a stored token.
+    /// A key from its manifest name (`F5`, `M`, `Space`, `Numpad3`, `Mouse 4`, `WheelUp`, `Shift+P`; case and spaces ignored), a stored
+    /// token, or a gamepad input (`pad:lb&south`).
     pub fn from_key_name(name: &str) -> Option<Input> {
+        let token = name.trim().to_ascii_lowercase();
+        if token.starts_with("pad:") {
+            return Input::from_token(&token);
+        }
         let compact: String = name.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').collect::<String>().to_ascii_lowercase();
         if compact.is_empty() {
             return None;
@@ -1047,6 +1064,13 @@ impl ModBindings {
         self.overrides.clear();
     }
 
+    /// The menu and the game context of the gamepad never act together, so their rows may share an input.
+    fn apart(&self, row: usize, other: usize) -> bool {
+        let context = |k: usize| self.specs.get(k).filter(|s| s.mod_id == PAD_OWNER).and_then(|s| PadAction::from_id(&s.action_id)).map(|a| a.command().context);
+        let contexts = as_mod_row(row).and_then(context).zip(context(other));
+        contexts.is_some_and(|(a, b)| a != b)
+    }
+
     /// The (mod id, action id) pairs bound to `input`, in row order.
     pub fn actions_for(&self, input: Input) -> Vec<(&str, &str)> {
         self.specs
@@ -1161,7 +1185,7 @@ pub fn assign_row(stock: &mut Bindings, mods: &mut ModBindings, row: usize, slot
     }
     for k in 0..mods.len() {
         for i in 0..2 {
-            if mods.get(k, i) == Some(input) && !(as_mod_row(row) == Some(k) && i == slot) {
+            if mods.get(k, i) == Some(input) && !(as_mod_row(row) == Some(k) && i == slot) && !mods.apart(row, k) {
                 mods.set(k, i, None);
                 cleared.push((mod_row(k), i));
             }
@@ -1172,6 +1196,15 @@ pub fn assign_row(stock: &mut Bindings, mods: &mut ModBindings, row: usize, slot
         None => mods.set(as_mod_row(row).unwrap_or(0), slot, Some(input)),
     }
     cleared
+}
+
+/// Whether a Controls row can hold `input`: a key of the game takes no gamepad input and a gamepad command only that.
+pub fn row_takes(mods: &ModBindings, row: usize, input: Input) -> bool {
+    let pad = matches!(input, Input::Pad(_));
+    match as_mod_row(row).and_then(|k| mods.specs.get(k)) {
+        Some(spec) => pad || spec.mod_id != PAD_OWNER,
+        None => !pad,
+    }
 }
 
 /// Clears one binding of a Controls row.
@@ -1190,7 +1223,7 @@ pub fn row_conflicts(stock: &Bindings, mods: &ModBindings, row: usize, slot: usi
         out.extend((0..2).filter(|&i| s[i] == Some(input) && (c, i) != (row, slot)).map(|i| (c, i)));
     }
     for k in 0..mods.len() {
-        out.extend((0..2).filter(|&i| mods.get(k, i) == Some(input) && (mod_row(k), i) != (row, slot)).map(|i| (mod_row(k), i)));
+        out.extend((0..2).filter(|&i| mods.get(k, i) == Some(input) && (mod_row(k), i) != (row, slot) && !mods.apart(row, k)).map(|i| (mod_row(k), i)));
     }
     out.retain(|&(r, _)| as_mod_row(r).is_some() || as_mod_row(row).is_some());
     out
@@ -1249,6 +1282,28 @@ impl PadButton {
             PadButton::DpadDown => "dpad_down",
             PadButton::DpadLeft => "dpad_left",
             PadButton::DpadRight => "dpad_right",
+        }
+    }
+
+    /// The name on the Controls page.
+    const fn shown(self) -> &'static str {
+        match self {
+            PadButton::South => "A",
+            PadButton::East => "B",
+            PadButton::West => "X",
+            PadButton::North => "Y",
+            PadButton::Lb => "LB",
+            PadButton::Rb => "RB",
+            PadButton::Lt => "LT",
+            PadButton::Rt => "RT",
+            PadButton::Select => "View",
+            PadButton::Start => "Menu",
+            PadButton::L3 => "Left Stick Press",
+            PadButton::R3 => "Right Stick Press",
+            PadButton::DpadUp => "D-Pad Up",
+            PadButton::DpadDown => "D-Pad Down",
+            PadButton::DpadLeft => "D-Pad Left",
+            PadButton::DpadRight => "D-Pad Right",
         }
     }
 
@@ -1324,6 +1379,61 @@ impl PadInput {
     }
 }
 
+/// A gamepad input, alone or while the button `with` is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PadChord {
+    pub with: Option<PadButton>,
+    pub input: PadInput,
+}
+
+impl From<PadInput> for PadChord {
+    fn from(input: PadInput) -> Self {
+        PadChord { with: None, input }
+    }
+}
+
+impl PadChord {
+    /// Stable token in the JSON file (`pad:south`, `pad:lb&south`).
+    pub fn token(&self) -> String {
+        let input = self.input.token();
+        match self.with {
+            Some(with) => format!("pad:{}&{}", with.name(), input.trim_start_matches("pad:")),
+            None => input,
+        }
+    }
+
+    pub fn from_token(t: &str) -> Option<PadChord> {
+        let Some((with, input)) = t.strip_prefix("pad:")?.split_once('&') else { return PadInput::from_token(t).map(Into::into) };
+        let chord = PadChord { with: Some(PadButton::from_name(with)?), input: PadInput::from_token(&format!("pad:{input}"))? };
+        (chord.input != PadInput::Button(chord.with?)).then_some(chord)
+    }
+
+    /// The name on the Controls page.
+    pub fn shown(&self) -> String {
+        let input = match self.input {
+            PadInput::Button(button) => button.shown().to_owned(),
+            PadInput::Axis(axis, positive) => {
+                let (stick, vertical) = match axis {
+                    PadAxis::LeftX => ("Left Stick", false),
+                    PadAxis::LeftY => ("Left Stick", true),
+                    PadAxis::RightX => ("Right Stick", false),
+                    PadAxis::RightY => ("Right Stick", true),
+                    PadAxis::LeftTrigger => return PadButton::Lt.shown().into(),
+                    PadAxis::RightTrigger => return PadButton::Rt.shown().into(),
+                };
+                let way = match (vertical, positive) {
+                    (true, false) => "Up",
+                    (true, true) => "Down",
+                    (false, false) => "Left",
+                    (false, true) => "Right",
+                };
+                format!("{stick} {way}")
+            }
+        };
+        self.with.map_or(input.clone(), |with| format!("{} + {input}", with.shown()))
+    }
+}
+
 /// Where a gamepad command acts: menus and panels, or the game world; the same input may serve one command per context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PadContext {
@@ -1348,13 +1458,35 @@ pub enum PadAction {
     Inventory,
     Automap,
     GameMenu,
+    Use,
+    Character,
+    SkillTree,
+    QuestLog,
+    Party,
+    SwapWeapons,
+    ShowItems,
+    Skill1,
+    Skill2,
+    Skill3,
+    Skill4,
+    Skill5,
+    Skill6,
+    Skill7,
+    Skill8,
+    Belt1,
+    Belt2,
+    Belt3,
+    Belt4,
 }
 
 impl PadAction {
-    pub const ALL: [PadAction; 14] = [
+    pub const ALL: [PadAction; 33] = [
         PadAction::MenuUp, PadAction::MenuDown, PadAction::MenuLeft, PadAction::MenuRight, PadAction::Confirm,
         PadAction::Cancel, PadAction::TabPrev, PadAction::TabNext, PadAction::PrimaryAttack,
         PadAction::SecondaryAttack, PadAction::Interact, PadAction::Inventory, PadAction::Automap, PadAction::GameMenu,
+        PadAction::Use, PadAction::Character, PadAction::SkillTree, PadAction::QuestLog, PadAction::Party, PadAction::SwapWeapons, PadAction::ShowItems,
+        PadAction::Skill1, PadAction::Skill2, PadAction::Skill3, PadAction::Skill4, PadAction::Skill5, PadAction::Skill6, PadAction::Skill7, PadAction::Skill8,
+        PadAction::Belt1, PadAction::Belt2, PadAction::Belt3, PadAction::Belt4,
     ];
 
     pub const fn command(self) -> &'static PadCommand {
@@ -1372,33 +1504,53 @@ pub struct PadCommand {
     pub id: &'static str,
     pub label: &'static str,
     pub context: PadContext,
-    pub defaults: [Option<PadInput>; 2],
+    pub defaults: [Option<PadChord>; 2],
 }
 
-const fn pb(b: PadButton) -> Option<PadInput> {
-    Some(PadInput::Button(b))
+const fn pb(b: PadButton) -> Option<PadChord> {
+    Some(PadChord { with: None, input: PadInput::Button(b) })
 }
 
-const fn pa(a: PadAxis, positive: bool) -> Option<PadInput> {
-    Some(PadInput::Axis(a, positive))
+const fn pc(with: PadButton, b: PadButton) -> Option<PadChord> {
+    Some(PadChord { with: Some(with), input: PadInput::Button(b) })
 }
 
-/// The gamepad commands in [`PadAction`] order: menu navigation (D-pad, then the left stick) and the face-button defaults.
+/// The gamepad commands in [`PadAction`] order. In a menu or a panel the sticks and the D-pad move the cursor; in the game the
+/// left stick walks and the right one points.
 pub const PAD_COMMANDS: &[PadCommand] = &[
-    PadCommand { id: "menu_up", label: "Menu Up", context: PadContext::Menu, defaults: [pb(PadButton::DpadUp), pa(PadAxis::LeftY, false)] },
-    PadCommand { id: "menu_down", label: "Menu Down", context: PadContext::Menu, defaults: [pb(PadButton::DpadDown), pa(PadAxis::LeftY, true)] },
-    PadCommand { id: "menu_left", label: "Menu Left", context: PadContext::Menu, defaults: [pb(PadButton::DpadLeft), pa(PadAxis::LeftX, false)] },
-    PadCommand { id: "menu_right", label: "Menu Right", context: PadContext::Menu, defaults: [pb(PadButton::DpadRight), pa(PadAxis::LeftX, true)] },
+    PadCommand { id: "menu_up", label: "Cursor Up", context: PadContext::Menu, defaults: [pb(PadButton::DpadUp), None] },
+    PadCommand { id: "menu_down", label: "Cursor Down", context: PadContext::Menu, defaults: [pb(PadButton::DpadDown), None] },
+    PadCommand { id: "menu_left", label: "Cursor Left", context: PadContext::Menu, defaults: [pb(PadButton::DpadLeft), None] },
+    PadCommand { id: "menu_right", label: "Cursor Right", context: PadContext::Menu, defaults: [pb(PadButton::DpadRight), None] },
     PadCommand { id: "confirm", label: "Confirm", context: PadContext::Menu, defaults: [pb(PadButton::South), None] },
     PadCommand { id: "cancel", label: "Cancel", context: PadContext::Menu, defaults: [pb(PadButton::East), None] },
-    PadCommand { id: "tab_prev", label: "Previous Tab", context: PadContext::Menu, defaults: [pb(PadButton::Lb), None] },
-    PadCommand { id: "tab_next", label: "Next Tab", context: PadContext::Menu, defaults: [pb(PadButton::Rb), None] },
-    PadCommand { id: "primary_attack", label: "Primary Attack", context: PadContext::Game, defaults: [pb(PadButton::South), pa(PadAxis::RightTrigger, true)] },
-    PadCommand { id: "secondary_attack", label: "Secondary Attack", context: PadContext::Game, defaults: [pb(PadButton::East), pa(PadAxis::LeftTrigger, true)] },
+    PadCommand { id: "tab_prev", label: "Scroll Up", context: PadContext::Menu, defaults: [pb(PadButton::Lb), None] },
+    PadCommand { id: "tab_next", label: "Scroll Down", context: PadContext::Menu, defaults: [pb(PadButton::Rb), None] },
+    PadCommand { id: "primary_attack", label: "Primary Attack", context: PadContext::Game, defaults: [pb(PadButton::South), pb(PadButton::Rt)] },
+    PadCommand { id: "secondary_attack", label: "Secondary Attack", context: PadContext::Game, defaults: [pb(PadButton::East), pb(PadButton::Lt)] },
     PadCommand { id: "interact", label: "Interact", context: PadContext::Game, defaults: [pb(PadButton::West), None] },
     PadCommand { id: "inventory", label: "Inventory", context: PadContext::Game, defaults: [pb(PadButton::North), None] },
     PadCommand { id: "automap", label: "Automap", context: PadContext::Game, defaults: [pb(PadButton::Select), None] },
     PadCommand { id: "game_menu", label: "Game Menu", context: PadContext::Game, defaults: [pb(PadButton::Start), None] },
+    PadCommand { id: "use", label: "Use or Clear", context: PadContext::Menu, defaults: [pb(PadButton::West), None] },
+    PadCommand { id: "character", label: "Character", context: PadContext::Game, defaults: [pc(PadButton::Lb, PadButton::DpadLeft), None] },
+    PadCommand { id: "skill_tree", label: "Skill Tree", context: PadContext::Game, defaults: [pc(PadButton::Lb, PadButton::DpadRight), None] },
+    PadCommand { id: "quest_log", label: "Quest Log", context: PadContext::Game, defaults: [pc(PadButton::Lb, PadButton::DpadUp), None] },
+    PadCommand { id: "party", label: "Party", context: PadContext::Game, defaults: [pc(PadButton::Lb, PadButton::DpadDown), None] },
+    PadCommand { id: "swap_weapons", label: "Swap Weapons", context: PadContext::Game, defaults: [pb(PadButton::R3), None] },
+    PadCommand { id: "show_items", label: "Show Items", context: PadContext::Game, defaults: [pb(PadButton::L3), None] },
+    PadCommand { id: "skill_1", label: "Skill 1", context: PadContext::Game, defaults: [pc(PadButton::Rb, PadButton::South), None] },
+    PadCommand { id: "skill_2", label: "Skill 2", context: PadContext::Game, defaults: [pc(PadButton::Rb, PadButton::East), None] },
+    PadCommand { id: "skill_3", label: "Skill 3", context: PadContext::Game, defaults: [pc(PadButton::Rb, PadButton::West), None] },
+    PadCommand { id: "skill_4", label: "Skill 4", context: PadContext::Game, defaults: [pc(PadButton::Rb, PadButton::North), None] },
+    PadCommand { id: "skill_5", label: "Skill 5", context: PadContext::Game, defaults: [pc(PadButton::Lb, PadButton::South), None] },
+    PadCommand { id: "skill_6", label: "Skill 6", context: PadContext::Game, defaults: [pc(PadButton::Lb, PadButton::East), None] },
+    PadCommand { id: "skill_7", label: "Skill 7", context: PadContext::Game, defaults: [pc(PadButton::Lb, PadButton::West), None] },
+    PadCommand { id: "skill_8", label: "Skill 8", context: PadContext::Game, defaults: [pc(PadButton::Lb, PadButton::North), None] },
+    PadCommand { id: "belt_1", label: "Belt 1", context: PadContext::Game, defaults: [pb(PadButton::DpadLeft), None] },
+    PadCommand { id: "belt_2", label: "Belt 2", context: PadContext::Game, defaults: [pb(PadButton::DpadUp), None] },
+    PadCommand { id: "belt_3", label: "Belt 3", context: PadContext::Game, defaults: [pb(PadButton::DpadRight), None] },
+    PadCommand { id: "belt_4", label: "Belt 4", context: PadContext::Game, defaults: [pb(PadButton::DpadDown), None] },
 ];
 
 /// Tunable gamepad behaviour, saved with the bindings.
@@ -1435,35 +1587,28 @@ impl PadSettings {
             repeat_interval_s: fit(self.repeat_interval_s, 0.02, 1.0, d.repeat_interval_s),
         }
     }
-
-    fn to_json(self) -> Value {
-        json!({
-            "stick_deadzone": self.stick_deadzone, "trigger_deadzone": self.trigger_deadzone, "axis_press": self.axis_press,
-            "repeat_delay_s": self.repeat_delay_s, "repeat_interval_s": self.repeat_interval_s,
-        })
-    }
-
-    fn from_json(v: &Value) -> PadSettings {
-        let d = PadSettings::default();
-        let f = |k: &str, dv: f32| v.get(k).and_then(Value::as_f64).map_or(dv, |x| x as f32);
-        PadSettings {
-            stick_deadzone: f("stick_deadzone", d.stick_deadzone),
-            trigger_deadzone: f("trigger_deadzone", d.trigger_deadzone),
-            axis_press: f("axis_press", d.axis_press),
-            repeat_delay_s: f("repeat_delay_s", d.repeat_delay_s),
-            repeat_interval_s: f("repeat_interval_s", d.repeat_interval_s),
-        }
-        .sanitized()
-    }
 }
 
-/// Document key of the saved gamepad bindings.
-const PAD_DOC_KEY: &str = "pad_bindings";
+/// The owner of the gamepad rows in [`ModBindings`].
+pub const PAD_OWNER: &str = "controller";
+
+/// The gamepad rows of the Controls page.
+pub fn pad_specs() -> Vec<ModKeybindSpec> {
+    let input = |chord: Option<PadChord>| chord.map(Input::Pad);
+    let spec = |c: &PadCommand| ModKeybindSpec {
+        mod_id: PAD_OWNER.into(),
+        action_id: c.id.into(),
+        label: format!("Controller: {}", c.label),
+        default_key: input(c.defaults[0]),
+        default_secondary: input(c.defaults[1]),
+    };
+    PAD_COMMANDS.iter().map(spec).collect()
+}
 
 /// The two gamepad bindings of every [`PadAction`] plus the [`PadSettings`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct PadBindings {
-    slots: [[Option<PadInput>; 2]; PadAction::ALL.len()],
+    slots: [[Option<PadChord>; 2]; PadAction::ALL.len()],
     pub settings: PadSettings,
 }
 
@@ -1474,110 +1619,27 @@ impl Default for PadBindings {
 }
 
 impl PadBindings {
-    pub fn get(&self, action: PadAction, slot: usize) -> Option<PadInput> {
-        self.slots[action as usize][slot.min(1)]
-    }
-
-    /// Binds `input` to (action, slot); clears it on every other command of the same context (menu and game may share an input).
-    /// Returns the (action, slot) pairs that were cleared.
-    pub fn assign(&mut self, action: PadAction, slot: usize, input: PadInput) -> Vec<(PadAction, usize)> {
-        let slot = slot.min(1);
-        let context = action.command().context;
-        let mut cleared = Vec::new();
-        for other in PadAction::ALL.into_iter().filter(|o| o.command().context == context) {
-            for i in 0..2 {
-                if self.slots[other as usize][i] == Some(input) && (other, i) != (action, slot) {
-                    self.slots[other as usize][i] = None;
-                    cleared.push((other, i));
-                }
-            }
-        }
-        self.slots[action as usize][slot] = Some(input);
-        cleared
-    }
-
-    pub fn clear(&mut self, action: PadAction, slot: usize) {
-        self.slots[action as usize][slot.min(1)] = None;
-    }
-
-    pub fn unbound(&self, action: PadAction) -> bool {
-        self.slots[action as usize].iter().all(Option::is_none)
-    }
-
-    /// Row back to its default inputs (the settings stay).
-    pub fn reset(&mut self, action: PadAction) {
-        self.slots[action as usize] = action.command().defaults;
-    }
-
-    /// Every row and the settings back to their defaults.
-    pub fn reset_all(&mut self) {
-        *self = PadBindings::default();
-    }
-
-    /// The commands of `context` bound to `input`, in row order.
-    pub fn actions_for(&self, input: PadInput, context: PadContext) -> Vec<PadAction> {
-        PadAction::ALL
-            .into_iter()
-            .filter(|a| a.command().context == context && self.slots[*a as usize].contains(&Some(input)))
-            .collect()
-    }
-
-    /// The saved value (None when everything is default): rows that differ from their defaults, and non-default settings.
-    pub fn overrides_json(&self) -> Option<Value> {
-        let mut rows = serde_json::Map::new();
-        for a in PadAction::ALL {
-            let s = self.slots[a as usize];
-            if s != a.command().defaults {
-                rows.insert(a.command().id.into(), json!([s[0].map(|i| i.token()), s[1].map(|i| i.token())]));
-            }
-        }
-        let mut out = serde_json::Map::new();
-        if !rows.is_empty() {
-            out.insert("bindings".into(), Value::Object(rows));
-        }
-        if self.settings != PadSettings::default() {
-            out.insert("settings".into(), self.settings.to_json());
-        }
-        (!out.is_empty()).then(|| Value::Object(out))
-    }
-
-    /// The saved gamepad bindings of a bindings document; unknown rows are ignored and a missing row keeps its default.
-    pub fn from_json(v: &Value) -> Self {
+    /// The bindings of the rows in `mods`; a command without a row keeps its defaults.
+    pub fn of(mods: &ModBindings) -> Self {
         let mut out = PadBindings::default();
-        let Some(doc) = v.get(PAD_DOC_KEY) else { return out };
-        if let Some(rows) = doc.get("bindings").and_then(Value::as_object) {
-            for (id, slots) in rows {
-                let (Some(action), Some(a)) = (PadAction::from_id(id), slots.as_array()) else { continue };
-                let token = |i: usize| a.get(i).and_then(Value::as_str).and_then(PadInput::from_token);
-                out.slots[action as usize] = [token(0), token(1)];
+        for action in PadAction::ALL {
+            if let Some(slots) = mods.index_of(PAD_OWNER, action.command().id).and_then(|k| mods.slots(k)) {
+                out.slots[action as usize] = slots.map(|input| match input {
+                    Some(Input::Pad(chord)) => Some(chord),
+                    _ => None,
+                });
             }
-        }
-        if let Some(s) = doc.get("settings") {
-            out.settings = PadSettings::from_json(s);
         }
         out
     }
 
-    /// [`Self::from_json`] of the document text (unreadable text: the defaults).
-    pub fn from_text(text: &str) -> Self {
-        serde_json::from_str::<Value>(text.strip_prefix('\u{feff}').unwrap_or(text)).map(|v| Self::from_json(&v)).unwrap_or_default()
+    pub fn get(&self, action: PadAction, slot: usize) -> Option<PadChord> {
+        self.slots[action as usize][slot.min(1)]
     }
-}
 
-/// [`document_json`] plus a `pad_bindings` key when a gamepad binding or setting was changed.
-pub fn document_json_with_pad(stock: &Bindings, mods: &ModBindings, pad: &PadBindings) -> Value {
-    let mut v = document_json(stock, mods);
-    if let (Some(m), Some(o)) = (v.as_object_mut(), pad.overrides_json()) {
-        m.insert(PAD_DOC_KEY.into(), o);
+    pub fn set(&mut self, action: PadAction, slot: usize, chord: Option<PadChord>) {
+        self.slots[action as usize][slot.min(1)] = chord;
     }
-    v
-}
-
-/// [`document_json_with_pad`] as the file text.
-pub fn document_text_with_pad(stock: &Bindings, mods: &ModBindings, pad: &PadBindings) -> String {
-    let mut s = serde_json::to_string_pretty(&document_json_with_pad(stock, mods, pad)).unwrap_or_default();
-    s.push('\n');
-    s
 }
 
 #[cfg(test)]
@@ -2176,93 +2238,48 @@ mod tests {
 
     #[test]
     fn pad_defaults_have_no_conflict_inside_a_context() {
-        let b = PadBindings::default();
-        for ctx in [PadContext::Menu, PadContext::Game] {
-            let mut seen = Vec::new();
-            for a in PadAction::ALL.into_iter().filter(|a| a.command().context == ctx) {
-                for slot in 0..2 {
-                    if let Some(i) = b.get(a, slot) {
-                        assert!(!seen.contains(&i), "{i:?} twice in {ctx:?}");
-                        seen.push(i);
-                    }
-                }
+        let mut mods = ModBindings::default();
+        mods.register_mod(PAD_OWNER, pad_specs());
+        let stock = Bindings::default();
+        assert_eq!(mods.len(), PAD_COMMANDS.len());
+        for k in 0..mods.len() {
+            for slot in 0..2 {
+                assert_eq!(row_conflicts(&stock, &mods, mod_row(k), slot), [], "{}", mods.specs()[k].label);
             }
         }
-        assert_eq!(b.get(PadAction::Confirm, 0), Some(PadInput::Button(PadButton::South)));
-        assert_eq!(b.get(PadAction::PrimaryAttack, 0), Some(PadInput::Button(PadButton::South)));
-        assert_eq!(b.actions_for(PadInput::Button(PadButton::South), PadContext::Menu), vec![PadAction::Confirm]);
-        assert_eq!(b.actions_for(PadInput::Button(PadButton::South), PadContext::Game), vec![PadAction::PrimaryAttack]);
-        assert_eq!(b.settings, PadSettings::default());
+        assert_eq!(PadBindings::of(&mods), PadBindings::default());
     }
 
     #[test]
-    fn pad_rebind_clears_the_conflict_in_the_same_context_only() {
-        let mut b = PadBindings::default();
-        let cleared = b.assign(PadAction::Cancel, 1, PadInput::Button(PadButton::South));
-        assert_eq!(cleared, vec![(PadAction::Confirm, 0)]);
-        assert!(b.unbound(PadAction::Confirm));
-        assert_eq!(b.get(PadAction::Cancel, 1), Some(PadInput::Button(PadButton::South)));
-        assert_eq!(b.get(PadAction::PrimaryAttack, 0), Some(PadInput::Button(PadButton::South)), "the game context keeps it");
-        let cleared = b.assign(PadAction::Interact, 0, PadInput::Button(PadButton::South));
-        assert_eq!(cleared, vec![(PadAction::PrimaryAttack, 0)]);
-        assert_eq!(b.get(PadAction::Cancel, 1), Some(PadInput::Button(PadButton::South)), "the menu context keeps it");
-        b.clear(PadAction::Cancel, 1);
-        assert_eq!(b.get(PadAction::Cancel, 1), None);
-        assert_eq!(b.get(PadAction::Cancel, 7), None, "a slot past 1 means slot 1");
-        b.reset(PadAction::Confirm);
-        assert_eq!(b.get(PadAction::Confirm, 0), Some(PadInput::Button(PadButton::South)));
-        b.reset_all();
-        assert_eq!(b, PadBindings::default());
+    fn a_gamepad_row_is_changed_and_saved_like_a_key() {
+        let row = |mods: &ModBindings, action: PadAction| mod_row(mods.index_of(PAD_OWNER, action.command().id).unwrap());
+        let mut mods = ModBindings::default();
+        mods.register_mod(PAD_OWNER, pad_specs());
+        let mut stock = Bindings::default();
+        let south: PadChord = PadInput::Button(PadButton::South).into();
+        let cancel = row(&mods, PadAction::Cancel);
+        let cleared = assign_row(&mut stock, &mut mods, cancel, 1, Input::Pad(south));
+        assert_eq!(cleared, [(row(&mods, PadAction::Confirm), 0)], "the attack of the other context keeps it");
+        let combined = PadChord { with: Some(PadButton::Lt), input: south.input };
+        let inventory = row(&mods, PadAction::Inventory);
+        assert!(assign_row(&mut stock, &mut mods, inventory, 0, Input::Pad(combined)).is_empty(), "a combination is an input of its own");
+        let mut read = ModBindings::from_text(&document_text(&stock, &mods));
+        read.register_mod(PAD_OWNER, pad_specs());
+        let pad = PadBindings::of(&read);
+        assert_eq!((pad.get(PadAction::Cancel, 1), pad.get(PadAction::Confirm, 0), pad.get(PadAction::Inventory, 0)), (Some(south), None, Some(combined)));
+        assert!(!row_takes(&mods, inventory, Input::Key(0x41)) && !row_takes(&mods, 0, Input::Pad(south)));
     }
 
     #[test]
-    fn pad_defaults_are_not_saved() {
-        let b = PadBindings::default();
-        assert_eq!(b.overrides_json(), None);
-        let (stock, mods) = (Bindings::default(), ModBindings::default());
-        assert_eq!(document_json_with_pad(&stock, &mods, &b), document_json(&stock, &mods));
-        let mut b = b;
-        b.assign(PadAction::Cancel, 1, PadInput::Button(PadButton::North));
-        b.assign(PadAction::Cancel, 1, PadInput::Button(PadButton::East));
-        b.reset(PadAction::Cancel);
-        assert_eq!(b.overrides_json(), None);
-    }
-
-    #[test]
-    fn pad_bindings_round_trip_through_the_document_and_leave_the_keys_alone() {
-        let (mut stock, mods) = (Bindings::default(), ModBindings::default());
-        stock.assign(ci("weapons"), 0, Input::Key(0x47));
-        let mut b = PadBindings::default();
-        b.assign(PadAction::Confirm, 0, PadInput::Button(PadButton::West));
-        b.assign(PadAction::TabPrev, 1, PadInput::Axis(PadAxis::RightX, false));
-        b.clear(PadAction::Inventory, 0);
-        b.settings = PadSettings { stick_deadzone: 0.3, trigger_deadzone: 0.1, axis_press: 0.6, repeat_delay_s: 0.5, repeat_interval_s: 0.2 };
-        let text = document_text_with_pad(&stock, &mods, &b);
-        assert_eq!(PadBindings::from_text(&text), b);
-        assert_eq!(Bindings::from_text(&text), stock);
-        assert_eq!(ModBindings::from_text(&text), mods);
-        assert!(text.contains("\"pad_bindings\"") && text.contains("pad:west") && text.contains("pad:right_x-"));
-        let back = PadBindings::from_text(&text);
-        assert!(back.unbound(PadAction::Inventory));
-        assert_eq!(back.get(PadAction::Confirm, 0), Some(PadInput::Button(PadButton::West)));
-    }
-
-    #[test]
-    fn old_and_damaged_documents_give_the_pad_defaults() {
-        let old = Bindings::default().to_text();
-        assert_eq!(PadBindings::from_text(&old), PadBindings::default());
-        assert_eq!(PadBindings::from_text("not json"), PadBindings::default());
-        assert_eq!(PadBindings::from_text("{\"pad_bindings\": 5}"), PadBindings::default());
-        let b = PadBindings::from_text(
-            "{\"pad_bindings\":{\"bindings\":{\"confirm\":[\"pad:north\",\"junk\"],\"future_row\":[\"pad:south\",null]},\
-             \"settings\":{\"stick_deadzone\":5.0,\"repeat_interval_s\":0.0}}}",
-        );
-        assert_eq!(b.get(PadAction::Confirm, 0), Some(PadInput::Button(PadButton::North)));
-        assert_eq!(b.get(PadAction::Confirm, 1), None, "an unreadable token clears the slot");
-        assert_eq!(b.get(PadAction::Cancel, 0), Some(PadInput::Button(PadButton::East)));
-        assert_eq!(b.settings.stick_deadzone, 0.9, "clamped");
-        assert_eq!(b.settings.repeat_interval_s, 0.02, "clamped");
-        assert_eq!(b.settings.axis_press, PadSettings::default().axis_press);
+    fn gamepad_inputs_have_a_token_and_a_name() {
+        let named = [("pad:lb&south", "LB + A"), ("pad:dpad_up", "D-Pad Up"), ("pad:rt&left_x-", "RT + Left Stick Left")];
+        for (token, name) in named {
+            let input = Input::from_key_name(&token.to_uppercase()).unwrap();
+            assert_eq!((input.token().as_str(), input.name_key().resolve(&|_| None).as_str()), (token, name));
+        }
+        for junk in ["pad:lb&lb", "pad:lb&", "pad:&south", "pad:lb&rb&south"] {
+            assert_eq!(Input::from_token(junk), None, "{junk}");
+        }
     }
 
     #[test]

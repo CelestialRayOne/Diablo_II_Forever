@@ -23,16 +23,16 @@ use d2_mod::{
     ItemLocation, LogLevel, ModContext, ModError, ModNetTarget, ModPlugin, ModResult, ModWorldBridge, MoveItemOutcome,
     MoveItemRequest, PluginMetadata,
 };
+use d2_tables::extra_pages::EXTRA_PAGES;
 use serde::Deserialize;
 
 use super::BuiltinConfigStore;
 
 pub const PLAYER_PAGES_NAME: &str = "player-pages";
 
-/// Backpack page id; the extra pages are the ids the game core accepts (5 and 6).
+/// Backpack page id.
 const BACKPACK_PAGE: u8 = 0;
 const BACKPACK_EDGE: u8 = 16;
-const EXTRA_PAGE_IDS: std::ops::RangeInclusive<u8> = 5..=6;
 const MAX_RECTS: usize = 16;
 const MAX_NAME: usize = 16;
 
@@ -157,13 +157,13 @@ fn overlaps(a: [u8; 4], b: [u8; 4]) -> bool {
     ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
 }
 
-/// Mirrors the game core's extra page rules: ids 5 and 6 once, 1..=16 cells per side, charm rects inside and disjoint.
+/// Mirrors the game core's extra page rules: the extra page ids once, 1..=16 cells per side, charm rects inside and disjoint.
 fn parse_pages(configs: Vec<PageConfig>) -> ModResult<Vec<PageEntry>> {
     let mut pages: Vec<PageEntry> = Vec::new();
     for cfg in configs {
         let path = format!("{PLAYER_PAGES_NAME}.pages[{}]", cfg.page_id);
-        if !EXTRA_PAGE_IDS.contains(&cfg.page_id) {
-            return Err(bad_config(&path, "page_id must be an extra page id (5 or 6)"));
+        if !EXTRA_PAGES.contains(&cfg.page_id) {
+            return Err(bad_config(&path, format!("page_id must be an extra page id ({EXTRA_PAGES:?})")));
         }
         if pages.iter().any(|p| p.id == cfg.page_id) {
             return Err(bad_config(&path, "configured twice"));
@@ -197,7 +197,7 @@ fn bridge_location(page: u8) -> Option<ItemLocation> {
     if page == BACKPACK_PAGE {
         Some(ItemLocation::Inventory)
     } else {
-        EXTRA_PAGE_IDS.contains(&page).then_some(ItemLocation::ExtraPage { page })
+        EXTRA_PAGES.contains(&page).then_some(ItemLocation::ExtraPage { page })
     }
 }
 
@@ -711,7 +711,7 @@ mod tests {
         plugin.on_net_message(&mut ctx, 1, 7, &hello(PROTOCOL, "1.0.0")).unwrap();
         assert!(sent.0.lock().unwrap().is_empty());
 
-        let bad = "id = 'pages'\nname = 'P'\n[config.player-pages]\nenabled = true\n[[config.player-pages.pages]]\npage_id = 9\ncols = 8\nrows = 4";
+        let bad = "id = 'pages'\nname = 'P'\n[config.player-pages]\nenabled = true\n[[config.player-pages.pages]]\npage_id = 22\ncols = 8\nrows = 4";
         let (mut plugin, mut ctx, _) = enabled_plugin(bad);
         assert!(plugin.on_enable(&mut ctx).is_err());
     }

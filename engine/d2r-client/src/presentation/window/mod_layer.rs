@@ -18,7 +18,6 @@ pub(super) struct ModLayerState {
     pub keybinds: BTreeSet<String>,
     pub character: Option<String>,
     pub policy: Option<d2_mod::SessionPolicy>,
-    pub pad_failed: bool,
 }
 
 /// What one frame does for the mod layer.

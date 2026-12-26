@@ -204,7 +204,11 @@ impl Loot {
         }
         item.mode = u8::try_from(record.mode).unwrap_or(u8::MAX);
         if item.mode == mode::CONTAINER {
-            item.page = (record.page as u8).wrapping_sub(1);
+            item.page = d2_tables::extra_pages::stored_page(record.page as u8, record.body_loc as u8);
+            // Older classic saves kept the last body slot of an item on page 6.
+            if item.page > 6 && item.page != generate::PAGE_NONE && !self.data.tables.inventory_grids.is_extra_page(item.page) {
+                item.page = 6;
+            }
         }
         // Classic saves encode a body slot on every carried root. Only the
         // equipment mode occupies that slot or applies its equipment bonuses.

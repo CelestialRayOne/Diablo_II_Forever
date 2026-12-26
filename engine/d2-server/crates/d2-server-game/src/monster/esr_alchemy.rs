@@ -398,7 +398,7 @@ impl Ctx<'_> {
     /// The life a hit leaves `victim`, of `life` before and `left` after it. A state may save a player from death.
     pub(crate) fn life_after_hit(&mut self, victim: UnitId, life: i32, left: i32) -> i32 {
         if self.u(victim).kind != UNIT_PLAYER {
-            return left;
+            return self.training_hit(victim, left).unwrap_or(left);
         }
         let Some(alchemy) = self.st.alchemy() else { return left };
         let now = self.now();

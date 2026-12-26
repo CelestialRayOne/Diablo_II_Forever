@@ -5,6 +5,8 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use crate::notices::{Level, tell};
+
 /// How long the router keeps the port open without a renewal.
 const LEASE_S: u32 = 3600;
 /// The port of PCP and NAT-PMP on the router.
@@ -59,24 +61,24 @@ impl OpenPort {
             let _done = done;
             let mut opening = match open(&network, port) {
                 Ok(opening) => opening,
-                Err(why) => return eprintln!("own-games: the router did not open port {port}: {why}"),
+                Err(why) => return tell(Level::Warning, format!("The router did not open port {port}, so only players in your own network can join: {why}")),
             };
-            eprintln!("own-games: the router opened {} ({})", opening.outside, opening.way.name());
+            tell(Level::Info, format!("The router opened {} ({}).", opening.outside, opening.way.name()));
             if !reachable(*opening.outside.ip()) {
-                eprintln!("own-games: {} is not an address of the internet: another router or the provider is in front", opening.outside.ip());
+                tell(Level::Warning, format!("{} is not an address of the internet: another router or your provider is in front, so others cannot join from outside.", opening.outside.ip()));
             }
             if stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
                 opened(opening.outside);
                 while stopped.recv_timeout(Duration::from_secs(u64::from(LEASE_S / 2))) == Err(RecvTimeoutError::Timeout) {
                     match opening.way.renew(&network, port, opening.outside.port()) {
                         Ok(again) => opening = again,
-                        Err(why) => eprintln!("own-games: the router did not renew port {port}: {why}"),
+                        Err(why) => tell(Level::Warning, format!("The router did not renew port {port}: {why}")),
                     }
                 }
             }
             match opening.way.close(&network, port, opening.outside.port()) {
                 Ok(()) => eprintln!("own-games: the router closed port {port}"),
-                Err(why) => eprintln!("own-games: the router did not close port {port}: {why}"),
+                Err(why) => tell(Level::Info, format!("The router did not close port {port}: {why}")),
             }
         };
         std::thread::Builder::new().name("own-games-router".into()).spawn(run).ok()?;

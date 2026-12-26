@@ -65,9 +65,9 @@ const COLOR_CHARM: u32 = 0x9FB6FFFF;
 const COLOR_QUEST: u32 = 0xFFB24CFF;
 const COLOR_RUNEWORD: u32 = 0xD8C99BFF;
 
-/// Whether this seat may see and use the menu (single player or LAN host only).
-pub const fn is_host_seat(policy: SessionPolicy) -> bool {
-    policy.is_player_owned()
+/// Whether this seat may see and use the menu: single player or LAN host only, and not when the mod forbids cheats.
+pub fn is_host_seat(policy: SessionPolicy) -> bool {
+    policy.is_player_owned() && crate::native_profile::data_profile().settings().cheats
 }
 
 /// Top-level tab of the developer menu.

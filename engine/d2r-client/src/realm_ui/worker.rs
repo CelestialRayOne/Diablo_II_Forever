@@ -413,7 +413,8 @@ pub enum Cmd {
     /// public host's port
     HostTcpip { character: String, difficulty: u8, public: bool, port: u16, terror_zones: bool },
     /// Join the TCP/IP game at `address` (`host[:port]`) with a local character
-    JoinTcpip { character: String, address: String },
+    /// `wait`: the host is only starting the game, so an unanswered call is repeated for a while.
+    JoinTcpip { character: String, address: String, wait: bool },
     Quit,
 }
 
@@ -485,7 +486,7 @@ impl std::fmt::Debug for Cmd {
                 .field("port", port)
                 .field("terror_zones", terror_zones)
                 .finish(),
-            Self::JoinTcpip { character, address } => f.debug_struct("JoinTcpip").field("character", character).field("address", address).finish(),
+            Self::JoinTcpip { character, address, wait } => f.debug_struct("JoinTcpip").field("character", character).field("address", address).field("wait", wait).finish(),
             Self::Quit => f.write_str("Quit"),
         }
     }
@@ -824,6 +825,7 @@ pub fn row(c: &Character) -> CharacterRow {
         expansion: s.is_some_and(|s| s.expansion()),
         ladder: s.is_some_and(|s| s.ladder()),
         title: s.and_then(|s| d2r_ui::frontend::title_key(s.class, s.expansion(), s.hardcore(), s.title_progression())).map(str::to_string),
+        mods: Default::default(),
     }
 }
 

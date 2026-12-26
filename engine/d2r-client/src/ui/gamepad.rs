@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 
 use d2_mod::hooks::{InputPad, InputPadPayload};
 use d2_mod::{HookPoint, HookRegistry};
-use d2r_ui::bindings::{PadAction, PadAxis, PadBindings, PadButton, PadContext, PadInput, PadSettings};
+use d2r_ui::bindings::{PadAction, PadAxis, PadBindings, PadButton, PadChord, PadContext, PadInput, PadSettings};
 
 pub const PAD_SOUTH: u32 = PadButton::South.mask();
 pub const PAD_EAST: u32 = PadButton::East.mask();
@@ -315,6 +315,8 @@ pub struct GamepadLayer<B: GamepadBackend = LiveBackend> {
     down: [bool; PadAction::ALL.len()],
     holds: [Hold; 4],
     resync: bool,
+    /// Buttons held while a new binding is awaited, in the order they went down.
+    chord: Vec<PadButton>,
 }
 
 impl GamepadLayer<LiveBackend> {
@@ -340,6 +342,7 @@ impl<B: GamepadBackend> GamepadLayer<B> {
             down: [false; PadAction::ALL.len()],
             holds: [Hold::default(); 4],
             resync: false,
+            chord: Vec::new(),
         }
     }
 
@@ -410,8 +413,52 @@ impl<B: GamepadBackend> GamepadLayer<B> {
         }
     }
 
+    /// Whether `chord` is held. A plain input rests while a combination of `context` with it is held.
+    fn chord_down(bindings: &PadBindings, context: PadContext, chord: PadChord, state: &PadState) -> bool {
+        let held = |c: PadChord| c.with.is_none_or(|b| state.pressed(b)) && Self::active(c.input, state, bindings.settings.axis_press);
+        let combined = || {
+            let actions = PadAction::ALL.into_iter().filter(|a| a.command().context == context);
+            actions.flat_map(|a| [bindings.get(a, 0), bindings.get(a, 1)]).flatten().any(|c| c.with.is_some() && c.input == chord.input && held(c))
+        };
+        held(chord) && (chord.with.is_some() || !combined())
+    }
+
     fn command_down(bindings: &PadBindings, action: PadAction, state: &PadState) -> bool {
-        (0..2).filter_map(|slot| bindings.get(action, slot)).any(|i| Self::active(i, state, bindings.settings.axis_press))
+        (0..2).filter_map(|slot| bindings.get(action, slot)).any(|c| Self::chord_down(bindings, action.command().context, c, state))
+    }
+
+    /// Whether `chord` is held in the last frame, for the keys of the mods.
+    pub fn is_down(&self, bindings: &PadBindings, chord: PadChord) -> bool {
+        Self::chord_down(bindings, self.context, chord, &self.last)
+    }
+
+    /// The input for a new binding, once it is complete: a stick at once, buttons when the first one is let go.
+    pub fn capture(&mut self, press: f32) -> Option<PadChord> {
+        let with = self.chord.first().copied();
+        let sticks = [PadAxis::LeftX, PadAxis::LeftY, PadAxis::RightX, PadAxis::RightY];
+        let pushed = sticks.into_iter().flat_map(|a| [PadInput::Axis(a, false), PadInput::Axis(a, true)]).find(|i| Self::active(*i, &self.last, press));
+        if let Some(input) = pushed {
+            self.chord.clear();
+            return Some(PadChord { with, input });
+        }
+        if self.chord.iter().any(|b| !self.last.pressed(*b)) {
+            let last = self.chord.pop()?;
+            let with = with.filter(|b| *b != last);
+            self.chord.clear();
+            return Some(PadChord { with, input: PadInput::Button(last) });
+        }
+        for button in PadButton::ALL {
+            if self.last.pressed(button) && !self.chord.contains(&button) {
+                self.chord.push(button);
+            }
+        }
+        None
+    }
+
+    /// No new binding is awaited any more; what is held now starts nothing.
+    pub fn end_capture(&mut self) {
+        self.chord.clear();
+        self.resync = true;
     }
 
     /// Reads the device, dispatches `input.pad`, and returns the frame's state and actions.
@@ -775,18 +822,56 @@ mod tests {
     }
 
     #[test]
-    fn the_left_stick_navigates_with_its_dominant_axis_and_repeats() {
+    fn a_stick_can_be_bound_and_only_its_stronger_axis_counts() {
+        let mut b = PadBindings::default();
+        b.set(PadAction::MenuRight, 1, Some(PadInput::Axis(PadAxis::LeftX, true).into()));
+        b.set(PadAction::MenuDown, 1, Some(PadInput::Axis(PadAxis::LeftY, true).into()));
         let mut l = menu_layer();
+        let hooks = HookRegistry::new();
         l.backend_mut().axis(PadAxis::LeftX, 0.3);
-        assert!(poll(&mut l, 0.016).menu.is_empty(), "below the press threshold");
+        assert!(l.poll(&hooks, &b, 0.016).menu.is_empty(), "below the press threshold");
         l.backend_mut().axis(PadAxis::LeftX, 0.95);
         l.backend_mut().axis(PadAxis::LeftY, 0.55);
-        assert_eq!(poll(&mut l, 0.016).menu, vec![PadAction::MenuRight], "the weaker axis of a diagonal stays quiet");
-        l.backend_mut().axis(PadAxis::LeftX, 0.0);
-        l.backend_mut().axis(PadAxis::LeftY, -1.0);
-        let f = poll(&mut l, 0.016);
-        assert_eq!(f.menu, vec![PadAction::MenuUp], "stick up is negative y");
-        assert!(poll(&mut l, 0.5).menu.contains(&PadAction::MenuUp), "and it repeats like the D-pad");
+        assert_eq!(l.poll(&hooks, &b, 0.016).menu, vec![PadAction::MenuRight], "the weaker axis of a diagonal stays quiet");
+        assert!(l.poll(&hooks, &b, 0.5).menu.contains(&PadAction::MenuRight), "and it repeats like the D-pad");
+    }
+
+    #[test]
+    fn a_combination_replaces_the_plain_button() {
+        let mut l = layer();
+        l.backend_mut().press(PadButton::Rb);
+        assert!(poll(&mut l, 0.016).pressed.is_empty(), "the held button alone does nothing");
+        l.backend_mut().press(PadButton::South);
+        assert_eq!(poll(&mut l, 0.016).pressed, vec![PadAction::Skill1], "and no attack");
+        l.backend_mut().release(PadButton::South);
+        assert_eq!(poll(&mut l, 0.016).released, vec![PadAction::Skill1]);
+        l.backend_mut().release(PadButton::Rb);
+        poll(&mut l, 0.016);
+        l.backend_mut().press(PadButton::South);
+        assert_eq!(poll(&mut l, 0.016).pressed, vec![PadAction::PrimaryAttack]);
+    }
+
+    #[test]
+    fn a_new_binding_is_read_from_the_pad() {
+        let mut l = layer();
+        let step = |l: &mut GamepadLayer<SyntheticBackend>| {
+            poll(l, 0.016);
+            l.capture(0.5)
+        };
+        l.backend_mut().press(PadButton::Lb);
+        assert_eq!(step(&mut l), None);
+        l.backend_mut().press(PadButton::West);
+        assert_eq!(step(&mut l), None);
+        l.backend_mut().release(PadButton::West);
+        assert_eq!(step(&mut l), Some(PadChord { with: Some(PadButton::Lb), input: PadInput::Button(PadButton::West) }));
+        l.backend_mut().release(PadButton::Lb);
+        assert_eq!(step(&mut l), None);
+        l.backend_mut().press(PadButton::R3);
+        assert_eq!(step(&mut l), None);
+        l.backend_mut().release(PadButton::R3);
+        assert_eq!(step(&mut l), Some(PadInput::Button(PadButton::R3).into()));
+        l.backend_mut().axis(PadAxis::RightY, -1.);
+        assert_eq!(step(&mut l), Some(PadInput::Axis(PadAxis::RightY, false).into()));
     }
 
     #[test]
@@ -807,14 +892,14 @@ mod tests {
     fn rebinding_moves_the_command_and_the_settings_apply() {
         let hooks = HookRegistry::new();
         let mut b = PadBindings::default();
-        b.assign(PadAction::Confirm, 0, PadInput::Button(PadButton::West));
+        b.set(PadAction::Confirm, 0, Some(PadInput::Button(PadButton::North).into()));
         let mut l = layer();
         l.set_context(PadContext::Menu);
         l.backend_mut().press(PadButton::South);
         assert!(l.poll(&hooks, &b, 0.016).menu.is_empty(), "South no longer confirms");
         l.backend_mut().release(PadButton::South);
         l.poll(&hooks, &b, 0.016);
-        l.backend_mut().press(PadButton::West);
+        l.backend_mut().press(PadButton::North);
         assert_eq!(l.poll(&hooks, &b, 0.016).menu, vec![PadAction::Confirm]);
 
         b.settings.stick_deadzone = 0.5;

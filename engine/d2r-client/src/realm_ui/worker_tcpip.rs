@@ -37,6 +37,8 @@ const DEPART_WAIT: Duration = Duration::from_secs(10);
 /// The client's end: `shutdown`, then `bye` and the exit.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(25);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a guest who follows the host waits for the next game.
+const FOLLOW_WAIT: Duration = Duration::from_secs(90);
 
 /// Where the roster comes from (the tests give a folder).
 #[derive(Clone, Debug)]
@@ -357,6 +359,7 @@ fn host_spec(c: &LocalCharacter, difficulty: u8, choice: HostChoice, requested: 
         terror_zones: !classic
             && requested
             && c.terror_difficulties().is_some_and(|d| d.get(usize::from(difficulty)) == Some(&true)),
+        wide_item_drop: tcpip::wide_item_drop(),
     });
     HostSpec {
         bind: tcpip::bind(choice),
@@ -424,6 +427,10 @@ impl<L: server::Launch> Tcpip<L> {
             };
             let _ = tx.send(Reply::Status(text));
         };
+        let door = tcpip::door(choice.public, c.row.level);
+        // The host's own hero joins as any other.
+        tcpip::bring_password(&door.password, c.row.level);
+        self.warm.set_door(door);
         let started = std::time::Instant::now();
         let hosted = match self.warm.host(&spec, &mut status) {
             Ok(h) => h,
@@ -459,7 +466,7 @@ impl<L: server::Launch> Tcpip<L> {
         own_games::backups::before_game(&c.path, stash.as_deref());
     }
 
-    fn join(&mut self, character: &str, address: &str) -> Reply {
+    fn join(&mut self, character: &str, address: &str, wait: bool) -> Reply {
         let target = match tcpip::parse_address(address) {
             Ok(a) => a,
             Err(e) => return failure(e.message()),
@@ -470,39 +477,10 @@ impl<L: server::Launch> Tcpip<L> {
         };
         let resolved = match target.resolve() {
             Ok(a) => a,
-            // the layout's own text: "Unable to connect to the server" (`@strcantconnectserver`)
-            Err(e) => return failure(refusals::encode("strcantconnectserver", &[], &format!("{} was not found: {e}", target.host))),
+            Err(e) => return failure(format!("No computer named {} was found. Check the address and your connection.\n({e})", target.host)),
         };
-        let address = std::net::SocketAddr::V4(resolved);
-        let d2r = crate::ruleset::d2r();
-        let proof_cfg = crate::realm_proof::active_tcpip_config();
-        // This is a separate socket. Only the subsequent game logon can publish capabilities.
-        if d2r {
-            let installed_mods = crate::mods::installed_mod_entries();
-            match crate::realm_proof::probe_open_d2r_with_mods(
-                address,
-                PROBE_TIMEOUT,
-                crate::ruleset::game_profile(),
-                &installed_mods,
-                proof_cfg.as_deref(),
-            ) {
-                Ok(_) => {}
-                Err(d2_gs::d2r::ModNegotiationError::Rejected(reject)) => {
-                    let notice = crate::wire::mod_protocol::format_mod_reject(&reject);
-                    eprintln!("tcpip-ui: mod handshake rejected by {resolved}: {notice}");
-                    return failure(notice);
-                }
-                Err(d2_gs::d2r::ModNegotiationError::Io(e)) => {
-                    eprintln!("tcpip-ui: probe of {resolved} failed: {e}");
-                    return failure(connection_notice(true, &e.to_string()));
-                }
-            }
-        } else if let Err(e) =
-            crate::realm_proof::probe_open_classic(address, PROBE_TIMEOUT, proof_cfg.as_deref())
-        {
-            eprintln!("tcpip-ui: probe of {resolved} failed: {e}");
-            let detail = format!("No game server answered at {resolved}: {e}");
-            return failure(connection_notice(false, &detail));
+        if let Err(why) = probe(resolved, if wait { FOLLOW_WAIT } else { Duration::ZERO }) {
+            return failure(why);
         }
         let Some(game) = self.returns.reserve(ReturnTo::CharacterSelect) else { return failure("A game is still running.") };
         self.copy_saves(&c);
@@ -529,6 +507,7 @@ impl<L: server::Launch> Tcpip<L> {
             return;
         }
         own_games::maps::forget(&c.path);
+        own_games::origin::forget(&c.path);
         eprintln!("tcpip-ui: deleted character {:?} ({})", c.row.name, c.path.display());
         let listed = self.saves.read();
         let looks = local_looks(&listed);
@@ -685,6 +664,9 @@ impl<L: server::Launch> Tcpip<L> {
         let mut report = if started { run.sink.wait_ended(SAVE_WAIT) } else { run.sink.report() };
         open::retire(&run.sink);
         eprintln!("tcpip-ui: game over: {} saves written ({} after the leave), ended {}, errors {:?}", report.written, report.after_leave, report.ended, report.errors);
+        if report.written > 0 {
+            own_games::origin::written(&run.selected.path);
+        }
         let mut host_ok = true;
         if let Some(h) = run.hosted.take() {
             let joined = started && report.join_failed.is_none();
@@ -713,6 +695,44 @@ impl<L: server::Launch> Tcpip<L> {
         own_games::announce(None);
         let notices = notices(&report, run.selected.row.expansion);
         (notices, (host_ok && final_save(started, &report)).then_some(run))
+    }
+}
+
+/// Whether the game at `address` lets this client in; an unanswered call is repeated until `patience` is over.
+/// Err: the reason for the player.
+fn probe(address: std::net::SocketAddrV4, patience: Duration) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    loop {
+        // This is a separate socket. Only the subsequent game logon can publish capabilities.
+        match probe_once(address) {
+            Ok(()) => return Ok(()),
+            Err(d2_gs::d2r::ModNegotiationError::Rejected(reject)) => {
+                // Without a list of mods the host has said it in words for the player.
+                let worded = reject.issues.is_empty() && !reject.message.is_empty();
+                let notice = if worded { reject.message.clone() } else { crate::wire::mod_protocol::format_mod_reject(&reject) };
+                eprintln!("tcpip-ui: mod handshake rejected by {address}: {notice}");
+                return Err(notice);
+            }
+            Err(d2_gs::d2r::ModNegotiationError::Io(e)) => {
+                eprintln!("tcpip-ui: probe of {address} failed: {e}");
+                if started.elapsed() >= patience {
+                    return Err(own_games::join_failure::reason(address, &e));
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+fn probe_once(address: std::net::SocketAddrV4) -> Result<(), d2_gs::d2r::ModNegotiationError> {
+    use crate::realm_proof::{probe_open_classic, probe_open_d2r_with_mods};
+    let address = std::net::SocketAddr::V4(address);
+    let proof = crate::realm_proof::active_tcpip_config();
+    if crate::ruleset::d2r() {
+        let mods = crate::mods::installed_mod_entries();
+        probe_open_d2r_with_mods(address, PROBE_TIMEOUT, crate::ruleset::game_profile(), &mods, proof.as_deref()).map(|_| ())
+    } else {
+        probe_open_classic(address, PROBE_TIMEOUT, proof.as_deref()).map(|_| ()).map_err(d2_gs::d2r::ModNegotiationError::Io)
     }
 }
 
@@ -1075,8 +1095,8 @@ fn run(mut t: Tcpip, rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 }
                 let _ = tx.send(reply);
             }
-            Ok(Cmd::JoinTcpip { character, address }) => {
-                let reply = t.join(&character, &address);
+            Ok(Cmd::JoinTcpip { character, address, wait }) => {
+                let reply = t.join(&character, &address, wait);
                 if matches!(reply, Reply::Joined(_)) {
                     creator.invalidate();
                 }
@@ -1567,7 +1587,7 @@ mod tests {
         assert!(matches!(w.replies.recv_timeout(Duration::from_secs(5)), Ok(Reply::Looks(l)) if l.is_empty()));
         assert!(matches!(w.replies.recv_timeout(Duration::from_secs(5)), Ok(Reply::Characters(r)) if r.is_empty()));
         let expect = |embedded: &str| if EMBEDDED { embedded.to_string() } else { "no embedded game".into() };
-        w.send(Cmd::JoinTcpip { character: "Nobody".into(), address: "not an address".into() });
+        w.send(Cmd::JoinTcpip { character: "Nobody".into(), address: "not an address".into(), wait: false });
         assert!(matches!(w.replies.recv_timeout(Duration::from_secs(5)), Ok(Reply::Error(e)) if e.contains(&expect("not an address"))));
         w.send(Cmd::HostTcpip { character: "Nobody".into(), difficulty: 0, public: false, port: 4000, terror_zones: false });
         assert!(matches!(w.replies.recv_timeout(Duration::from_secs(5)), Ok(Reply::Error(e)) if e.contains(&expect("no save file"))));

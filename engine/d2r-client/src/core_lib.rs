@@ -11,6 +11,7 @@ pub mod ruleset;
 pub mod realm_proof;
 pub mod mods;
 pub mod mods_ui;
+pub mod notices; // What happened around the games, for the player to read
 pub mod worker_stack;
 pub mod native_profile;
 pub mod hireling_feed; // The presenter's hireling from the pet session

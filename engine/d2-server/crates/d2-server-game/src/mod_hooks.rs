@@ -204,6 +204,20 @@ pub(crate) fn dispatch_world_enter(area_id: u32, act: u8, difficulty: u8) {
     log_errors(&report);
 }
 
+/// Offers what the mods keep in a hero's save to them, when it is loaded or before it is saved.
+pub(crate) fn dispatch_character_data<H: d2_mod::HookPoint<Payload = d2_mod::CharacterDataPayload>>(
+    unit_id: u32,
+    player: &str,
+    stored: &mut std::collections::BTreeMap<String, String>,
+) {
+    if !d2_mod::has_global_hooks() || !d2_mod::global_hooks().has_hooks(H::ID) {
+        return;
+    }
+    let mut payload = d2_mod::CharacterDataPayload { unit_id, player: player.to_owned(), stored: std::mem::take(stored) };
+    log_errors(&d2_mod::global_hooks().dispatch::<H>(&mut payload));
+    *stored = payload.stored;
+}
+
 #[inline]
 pub(crate) fn dispatch_world_leave(area_id: u32) {
     if !d2_mod::has_global_hooks() {

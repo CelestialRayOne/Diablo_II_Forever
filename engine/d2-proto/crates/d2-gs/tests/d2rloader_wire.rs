@@ -241,8 +241,8 @@ fn the_stream_decoder_frames_wide_states_and_items() {
             assert_eq!(row.row(), Some(40_000));
         });
     }
-    let long = ServerMessage::ItemWorld(s2c::ItemWorld { bits: vec![0; 1968], ..Default::default() });
-    assert_eq!(long.frame_for_profile(D2rLoader), None, "larger than the client's inflate buffer");
+    let long = ServerMessage::ItemWorld(s2c::ItemWorld { bits: vec![0; d2_items::items::D2RLOADER_MAX_ITEM_PACKET_LEN], ..Default::default() });
+    assert_eq!(long.frame_for_profile(D2rLoader), None, "larger than a hosted item may be");
 }
 
 #[test]

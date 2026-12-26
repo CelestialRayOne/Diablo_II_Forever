@@ -597,6 +597,9 @@ impl Options {
         if !self.capture {
             return;
         }
+        if i != Input::Key(0x1B) && self.selected.is_some_and(|(row, _)| !bindings::row_takes(&self.edit_mods, row, i)) {
+            return;
+        }
         if let Input::Key(vk) = i {
             if bindings::VK_SHIFTS.contains(&vk) {
                 self.capture_mod = Some(CaptureMod::Shift);

@@ -26,6 +26,7 @@ pub mod game_chat; // The in-game chat window (refs 31 to 36)
 pub mod friends;
 pub mod ladder;
 pub mod stage3d;
+pub mod host_panel;
 pub mod tcpip; // tcpip-ui: the offline TCP/IP host and join controls
 pub mod lobby;
 pub mod login; // The Battle.net sign-in screen (no installed layout)
@@ -450,6 +451,16 @@ pub struct CharacterRow {
     /// the title the host derives from progress (an `@` key of [`title_key`] or plain text); `None` puts the name
     /// at `noTitleCharacterNamePosition`
     pub title: Option<String>,
+    pub mods: ModMark,
+}
+
+/// With which mods a local character was played last.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModMark {
+    /// Empty without mods or without a record.
+    pub names: String,
+    /// Why this game may read the save differently.
+    pub warnings: Vec<String>,
 }
 
 /// The installed name of an MCP class (the key itself when out of range).
