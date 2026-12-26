@@ -264,12 +264,55 @@ enum Slot {
     Unverified(String),
 }
 
+/// The screens an open stage is for. A stage holds about half a gigabyte, so only what is shown opens; another
+/// screen or act opens its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum View {
+    Create,
+    /// Character select with the backdrop of an act (1 to 5), and the lobby's portraits online.
+    Roster { act: u8, lobby: bool },
+}
+
+impl View {
+    pub(super) fn of(front: &super::Frontend) -> Option<Self> {
+        match front.screen {
+            super::Screen::Create => Some(Self::Create),
+            super::Screen::Select | super::Screen::Lobby => Some(Self::Roster {
+                act: stage_index(front.select_stage_input().and_then(|(_, act)| act)) + 1,
+                lobby: lobby_on() && front.select.tcpip.is_none(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn specs(self, root: &std::path::Path, live: &[LiveColored], worn: &[Worn]) -> Result<(Vec<StageSpec>, Vec<Shot>), String> {
+        let Self::Roster { act, lobby } = self else {
+            return stage_specs_lobby_colored(root, false, true, false, Some(live));
+        };
+        // Heroes of other acts load when they are selected.
+        let (live, worn): (Vec<_>, Vec<_>) = live.iter().cloned().zip(worn.iter().cloned()).filter(|(hero, _)| hero.5 + 1 == act).unzip();
+        let (mut specs, shots) = stage_specs_lobby_confirmed(root, true, false, lobby, &live, &worn)?;
+        add_backdrop(&mut specs, act)?;
+        Ok((specs, shots))
+    }
+
+    /// Whether a stage opened with these shots and acts shows this view.
+    fn served(self, shots: &[Shot], acts: &[Option<u8>], capture: bool) -> bool {
+        match self {
+            Self::Create => shots.iter().any(|shot| shot.0 == "create"),
+            Self::Roster { act, lobby } => acts.contains(&Some(act)) && (capture || !lobby),
+        }
+    }
+}
+
 pub struct StageState {
     slot: Slot,
     failed_closer: Option<JoinHandle<CloseResult>>,
     receipt: Option<StageRetired>,
     /// The act stage the screen shows first (None: unknown, the open warms every stage).
     first: Option<u8>,
+    /// What the next open is for (None: every stage).
+    view: Option<View>,
     /// The last lobby frame's inputs and result (read by the unattended loop driver).
     lobby_note: Option<LobbyNote>,
 }
@@ -311,34 +354,12 @@ fn select_shot(selected: Option<(&str, Option<ConfirmedAct>)>, shots: &[Shot], a
     Some((stage, hero))
 }
 
-/// Only the explicit gateway can replace an online act between two lists in a live
-/// scene. With late looks enabled, a resident act already has a stage-specific loader.
-/// Frozen looks need a new shot only when a named hero actually moves between stages.
-fn missing_gateway_act(front: &super::Frontend, gateway: bool, acts: &[Option<u8>], shots: &[Shot], late: bool) -> bool {
-    if !gateway || front.screen != super::Screen::Select || front.busy
-        || front.select.roster() != super::RosterTab::Online || front.select.tcpip.is_some()
-    {
-        return false;
-    }
-    front.looks.iter().any(|look| {
-        let Some(known) = look.confirmed_act else { return false };
-        if CLASSES.get(usize::from(look.class)).is_none() { return false; }
-        let act = stage_index(Some(known)) + 1;
-        let Some(stage) = acts.iter().position(|&a| a == Some(act)) else { return true };
-        !late && shots.iter().any(|(key, index, _)| {
-            *index != stage && key.strip_prefix("select-").is_some_and(|name| name.eq_ignore_ascii_case(&look.name))
-        })
-    })
-}
-
-/// Keep the authored Act I background for an unselected, empty or Offline roster even
-/// if the account starts with zero characters or all online heroes were staged elsewhere.
-fn add_default_backdrop(specs: &mut Vec<StageSpec>) -> Result<(), String> {
-    let act = stage_index(None) + 1;
+/// Keep the authored background of `act` even if no hero stands there.
+fn add_backdrop(specs: &mut Vec<StageSpec>, act: u8) -> Result<(), String> {
     if specs.iter().any(|spec| spec.act == Some(act)) { return Ok(()); }
     let assets = Assets::load(Box::new(GameReader::new()?))?;
     let menu = stage3d::select_stage(&Tree::load(&assets, character_select::MENU_FILE)?)?;
-    let authored = menu.act(act).ok_or("missing default Character Select camera")?;
+    let authored = menu.act(act).ok_or("missing Character Select camera")?;
     let (preset, act_eyes) = match specs.iter().find(|spec| spec.act.is_some()) {
         Some(select) => (select.preset.clone(), select.act_eyes.clone()),
         None => {
@@ -412,7 +433,7 @@ fn root() -> PathBuf {
 
 impl StageState {
     pub fn new() -> Self {
-        Self { slot: Slot::Idle, failed_closer: None, receipt: None, first: None, lobby_note: None }
+        Self { slot: Slot::Idle, failed_closer: None, receipt: None, first: None, view: None, lobby_note: None }
     }
 
     /// Character select is the first screen of the next open and shows this character's act (None: no
@@ -420,6 +441,14 @@ impl StageState {
     /// first visit. Not called: every stage is readied in the open.
     pub fn first_shown(&mut self, selected: Option<ConfirmedAct>) {
         self.first = Some(stage_index(selected) + 1);
+    }
+
+    /// The next open is for this view.
+    pub(super) fn shows(&mut self, view: View) {
+        if let View::Roster { act, .. } = view {
+            self.first = Some(act);
+        }
+        self.view = Some(view);
     }
 
     /// Starts the stage open on its thread with the roster's looks (once), at `extent`.
@@ -464,14 +493,17 @@ impl StageState {
         let (live, worn) = live_roster(looks);
         let roster = roster(looks);
         let classes: Vec<(String, u8)> = looks.iter().map(|l| (l.name.clone(), l.class)).collect();
-        let first = self.first.take();
+        let (first, view) = (self.first.take(), self.view.take());
         let job = crate::worker_stack::builder("realm stage open").spawn(move || {
             let root = root();
             let t_specs = std::time::Instant::now();
-            let stage_result = roster_specs(&root, &live, &worn).and_then(|(mut specs, shots)| {
-                add_default_backdrop(&mut specs)?;
-                Ok((specs, shots))
-            });
+            let stage_result = match view {
+                Some(view) => view.specs(&root, &live, &worn),
+                None => roster_specs(&root, &live, &worn).and_then(|(mut specs, shots)| {
+                    add_backdrop(&mut specs, stage_index(None) + 1)?;
+                    Ok((specs, shots))
+                }),
+            };
             let specs_ms = t_specs.elapsed().as_secs_f64() * 1e3;
             let (specs, shots) = stage_result.map_err(|e| {
                 if let Some((open, _)) = &ticket { open.cancellation().revoke_unclaimed(); }
@@ -829,12 +861,13 @@ impl StageState {
         Ok(Some(StageRetired { realm: reserved.realm, closed }))
     }
 
-    pub(super) fn gateway_update_needed(&self, front: &super::Frontend, gateway: bool) -> bool {
+    /// The open stage was not opened for `view`.
+    pub(super) fn misses(&self, view: View) -> bool {
         let Slot::Open { opened, .. } = &self.slot else { return false };
-        gateway && missing_gateway_act(front, gateway, &opened.acts, &opened.shots, super::worker::lobby_appearance_refresh_on())
+        !view.served(&opened.shots, &opened.acts, opened.scene.capture_stage().is_some())
     }
 
-    pub(super) fn start_gateway_refresh(&mut self) -> Result<(), StageRetireError> {
+    pub(super) fn start_refresh(&mut self) -> Result<(), StageRetireError> {
         if !self.is_open() || self.receipt.is_some() { return Err(StageRetireError::NotStarted); }
         self.start_closer(|slot| match slot {
             // The standalone window has no app lease and cannot produce a game handoff receipt.
@@ -850,17 +883,18 @@ impl StageState {
     }
 
     /// Same realm and device, new scene serial. Never advance the game handoff state.
-    pub(super) fn finish_gateway_refresh(&mut self, realm: Option<&leased_open::Borrow>) -> Result<(), String> {
-        if !matches!(self.slot, Slot::Detached) { return Err("gateway stage is still live".into()); }
+    pub(super) fn finish_refresh(&mut self, realm: Option<&leased_open::Borrow>) -> Result<(), String> {
+        if !matches!(self.slot, Slot::Detached) { return Err("stage is still live".into()); }
         Self::check_plan()?;
         match (realm, self.receipt.as_ref()) {
             (Some(owner), Some(closed)) if owner.owner == closed.retired_owner()
                 && Arc::ptr_eq(&owner.device, closed.device()) && Arc::ptr_eq(&owner.immutable, closed.immutable()) => {}
             (None, None) => {}
-            _ => return Err("gateway stage close belongs to a different realm or device".into()),
+            _ => return Err("stage close belongs to a different realm or device".into()),
         }
         self.receipt = None;
         self.first = None;
+        self.view = None;
         self.lobby_note = None;
         self.slot = Slot::Idle;
         Ok(())
@@ -936,6 +970,7 @@ impl StageState {
         self.check_detached_plan()?;
         if self.receipt.is_some() { return Err(StageRetireError::Unverified("previous Stage receipt not delivered".into())); }
         self.first = None;
+        self.view = None;
         self.lobby_note = None;
         self.slot = Slot::Idle;
         Ok(())
@@ -967,6 +1002,7 @@ impl StageState {
     pub fn close(&mut self) {
         self.receipt = None;
         self.first = None;
+        self.view = None;
         self.lobby_note = None;
         if let Err(e) = Self::retire_slot(std::mem::replace(&mut self.slot, Slot::Detached)) {
             eprintln!("d2r-client realm: stage retirement: {e}");
@@ -1000,7 +1036,7 @@ impl BenchStage {
         let (live, worn) = live_roster(looks);
         let root = root();
         let (mut specs, shots) = roster_specs(&root, &live, &worn)?;
-        add_default_backdrop(&mut specs)?;
+        add_backdrop(&mut specs, stage_index(None) + 1)?;
         let acts = specs.iter().map(|spec| spec.act).collect();
         let ticket = gpu.reserve(retained, Host::Stage)?;
         let serial = ticket.cancellation().scene_serial();

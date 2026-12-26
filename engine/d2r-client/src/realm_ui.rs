@@ -1909,7 +1909,7 @@ pub(super) fn open(o: Options) -> Result<bool, Box<dyn std::error::Error>> {
         #[cfg(d2r_world_host)]
         render_lease: None,
         #[cfg(d2r_world_host)]
-        gateway_stage_window: None,
+        refreshed_window: None,
         #[cfg(d2r_world_host)]
         stage_lease_started: false,
         #[cfg(d2r_world_host)]
@@ -2354,7 +2354,7 @@ struct App {
     #[cfg(d2r_world_host)]
     render_lease: Option<std::rc::Rc<std::cell::RefCell<leased_open::Lease>>>,
     #[cfg(d2r_world_host)]
-    gateway_stage_window: Option<Arc<Window>>,
+    refreshed_window: Option<Arc<Window>>,
     #[cfg(d2r_world_host)]
     stage_lease_started: bool,
     #[cfg(d2r_world_host)]
@@ -2459,22 +2459,23 @@ impl App {
         true
     }
 
-    /// The installed stage list is fixed at open. During a gateway roster change, release
+    /// The stage list is fixed at open. For another screen or act, release
     /// the surface before draining the old scene. Keep this window and realm generation.
     #[cfg(d2r_world_host)]
-    fn refresh_gateway_stage(&mut self) -> bool {
-        if self.error.is_some() || !self.stage.gateway_update_needed(&self.front, crate::ruleset::rust_gateway()) {
+    fn refresh_stage(&mut self) -> bool {
+        if self.error.is_some() || self.front.busy || !stage::View::of(&self.front).is_some_and(|view| self.stage.misses(view)) {
             return false;
         }
         let Some(gfx) = self.gfx.take() else { return false };
         self.retire_character_audio();
-        self.gateway_stage_window = Some(gfx.window.clone());
+        self.refreshed_window = Some(gfx.window.clone());
         d2r_ui::gpu::retire_device(&gfx.device);
         drop(gfx);
         self.clear_handoff_input();
         self.front.stage_entry_blocked = true;
-        if let Err(error) = self.stage.start_gateway_refresh() {
-            self.error = Some(format!("gateway stage retirement: {error:?}"));
+        self.front.create.class_labels = true;
+        if let Err(error) = self.stage.start_refresh() {
+            self.error = Some(format!("stage retirement: {error:?}"));
         }
         true
     }
@@ -2482,8 +2483,8 @@ impl App {
     /// Keep processing window close events while the renderer drains. The next ordinary
     /// stage_tick opens from the latest complete roster and prioritizes the selected act.
     #[cfg(d2r_world_host)]
-    fn poll_gateway_stage(&mut self, event_loop: &ActiveEventLoop) -> bool {
-        if self.gateway_stage_window.is_none() { return false; }
+    fn poll_stage_refresh(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        if self.refreshed_window.is_none() { return false; }
         if self.error.is_some() {
             event_loop.exit();
             return true;
@@ -2494,16 +2495,16 @@ impl App {
                 return true;
             }
             std::task::Poll::Ready(Err(error)) => {
-                self.error = Some(format!("gateway stage drain: {error:?}"));
+                self.error = Some(format!("stage drain: {error:?}"));
                 event_loop.exit();
                 return true;
             }
             std::task::Poll::Ready(Ok(())) => {}
         }
-        let window = self.gateway_stage_window.take().expect("pending gateway window");
+        let window = self.refreshed_window.take().expect("pending window");
         let restored = (|| -> Result<Gfx, String> {
             let realm = self.render_lease.as_ref().map(|lease| lease.borrow().realm()).transpose()?;
-            self.stage.finish_gateway_refresh(realm.as_ref())?;
+            self.stage.finish_refresh(realm.as_ref())?;
             if realm.is_some() { self.restore_checked_surface(window) } else { Gfx::new(window) }
         })();
         match restored {
@@ -2513,7 +2514,7 @@ impl App {
                 false
             }
             Err(error) => {
-                self.error = Some(format!("gateway stage restore: {error}"));
+                self.error = Some(format!("stage restore: {error}"));
                 event_loop.exit();
                 true
             }
@@ -2529,12 +2530,9 @@ impl App {
             Ok(realm) => realm,
             Err(error) => { self.error = Some(error.into()); return; }
         };
-        if matches!(self.front.screen, Screen::Select | Screen::Lobby) {
+        if let Some(view) = stage::View::of(&self.front) {
             let extent = stage_render_extent([g.config.width, g.config.height]);
-            // Character select shows the selected character's act first (an idle stage only reads it).
-            if self.front.screen == Screen::Select {
-                self.stage.first_shown(self.front.select_stage_input().and_then(|(_, act)| act));
-            }
+            self.stage.shows(view); // an idle stage only reads it
             // Open with the worker's roster (local for TCP/IP). Keep all connected
             // realm acts even if the read-only Offline tab is active during the open.
             if let Some((lease, realm)) = self.render_lease.as_ref().zip(realm.as_ref()) {
@@ -3076,7 +3074,7 @@ impl App {
         #[cfg(d2r_world_host)]
         {
             self.stage_tick();
-            if self.refresh_gateway_stage() { return; }
+            if self.refresh_stage() { return; }
             self.front.stage_entry_blocked = self.render_lease.is_some() && self.stage.gpu().is_none();
         }
         #[cfg(d2r_world_host)]
@@ -3210,7 +3208,7 @@ impl ApplicationHandler<Wake> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(d2r_world_host)]
-        if self.poll_witness_close(event_loop) || self.poll_gateway_stage(event_loop) { return; }
+        if self.poll_witness_close(event_loop) || self.poll_stage_refresh(event_loop) { return; }
         self.pump();
         #[cfg(d2r_world_host)]
         if let Some(mut host) = self.embedded.take() {
@@ -3280,7 +3278,7 @@ impl ApplicationHandler<Wake> for App {
             return;
         }
         #[cfg(d2r_world_host)]
-        if let Some(window) = &self.gateway_stage_window {
+        if let Some(window) = &self.refreshed_window {
             if matches!(event, WindowEvent::CloseRequested)
                 && !self.witness.as_mut().is_some_and(|trace| trace.close_requested(window))
             {

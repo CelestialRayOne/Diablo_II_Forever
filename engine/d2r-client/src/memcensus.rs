@@ -227,6 +227,22 @@ fn module_path(base: usize) -> String {
     String::from_utf16_lossy(&name[..n.min(1024)])
 }
 
+/// `D2R_MEMCENSUS=<folder>`: a census of the running client there every `D2R_MEMCENSUS_S` seconds (5), once a scene is open.
+pub fn start() {
+    let Some(dir) = std::env::var_os("D2R_MEMCENSUS").map(std::path::PathBuf::from) else { return };
+    let every = std::env::var("D2R_MEMCENSUS_S").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let began = std::time::Instant::now();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(every));
+            if let Some(device) = d2r_render::gpumem::device() {
+                let point = format!("{:04}", began.elapsed().as_secs());
+                println!("{}", write(&dir, &point, &device, "").unwrap_or_else(|e| e));
+            }
+        }
+    });
+}
+
 /// Writes the census files of `point`; returns the one-line summary.
 pub fn write(dir: &Path, point: &str, device: &wgpu::Device, scene: &str) -> Result<String, String> {
     let c = counters();

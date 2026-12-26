@@ -640,6 +640,7 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             d2r_client_core::allocator_trim::trim_on_helper_force,
         );
         d2r_client_core::allocator_trim::start(); // Opt in with D2R_ALLOC_TRIM=2000 for a two-second period.
+        memcensus::start();
     }
     if test_drivers {
         if args.first().is_some_and(|arg| arg == "realm") {

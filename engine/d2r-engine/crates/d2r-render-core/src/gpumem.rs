@@ -50,6 +50,11 @@ pub fn forget() {
     *DEV.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// The kept device, if a world is open.
+pub fn device() -> Option<wgpu::Device> {
+    DEV.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Label with digit runs folded to `#`.
 pub fn owner(label: &str) -> String {
     let mut o = String::with_capacity(label.len());

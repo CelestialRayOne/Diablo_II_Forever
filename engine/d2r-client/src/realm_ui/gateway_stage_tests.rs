@@ -39,13 +39,10 @@ fn same_hero_can_move_to_each_act_after_lobby_reselection() {
             assert_eq!(opened, roster(&front.looks), "the appearance did not change");
             let who = front.select_stage_input();
             assert_eq!(who, Some(("Hero", ConfirmedAct::from_world_index(new))));
-            assert_eq!(missing_gateway_act(&front, true, &acts, &shots, true), old != new && new != 0);
-            assert_eq!(missing_gateway_act(&front, true, &acts, &shots, false), old != new);
-            assert!(!missing_gateway_act(&front, false, &acts, &shots, true));
+            let view = View::of(&front).unwrap();
+            assert_eq!(view.served(&shots, &acts, true), old == new || new == 0);
             let updated = [None, Some(new + 1), None];
-            for late in [true, false] {
-                assert!(!missing_gateway_act(&front, true, &updated, &shots, late));
-            }
+            assert!(view.served(&shots, &updated, true));
             assert_eq!(select_shot(who, &shots, &updated), Some((1, Some(0))));
         }
     }
@@ -58,63 +55,56 @@ fn an_existing_destination_uses_its_own_loader_and_a_new_look_does_not_force_reo
     let acts = [None, Some(1), Some(4), None];
     let shots = [("select-hero".into(), 1, Some(0)), ("select-other".into(), 2, Some(0))];
     assert_eq!(select_shot(front.select_stage_input(), &shots, &acts), Some((2, None)));
-    assert!(!missing_gateway_act(&front, true, &acts, &shots, true));
-    assert!(missing_gateway_act(&front, true, &acts, &shots, false));
-    front.looks[0].confirmed_act = ConfirmedAct::from_world_index(0);
     front.looks[0].colors[2] = 4;
-    for late in [true, false] {
-        assert!(!missing_gateway_act(&front, true, &acts, &shots, late));
-    }
+    assert!(View::of(&front).unwrap().served(&shots, &acts, true));
 }
 
+/// Each screen opens only its own stage; another one or another act opens anew.
 #[test]
-fn ignore_offline_legacy_unknown_and_incomplete_updates_until_online() {
+fn a_stage_serves_only_the_screen_and_act_it_was_opened_for() {
+    let create = [("create".to_string(), 0, None)];
     let mut front = Frontend::default();
-    publish(&mut front, vec![look("Hero", None)]);
-    let missing = |f: &Frontend| missing_gateway_act(f, true, &[Some(1)], &[], true);
-    assert!(!missing(&front));
-    front.screen = Screen::Lobby;
-    front.busy = true;
-    front.reply(Reply::Looks(vec![look("Hero", Some(4))]));
-    assert!(!missing(&front));
-    front.screen = Screen::Select;
-    assert!(!missing(&front));
-    front.busy = false;
-    assert!(!missing_gateway_act(&front, false, &[Some(1)], &[], false));
-    front.select.set_roster(RosterTab::Offline);
-    assert!(!missing(&front));
-    front.select.set_roster(RosterTab::Online);
-    assert!(missing(&front));
-    front.looks[0].class = u8::MAX;
-    assert!(!missing(&front));
+    publish(&mut front, vec![look("Hero", Some(4)), look("Other", None)]);
+    let lobby = lobby_on();
+    assert_eq!(View::of(&front), Some(View::Roster { act: 5, lobby }));
+    front.select.selected = Some(1);
+    let roster = View::of(&front).unwrap();
+    assert_eq!(roster, View::Roster { act: 1, lobby });
+    assert!(roster.served(&[], &[Some(1), None], true) && !roster.served(&[], &[Some(5), None], true) && !roster.served(&create, &[None], false));
+    assert!(!View::Roster { act: 1, lobby: true }.served(&[], &[Some(1)], false), "the lobby needs its portraits");
+    front.screen = Screen::Create;
+    assert_eq!(View::of(&front), Some(View::Create));
+    assert!(View::Create.served(&create, &[None], false) && !View::Create.served(&[], &[Some(1)], true));
+    front.screen = Screen::InGame;
+    assert_eq!(View::of(&front), None);
     let mut tcp = Frontend::tcpip(false, 4000);
-    publish(&mut tcp, vec![look("Local", Some(4))]);
-    assert!(!missing(&tcp));
+    tcp.screen = Screen::Select;
+    assert_eq!(View::of(&tcp), Some(View::Roster { act: 1, lobby: false }));
 }
 
 #[test]
 fn a_refresh_cannot_start_or_rearm_without_an_open_and_drained_scene() {
     let mut stage = StageState::new();
-    assert!(matches!(stage.start_gateway_refresh(), Err(StageRetireError::NotStarted)));
-    assert!(stage.finish_gateway_refresh(None).is_err());
+    assert!(matches!(stage.start_refresh(), Err(StageRetireError::NotStarted)));
+    assert!(stage.finish_refresh(None).is_err());
     stage.slot = Slot::Unverified("failed drain".into());
-    assert!(stage.finish_gateway_refresh(None).is_err());
+    assert!(stage.finish_refresh(None).is_err());
     assert!(matches!(stage.slot, Slot::Unverified(_)));
 }
 
 #[test]
 #[ignore = "requires installed character-select layouts and hero models (D2R_GAME_FILES)"]
-fn installed_replacement_uses_only_the_listed_acts_and_default() {
+fn installed_replacement_opens_only_the_shown_act() {
     let root = d2r_assets::gamefiles::require().mirror();
     let mut front = Frontend::default();
     publish(&mut front, vec![look("Hero", Some(4)), look("Other", Some(2))]);
     let (live, worn) = live_roster(&front.looks);
     assert!(worn.iter().all(Vec::is_empty));
-    let (mut specs, shots) = stage_specs_lobby_colored(root, true, false, true, Some(&live)).unwrap();
-    add_default_backdrop(&mut specs).unwrap();
+    let view = View::Roster { act: 5, lobby: true };
+    let (specs, shots) = view.specs(root, &live, &worn).unwrap();
     let acts: Vec<_> = specs.iter().map(|spec| spec.act).collect();
-    assert_eq!(acts, [Some(3), Some(5), None, Some(1)]);
-    assert!(!missing_gateway_act(&front, true, &acts, &shots, false));
+    assert_eq!(acts, [Some(5), None], "the act of the other hero stays closed");
+    assert!(view.served(&shots, &acts, true));
     let (stage, hero) = select_shot(front.select_stage_input(), &shots, &acts).unwrap();
     let assets = Assets::load(Box::new(GameReader::new().unwrap())).unwrap();
     let menu = stage3d::select_stage(&Tree::load(&assets, character_select::MENU_FILE).unwrap()).unwrap();
