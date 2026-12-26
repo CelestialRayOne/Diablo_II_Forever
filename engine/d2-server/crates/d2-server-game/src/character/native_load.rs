@@ -264,6 +264,7 @@ pub struct NativeAdmission {
     bootstrap: Arc<CharacterBootstrap>,
     skills: Vec<s2c::SkillLevel>,
     skill_spends: BTreeMap<i32, Vec<i32>>,
+    mod_data: BTreeMap<String, String>,
     portal_flags: u32,
     inventory: native_items::NativeItems,
     priming_at: Option<usize>,
@@ -307,6 +308,7 @@ impl NativeAdmission {
         {
             return Err(code::BAD_HIRELINGS);
         }
+        let mod_data = save.mod_data().map_err(refusal)?;
         let skill_spends = save
             .skill_spends()
             .map_err(refusal)?
@@ -325,6 +327,7 @@ impl NativeAdmission {
             bootstrap: Arc::clone(bootstrap),
             skills,
             skill_spends,
+            mod_data,
             portal_flags: tables.portal_flags,
             inventory,
             priming_at: None,
@@ -507,6 +510,7 @@ impl NativeAdmission {
                 .map(|row| (i32::from(row.skill), i32::from(row.level)))
                 .collect(),
             skill_spends: self.skill_spends.clone(),
+            mod_data: self.mod_data.clone(),
             created: false,
         })
     }

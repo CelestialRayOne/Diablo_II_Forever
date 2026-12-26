@@ -34,6 +34,8 @@ pub mod d2rloader_frames;
 pub mod stash;
 mod d2r_events;
 pub mod d2r_mods;
+pub mod d2r_door;
+mod d2r_rule_parts;
 pub mod d2r_proof;
 #[cfg(feature = "client")]
 pub mod d2gs_capture;

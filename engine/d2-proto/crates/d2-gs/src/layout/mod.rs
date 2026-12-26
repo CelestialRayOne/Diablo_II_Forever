@@ -4,6 +4,8 @@
 
 pub mod client_command;
 pub mod d2r_difficulty_scaling;
+pub mod d2r_door;
+pub mod d2r_door_key;
 pub mod d2r_hireling_speeds;
 pub mod d2r_mod_handshake;
 pub mod d2r_mod_manifest;
@@ -11,7 +13,9 @@ pub mod d2r_mod_message;
 pub mod d2r_mod_reject;
 pub mod d2r_monster_details;
 pub mod d2r_monster_status;
+pub mod d2r_new_game;
 pub mod d2r_profile;
+pub mod d2r_rule_parts;
 pub mod d2r_sheet_hands;
 pub mod d2r_stash_chunk;
 pub mod d2r_stash_control;

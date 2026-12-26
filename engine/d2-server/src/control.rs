@@ -7,9 +7,11 @@
 //! * events: `ready`, `prepared`, `listening`, `game`, `player` (`joined`, `left`), `save`,
 //!   `host-ended`, `status`, `error` and `bye`. `prepared` tells that the next game's world is
 //!   built: a `host` without `game_seed` whose game has its mode and `map_seed` starts from it;
-//! * commands: `host`, `stop-host`, `create-character`, `status` and `shutdown`. A command's optional `id` string
+//! * commands: `door`, `host`, `stop-host`, `create-character`, `status` and `shutdown`. A command's optional `id` string
 //!   comes back in the events it causes; the events of a hosted game carry the id of its
 //!   `host` command. Unknown fields are ignored. Commands sent before `ready` wait for it.
+//! * `door` (D2RLoader data only) says who may join the games hosted after it: `description`, `password`, `level` of
+//!   the host's hero and `levels_apart`, each optional.
 //! * `create-character` (native D2R data only): `name`, `class` (0 to 7, bounded by `edition`) and
 //!   optional `edition` (`1`/`classic`, `2`/`expansion`, `3`/`rotw`, default `3`), `hardcore`,
 //!   `ladder` and `seed` build a level-one starter from the loaded data, mod tables included, and
@@ -607,11 +609,33 @@ fn handle(
             Ok(request) => spawn_create(control.data_root.clone(), request, id, events.clone()),
             Err(message) => events.emit(failure(id, "bad-command", message)),
         },
+        Some("door") => match parse_door(&command) {
+            Ok(door) => d2_gs::d2r_door::open(door),
+            Err(message) => events.emit(failure(id, "bad-command", message)),
+        },
         Some("shutdown") => return true,
         Some(other) => events.emit(failure(id, "bad-command", format!("unknown cmd {other:?}"))),
         None => events.emit(failure(id, "bad-command", "a command names its cmd")),
     }
     false
+}
+
+fn parse_door(command: &Map<String, Value>) -> Result<d2_gs::d2r_door::Host, String> {
+    let text = |key: &str, longest: usize| match command.get(key) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) if text.len() <= longest && !text.chars().any(char::is_control) => Ok(text.clone()),
+        Some(_) => Err(format!("{key} is a text of up to {longest} bytes")),
+    };
+    let number = |key: &str| match command.get(key) {
+        None | Some(Value::Null) => Ok(0),
+        Some(value) => value.as_u64().and_then(|n| u16::try_from(n).ok()).ok_or(format!("{key} is 0 through 65535")),
+    };
+    Ok(d2_gs::d2r_door::Host {
+        description: text("description", 255)?,
+        password: text("password", 255)?,
+        level: number("level")?,
+        levels_apart: number("levels_apart")?,
+    })
 }
 
 /// A `create-character` command.
@@ -870,6 +894,7 @@ fn parse_game(game: &Map<String, Value>, native: bool) -> Result<HostedGame, Str
             (true, Some(value)) => value.as_bool().ok_or("game.terror_zones is true or false")?,
             _ => true,
         },
+        wide_item_drop: native && flag("wide_item_drop")?,
     })
 }
 
@@ -1188,6 +1213,20 @@ mod tests {
     }
 
     #[test]
+    fn a_door_command_names_who_may_join() {
+        let door = |line: &str| match serde_json::from_str::<Value>(line).unwrap() {
+            Value::Object(command) => parse_door(&command),
+            _ => unreachable!(),
+        };
+        assert_eq!(door(r#"{"cmd":"door"}"#), Ok(Default::default()));
+        let full = door(r#"{"cmd":"door","description":"Cow runs","password":"p","level":30,"levels_apart":10}"#).unwrap();
+        assert_eq!((full.description.as_str(), full.password.as_str(), full.level, full.levels_apart), ("Cow runs", "p", 30, 10));
+        for bad in [r#"{"password":7}"#, r#"{"level":-1}"#, r#"{"description":"a\nb"}"#] {
+            assert!(door(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn host_commands_parse_their_defaults_and_refuse_bad_values() {
         let (listen, session) = host(r#"{"cmd":"host","listen":"127.0.0.1:0"}"#).unwrap();
         assert_eq!(listen, "127.0.0.1:0".parse().unwrap());
@@ -1218,7 +1257,7 @@ mod tests {
                     expansion: false,
                     hardcore: true,
                     edition: 1,
-                    terror_zones: true,
+                    terror_zones: true, wide_item_drop: false,
                     terror_creator: None,
                 }),
             }

@@ -175,7 +175,7 @@ fn synthetic_world() -> LiveWorld {
             corpse_live: false,
             hotkeys: live_world_cmds::LiveHotkeys::default(),
             cutscene_pending: false,
-            skills_dirty: false,
+            skills_dirty: false, mod_data: Default::default(),
             progression: 0,
             waypoints_all_difficulties: None,
             unlock_act_tabs_all_difficulties: false,
@@ -764,4 +764,86 @@ fn a_frame_leaves_no_history_and_a_reader_gets_it() {
     assert!(world.read_trace().iter().any(|line| line.ends_with("a test")));
     world.drain_history();
     assert!(world.read_trace().is_empty(), "nothing changed");
+}
+
+#[test]
+fn only_the_host_announces_the_next_game_and_everybody_hears_it() {
+    let mut world = synthetic_world();
+    crate::rules::use_esr_settings();
+    world.area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(crate::DataProfile::D2rLoader);
+    for slot in world.slots.iter_mut().flatten() {
+        slot.native_items = true;
+    }
+    let sent = |world: &mut LiveWorld, peer: Peer| world.flush(peer, false).iter().flat_map(|node| node.as_slice().to_vec()).collect::<Vec<u8>>();
+    let announced = |bytes: &[u8], yours: u8| bytes.ends_with(&[d2_gs::d2r::NEW_GAME, yours]);
+
+    world.apply(GUEST_PEER, &chat_packet("/newgame"));
+    let answer = sent(&mut world, GUEST_PEER);
+    assert!(!announced(&answer, 0) && !announced(&answer, 1) && !answer.is_empty(), "a guest is told why not");
+    assert!(sent(&mut world, HOST_PEER).is_empty());
+
+    world.apply(HOST_PEER, &chat_packet("/newgame"));
+    assert!(announced(&sent(&mut world, HOST_PEER), 1));
+    assert!(announced(&sent(&mut world, GUEST_PEER), 0));
+}
+
+#[test]
+fn a_mod_answers_its_own_chat_command() {
+    use d2_mod::{ChatCommand, HookFlow, Phase};
+    let hooks = d2_mod::global_hooks();
+    let handle = hooks.register::<ChatCommand, _>("chat-test", Phase::Before, 0, |command| {
+        if command.name == "kills" {
+            command.reply = Some(format!("{}\n{}", command.arguments.join("+"), "x".repeat(300)));
+        }
+        HookFlow::Continue
+    });
+    let mut world = synthetic_world();
+    world.apply(GUEST_PEER, &chat_packet("/Kills today all"));
+    let answer = system_chats(&drain_packets(&mut world, GUEST_PEER));
+    assert_eq!((answer.len(), answer[0].as_str(), answer[1].len()), (3, "today+all", 255));
+    assert!(drain_packets(&mut world, HOST_PEER).is_empty(), "only who asked reads it");
+    world.apply(GUEST_PEER, &chat_packet("/unknown"));
+    assert!(!drain_packets(&mut world, HOST_PEER).is_empty(), "other lines stay chat");
+    hooks.deregister(handle);
+}
+
+#[test]
+fn a_training_monster_lives_on_and_tells_what_hit_it() {
+    let mut world = synthetic_world();
+    world.set_dev_chat_enabled(true);
+    let report = |world: &mut LiveWorld| {
+        world.apply(HOST_PEER, &chat_packet("/dummy"));
+        system_chats(&drain_packets(world, HOST_PEER))
+    };
+    let host = world.player_unit_id(0).unwrap();
+    let hit = |world: &mut LiveWorld| {
+        world.area.with_ctx(|ctx| {
+            let mut damage = Damage { result_flags: 1, phys: 300 << 8, fire: 200 << 8, ..Damage::default() };
+            ctx.apply_damage_to_unit(host, 2, &mut damage, true);
+        });
+    };
+    world.area.with_ctx(|ctx| ctx.start_training(2));
+    assert_eq!(report(&mut world), ["Nothing was hit yet."]);
+    hit(&mut world);
+    world.area.st.frame += 50;
+    hit(&mut world);
+    assert_ne!(world.area.st.units[2].mode, mode::DEATH, "a hit above its plain life does not kill it");
+    let lines = report(&mut world);
+    assert_eq!(lines[0], "2 hits took 1000 life in 2.0 s: 500 a second.");
+    assert_eq!(lines[1..], ["500: physical 300, fire 200", "500: physical 300, fire 200"]);
+    assert_eq!(report(&mut world), ["Nothing was hit yet."], "a report starts a new count");
+    // What poison took between hits is in the sum too.
+    let unit = &mut world.area.st.units[2];
+    unit.set(stat::HITPOINTS, unit.stat(stat::HITPOINTS) - (40 << 8));
+    assert!(report(&mut world)[0].starts_with("0 hits took 40 life"));
+
+    // The same for the hits on the host's hero.
+    world.apply(HOST_PEER, &chat_packet("/hits"));
+    world.area.with_ctx(|ctx| {
+        let damage = Damage { dmg_total: 30 << 8, cold: 30 << 8, ..Damage::default() };
+        ctx.note_training_hit(host, &damage);
+    });
+    drain_packets(&mut world, HOST_PEER);
+    world.apply(HOST_PEER, &chat_packet("/hits"));
+    assert_eq!(system_chats(&drain_packets(&mut world, HOST_PEER)), ["1 hits took 30 life in 1.0 s: 30 a second.", "30: cold 30"]);
 }

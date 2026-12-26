@@ -1069,7 +1069,7 @@ fn decode_for_session(data: &[u8], profile: Option<crate::d2r::Profile>) -> io::
         d2r::TERROR_ZONE => CAP_TERROR_ZONES,
         d2r::WARLOCK_STATE | d2r::WARLOCK_SKILL_SUCCESS => CAP_WARLOCK,
         d2r::MONSTER_STATUS => CAP_MONSTER_STATUS,
-        d2r::MONSTER_DETAILS | d2r::SHEET_HANDS => CAP_D2RLOADER,
+        d2r::MONSTER_DETAILS | d2r::SHEET_HANDS | d2r::NEW_GAME => CAP_D2RLOADER,
         d2r::HIRELING_SPEEDS => CAP_HIRELING_SPEEDS,
         d2r::DIFFICULTY_SCALING => CAP_DIFFICULTY_SCALING,
         d2r::MOD_MESSAGE => CAP_MOD_PROTOCOL,

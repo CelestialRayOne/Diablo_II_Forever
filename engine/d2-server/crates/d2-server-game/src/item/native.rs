@@ -176,15 +176,16 @@ fn project(tables: &ItemTables, item: &Item) -> Result<Model, String> {
     } else {
         Some(extended(tables, item, gold)?)
     };
+    let (body_loc, page) = item.stored_fields();
     Ok(Model {
         flags,
         format: u32::from(item.version),
         mode: u32::from(item.mode),
         ground: ground.then_some((x, y)),
-        body_loc: if ground { 0 } else { u32::from(item.body_loc) },
+        body_loc: if ground { 0 } else { u32::from(body_loc) },
         x: if ground { 0 } else { x },
         y: if ground { 0 } else { y },
-        page: if ground { 0 } else { u32::from(item.page.wrapping_add(1)) },
+        page: if ground { 0 } else { u32::from(page) },
         ear,
         code: row.code_bytes(),
         gold: if compact { gold } else { None },

@@ -4,6 +4,7 @@
 
 use super::{DebugCommand, DebugValue, LiveWorld};
 use crate::item::drop::quality;
+use crate::monster::ai::UNIT_MONSTER;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorldCommand {
@@ -13,12 +14,17 @@ pub(super) enum WorldCommand {
     Stat { id: u32, value: Option<i32> },
     Waypoints,
     Quests,
+    /// A training monster, or the report of the one that is there.
+    Dummy { class: Option<i32> },
+    Hits,
 }
 
 /// The most monsters one command makes.
 const MONSTERS: u32 = 50;
+/// The training monster when nobody names one.
+const ZOMBIE: i32 = 5;
 
-pub(super) const HELP: &str = "/item <code> [quality 1-9] [level], /monster <id> [count], /warp <level id>, /stat <id> [value], /waypoints, /quests";
+pub(super) const HELP: &str = "/item <code> [quality 1-9] [level], /monster <id> [count], /warp <level id>, /stat <id> [value], /waypoints, /quests, /dummy [id], /hits";
 
 /// The command of a chat line, or how it is written. `None`: no command of the world.
 pub(super) fn parse(command: &str, rest: &str) -> Option<Result<WorldCommand, &'static str>> {
@@ -53,6 +59,11 @@ pub(super) fn parse(command: &str, rest: &str) -> Option<Result<WorldCommand, &'
             (stat, "/stat <id> [value]")
         }
         "/waypoints" => (rest.is_empty().then_some(WorldCommand::Waypoints), "/waypoints"),
+        "/dummy" => {
+            let class = number(Some(-1)).filter(|id| *id >= -1);
+            (class.map(|id| WorldCommand::Dummy { class: Some(id).filter(|id| *id >= 0) }), "/dummy [monster id]")
+        }
+        "/hits" => (rest.is_empty().then_some(WorldCommand::Hits), "/hits"),
         "/quests" => (rest.is_empty().then_some(WorldCommand::Quests), "/quests"),
         _ => return None,
     };
@@ -73,6 +84,10 @@ impl LiveWorld {
             self.send_system_chat(Some(index), b"Only the host of an own game can do this.");
             return true;
         }
+        if on && !self.area.st.rules.data_profile().settings().cheats {
+            self.send_system_chat(Some(index), b"This mod does not allow cheats.");
+            return true;
+        }
         self.set_dev_chat_enabled(on);
         self.send_system_chat(Some(index), if on { b"Cheats are on in this game." } else { b"Cheats are off." });
         true
@@ -80,7 +95,9 @@ impl LiveWorld {
 
     pub(super) fn world_command(&mut self, index: usize, command: WorldCommand) {
         let done = self.run_world_command(index, command).unwrap_or_else(|why| format!("Not done: {why}."));
-        self.send_system_chat(Some(index), done.as_bytes());
+        for line in done.lines() {
+            self.send_system_chat(Some(index), line.as_bytes());
+        }
     }
 
     fn run_world_command(&mut self, index: usize, command: WorldCommand) -> Result<String, String> {
@@ -119,6 +136,29 @@ impl LiveWorld {
             WorldCommand::Waypoints => {
                 let count = self.dev_unlock_all_waypoints(index, &[]).map_err(|(_, why)| why)?;
                 Ok(format!("{count} waypoints are open."))
+            }
+            WorldCommand::Dummy { class } => {
+                let units = &self.area.st.units;
+                let there = units.iter().rev().find(|unit| unit.kind == UNIT_MONSTER && unit.training.is_some() && !unit.dead()).map(|unit| unit.id);
+                if let (Some(unit), None) = (there, class) {
+                    let report = self.area.with_game_ctx(Some(&mut self.game), |ctx| ctx.training_report(unit));
+                    return Ok(report.unwrap_or_default().join("\n"));
+                }
+                let made = self.debug_command(peer, &DebugCommand::SpawnMonster { class: class.unwrap_or(ZOMBIE), offset: [4, 0], dead: false })?;
+                let guid = made.iter().find_map(|(name, value)| match value {
+                    DebugValue::Number(guid) if *name == "guid" => u32::try_from(*guid).ok(),
+                    _ => None,
+                });
+                self.area.with_game_ctx(Some(&mut self.game), |ctx| {
+                    if let Some(unit) = guid.and_then(|guid| ctx.find_monster(guid)) {
+                        ctx.start_training(unit);
+                    }
+                });
+                Ok("It stands still and does not die. Type dummy again to see what your hits did.".to_owned())
+            }
+            WorldCommand::Hits => {
+                let unit = self.player_unit_id(index).ok_or("the player has no unit")?;
+                Ok(self.area.with_game_ctx(Some(&mut self.game), |ctx| ctx.hits_on_hero(unit)).join("\n"))
             }
             WorldCommand::Quests => {
                 self.dev_complete_quests(index).map_err(|(_, why)| why)?;

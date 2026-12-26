@@ -323,7 +323,7 @@ pub enum InvPage {
     Cube,
     Stash,
     Belt,
-    /// Field value 7, outside the 1.14d enumeration.
+    /// A page from 6 on, outside the 1.14d enumeration.
     Other(u8),
 }
 
@@ -333,16 +333,17 @@ impl InvPage {
     #[allow(non_upper_case_globals)]
     pub const Equip: InvPage = InvPage::TradeOffer;
 
-    fn from_field(field: u8) -> Option<Self> {
-        Some(match field {
-            0 => return None,
-            1 => InvPage::Inventory,
-            2 => InvPage::TradeOffer,
-            3 => InvPage::Trade,
-            4 => InvPage::Cube,
-            5 => InvPage::Stash,
-            6 => InvPage::Belt,
-            other => InvPage::Other(other - 1),
+    fn of_stored(s: &l::StoredPos, mode: u8) -> Option<Self> {
+        let further = if ItemMode::from_raw(mode) == ItemMode::Stored { s.body_loc } else { 0 };
+        Some(match d2_tables::extra_pages::stored_page(s.page, further) {
+            u8::MAX => return None,
+            0 => InvPage::Inventory,
+            1 => InvPage::TradeOffer,
+            2 => InvPage::Trade,
+            3 => InvPage::Cube,
+            4 => InvPage::Stash,
+            5 => InvPage::Belt,
+            other => InvPage::Other(other),
         })
     }
 }
@@ -1286,7 +1287,7 @@ fn fill(item: &mut ItemBits, v: &l::Item, stop: Option<&Stop>, end: usize) -> (I
             body_loc: BodyLoc::from_raw(s.body_loc),
             x: s.x,
             y: s.y,
-            page: InvPage::from_field(s.page),
+            page: InvPage::of_stored(s, v.mode),
         }),
         _ => None,
     };

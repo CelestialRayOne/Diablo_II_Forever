@@ -177,6 +177,13 @@ impl LiveWorld {
         }
     }
 
+    /// Dropped items keep a cell apart.
+    pub fn set_wide_drops(&mut self, wide: bool) {
+        if let Some(loot) = &mut self.area.st.loot {
+            loot.wide_drops = wide;
+        }
+    }
+
     pub(super) fn refresh_terror_zone(&mut self, joining: Option<usize>) -> io::Result<()> {
         let Some(rotation) = &mut self.terror else { return Ok(()) };
         let native = |index: usize| {

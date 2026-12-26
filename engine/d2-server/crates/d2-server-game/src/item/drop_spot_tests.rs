@@ -229,3 +229,27 @@ fn drops_of_a_monster_in_a_wall_start_on_the_nearest_walkable_cell() {
     let (_, moved) = find_best_spot_to_spawn_item(&map, Some(&field), Some(ROOM), from).unwrap();
     assert!(!treasure_cell_blocked(&map, Some(ROOM), moved));
 }
+
+#[test]
+fn wide_drops_keep_a_cell_apart_until_there_is_no_room() {
+    let drops = |map: &mut CollisionMap, count: usize| {
+        (0..count)
+            .map(|_| {
+                let (room, at) = find_wide_spot(map, None, Some(ROOM), (50, 50)).unwrap();
+                block_item(map, Some(room), at);
+                at
+            })
+            .collect::<Vec<_>>()
+    };
+    let spots = drops(&mut area(), 12);
+    let apart = |a: &(i32, i32), b: &(i32, i32)| (a.0 - b.0).abs() + (a.1 - b.1).abs();
+    for (i, a) in spots.iter().enumerate() {
+        assert!(spots[..i].iter().all(|b| apart(a, b) > 1), "{spots:?}");
+    }
+    // A room of nine cells still takes nine items.
+    let mut tight = open_area(ROOM, (50, 50), 3);
+    let mut spots = drops(&mut tight, 9);
+    spots.sort_unstable();
+    spots.dedup();
+    assert_eq!(spots.len(), 9);
+}

@@ -100,3 +100,33 @@ fn a_legacy_extended_save_without_spends_refunds_the_fixed_cost_or_one() {
     assert_eq!(reload_and_respec(&legacy, "2", 3), 6, "a constant cost refunds per loaded rank");
     assert_eq!(reload_and_respec(&legacy, "(ulvl >= 5) ? 4 : 2", 3), 3, "a formula refunds one per loaded rank");
 }
+
+#[test]
+fn a_mod_finds_what_it_kept_in_the_save_after_a_reload() {
+    use d2_mod::{CharacterLoad, CharacterSave, HookFlow, Phase};
+    let hooks = d2_mod::global_hooks();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = seen.clone();
+    let load = hooks.register::<CharacterLoad, _>("counter-test", Phase::Before, 0, move |hero| {
+        heard.lock().unwrap().push(hero.stored.get("counter-test").cloned());
+        HookFlow::Continue
+    });
+    let save = hooks.register::<CharacterSave, _>("counter-test", Phase::Before, 0, |hero| {
+        hero.stored.entry("counter-test".into()).or_default().push('i');
+        HookFlow::Continue
+    });
+    let (mut world, peer, _, _) = super::created_session(&test_data(), 1);
+    let snapshot = world.save_state(peer);
+    let tables = extended_tables();
+    let live = LiveSave { mod_data: snapshot.mod_data, ..Default::default() };
+    let bytes = write_native(&extended_warlock(), &LiveSave::default(), &live, 1, tables.save_tables()).unwrap();
+    let admission = NativeAdmission::from_network_save(&bytes, &game(), 3, &tables).unwrap().unwrap();
+    let (_, mut player) = created_player(&test_data(), 1);
+    player.mod_data = admission.live_player(NonZeroU32::MIN).unwrap().mod_data;
+    let kept = player.mod_data["counter-test"].clone();
+    admit_player(&test_data(), &player);
+    hooks.deregister(load);
+    hooks.deregister(save);
+    let seen = seen.lock().unwrap();
+    assert!(!kept.is_empty() && seen.contains(&None) && seen.contains(&Some(kept.clone())), "{seen:?} {kept}");
+}

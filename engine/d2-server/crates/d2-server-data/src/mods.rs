@@ -828,6 +828,26 @@ pub fn init_server_mods(
     Ok(Some(server_mods))
 }
 
+/// Offers `/name arguments` to the mods. Some: a mod answered, with the text for the player.
+pub fn run_chat_command(unit_id: u32, player: &str, line: &str) -> Option<String> {
+    use d2_mod::{ChatCommand, ChatCommandPayload};
+    if !d2_mod::has_global_hooks() || !d2_mod::global_hooks().has_hooks(ChatCommand::ID) {
+        return None;
+    }
+    let mut words = line.strip_prefix('/')?.split_ascii_whitespace();
+    let mut payload = ChatCommandPayload {
+        unit_id,
+        player: player.to_owned(),
+        name: words.next()?.to_ascii_lowercase(),
+        arguments: words.map(str::to_owned).collect(),
+        reply: None,
+    };
+    for err in d2_mod::global_hooks().dispatch::<ChatCommand>(&mut payload).errors {
+        eprintln!("mod hook error in {} ({}): {}", err.plugin_id, err.hook_id, err.message);
+    }
+    payload.reply
+}
+
 /// Fast-path check for whether any `asset.read_raw` or `table.parse_tsv` hooks are active.
 #[inline]
 pub fn has_table_or_asset_hooks() -> bool {

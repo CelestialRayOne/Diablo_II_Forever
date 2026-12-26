@@ -12,6 +12,7 @@
 
 pub mod binary;
 pub mod confined_fs;
+pub mod custom_table;
 pub mod data_patch;
 pub mod hooks;
 pub mod manager;
@@ -34,6 +35,7 @@ pub use data_patch::{
 };
 pub use hooks::{
     is_custom_hook_id, AssetParseJson, AssetParseJsonPayload, AssetReadRaw, AssetReadRawPayload,
+    CharacterDataPayload, CharacterLoad, CharacterSave, ChatCommand, ChatCommandPayload,
     DispatchReport, HookFlow, HookHandle, HookPoint, HookRegistry, ItemTooltipBuild,
     ItemTooltipBuildPayload, LifecycleFrameTick, LifecycleFrameTickPayload, LifecycleShutdown,
     LifecycleShutdownPayload, LifecycleStartup, LifecycleStartupPayload, LifecycleWorldEnter,

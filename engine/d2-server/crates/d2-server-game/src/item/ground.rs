@@ -261,6 +261,8 @@ pub(crate) struct Loot {
     pub(crate) unique_spawn: Vec<u32>,
     /// Whom the items being made are for.
     pub(crate) maker: Maker,
+    /// The host's option "wider item drops".
+    pub(crate) wide_drops: bool,
     /// What vendors pay, for drops that are sold at once.
     pub(crate) npc_tables: Option<Arc<crate::npc::NpcTables>>,
     /// Walks queued by `Loot::interact` for the area.
@@ -419,6 +421,7 @@ impl Loot {
             discoveries: Vec::new(),
             casts_scroll: false,
             maker: Default::default(),
+            wide_drops: false,
             npc_tables: None,
             current_frame: 0,
             inactive_items: std::collections::BTreeMap::new(),
@@ -498,7 +501,8 @@ impl Loot {
     /// containing the unit's cell.
     pub(crate) fn find_best_spot(&self, map: &CollisionMap, room: Option<u32>, at: (i32, i32)) -> Option<(u32, (i32, i32))> {
         let unit = unit_room(map, room, at);
-        drop_spot::find_best_spot_to_spawn_item(map, self.data.field.as_ref(), unit, at).map(|(found, pos)| (spot_room_id(map, room, at, found), pos))
+        let search = if self.wide_drops { drop_spot::find_wide_spot } else { drop_spot::find_best_spot_to_spawn_item };
+        search(map, self.data.field.as_ref(), unit, at).map(|(found, pos)| (spot_room_id(map, room, at, found), pos))
     }
 
     /// Mark the item's cell with 0x200 before adding it to the area's ground items.

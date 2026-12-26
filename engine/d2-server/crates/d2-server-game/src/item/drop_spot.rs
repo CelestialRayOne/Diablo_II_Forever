@@ -18,7 +18,12 @@ const MAX_DISTANCE: i32 = 0x32;
 
 /// Return the chosen room and cell. Skip the drop if no room contains the result.
 pub(crate) fn find_best_spot_to_spawn_item(map: &CollisionMap, field: Option<&ExpField>, room: Option<RoomId>, point: (i32, i32)) -> Option<(RoomId, (i32, i32))> {
-    spot_search(map, field, room, point, true)
+    spot_search(map, field, room, point, true, 1)
+}
+
+/// The same with a free cell on every side of the item, so labels and models do not touch.
+pub(crate) fn find_wide_spot(map: &CollisionMap, field: Option<&ExpField>, room: Option<RoomId>, point: (i32, i32)) -> Option<(RoomId, (i32, i32))> {
+    spot_search(map, field, room, point, false, 2).or_else(|| find_best_spot_to_spawn_item(map, field, room, point))
 }
 
 /// The walkable cell nearest to a monster that died on blocked ground, for its drops to start from.
@@ -35,16 +40,16 @@ pub(crate) fn walkable_drop_origin(map: &CollisionMap, room: Option<RoomId>, pos
 
 /// Start in the previous pile's room or the unit's for the first pile. Stop if no cell is free.
 pub(crate) fn gold_pile_spot(map: &CollisionMap, field: Option<&ExpField>, room: Option<RoomId>, unit_pos: (i32, i32)) -> Option<(RoomId, (i32, i32))> {
-    spot_search(map, field, room, unit_pos, false)
+    spot_search(map, field, room, unit_pos, false, 1)
 }
 
-fn spot_search(map: &CollisionMap, field: Option<&ExpField>, room: Option<RoomId>, point: (i32, i32), allow: bool) -> Option<(RoomId, (i32, i32))> {
+fn spot_search(map: &CollisionMap, field: Option<&ExpField>, room: Option<RoomId>, point: (i32, i32), allow: bool, size: i32) -> Option<(RoomId, (i32, i32))> {
     let shifted = (point.0 + 2, point.1 + 3);
     let start = if map.find_better_nearby_room(room, shifted.0, shifted.1).is_some() { shifted } else { point };
     let mut out = [start.0, start.1];
     // The search's own room argument stays the unit's room; the field path leads to its cell.
     let path = field.map(|field| FieldPath { field, origin: [point.0, point.1], mask: COLLISION_ITEMS });
-    let found = get_free_coordinates(map, room, &mut out, path, 1, SPAWN_ITEM_COLLISION, allow, MAX_DISTANCE, 1)?;
+    let found = get_free_coordinates(map, room, &mut out, path, size, SPAWN_ITEM_COLLISION, allow, MAX_DISTANCE, 1)?;
     Some((found, (out[0], out[1])))
 }
 

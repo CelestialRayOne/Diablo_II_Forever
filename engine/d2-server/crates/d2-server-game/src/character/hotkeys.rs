@@ -106,7 +106,7 @@ impl Hotkeys {
         self.assignments()
             .enumerate()
             .filter_map(move |(slot, (skill, left, index))| {
-                if skill > SAVED_SKILL_MASK || usize::from(skill) >= skill_count {
+                if usize::from(skill) >= skill_count {
                     return None;
                 }
                 let item_id = match index {

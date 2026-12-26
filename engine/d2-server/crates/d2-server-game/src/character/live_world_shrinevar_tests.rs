@@ -120,7 +120,7 @@ fn player(guid: u32, name: &str) -> (Client, LivePlayer) {
         hireling_items: Vec::new(),
         waypoints,
         created: false,
-        skill_spends: Default::default(),
+        skill_spends: Default::default(), mod_data: Default::default(),
         corpse: None,
     };
     (client, player)

@@ -1667,3 +1667,29 @@ fn d2rloader_stash_grows_past_five_tabs_and_64_kb_sections() {
     // the other versions keep five tabs
     assert!(!Stash::empty_extended().reach(5) && !Stash::empty().reach(5));
 }
+
+#[test]
+fn mods_keep_text_in_a_save_beside_the_skill_spends() {
+    use std::collections::BTreeMap;
+    let t = extended_tables();
+    let legacy = build_extended_save(&t);
+    let mut save = D2rSave::parse_extended(&legacy, &t).unwrap();
+    assert!(save.mod_data().unwrap().is_empty());
+    // The text of a mod may hold the magic of another block.
+    let data = BTreeMap::from([("bounties".to_owned(), "XSK1 and XMOD".to_owned()), ("pets".to_owned(), String::new())]);
+    let spends = BTreeMap::from([(36u16, vec![4, 2])]);
+    save.set_mod_data(&data).unwrap();
+    assert_eq!(save.skill_spends().unwrap(), None);
+    save.set_skill_spends(&spends).unwrap();
+    let bytes = save.encode_extended(&t).unwrap();
+    let mut read = D2rSave::parse_extended(&bytes, &t).unwrap();
+    assert_eq!((read.mod_data().unwrap(), read.skill_spends().unwrap()), (data, Some(spends)));
+    read.set_skill_spends(&BTreeMap::new()).unwrap();
+    assert_eq!(read.mod_data().unwrap().len(), 2, "a respec keeps what the mods stored");
+    read.set_mod_data(&BTreeMap::new()).unwrap();
+    assert_eq!(read.encode_extended(&t).unwrap(), legacy);
+    let much = BTreeMap::from([("mod".to_owned(), "x".repeat(d2_save::d2r::MAX_MOD_DATA))]);
+    assert!(read.set_mod_data(&much).is_err());
+    read.items.trailing.extend_from_slice(b"\xff\xff\0\0XMOD");
+    assert!(read.mod_data().is_err(), "a wrong length is not unrelated data");
+}

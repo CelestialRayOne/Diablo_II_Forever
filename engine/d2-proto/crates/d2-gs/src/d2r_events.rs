@@ -5,7 +5,7 @@ use std::io::{self, Error, ErrorKind};
 use crate::d2r_mods::{MAX_MOD_MESSAGE_PAYLOAD, MOD_MESSAGE};
 use crate::layout::{
     d2r_difficulty_scaling as difficulty_scaling, d2r_hireling_speeds as hireling_speeds,
-    d2r_mod_message as mod_message, d2r_monster_details as details, d2r_monster_status as status, d2r_sheet_hands as hands,
+    d2r_mod_message as mod_message, d2r_monster_details as details, d2r_monster_status as status, d2r_new_game as new_game, d2r_sheet_hands as hands,
     d2r_terror_zone as zone,
     d2r_warlock_skill_success as success, d2r_warlock_state as warlock,
 };
@@ -21,6 +21,8 @@ pub const HIRELING_SPEEDS: u8 = 0xe7;
 pub const DIFFICULTY_SCALING: u8 = 0xe8;
 /// Only on a session with [`crate::d2r::CAP_D2RLOADER`].
 pub const SHEET_HANDS: u8 = 0xee;
+/// Only on a session with [`crate::d2r::CAP_D2RLOADER`].
+pub const NEW_GAME: u8 = 0xf2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -46,6 +48,8 @@ pub enum Event {
     /// The numbers of one monster as this observer's hits meet them.
     MonsterDetails(MonsterDetails),
     SheetHands(SheetHands),
+    /// The host starts another game with the same players; `yours`: the recipient is the host.
+    NewGame { yours: bool },
     /// Base hireling animation speeds (base + equipped items, excluding buffs) sent after
     /// assignment and whenever either value changes.
     HirelingSpeeds {
@@ -174,6 +178,9 @@ fn scan(data: &[u8]) -> Result<usize, d2_bits::Error> {
         SHEET_HANDS => {
             hands::D2rSheetHands::read(&mut reader, &hands::Params::default())?;
         }
+        NEW_GAME => {
+            new_game::D2rNewGame::read(&mut reader, &new_game::Params::default())?;
+        }
         HIRELING_SPEEDS => {
             hireling_speeds::D2rHirelingSpeeds::read(&mut reader, &hireling_speeds::Params::default())?;
         }
@@ -274,6 +281,7 @@ impl Event {
                     elements: [wire.min_element, wire.max_element],
                 }))
             }
+            NEW_GAME => Ok(Self::NewGame { yours: new_game::D2rNewGame::decode(data).map_err(invalid)?.yours != 0 }),
             HIRELING_SPEEDS => {
                 let wire = hireling_speeds::D2rHirelingSpeeds::decode(data).map_err(invalid)?;
                 Ok(Self::HirelingSpeeds {
@@ -400,6 +408,7 @@ impl Event {
                     trailing: Vec::new(),
                 }.encode())
             }
+            Self::NewGame { yours } => Ok(new_game::D2rNewGame { yours: u8::from(*yours), trailing: Vec::new() }.encode()),
             Self::HirelingSpeeds { unit_id, attack_speed, cast_speed } => {
                 Ok(hireling_speeds::D2rHirelingSpeeds {
                     unit_id: *unit_id,
@@ -638,6 +647,12 @@ mod tests {
             assert_eq!(frame_len(&bytes).unwrap_err().kind(), ErrorKind::InvalidData);
             assert_eq!(Event::decode(&bytes).unwrap_err().kind(), ErrorKind::InvalidData);
         }
+    }
+
+    #[test]
+    fn a_new_game_is_announced_to_its_host_and_to_the_others() {
+        check_frame(Event::NewGame { yours: true }, &[0xf2, 1]);
+        check_frame(Event::NewGame { yours: false }, &[0xf2, 0]);
     }
 
     #[test]

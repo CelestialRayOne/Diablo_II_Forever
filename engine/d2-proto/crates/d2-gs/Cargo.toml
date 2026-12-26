@@ -8,6 +8,7 @@ description = "The classic 1.14d Diablo II game server protocol (D2GS)"
 
 [dependencies]
 crc32fast = "1"
+sha2 = "0.10"
 d2-save = { path = "../d2-save" }
 d2-bits = { path = "../d2-bits" }
 d2-tables = { path = "../d2-tables" }

@@ -360,7 +360,36 @@ pub struct UiSubtitlePayload {
     pub suppress: bool,
 }
 
+/// What the mods keep in the save of a hero: text by the id of the mod. A mod uses the entry of its own id only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterDataPayload {
+    pub unit_id: u32,
+    pub player: String,
+    pub stored: std::collections::BTreeMap<String, String>,
+}
+
+/// `/name arguments` typed in the chat, for `chat.command`. The mod that knows the command sets `reply`
+/// (empty: nothing to say); without one the line goes on to the next mod and to the game.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommandPayload {
+    /// The unit and the name of the player who typed it.
+    pub unit_id: u32,
+    pub player: String,
+    /// In lower case, without the slash.
+    pub name: String,
+    pub arguments: Vec<String>,
+    /// Shown to that player only.
+    #[serde(default)]
+    pub reply: Option<String>,
+}
+
 define_hooks! {
+    /// Fired on the server when a hero enters a game, with what the mods kept in its save.
+    pub struct CharacterLoad => "character.load" : CharacterDataPayload;
+    /// Fired on the server before a hero is saved. What `stored` holds then is saved.
+    pub struct CharacterSave => "character.save" : CharacterDataPayload;
+    /// Fired on the server for a chat command that is not one of the game's own.
+    pub struct ChatCommand => "chat.command" : ChatCommandPayload;
     /// Inspect or replace raw bytes of any loaded game asset or config file by virtual path.
     pub struct AssetReadRaw => "asset.read_raw" : AssetReadRawPayload;
     /// Modify parsed JSON configuration, layout, entity, biome, or string files in code.
