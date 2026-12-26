@@ -19,6 +19,17 @@ fn records(count: i32, stride: usize) -> Vec<u8> {
     bytes
 }
 
+/// Two units of level 0 hit at the lowest chance. The sum of their levels must not divide.
+#[test]
+fn a_hit_between_units_of_level_zero_does_not_end_the_game() {
+    let mut area = field(CombatRules::default());
+    area.st.units[0].set(stat::LEVEL, 0);
+    for (roll, hits) in [(4, true), (5, false)] {
+        area.st.units[0].seed = Seed::from_words(0, roll);
+        assert_eq!(area.with_ctx(|ctx| hit::roll_attack_hit(ctx, 0, 0, 0, false)), hits);
+    }
+}
+
 #[test]
 fn native_parameters_follow_companion_rows_and_preserve_full_missile_offsets() {
     let mut classes = records(1, ctables::CHARSTATS_STRIDE);
