@@ -757,13 +757,19 @@ fn terror_zones_schedule_names_and_info_text() {
     assert_eq!(b.slot(b.start + 3600), None, "after the end");
 
     // Names: levels.txt LevelGroup -> levelgroups.txt NameString, else LevelName.
-    let groups = b"LevelGroupId\tParentLevelGroupId\tNameString\nNull\t\t\nAct 1\t\tact1\nAct 1 - Catacombs\tAct 1\tCatacombs\nAct 1 - Cathedral\tAct 1\tCathedral\n";
-    let levels = b"Name\tId\tLevelName\tLevelGroup\nNull\t0\t\t\nCathedral\t33\tCathedral\tAct 1 - Cathedral\nCat 1\t34\tCatacombs Level 1\tAct 1 - Catacombs\nCat 2\t35\tCatacombs Level 2\tAct 1 - Catacombs\nLoose\t36\tLoose Level\t\nBad\t37\tBad Level\tNo Such Group\n";
+    let groups = b"LevelGroupId\tParentLevelGroupId\tCompleteThreshold\tNameString\nNull\t\t\t\nAct 1\t\t100\tact1\nAct 1 - Catacombs\tAct 1\t100\tCatacombs\nAct 1 - Cathedral\tAct 1\t100\tCathedral\nHalf\t\t50\tHalfName\nNever\t\t0\tNeverName\n";
+    let levels = b"Name\tId\tLevelName\tLevelGroup\nNull\t0\t\t\nCathedral\t33\tCathedral\tAct 1 - Cathedral\nCat 1\t34\tCatacombs Level 1\tAct 1 - Catacombs\nCat 2\t35\tCatacombs Level 2\tAct 1 - Catacombs\nLoose\t36\tLoose Level\t\nBad\t37\tBad Level\tNo Such Group\nGate\t38\tGate\tAct 1\nA\t39\tA\tHalf\nB\t40\tB\tHalf\nC\t41\tC\tNever\n";
     let names = TerrorNames::from_tables(levels, groups).unwrap();
     let e = names.entries(&[33, 34, 35, 36, 34, 37, 0]);
     assert_eq!(e, vec![TerrorEntry::Group(3), TerrorEntry::Group(2), TerrorEntry::Level(36), TerrorEntry::Level(37)]);
     let keys: Vec<&str> = e.iter().map(|&x| names.key(x)).collect();
     assert_eq!(keys, ["Cathedral", "Catacombs", "Loose Level", "Bad Level"]);
+
+    // One of two levels names itself; a group of all its members takes their place, also the act of its groups.
+    let listed = |levels: &[u32]| names.entries(levels).into_iter().map(|e| names.key(e)).collect::<Vec<_>>();
+    assert_eq!(listed(&[34, 36, 33]), ["Catacombs Level 1", "Cathedral", "Loose Level"]);
+    assert_eq!(listed(&[38, 33, 34, 35]), ["act1"]);
+    assert_eq!(listed(&[40, 41]), ["HalfName", "C"], "half is enough at 50; 0 never names the group");
 
     // Info text.
     let (lf, rf) = ("Terrorized: %d", "+%d more");
