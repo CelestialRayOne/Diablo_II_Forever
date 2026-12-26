@@ -122,7 +122,7 @@ pub(crate) fn table_launches(plan: &MissilePlan, cast: &CastInput) -> Result<Vec
         Creation::Single => vec![cast.facing],
         Creation::Ring => (0..crate::map_particles::diablo::RING_X.len()).map(crate::map_particles::diablo::ring_dir).collect(),
     };
-    Ok(dirs.into_iter().enumerate().map(|(index, dir)| Launch { index, anchor: cast.origin, dir, delay_s: 0.0 }).collect())
+    Ok(dirs.into_iter().enumerate().map(|(index, dir)| Launch { index, anchor: cast.origin, dir, delay_s: 0.0, spiral: false }).collect())
 }
 
 /// The chain of `skill` from the installed tables (the old `cast::plan`); `Err` names the first missing link.
@@ -632,7 +632,7 @@ mod tests {
     fn launches_are_one_missile_or_the_64_ring() {
         let c = cast([4.0, 0.0, 6.0], [4.0, 0.0, 30.0]);
         let one = table_launches(&plan_of(901).unwrap(), &c).unwrap();
-        assert_eq!(one, [Launch { index: 0, anchor: [4.0, 0.0, 6.0], dir: [0.0, 0.0, 1.0], delay_s: 0.0 }]);
+        assert_eq!(one, [Launch { index: 0, anchor: [4.0, 0.0, 6.0], dir: [0.0, 0.0, 1.0], delay_s: 0.0, spiral: false }]);
         let ring = table_launches(&plan_of(904).unwrap(), &c).unwrap();
         assert_eq!(ring.len(), 64);
         assert_eq!(ring[0].dir, crate::map_particles::diablo::ring_dir(0));

@@ -1,4 +1,5 @@
-//! cltdofunc 17 (fan), 19 (spray), 25 (ring), 28 (target drop) and 30 (curse): the client missiles of one cast.
+//! cltdofunc 17 (fan), 19 (spray), 20 (volley), 22 (blade), 25 (ring), 28 (target drop), 30 (curse) and 35 (spiral): the client
+//! missiles of one cast.
 use super::{missile_layers, straight_units, Bound, CltDo, Ctx, GenericPlan, Launch, Layer, Registry, Row};
 use crate::classfx::amazon::{fan, strike_lanes_with_facing};
 use crate::classfx::charged_bolt_path;
@@ -11,9 +12,12 @@ use std::sync::Arc;
 
 const FAN: u32 = 17;
 const SPRAY: u32 = 19;
+const VOLLEY: u32 = 20;
+const BLADE: u32 = 22;
 const RING: u32 = 25;
 const DROP: u32 = 28;
 const CURSE: u32 = 30;
+const SPIRAL: u32 = 35;
 /// Most missiles one fan or spray creates; a larger calc1 is refused, not clamped.
 const MAX_COUNT: i32 = 64;
 /// The missiles.txt row the curse function creates at the target; its pCltDoFunc 17 scatters the drops.
@@ -33,24 +37,31 @@ enum Shape {
     Fan { count: usize, other: usize, start: Option<usize> },
     /// 19: `count` missiles created at the target, `size` the collision footprint of the path stop.
     Spray { count: usize, size: u8 },
+    /// 20: `count` missiles one after another, each at the next monster within `range` subtiles; the animation goes back by
+    /// `rollback` percent between two.
+    Volley { count: usize, other: usize, range: i32, rollback: i32 },
     Ring,
     Drop,
+    Spiral,
     /// 30: `cast` = the cltmissilec of the start function, `area` = the cursecenter at the target.
     Curse { cast: bool, area: bool },
 }
 
 impl CltDo for CltDoA {
     fn ids(&self) -> &'static [u32] {
-        &[FAN, SPRAY, RING, DROP, CURSE]
+        &[FAN, SPRAY, VOLLEY, BLADE, RING, DROP, CURSE, SPIRAL]
     }
 
     fn plan(&self, cx: &Ctx, func: u32) -> Result<Layer, String> {
         match func {
             FAN => fan_plan(cx),
             SPRAY => spray_plan(cx),
+            VOLLEY => volley_plan(cx),
+            BLADE => blade_plan(cx),
             RING => ring_plan(cx),
             DROP => drop_plan(cx),
             CURSE => curse_plan(cx),
+            SPIRAL => spiral_plan(cx),
             other => Err(format!("cltdofunc {other} is not a cltdo_a id")),
         }
     }
@@ -67,7 +78,12 @@ impl CltDo for CltDoA {
                 units
             }
             Shape::Spray { count, size } => spray_units(layer, plan, cast, *count, *size)?,
+            Shape::Volley { count, other, range, rollback } => volley_units(layer, plan, cast, (*count, *other), *range, *rollback)?,
             Shape::Ring => ring_units(layer, plan, cast)?,
+            Shape::Spiral => {
+                let launch = Launch { spiral: true, ..launch(0, cast.origin, cast.facing) };
+                fly(layer, plan, plan_at(layer, 0)?, cast, &launch, false)?
+            }
             Shape::Drop => fly(layer, plan, plan_at(layer, 0)?, cast, &launch(0, target_cell(cast), cast.facing), false)?,
             Shape::Curse { cast: flies, area } => curse_units(layer, plan, cast, *flies, *area)?,
         };
@@ -89,6 +105,9 @@ fn rule(func: u32) -> &'static str {
         FAN => "cltdofunc 17 Ama_MultiShotArrows (legacy client reconstruction): calc1 missiles fan across the target by the perpendicular rule, cltmissilea or (crossbow clip, HYPOTHESIS) cltmissileb, from the caster root",
         SPRAY => "cltdofunc 19 Ama_LinearMissileSpray (legacy client reconstruction): calc1 cltmissilea created at the target and aimed at 2 * target - caster on the charged-bolt linear path",
         RING => "cltdofunc 25 Nova (legacy client reconstruction): the 64-entry ring of cltmissilea from the caster at Vel + VelLev * lvl / 8 + cltcalc1",
+        VOLLEY => "cltdofunc 20: calc1 missiles, the first at the target and the next ones at the nearest monsters within aurarangecalc (HOST POLICY: the order), Param6 percent of the action time apart; cltmissilea or (crossbow clip) cltmissileb",
+        BLADE => "cltdofunc 22: cltmissile at the struck target for calc2 frames",
+        SPIRAL => "cltdofunc 35: cltmissilea from the caster out along path type 14",
         DROP => "cltdofunc 28 (legacy client reconstruction): cltmissilea created at the target cell at the release, its Range the missile clock",
         _ => "cltdofunc 30 Curse (legacy client reconstruction): cltmissilec from the caster toward the target as the cast starts (cltstfunc 18) and the cursecenter (pCltDoFunc 17) at the target when cltmissilea names the drop",
     }
@@ -142,7 +161,7 @@ fn layer_of(cx: &Ctx, func: u32, plans: Vec<MissilePlan>, shape: Shape) -> Resul
         }
     }
     layer.nums = match shape {
-        Shape::Fan { count, .. } | Shape::Spray { count, .. } => vec![count as i64],
+        Shape::Fan { count, .. } | Shape::Spray { count, .. } | Shape::Volley { count, .. } => vec![count as i64],
         _ => Vec::new(),
     };
     layer.plans = plans;
@@ -184,6 +203,41 @@ fn fan_plan(cx: &Ctx) -> Result<Layer, String> {
         plans.push(missile_plan(cx, c, 0)?);
     }
     layer_of(cx, FAN, plans, Shape::Fan { count, other, start })
+}
+
+/// 20: calc1 missiles, cltmissilea from a bow and cltmissileb from any other weapon.
+fn volley_plan(cx: &Ctx) -> Result<Layer, String> {
+    let (a, b) = (text(cx.skill, "cltmissilea"), text(cx.skill, "cltmissileb"));
+    if a.is_empty() {
+        return Err(format!("{}: cltdofunc 20 without cltmissilea", cx.name));
+    }
+    let mut plans = vec![missile_plan(cx, a, 0)?];
+    if !b.is_empty() && !b.eq_ignore_ascii_case(a) {
+        plans.push(missile_plan(cx, b, 0)?);
+    }
+    let (count, other) = (count_of(cx)?, plans.len() - 1);
+    let (range, rollback) = (calc(cx, "aurarangecalc")?, int(cx.skill, "Param6").unwrap_or(0).max(0));
+    layer_of(cx, VOLLEY, plans, Shape::Volley { count, other, range, rollback })
+}
+
+/// 22: cltmissile at the struck target, for calc2 frames.
+fn blade_plan(cx: &Ctx) -> Result<Layer, String> {
+    let name = text(cx.skill, "cltmissile");
+    if name.is_empty() {
+        return Err(format!("{}: cltdofunc 22 without cltmissile", cx.name));
+    }
+    let frames = calc(cx, "calc2")?;
+    let plan = MissilePlan { range_frames: frames.max(1) as f32, ..missile_plan(cx, name, 0)? };
+    layer_of(cx, BLADE, vec![plan], Shape::Drop)
+}
+
+/// 35: cltmissilea from the caster out along the spiral of Blessed Hammer.
+fn spiral_plan(cx: &Ctx) -> Result<Layer, String> {
+    let name = text(cx.skill, "cltmissilea");
+    if name.is_empty() {
+        return Err(format!("{}: cltdofunc 35 without cltmissilea", cx.name));
+    }
+    layer_of(cx, SPIRAL, vec![missile_plan(cx, name, 0)?], Shape::Spiral)
 }
 
 /// 19: calc1 cltmissilea (else cltmissile) created at the target; moving rows follow the charged-bolt linear path.
@@ -244,7 +298,7 @@ fn plan_at(layer: &Layer, index: usize) -> Result<&MissilePlan, String> {
 }
 
 fn launch(index: usize, anchor: [f32; 3], dir: [f32; 3]) -> Launch {
-    Launch { index, anchor, dir, delay_s: 0.0 }
+    Launch { index, anchor, dir, delay_s: 0.0, spiral: false }
 }
 
 /// The missile a start function creates when the cast begins, `out` subtiles from the caster toward the target.
@@ -273,6 +327,9 @@ fn fly(layer: &Layer, gp: &GenericPlan, mp: &MissilePlan, cast: &CastInput, laun
     if let Some((h, l)) = child {
         return h.spawn(l, gp, cast, launch);
     }
+    if launch.spiral && mp.vel > 0 {
+        return Ok(super::missdo::spiral_units(mp, cast, launch));
+    }
     if table && mp.accel != 0 {
         return Ok(mp.table_units(launch.anchor, launch.dir, Vec::new(), cast.release.time.max(0.0) + launch.delay_s, mp.range_s(), None));
     }
@@ -285,6 +342,39 @@ fn fan_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, count: usize, ot
     for (i, aim) in fan(world_cell(cast.origin), world_cell(cast.target), count as i32).into_iter().enumerate() {
         let dir = heading(cast.origin, cell_centre_world(aim, cast.origin[1])).unwrap_or(cast.facing);
         out.extend(fly(layer, gp, mp, cast, &launch(i, cast.origin, dir), false)?);
+    }
+    Ok(out)
+}
+
+/// Living monsters within `range` subtiles of `origin`, nearest first.
+fn monsters_near(origin: [f32; 3], range: i32) -> Vec<[f32; 3]> {
+    let mut near: Vec<(f32, [f32; 3])> = crate::map_external_units::with_external_units(|store| {
+        store.iter()
+            .filter(|(_, unit)| unit.mode.live() && unit.life > 0.0 && !crate::classfx::amazon::is_friendly_or_trap(&unit.monstats))
+            .map(|(_, unit)| ((unit.pos[0] - origin[0]).hypot(unit.pos[2] - origin[2]), unit.pos))
+            .filter(|&(distance, _)| distance <= range as f32 * 2.0)
+            .collect()
+    });
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.into_iter().map(|(_, pos)| pos).collect()
+}
+
+/// The aim of every missile of a volley: the target first, then the others in turn.
+fn volley_aims(target: [f32; 3], others: &[[f32; 3]], count: usize) -> Vec<[f32; 3]> {
+    let apart = |pos: &&[f32; 3]| (pos[0] - target[0]).hypot(pos[2] - target[2]) > 2.0;
+    let all: Vec<_> = std::iter::once(&target).chain(others.iter().filter(apart)).copied().collect();
+    all.iter().cycle().take(count).copied().collect()
+}
+
+fn volley_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, (count, other): (usize, usize), range: i32, rollback: i32) -> Result<Vec<EffectUnit>, String> {
+    let mp = plan_at(layer, if cast.clip.starts_with(CROSSBOW_CLIP) { other } else { 0 })?;
+    // A monster's cast comes without a clip, and the monsters around it are no targets.
+    let others = if cast.clip.is_empty() { Vec::new() } else { monsters_near(cast.origin, range) };
+    let step_s = cast.release.time.max(0.0) * rollback as f32 / 100.0;
+    let mut out = Vec::new();
+    for (i, aim) in volley_aims(cast.target, &others, count).into_iter().enumerate() {
+        let dir = heading(cast.origin, aim).unwrap_or(cast.facing);
+        out.extend(fly(layer, gp, mp, cast, &Launch { delay_s: i as f32 * step_s, ..launch(i, cast.origin, dir) }, false)?);
     }
     Ok(out)
 }
@@ -377,10 +467,11 @@ mod tests {
     use super::super::{audit, coverage, plan, FuncKind};
     use super::*;
     use crate::map_particles::cast::{Release, MISSILES_JSON, MISSILES_TXT, SKILLS_TXT};
+    use crate::map_particles::diablo::CLASSIC_HZ;
     use serde_json::json;
     use std::collections::BTreeMap;
 
-    const SKILL_HEAD: &str = "skill\t*Id\tsrvdofunc\tsrvmissile\tsrvmissilea\tcltdofunc\tcltmissilea\tcltmissileb\tcltmissilec\tcltcalc1\tcalc1\tParam1\tParam2\tcltstfunc";
+    const SKILL_HEAD: &str = "skill\t*Id\tsrvdofunc\tsrvmissile\tsrvmissilea\tcltdofunc\tcltmissilea\tcltmissileb\tcltmissilec\tcltcalc1\tcalc1\tParam1\tParam2\tcltstfunc\tcltmissile\tcalc2\taurarangecalc\tParam6";
     const MISSILE_HEAD: &str = "Missile\t*ID\tpSrvDoFunc\tpCltDoFunc\tVel\tVelLev\tRange\tAccel\tSize\tLight";
     const MISSILE_ROWS: [&str; 11] = [
         "basebolt\t1\t1\t\t10\t\t30\t\t1\t",
@@ -411,14 +502,18 @@ mod tests {
         p1: &'static str,
         p2: &'static str,
         start: u32,
+        clt: &'static str,
+        calc2: &'static str,
+        range: &'static str,
+        p6: &'static str,
     }
 
     impl S {
         fn row(&self) -> String {
             let base = if self.srvdo.is_empty() || self.srvdo == "0" { "basebolt" } else { "" };
             format!(
-                "t{id}\t{id}\t{srvdo}\t{base}\t{srva}\t{func}\t{a}\t{b}\t{c}\t{cc}\t{calc}\t{p1}\t{p2}\t{start}",
-                id = self.id, srvdo = self.srvdo, srva = self.srva, func = self.func, a = self.a, b = self.b, c = self.c, cc = self.cltcalc, calc = self.calc, p1 = self.p1, p2 = self.p2, start = self.start
+                "t{id}\t{id}\t{srvdo}\t{base}\t{srva}\t{func}\t{a}\t{b}\t{c}\t{cc}\t{calc}\t{p1}\t{p2}\t{start}\t{clt}\t{calc2}\t{range}\t{p6}",
+                id = self.id, srvdo = self.srvdo, srva = self.srva, func = self.func, a = self.a, b = self.b, c = self.c, cc = self.cltcalc, calc = self.calc, p1 = self.p1, p2 = self.p2, start = self.start, clt = self.clt, calc2 = self.calc2, range = self.range, p6 = self.p6
             )
         }
     }
@@ -490,9 +585,49 @@ mod tests {
     }
 
     #[test]
-    fn registers_exactly_the_five_ids_without_audit_findings() {
+    fn a_volley_shoots_one_missile_after_another() {
+        let s = S { id: 9001, func: 20, a: "fanarrow", b: "fanbolt", calc: "3", range: "35", p6: "25", ..S::default() };
+        let gp = resolve(&files(&[s], None, false), 9001, 1).unwrap();
+        // Without a clip it is a monster's: every missile goes at its target.
+        let units = gp.spawn(&cast("")).unwrap();
+        let arrows = of_program(&units, "fanarrow");
+        // A quarter of the half second to the action between two.
+        assert_eq!(arrows.iter().map(|u| u.delay_s).collect::<Vec<_>>(), [0.5, 0.625, 0.75]);
+        assert_eq!(of_program(&gp.spawn(&cast("xbw_a1")).unwrap(), "fanbolt").len(), 3);
+    }
+
+    #[test]
+    fn a_volley_takes_the_target_first_and_then_the_others_in_turn() {
+        let [target, near, far] = [[20.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 30.0]];
+        assert_eq!(volley_aims(target, &[near, [20.5, 0.0, 0.0], far], 5), [target, near, far, target, near]);
+        assert_eq!(volley_aims(target, &[], 2), [target, target]);
+    }
+
+    #[test]
+    fn the_blade_stands_at_the_target_for_calc2_frames() {
+        let s = S { id: 9001, func: 22, clt: "burst", calc2: "4+lvl", ..S::default() };
+        let units = resolve(&files(&[s], None, false), 9001, 6).unwrap().spawn(&cast("a1")).unwrap();
+        let blade = of_program(&units, "burst");
+        assert_eq!((blade.len(), blade[0].life_s, blade[0].delay_s), (1, 10.0 / CLASSIC_HZ, 0.5));
+        assert!((blade[0].anchor[0] - 20.0).abs() <= 1.0, "{:?}", blade[0].anchor);
+    }
+
+    #[test]
+    fn a_spiral_winds_out_from_the_caster() {
+        let s = S { id: 9001, func: 35, a: "fanarrow", ..S::default() };
+        let units = resolve(&files(&[s], None, false), 9001, 1).unwrap().spawn(&cast("sc")).unwrap();
+        let hammer = of_program(&units, "fanarrow")[0];
+        let at = |frame: f32| hammer.motion.path(frame / CLASSIC_HZ).0;
+        let radius = |frame| at(frame)[0].hypot(at(frame)[2]);
+        assert!(radius(10.0) > 0.0 && radius(10.0) < radius(45.0));
+        let headings: Vec<_> = [2.0, 12.0, 24.0, 40.0].map(|frame| hammer.motion.path(frame / CLASSIC_HZ).1).into();
+        assert!(headings.windows(2).all(|w| w[0][0] * w[1][0] + w[0][2] * w[1][2] < 0.99), "{headings:?}");
+    }
+
+    #[test]
+    fn registers_exactly_its_ids_without_audit_findings() {
         let (ids, refused) = coverage(FuncKind::CltDo);
-        for id in [17, 19, 25, 28, 30] {
+        for id in [17, 19, 20, 22, 25, 28, 30, 35] {
             assert!(ids.contains(&id), "{id}");
             assert!(refused.iter().all(|(r, _)| *r != id), "{id}");
         }

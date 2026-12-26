@@ -545,7 +545,7 @@ impl MissHit for Hits {
                     })
                 }).flatten();
                 if let Some((h, l)) = motion {
-                    let launch = super::Launch { index: placed_index, anchor: p.at, dir: p.dir, delay_s: launch_delay_s };
+                    let launch = super::Launch { index: placed_index, anchor: p.at, dir: p.dir, delay_s: launch_delay_s, spiral: false };
                     placed_index += 1;
                     let mut spawned = h.spawn(l, plan, hit.cast, &launch)?;
                     if out.is_empty() && !spawned.is_empty() {

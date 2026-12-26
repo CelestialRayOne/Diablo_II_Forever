@@ -353,6 +353,8 @@ pub(crate) struct Launch {
     pub(crate) anchor: [f32; 3],
     pub(crate) dir: [f32; 3],
     pub(crate) delay_s: f32,
+    /// Flies the outward spiral of Blessed Hammer (path type 14) instead of along `dir`.
+    pub(crate) spiral: bool,
 }
 
 /// One missile contact handed to the hit handlers; `delay_s` counts from the cast start.

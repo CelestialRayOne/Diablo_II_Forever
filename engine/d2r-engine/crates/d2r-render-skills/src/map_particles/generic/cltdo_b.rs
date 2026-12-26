@@ -559,7 +559,7 @@ fn lane_units(mp: &MissilePlan, cast: &CastInput, count: usize, random: bool) ->
             let mut seed = Seed { low: (t[0] as u32).wrapping_add(n as u32), high: PATH_HIGH_SEED };
             // SetMissilePathRandom keeps a lane straight when the first roll % 100 <= 19.
             if random && seed.roll() % 100 <= 0x13 {
-                return straight_units(mp, cast, &Launch { index: n, anchor: cast.origin, dir: cast.facing, delay_s: 0.0 });
+                return straight_units(mp, cast, &Launch { index: n, anchor: cast.origin, dir: cast.facing, delay_s: 0.0, spiral: false });
             }
             let path = waypoints(o, t, seed, lifetime);
             let positions = inner_positions(o, &path.points, stored, lifetime as usize).into_iter().map(|(p, _)| p).collect();
@@ -605,7 +605,7 @@ impl CltDo for Family {
         let mut out = Vec::new();
         for (index, place) in cfg.places(cast)?.into_iter().enumerate() {
             let mp = &layer.plans[place.plan];
-            let launch = Launch { index, anchor: place.anchor, dir: place.dir, delay_s: place.delay_s };
+            let launch = Launch { index, anchor: place.anchor, dir: place.dir, delay_s: place.delay_s, spiral: false };
             match motion_of(layer, &mp.missile) {
                 Some((h, l)) => out.extend(h.spawn(l, plan, cast, &launch)?),
                 None => {
@@ -629,8 +629,8 @@ const fn family(ids: &'static [u32], kind: Kind) -> Family {
     Family { ids, kind, refused: &[] }
 }
 
-/// 43 the leap of a monster: movement and height only. 103 War_Cleave: only a debug shape; the clip draws the sweep. 3 Ass_Melee_TargetValidate, 16 Ama_PlayDoSound, 21 Ama_Impale, 37 Pal_HolyBolt_Melee, 39 Bar_DoubleSwing_Sound, 45 Bar_Whirlwind_EndCollision, 46 Mon_ResetAnimSpeed, 47 Mon_AdvanceFrameMetrics, 49 Mon_SetSequenceFromCalc, 50 Mon_RemoveCollisionAtParam, 52 Mon_AdvanceFrameMetrics2, 59 Mon_ChargeAnim, 62 Mon_MeleeRepeat, 64 Mon_BaalTaunt_AnimCycle.
-static INERT: Family = family(&[3, 16, 21, 37, 39, 43, 45, 46, 47, 49, 50, 52, 59, 62, 64, 103], Kind::Inert);
+/// 38 and 40 the search of a corpse: the animation only. 43 the leap of a monster: movement and height only. 103 War_Cleave: only a debug shape; the clip draws the sweep. 3 Ass_Melee_TargetValidate, 16 Ama_PlayDoSound, 21 Ama_Impale, 37 Pal_HolyBolt_Melee, 39 Bar_DoubleSwing_Sound, 45 Bar_Whirlwind_EndCollision, 46 Mon_ResetAnimSpeed, 47 Mon_AdvanceFrameMetrics, 49 Mon_SetSequenceFromCalc, 50 Mon_RemoveCollisionAtParam, 52 Mon_AdvanceFrameMetrics2, 59 Mon_ChargeAnim, 62 Mon_MeleeRepeat, 64 Mon_BaalTaunt_AnimCycle.
+static INERT: Family = family(&[3, 16, 21, 37, 38, 39, 40, 43, 45, 46, 47, 49, 50, 52, 59, 62, 64, 103], Kind::Inert);
 /// 31 Nec_TargetedMissileAtParam, 33 Nec_PoisonExplosion, 79 EMon_MissileAtParamSP1: cltmissilea at the target coordinates.
 static AT_TARGET: Family = family(&[31, 33, 79], Kind::AtTarget { slots: &[0], overlay: false });
 /// 78 EMon_MissileAtParam, 91 the prisons of the uber bosses: cltmissilea and cltmissileb at the target coordinates.
