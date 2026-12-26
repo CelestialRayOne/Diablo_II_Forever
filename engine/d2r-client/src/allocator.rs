@@ -1,11 +1,11 @@
 //! The process allocator of the world client.
 //!
-//! Per-thread heaps avoid contention when loader threads allocate concurrently. The default allocator is
-//! rusty_alloc, a pure-Rust implementation of mimalloc v2.4.5 (`rusty_alloc-api` 2.7.0, MIT). It uses
-//! free-list-sharded pages and lock-free frees from other threads.
+//! The default is the system heap. The per-thread heaps of rusty_alloc, a pure-Rust implementation of mimalloc
+//! v2.4.5 (`rusty_alloc-api` 2.7.0, MIT), kept 840 MB committed beyond the live 1350 MB on the character screen with
+//! ESR: the many loader threads leave half-empty segments behind, and no purge setting gave them back.
 //!
-//! `D2R_ALLOC=system` selects the system heap and `D2R_ALLOC=rusty` selects rusty_alloc, the default.
-//! `D2R_MIMALLOC` stays as an alias for old scripts: `=0` is the system heap, any other value is the default.
+//! `D2R_ALLOC=system` selects the system heap, the default, and `D2R_ALLOC=rusty` selects rusty_alloc.
+//! `D2R_MIMALLOC` stays as an alias for old scripts: `=0` is the system heap, any other value is rusty_alloc.
 //! `D2R_ALLOC` wins when both are set. The choice is made once, by the first allocation of the process, and never
 //! changes (a block is always freed by the allocator that made it).
 //!
@@ -72,7 +72,7 @@ fn is_word(value: &[u16], word: &str) -> bool {
 
 /// The allocator for the two variables' values (`None`: not set, or longer than the read buffer).
 /// `D2R_ALLOC` wins: `system` is the system heap, `rusty` is rusty_alloc, and any other value is ignored.
-/// Otherwise `D2R_MIMALLOC=0` is the system heap. Everything else is rusty_alloc.
+/// Otherwise a `D2R_MIMALLOC` other than 0 is rusty_alloc. Everything else is the system heap.
 fn choose(alloc: Option<&[u16]>, legacy: Option<&[u16]>) -> u8 {
     match alloc {
         Some(v) if is_word(v, "system") => return SYSTEM,
@@ -80,8 +80,8 @@ fn choose(alloc: Option<&[u16]>, legacy: Option<&[u16]>) -> u8 {
         _ => {}
     }
     match legacy {
-        Some(v) if is_word(v, "0") => SYSTEM,
-        _ => RUSTY,
+        Some(v) if !is_word(v, "0") => RUSTY,
+        _ => SYSTEM,
     }
 }
 
@@ -140,7 +140,7 @@ pub fn census_on() -> bool {
 
 /// The allocator in use, for the start-up line and the join bench (`JOINBENCH allocator: ...`).
 pub fn name() -> &'static str {
-    if mode() & 3 == RUSTY { "rusty_alloc (D2R_ALLOC=system: the system heap)" } else { "system heap (D2R_ALLOC=system or D2R_MIMALLOC=0)" }
+    if mode() & 3 == RUSTY { "rusty_alloc (D2R_ALLOC=rusty)" } else { "system heap (D2R_ALLOC=rusty: rusty_alloc)" }
 }
 
 // SAFETY: every call goes to the one allocator chosen by the first allocation; both are sound global allocators. The
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn choice_table() {
         let (sys, rusty, zero, one, junk) = (w("system"), w("RUSTY"), w("0"), w("1"), w("mimalloc"));
-        assert_eq!(choose(None, None), RUSTY, "default");
+        assert_eq!(choose(None, None), SYSTEM, "default");
         assert_eq!(choose(Some(sys), None), SYSTEM);
         assert_eq!(choose(Some(w("System")), None), SYSTEM, "case-insensitive");
         assert_eq!(choose(Some(rusty), None), RUSTY);
@@ -252,9 +252,9 @@ mod tests {
         assert_eq!(choose(Some(rusty), Some(zero)), RUSTY, "D2R_ALLOC wins");
         assert_eq!(choose(Some(sys), Some(one)), SYSTEM, "D2R_ALLOC wins");
         assert_eq!(choose(Some(junk), Some(zero)), SYSTEM, "an unknown value falls through to the alias");
-        assert_eq!(choose(Some(junk), None), RUSTY, "an unknown value falls through to the default");
-        assert_eq!(choose(Some(w("systemx")), None), RUSTY, "whole word only");
-        assert_eq!(choose(Some(&[0x0130u16, 0x73][..]), None), RUSTY, "non-ASCII never matches");
+        assert_eq!(choose(Some(junk), None), SYSTEM, "an unknown value falls through to the default");
+        assert_eq!(choose(Some(w("rustyx")), None), SYSTEM, "whole word only");
+        assert_eq!(choose(Some(&[0x0130u16, 0x73][..]), None), SYSTEM, "non-ASCII never matches");
     }
 
     #[test]

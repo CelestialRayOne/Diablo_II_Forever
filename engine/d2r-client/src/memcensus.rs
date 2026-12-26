@@ -55,6 +55,8 @@ struct MemoryCounters {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcess() -> *mut c_void;
+    fn GetCurrentThread() -> *mut c_void;
+    fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
     fn VirtualQuery(addr: usize, mbi: *mut Mbi, len: usize) -> usize;
     fn K32QueryWorkingSet(p: *mut c_void, pv: *mut usize, cb: u32) -> i32;
     fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut MemoryCounters, cb: u32) -> i32;
@@ -227,24 +229,78 @@ fn module_path(base: usize) -> String {
     String::from_utf16_lossy(&name[..n.min(1024)])
 }
 
-/// `D2R_MEMCENSUS=<folder>`: a census of the running client there every `D2R_MEMCENSUS_S` seconds (5), once a scene is open.
+/// `D2R_MEMCENSUS=<folder>`: a census of the running client there every `D2R_MEMCENSUS_S` seconds (5), and at once when the
+/// process grew by `STEP` since the last one, and its size every 50 ms (`trace.csv`: seconds, private MB, live heap MB); the GPU part needs an open scene.
 pub fn start() {
+    const STEP: usize = 400 << 20;
     let Some(dir) = std::env::var_os("D2R_MEMCENSUS").map(std::path::PathBuf::from) else { return };
     let every = std::env::var("D2R_MEMCENSUS_S").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
     let began = std::time::Instant::now();
+    let Ok(mut trace) = std::fs::File::create(dir.join("trace.csv")) else { return };
     std::thread::spawn(move || {
+        use std::io::Write as _;
+        // SAFETY: the pseudo handle of this thread. A census of a loading client must not wait for the loaders.
+        unsafe { SetThreadPriority(GetCurrentThread(), 2) };
+        let (mut last, mut size) = (std::time::Instant::now(), 0);
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(every));
-            if let Some(device) = d2r_render::gpumem::device() {
-                let point = format!("{:04}", began.elapsed().as_secs());
-                println!("{}", write(&dir, &point, &device, "").unwrap_or_else(|e| e));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let now = counters().private;
+            let _ = writeln!(trace, "{:.2},{:.0},{}", began.elapsed().as_secs_f32(), mb(now as u64), d2r_client_core::heapcensus::live() >> 20);
+            size = size.min(now);
+            if last.elapsed().as_secs() < every && now < size + STEP {
+                continue;
             }
+            size = now;
+            let point = format!("{:06.1}", began.elapsed().as_secs_f32());
+            println!("{}", write(&dir, &point, d2r_render::gpumem::device().as_ref(), "").unwrap_or_else(|e| e));
+            last = std::time::Instant::now();
         }
     });
 }
 
+/// The live heap: its stacks in `heap-<point>.txt`, and one line for the census.
+fn heap(dir: &Path, point: &str) -> Result<String, String> {
+    let census = d2r_client_core::allocator::census_on();
+    let mut heap_line = String::from("heap census off (D2R_HEAPCENSUS unset)");
+    if census {
+        let s = d2r_client_core::heapcensus::snapshot();
+        let classes: Vec<String> = (0..8).map(|i| format!("{} {:.1} MB/{}", d2r_client_core::heapcensus::CLASS_NAMES[i], s.live_bytes[i] as f64 / MIB, s.live_count[i])).collect();
+        heap_line = format!("heap live {:.1} MB (peak {:.1}); by size class bytes/blocks: {}", s.total as f64 / MIB, s.peak as f64 / MIB, classes.join(", "));
+        // Stack file: module bases of every address.
+        let mut bases: BTreeMap<usize, String> = BTreeMap::new();
+        let mut seen: HashMap<usize, usize> = HashMap::new();
+        for st in &s.stacks {
+            for &a in &st.frames {
+                if let std::collections::hash_map::Entry::Vacant(e) = seen.entry(a) {
+                    let mut base = 0usize;
+                    // SAFETY: a code address of this process; the call only reads the loader's module list.
+                    unsafe { RtlPcToFileHeader(a, &mut base) };
+                    e.insert(base);
+                    if base != 0 {
+                        bases.entry(base).or_insert_with(|| module_path(base));
+                    }
+                }
+            }
+        }
+        let mut h = String::new();
+        let _ = writeln!(h, "I {} {} {}", s.interval, s.total, s.peak);
+        for (b, p) in &bases {
+            let _ = writeln!(h, "M {b:x} {p}");
+        }
+        for st in &s.stacks {
+            // Return addresses minus one fall into the calling instruction (as the sampler writes them).
+            let fr: Vec<String> = st.frames.iter().map(|a| format!("{:x}", a.saturating_sub(1))).collect();
+            let _ = writeln!(h, "S {} {} {} {}", st.estimate, st.samples, st.sampled_bytes, fr.join(";"));
+        }
+        std::fs::write(dir.join(format!("heap-{point}.txt")), h).map_err(|e| e.to_string())?;
+    }
+    Ok(heap_line)
+}
+
 /// Writes the census files of `point`; returns the one-line summary.
-pub fn write(dir: &Path, point: &str, device: &wgpu::Device, scene: &str) -> Result<String, String> {
+pub fn write(dir: &Path, point: &str, device: Option<&wgpu::Device>, scene: &str) -> Result<String, String> {
+    // First, while a loading client still holds what it held when the census was asked for.
+    let heap_line = heap(dir, point)?;
     let c = counters();
     let w = walk();
     let mut t = String::new();
@@ -296,48 +352,16 @@ pub fn write(dir: &Path, point: &str, device: &wgpu::Device, scene: &str) -> Res
     let _ = writeln!(t, "{}", d2r_client_core::allocator_trim::census());
     let _ = writeln!(t, "scene memory {scene}");
     let _ = writeln!(t, "{}", d2r_render::prepared::packaging::direct::session_census());
-    let census = d2r_client_core::allocator::census_on();
-    let mut heap_line = String::from("heap census off (D2R_HEAPCENSUS unset)");
-    if census {
-        let s = d2r_client_core::heapcensus::snapshot();
-        let classes: Vec<String> = (0..8).map(|i| format!("{} {:.1} MB/{}", d2r_client_core::heapcensus::CLASS_NAMES[i], s.live_bytes[i] as f64 / MIB, s.live_count[i])).collect();
-        heap_line = format!("heap live {:.1} MB (peak {:.1}); by size class bytes/blocks: {}", s.total as f64 / MIB, s.peak as f64 / MIB, classes.join(", "));
-        // Stack file: module bases of every address.
-        let mut bases: BTreeMap<usize, String> = BTreeMap::new();
-        let mut seen: HashMap<usize, usize> = HashMap::new();
-        for st in &s.stacks {
-            for &a in &st.frames {
-                if let std::collections::hash_map::Entry::Vacant(e) = seen.entry(a) {
-                    let mut base = 0usize;
-                    // SAFETY: a code address of this process; the call only reads the loader's module list.
-                    unsafe { RtlPcToFileHeader(a, &mut base) };
-                    e.insert(base);
-                    if base != 0 {
-                        bases.entry(base).or_insert_with(|| module_path(base));
-                    }
-                }
-            }
-        }
-        let mut h = String::new();
-        let _ = writeln!(h, "I {} {} {}", s.interval, s.total, s.peak);
-        for (b, p) in &bases {
-            let _ = writeln!(h, "M {b:x} {p}");
-        }
-        for st in &s.stacks {
-            // Return addresses minus one fall into the calling instruction (as the sampler writes them).
-            let fr: Vec<String> = st.frames.iter().map(|a| format!("{:x}", a.saturating_sub(1))).collect();
-            let _ = writeln!(h, "S {} {} {} {}", st.estimate, st.samples, st.sampled_bytes, fr.join(";"));
-        }
-        std::fs::write(dir.join(format!("heap-{point}.txt")), h).map_err(|e| e.to_string())?;
-    }
     let _ = writeln!(t, "{heap_line}");
-    let info = device.adapter_info();
-    let vram = d2r_render::vram_tracking::query(info.vendor, info.device);
-    let _ = writeln!(t, "adapter {} ({:?}); DXGI local video memory usage {} budget {}", info.name, info.device_type, vram.map_or("?".into(), |v| format!("{:.1} MB", mb(v.usage))), vram.map_or("?".into(), |v| format!("{:.1} MB", mb(v.budget))));
-    let counts = d2r_render::gpumem::counts(device);
-    let _ = writeln!(t, "{}", d2r_render::gpumem::counts_line(0., &counts, None));
+    if let Some(device) = device {
+        let info = device.adapter_info();
+        let vram = d2r_render::vram_tracking::query(info.vendor, info.device);
+        let _ = writeln!(t, "adapter {} ({:?}); DXGI local video memory usage {} budget {}", info.name, info.device_type, vram.map_or("?".into(), |v| format!("{:.1} MB", mb(v.usage))), vram.map_or("?".into(), |v| format!("{:.1} MB", mb(v.budget))));
+        let counts = d2r_render::gpumem::counts(device);
+        let _ = writeln!(t, "{}", d2r_render::gpumem::counts_line(0., &counts, None));
+    }
     let mut gpu_line = String::from("wgpu allocator report unavailable");
-    if let Some(r) = device.generate_allocator_report() {
+    if let Some(r) = device.and_then(|d| d.generate_allocator_report()) {
         let mut csv = String::from("label,owner,size,block,block_size,dedicated\n");
         let mut owners: BTreeMap<String, Owner> = BTreeMap::new();
         let (mut ded_n, mut ded_b) = (0u64, 0u64);

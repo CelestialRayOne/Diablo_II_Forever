@@ -558,7 +558,7 @@ fn bench(list: &[String]) -> Result<(), String> {
     // mem-footprint 1212: the memory census at a named point (between frames, untimed).
     let census = |point: &str, host: &WorldScene| {
         if a.census.iter().any(|p| p == point) {
-            match crate::memcensus::write(&a.out, point, &device, &host.mem_status()) {
+            match crate::memcensus::write(&a.out, point, Some(&device), &host.mem_status()) {
                 Ok(line) => println!("FRAMEBENCH {line}"),
                 Err(e) => println!("FRAMEBENCH census {point} failed: {e}"),
             }
