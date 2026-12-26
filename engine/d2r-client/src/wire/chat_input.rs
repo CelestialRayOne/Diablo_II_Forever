@@ -157,6 +157,8 @@ pub enum ClientCommand {
     ToggleDetails,
     ToggleNoPickup,
     Help,
+    /// `/model <id>`, `/model off`, or no word for the list.
+    HeroModel(String),
     Reply { text: String },
     ReplyUsage,
     SetPlayers(PlayersScaling),
@@ -178,6 +180,9 @@ pub fn parse_client_command(typed: &str) -> Option<ClientCommand> {
     }
     if line.eq_ignore_ascii_case("/nopickup") {
         return Some(ClientCommand::ToggleNoPickup);
+    }
+    if let Some((command, words)) = line.split_once(' ').or(Some((line, ""))) && command.eq_ignore_ascii_case("/model") {
+        return Some(ClientCommand::HeroModel(words.to_owned()));
     }
     if line.eq_ignore_ascii_case("/help") || line == "/?" {
         return Some(ClientCommand::Help);
@@ -397,6 +402,8 @@ mod tests {
     fn client_slash_commands_parse_fps_nopickup_help_and_reply() {
         assert_eq!(parse_client_command("/fps"), Some(ClientCommand::ToggleFps));
         assert_eq!(parse_client_command("  /FrameRate"), Some(ClientCommand::ToggleFps));
+        assert_eq!(parse_client_command("/Model old_knight"), Some(ClientCommand::HeroModel("old_knight".into())));
+        assert_eq!(parse_client_command("/models"), None);
         assert_eq!(parse_client_command("/nopickup"), Some(ClientCommand::ToggleNoPickup));
         assert_eq!(parse_client_command("/help"), Some(ClientCommand::Help));
         assert_eq!(parse_client_command("/?"), Some(ClientCommand::Help));

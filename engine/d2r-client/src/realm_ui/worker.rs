@@ -374,7 +374,7 @@ pub enum Cmd {
     /// Reconcile the offline roster without retrying a previous write.
     RefreshWarlocks { generation: u64 },
     /// Consume the native offline worker's single-use offer. Never sent to MCP.
-    CreateWarlock { generation: u64, profile: d2_gs::d2r::Profile, name: String, class: u8, edition: u8 },
+    CreateWarlock { generation: u64, profile: d2_gs::d2r::Profile, name: String, class: u8, edition: u8, model: Option<String> },
     DeleteCharacter(String),
     ConvertCharacter(String),
     /// MCP_CHARLOGON

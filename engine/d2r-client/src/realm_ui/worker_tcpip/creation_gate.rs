@@ -187,6 +187,7 @@ impl Panel {
             name,
             class,
             edition,
+            ..
         }) = f.outbox.pop()
         else {
             panic!("expected exactly one native command");

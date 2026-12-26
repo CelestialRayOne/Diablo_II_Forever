@@ -333,6 +333,7 @@ impl Frontend {
             }
             Step::Back | Step::Refused => self.leave_warlock_form(),
             Step::Queued => {
+                let model = form.model();
                 self.leave_warlock_form();
                 let Some(request) = &self.warlock.pending else { return };
                 self.send(Cmd::CreateWarlock {
@@ -341,6 +342,7 @@ impl Frontend {
                     name: request.name.clone(),
                     class: request.class,
                     edition: request.edition,
+                    model,
                 });
             }
         }
@@ -374,6 +376,7 @@ impl Frontend {
             name: request.name.clone(),
             class: CLASS,
             edition: game_version::WARLOCK,
+            model: None,
         });
         Ok(true)
     }
@@ -870,6 +873,7 @@ mod tests {
             name: DRAFT.into(),
             class: CLASS,
             edition: 3,
+            model: None,
         });
         ready(&mut f, 9, None);
         assert!(!f.busy && !f.warlock.waiting());
@@ -1026,7 +1030,7 @@ mod tests {
         assert!(f.busy && f.warlock.waiting() && f.warlock.token.is_none());
         assert_eq!((f.screen, f.create.class), (Screen::Select, None));
         assert!(matches!(f.outbox.as_slice(),
-            [Cmd::CreateWarlock { generation: 9, profile, name, class: 7, edition: 3 }] if *profile == PROFILE && name == DRAFT));
+            [Cmd::CreateWarlock { generation: 9, profile, name, class: 7, edition: 3, model: None }] if *profile == PROFILE && name == DRAFT));
         f.outbox.clear();
         f.reply(Reply::WarlockCreated {
             generation: 9,

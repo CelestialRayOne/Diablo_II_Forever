@@ -182,7 +182,7 @@ use d2r_ui::stash_panel::{GoldTransfer, StashEvent, StashFrame, StashLayout, Sta
 
 /// Inventory and Cube feedback styling is unresolved. Stash follows its original act palette separately.
 const PLACEMENT_FEEDBACK_STYLE: Option<d2r_ui::inventory::FeedbackStyle> = None;
-pub(crate) const IN_GAME_HELP: &str = "Commands: /g <msg>, /global on|off, /fps, /nopickup, /w <name> <msg>, /r <msg>, !overhead, /help";
+pub(crate) const IN_GAME_HELP: &str = "Commands: /g <msg>, /global on|off, /fps, /nopickup, /model <name>|off, /w <name> <msg>, /r <msg>, !overhead, /help";
 use d2r_ui::ui::{Input, Ui};
 use d2r_ui::vendor_panel::VendorInput;
 #[cfg(test)]
@@ -18124,6 +18124,7 @@ fn run_client_command(ui: &mut UiState, actions: &ActionSender, command: crate::
             }
             IN_GAME_HELP.to_owned()
         }
+        ClientCommand::HeroModel(words) => crate::mods::hero_models::command(&words),
         ClientCommand::SetPlayers(scaling) => {
             write_store_players_scaling(&ui.overlay.options.store, scaling);
             ui.last_difficulty_scaling = Some(scaling);

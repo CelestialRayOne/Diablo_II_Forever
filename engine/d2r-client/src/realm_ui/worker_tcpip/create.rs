@@ -35,6 +35,8 @@ pub(super) struct Creator {
     // Keep the scanner that proved readiness. It owns the pinned roots,
     // optional leaf presence, working directory and exact bounded images.
     offer: Option<(u64, Roots)>,
+    /// The hero model the next new character gets.
+    pub(super) model: Option<String>,
 }
 
 impl Creator {
@@ -280,7 +282,7 @@ impl Creator {
     }
 
     fn publish(
-        &self,
+        &mut self,
         worker: &mut Tcpip,
         root: Roots,
         profile: Profile,
@@ -317,6 +319,7 @@ impl Creator {
             let writer = self.writer.as_ref().ok_or(UNAVAILABLE)?;
             create_new::native_character(root.directory(), writer, class, edition, request, || root.refresh())?
         };
+        crate::mods::hero_models::keep(&slot, self.model.take().as_deref());
         let confirm = || -> Result<CreatedWarlock, String> {
             let saves = reconcile(&worker.listed, root.read()?, &name, class, edition, &slot)?;
             let created = CreatedWarlock {
@@ -413,10 +416,10 @@ mod tests {
             realm_proof_tls: Default::default(),
         };
         Tcpip {
+            program: std::path::PathBuf::new(),
             warm: Warm::new(Spawner(config), Duration::from_secs(1)),
             saves: Saves::In(dirs),
             listed: Vec::new(),
-            program: std::path::PathBuf::new(),
             returns: GameReturns::default(),
             game: None,
         }
@@ -798,6 +801,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         assert_eq!(fs::read_dir(&primary).unwrap().count(), 0);
 
+        creator.model = Some("old_knight".into());
         creator.submit(&mut t, second, profile, "QaHero".into(), CLASS, WARLOCK, &tx);
         let Reply::WarlockCreated {
             generation,
@@ -809,6 +813,11 @@ mod tests {
         assert_eq!(generation, second);
         assert_eq!(created.name, "QaHero");
         assert_eq!(created.rows, rows(&t.listed));
+        // The hero's model is kept with him, and the next hero does not get it.
+        let new = &t.listed.iter().find(|c| c.row.name == "QaHero").unwrap().path;
+        assert_eq!(crate::mods::hero_models::kept(new).as_deref(), Some("old_knight"));
+        assert!(creator.model.is_none());
+        crate::mods::hero_models::keep(new, None);
         assert_eq!(created.looks.len(), 1);
         assert_eq!((&created.looks[0].name, created.looks[0].class), (&created.name, CLASS));
         assert_eq!(t.listed.len(), 1);

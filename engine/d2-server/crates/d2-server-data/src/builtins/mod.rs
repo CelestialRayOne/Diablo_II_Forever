@@ -12,13 +12,14 @@ use d2_mod::{BuiltinPluginRegistry, ModConfig, ModPlugin};
 pub mod belt_refill;
 pub mod combat_telemetry;
 pub mod dev_menu;
+pub mod hero_models;
 pub mod player_pages;
 pub mod stash_send;
 pub mod stash_tabs;
 pub mod vendor_refresh;
 
 /// Registered builtin names in registration order.
-pub const BUILTIN_NAMES: [&str; 7] = [
+pub const BUILTIN_NAMES: [&str; 8] = [
     player_pages::PLAYER_PAGES_NAME,
     stash_tabs::STASH_TABS_NAME,
     stash_send::STASH_SEND_NAME,
@@ -26,6 +27,7 @@ pub const BUILTIN_NAMES: [&str; 7] = [
     vendor_refresh::VENDOR_REFRESH_NAME,
     combat_telemetry::COMBAT_TELEMETRY_NAME,
     dev_menu::DEV_MENU_NAME,
+    hero_models::HERO_MODELS_NAME,
 ];
 
 /// The `[config]` tables of the loaded mod packages, keyed by mod id.
@@ -78,7 +80,7 @@ impl BuiltinConfigStore {
 /// Makes every builtin available to `builtin_plugin` lookups; instantiated only when a mod names it.
 pub fn register_all(registry: &mut BuiltinPluginRegistry, store: &Arc<BuiltinConfigStore>) {
     type Factory = fn(Arc<BuiltinConfigStore>) -> Box<dyn ModPlugin>;
-    let builtins: [(&str, Factory); 7] = [
+    let builtins: [(&str, Factory); 8] = [
         (player_pages::PLAYER_PAGES_NAME, player_pages::create),
         (stash_tabs::STASH_TABS_NAME, stash_tabs::create),
         (stash_send::STASH_SEND_NAME, stash_send::create),
@@ -86,6 +88,7 @@ pub fn register_all(registry: &mut BuiltinPluginRegistry, store: &Arc<BuiltinCon
         (vendor_refresh::VENDOR_REFRESH_NAME, vendor_refresh::create),
         (combat_telemetry::COMBAT_TELEMETRY_NAME, combat_telemetry::create),
         (dev_menu::DEV_MENU_NAME, dev_menu::create),
+        (hero_models::HERO_MODELS_NAME, hero_models::create),
     ];
     for (name, create) in builtins {
         let store = Arc::clone(store);

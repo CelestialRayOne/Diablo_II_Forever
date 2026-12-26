@@ -153,7 +153,16 @@ mod looks;
 
 /// One stage hero for every listed save, in row order, including empty equipment previews.
 pub(in crate::realm_ui) fn local_looks(saves: &[LocalCharacter]) -> Vec<super::Look> {
-    saves.iter().map(looks::look).collect()
+    with_models(saves, saves.iter().map(looks::look).collect())
+}
+
+/// The character screen shows the model a hero has in the game.
+fn with_models(saves: &[LocalCharacter], mut looks: Vec<super::Look>) -> Vec<super::Look> {
+    for (save, look) in saves.iter().zip(&mut looks) {
+        let kept = crate::mods::hero_models::kept(&save.path);
+        crate::mods::hero_models::dress(&mut look.worn, kept);
+    }
+    looks
 }
 
 // Never attach a checkpoint, a partial transfer or a failed join to a roster.
@@ -354,15 +363,6 @@ fn choose_inner(listed: &[LocalCharacter], saves: &[LocalCharacter], name: &str,
 
 /// Recheck against the validated upload selected by choose(). The server makes
 /// the final decision. A change to the roster can never turn an opt-out on.
-fn host_spec(c: &LocalCharacter, difficulty: u8, choice: HostChoice, requested: bool) -> HostSpec {
-    let classic = match c.native_edition {
-        Some(edition) => edition == d2_save::d2r::game_version::CLASSIC,
-        None => !c.row.expansion,
-    };
-    let native_creator = c.native_edition.map(|_| NativeCreator {
-        name: c.row.name.clone(),
-        terror_zones: !classic
-            && requested
 /// What strangers read about the game in the public list. Not the password, only that there is one.
 fn listed_game(c: &LocalCharacter, difficulty: u8, door: &d2_gs::d2r_door::Host) -> d2_mod::game_list::Game {
     let (mod_name, version) = own_games::origin::playing();
@@ -384,6 +384,15 @@ fn listed_game(c: &LocalCharacter, difficulty: u8, door: &d2_gs::d2r_door::Host)
 /// How many players a public game takes.
 const SEATS: u8 = 8;
 
+fn host_spec(c: &LocalCharacter, difficulty: u8, choice: HostChoice, requested: bool) -> HostSpec {
+    let classic = match c.native_edition {
+        Some(edition) => edition == d2_save::d2r::game_version::CLASSIC,
+        None => !c.row.expansion,
+    };
+    let native_creator = c.native_edition.map(|_| NativeCreator {
+        name: c.row.name.clone(),
+        terror_zones: !classic
+            && requested
             && c.terror_difficulties().is_some_and(|d| d.get(usize::from(difficulty)) == Some(&true)),
         wide_item_drop: tcpip::wide_item_drop(),
     });
@@ -420,6 +429,7 @@ impl<L: server::Launch> Tcpip<L> {
         sink.set_session_policy(policy);
         let name = c.row.name.clone();
         open::offer(OpenGame { address: *address.ip(), port: address.port(), character: name.clone(), save: Arc::new(save), sink: sink.clone() });
+        crate::mods::hero_models::plays(&c.path);
         let generation = self.returns.handoff(game);
         self.game = Some(OpenRun { sink, selected: c.clone(), hosted });
         let ticket = GameTicket {
@@ -456,6 +466,7 @@ impl<L: server::Launch> Tcpip<L> {
         let door = tcpip::door(choice.public, c.row.level);
         // The host's own hero joins as any other.
         tcpip::bring_password(&door.password, c.row.level);
+        let shown = door.clone();
         self.warm.set_door(door);
         let started = std::time::Instant::now();
         let hosted = match self.warm.host(&spec, &mut status) {
@@ -466,7 +477,6 @@ impl<L: server::Launch> Tcpip<L> {
             self.warm.stop_host(&hosted.id, StopPlan::PUBLIC);
             return failure(format!("The game server listens on {}, not an IPv4 address.", hosted.addr));
         };
-        let shown = door.clone();
         eprintln!("tcpip-ui: game {} listening on {} after {} ms", hosted.id, hosted.addr, started.elapsed().as_millis());
         let plan = if choice.public { StopPlan::PUBLIC } else { StopPlan::PRIVATE };
         let local = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port);
@@ -479,6 +489,7 @@ impl<L: server::Launch> Tcpip<L> {
             if let Some(outside) = outside.as_ref().ok().filter(|at| own_games::router::reachable(*at.ip())) {
                 own_games::announce(Some(*outside));
             }
+            let _ = router.send(outside.map_or_else(Router::Closed, Router::Open));
         })).flatten();
         let _watch = choice.public.then(|| {
             let watched = Hosted {
@@ -497,7 +508,6 @@ impl<L: server::Launch> Tcpip<L> {
     fn copy_saves(&self, c: &LocalCharacter) {
         #[cfg(d2r_world_host)]
         let stash = c.native_edition.and_then(|edition| open::stash_path(&c.path, edition, c.row.hardcore));
-            let _ = router.send(outside.map_or_else(Router::Closed, Router::Open));
         #[cfg(not(d2r_world_host))]
         let stash: Option<PathBuf> = None;
         own_games::backups::before_game(&c.path, stash.as_deref());
@@ -545,6 +555,7 @@ impl<L: server::Launch> Tcpip<L> {
         }
         own_games::maps::forget(&c.path);
         own_games::origin::forget(&c.path);
+        crate::mods::hero_models::keep(&c.path, None);
         eprintln!("tcpip-ui: deleted character {:?} ({})", c.row.name, c.path.display());
         let listed = self.saves.read();
         let looks = local_looks(&listed);
@@ -1162,7 +1173,8 @@ fn run(mut t: Tcpip, rx: Receiver<Cmd>, tx: Sender<Reply>) {
                 creator.ready(&t, &tx);
             }
             Ok(Cmd::RefreshWarlocks { generation }) => creator.refresh(&mut t, generation, &tx),
-            Ok(Cmd::CreateWarlock { generation, profile, name, class, edition }) => {
+            Ok(Cmd::CreateWarlock { generation, profile, name, class, edition, model }) => {
+                creator.model = model;
                 creator.submit(&mut t, generation, profile, name, class, edition, &tx);
             }
             Ok(Cmd::DeleteCharacter(name)) => {
@@ -1852,6 +1864,7 @@ mod hosted_accounting_tests {
             fs::write(&slot, game.save.as_slice()).unwrap();
             let sends = if matches!(local, Local::Joined | Local::ReusedMissing) { 2 } else { 1 };
             let mut worker = Tcpip {
+                program: std::path::PathBuf::new(),
                 warm: Warm::new(
                     Script {
                         player,
@@ -1864,7 +1877,6 @@ mod hosted_accounting_tests {
                 saves: Saves::In(vec![]),
                 listed: vec![],
                 returns: GameReturns::default(),
-                program: std::path::PathBuf::new(),
                 game: None,
             };
             let spec = HostSpec {
@@ -1894,6 +1906,7 @@ mod hosted_accounting_tests {
                 sink: game.sink.clone(),
                 selected,
                 hosted: Some(HostedRun {
+                    _watch: None,
                     id: hosted.id.clone(),
                     plan: StopPlan::PUBLIC,
                     character: game.character.clone(),
@@ -1906,7 +1919,6 @@ mod hosted_accounting_tests {
             let checksum = d2_save::save_header::checksum(&updated);
             updated[12..16].copy_from_slice(&checksum.to_le_bytes());
             let expected = if joined {
-                    _watch: None,
                 game.sink.left();
                 for part in d2_gs::open_game::return_parts(&updated) {
                     game.sink.frame(&ServerMessage::SavePart(part).encode());

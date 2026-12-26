@@ -118,7 +118,7 @@ fn empty_primary_cancel_and_retry(build: u32) {
     panel.click(&mut front, "Warlock", "");
     panel.click(&mut front, "ToGame", "Retry");
     assert!(matches!(front.outbox.as_slice(),
-        [Cmd::CreateWarlock { generation, profile: p, name, class: 7, edition: 3 }]
+        [Cmd::CreateWarlock { generation, profile: p, name, class: 7, edition: 3, model: None }]
             if *generation == next && *p == profile && name == "Retry"));
     assert!(front.busy && front.warlock.waiting());
     assert!(rx.try_recv().is_err());

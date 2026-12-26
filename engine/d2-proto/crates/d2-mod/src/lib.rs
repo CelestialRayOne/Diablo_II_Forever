@@ -15,6 +15,7 @@ pub mod confined_fs;
 pub mod custom_table;
 pub mod data_patch;
 pub mod game_list;
+pub mod hero_models;
 pub mod hooks;
 pub mod manager;
 pub mod net;

@@ -89,12 +89,13 @@ impl<'a> ReturnScan<'a> {
                     look(save)
                 })
                 .collect();
+            let looks = super::with_models(&self.saves, looks);
             return (self.saves, looks);
         }
 
         #[cfg(not(d2r_world_host))]
         let _ = previous;
-        let looks = super::returned_looks(&self.saves, self.finished);
+        let looks = super::with_models(&self.saves, super::returned_looks(&self.saves, self.finished));
         (self.saves, looks)
     }
 }
@@ -720,8 +721,8 @@ mod tests {
                 realm_proof_tls: Default::default(),
             };
             let mut worker = Tcpip {
-                warm: Warm::new(Spawner(config), Duration::ZERO),
                 program: std::path::PathBuf::new(),
+                warm: Warm::new(Spawner(config), Duration::ZERO),
                 saves: self.clone(),
                 listed: previous.to_vec(),
                 returns: GameReturns::default(),
@@ -1377,8 +1378,8 @@ mod tests {
             realm_proof_tls: Default::default(),
         };
         let mut worker = Tcpip {
-            warm: Warm::new(Spawner(config), Duration::ZERO),
             program: std::path::PathBuf::new(),
+            warm: Warm::new(Spawner(config), Duration::ZERO),
             saves: Saves::In(vec![dir.clone()]),
             listed: Vec::new(),
             returns: GameReturns::default(),

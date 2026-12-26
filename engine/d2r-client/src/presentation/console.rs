@@ -41,6 +41,7 @@ const HERE: &[(&str, &str, &str)] = &[
     ("fps", "", "shows or hides the frame rate"),
     ("details", "", "shows or hides frame times, the place and the units around"),
     ("nopickup", "", "turns picking up on or off"),
+    ("model", "<name>|off", "gives your hero another model, or lists them"),
     ("players", "<1-8 or auto>", "monsters as strong as for this many players"),
     ("say", "<text>", "says the text in the game"),
 ];
@@ -239,8 +240,8 @@ impl Console {
                 Ok(listed(rules.map(|(rule, plain, here)| format!("{rule}: {here} (plain game: {plain})")), "The mod changes no such rule."))
             }
             "say" if !rest.is_empty() => return self.send(rest),
-            "fps" | "details" | "nopickup" | "players" => match parse_client_command(&format!("/{command} {rest}").trim_end().to_owned()) {
-                Some(done @ (ClientCommand::ToggleFps | ClientCommand::ToggleDetails | ClientCommand::ToggleNoPickup | ClientCommand::SetPlayers(_))) => return Effect::Client(done),
+            "fps" | "details" | "nopickup" | "players" | "model" => match parse_client_command(&format!("/{command} {rest}").trim_end().to_owned()) {
+                Some(done @ (ClientCommand::ToggleFps | ClientCommand::ToggleDetails | ClientCommand::ToggleNoPickup | ClientCommand::SetPlayers(_) | ClientCommand::HeroModel(_))) => return Effect::Client(done),
                 _ => Err(usage(&command)),
             },
             _ if SERVER.iter().any(|c| c.0 == command) => return self.send(&format!("/{command} {rest}").trim_end().to_owned()),

@@ -11082,7 +11082,11 @@ impl PlayNetwork {
                         })),
                         movement: Some(net.movement.with_settlement_observation(movement_view)),
                         others: Some(others_view),
-                        local_worn: world.player_id.map(|id| movement::others::worn_of(&world.items, id)),
+                        local_worn: world.player_id.map(|id| {
+                            let mut worn = movement::others::worn_of(&world.items, id);
+                            crate::mods::hero_models::dress(&mut worn, crate::mods::hero_models::own());
+                            worn
+                        }),
                         item_requirements,
                         // Identified town NPCs for the non-combat pointer path (`crate::npc_pick`); empty outside town.
                         town_npcs,
