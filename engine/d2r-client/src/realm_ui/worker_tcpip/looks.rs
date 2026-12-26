@@ -973,6 +973,7 @@ mod tests {
             expansion: true,
             ladder: true,
             title: None,
+            mods: Default::default(),
         };
         let mut bytes = [0; 403];
         bytes[..4].copy_from_slice(&d2_save::save_header::MAGIC);

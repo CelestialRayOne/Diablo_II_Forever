@@ -10,7 +10,8 @@ use d2r_ui::ui::Ui;
 use serde_json::Value;
 
 use super::chat_box::{ChatBox, ChatKey};
-use crate::wire::chat_input::{ClientCommand, parse_client_command, server_command};
+use crate::notices;
+use crate::wire::chat_input::{ClientCommand, mod_commands, parse_client_command, server_command};
 use crate::wire::chat_view::MessageLine;
 use crate::wire::commands::WireCommand;
 
@@ -35,7 +36,10 @@ const HERE: &[(&str, &str, &str)] = &[
     ("set", "<option> <value>", "changes an option and keeps it"),
     ("areas", "[text]", "lists the areas with their numbers"),
     ("id", "", "shows the code others type to join this game"),
+    ("notices", "", "shows what happened around the games"),
+    ("rules", "[text]", "lists the rules the mod changes"),
     ("fps", "", "shows or hides the frame rate"),
+    ("details", "", "shows or hides frame times, the place and the units around"),
     ("nopickup", "", "turns picking up on or off"),
     ("players", "<1-8 or auto>", "monsters as strong as for this many players"),
     ("say", "<text>", "says the text in the game"),
@@ -54,6 +58,9 @@ const SERVER: &[(&str, &str, &str)] = &[
     ("level", "<number>", "raises the level"),
     ("respec", "", "gives all points back"),
     ("killall", "", "kills the monsters around"),
+    ("dummy", "[monster number]", "makes a monster that stands still and lives on, then tells what your hits did"),
+    ("hits", "", "tells what hit your hero since you last asked"),
+    ("newgame", "", "the host starts again on a new map and asks the others to follow"),
 ];
 
 /// What a command asks of the window.
@@ -168,7 +175,9 @@ impl Console {
         let start = typed.rfind(' ').map_or(0, |i| i + 1);
         let word = typed[start..].to_ascii_lowercase();
         let all: Vec<String> = match typed[..start].split_whitespace().collect::<Vec<_>>()[..] {
-            [] | ["help"] => HERE.iter().chain(SERVER).map(|c| c.0.to_owned()).collect(),
+            [] | ["help"] => {
+                HERE.iter().chain(SERVER).map(|c| c.0.to_owned()).chain(mod_commands().into_iter().map(|c| c.0)).collect()
+            }
             ["get" | "set" | "options"] => facts.options.defs().iter().map(|d| d.id.to_owned()).collect(),
             ["set", id] => facts.options.defs().iter().find(|d| d.id == id).map(values).unwrap_or_default(),
             ["cheats"] => vec!["on".into(), "off".into()],
@@ -201,7 +210,7 @@ impl Console {
                 self.output.clear();
                 return Effect::None;
             }
-            "options" => Ok(listed(facts.options.defs().iter().filter(|d| d.id.contains(rest)).map(|d| format!("{} = {}", d.id, shown(&facts.options.get(d.id)))))),
+            "options" => Ok(listed(facts.options.defs().iter().filter(|d| d.id.contains(rest)).map(|d| format!("{} = {}", d.id, shown(&facts.options.get(d.id)))), NOTHING)),
             "get" => find(facts.options, rest).map(|d| format!("{} = {} ({})", d.id, shown(&facts.options.get(d.id)), values(d).join(", "))),
             "set" => {
                 let (id, value) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -216,15 +225,26 @@ impl Console {
             "areas" => {
                 let rest = rest.to_lowercase();
                 let named = (1..=u16::MAX).filter_map(|id| (facts.areas)(id).map(|name| (id, name)));
-                Ok(listed(named.filter(|(_, name)| name.to_lowercase().contains(&rest)).map(|(id, name)| format!("{id}  {name}"))))
+                Ok(listed(named.filter(|(_, name)| name.to_lowercase().contains(&rest)).map(|(id, name)| format!("{id}  {name}")), NOTHING))
             }
             "id" => Ok(facts.game_id.clone().unwrap_or_else(|| "Nobody can join this game by a code.".into())),
+            "notices" => {
+                let all = notices::all();
+                notices::mark_read();
+                Ok(listed(all.iter().rev().map(|n| format!("{}: {}", n.level.name(), n.text)), "Nothing happened yet."))
+            }
+            "rules" => {
+                let rest = rest.to_lowercase();
+                let rules = notices::rules().into_iter().filter(|(rule, ..)| rule.to_lowercase().contains(&rest));
+                Ok(listed(rules.map(|(rule, plain, here)| format!("{rule}: {here} (plain game: {plain})")), "The mod changes no such rule."))
+            }
             "say" if !rest.is_empty() => return self.send(rest),
-            "fps" | "nopickup" | "players" => match parse_client_command(&format!("/{command} {rest}").trim_end().to_owned()) {
-                Some(done @ (ClientCommand::ToggleFps | ClientCommand::ToggleNoPickup | ClientCommand::SetPlayers(_))) => return Effect::Client(done),
+            "fps" | "details" | "nopickup" | "players" => match parse_client_command(&format!("/{command} {rest}").trim_end().to_owned()) {
+                Some(done @ (ClientCommand::ToggleFps | ClientCommand::ToggleDetails | ClientCommand::ToggleNoPickup | ClientCommand::SetPlayers(_))) => return Effect::Client(done),
                 _ => Err(usage(&command)),
             },
             _ if SERVER.iter().any(|c| c.0 == command) => return self.send(&format!("/{command} {rest}").trim_end().to_owned()),
+            _ if mod_commands().iter().any(|(name, _)| name.eq_ignore_ascii_case(&command)) => return self.send(format!("/{command} {rest}").trim_end()),
             _ if known.is_some() => Err(usage(&command)),
             _ => Err(format!("There is no command {command}. Type help.")),
         };
@@ -277,6 +297,8 @@ impl Console {
     }
 }
 
+const NOTHING: &str = "Nothing has this text in its name.";
+
 fn usage(command: &str) -> String {
     HERE.iter().chain(SERVER).find(|c| c.0 == command).map_or(String::new(), |c| format!("Write: {} {}", c.0, c.1))
 }
@@ -286,13 +308,14 @@ fn help(command: &str) -> String {
     if let Some(one) = HERE.iter().chain(SERVER).find(|c| c.0 == command.trim_start_matches('/')) {
         return line(one);
     }
-    HERE.iter().chain(SERVER).map(line).collect::<Vec<_>>().join("\n")
+    let of_mods = mod_commands().into_iter().map(|(name, help)| format!("{name}: {help}"));
+    HERE.iter().chain(SERVER).map(line).chain(of_mods).collect::<Vec<_>>().join("\n")
 }
 
-fn listed(lines: impl Iterator<Item = String>) -> String {
+fn listed(lines: impl Iterator<Item = String>, nothing: &str) -> String {
     let mut lines: Vec<String> = lines.collect();
     if lines.is_empty() {
-        return "Nothing has this text in its name.".into();
+        return nothing.into();
     }
     if lines.len() > LIST {
         let more = lines.len() - LIST;
@@ -367,10 +390,12 @@ mod tests {
         assert_eq!(typed(&mut c, &facts, "get nothing").1, ["There is no option nothing. Type options."]);
         assert_eq!(typed(&mut c, &facts, "areas lut").1, ["40  Lut Gholein"]);
         assert_eq!(typed(&mut c, &facts, "id").1, ["ABCD-EFGH"]);
+        assert_eq!(typed(&mut c, &facts, "rules").1, ["The mod changes no such rule."], "the plain profile changes nothing");
         assert_eq!(typed(&mut c, &facts, "Warp 40").0, Effect::Send(server_command("/warp 40").unwrap()));
         assert_eq!(typed(&mut c, &facts, "/killall").0, Effect::Send(server_command("/killall").unwrap()));
         assert_eq!(typed(&mut c, &facts, "say hello").0, Effect::Send(server_command("hello").unwrap()));
         assert_eq!(typed(&mut c, &facts, "fps").0, Effect::Client(ClientCommand::ToggleFps));
+        assert_eq!(typed(&mut c, &facts, "details").0, Effect::Client(ClientCommand::ToggleDetails));
         assert_eq!(typed(&mut c, &facts, "players 99").1, ["Write: players <1-8 or auto>"]);
         assert_eq!(typed(&mut c, &facts, "fly").1, ["There is no command fly. Type help."]);
         assert_eq!(typed(&mut c, &facts, "help warp").1, ["warp <area number>: goes to an area"]);

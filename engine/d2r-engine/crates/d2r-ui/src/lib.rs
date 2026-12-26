@@ -27,6 +27,8 @@ pub mod loading_logo; // The LoadingScreen logo group (moved from map-viewer loa
 pub mod hireling_panel;
 pub mod hireables_panel; // The hireling's party frame (hireablespanelhd.json)
 pub mod party_panel; // The multiplayer Party screen (partypanelhd.json)
+pub mod notice_center; // The notices of the program and the rules of the mod
+pub mod party_reach; // Beside it: the join code and addresses of the open game
 pub mod inventory;
 pub mod inventory_layout;
 pub mod mods_panel;

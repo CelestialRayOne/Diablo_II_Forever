@@ -45,7 +45,7 @@ use bnet_crypt_vm::{PreparedLogin, Vm};
 use d2_gs::d2gs::{GameLogon, Session};
 use d2_gs::d2r::{
     CAP_MOD_PROTOCOL, CAP_REALM_PROOF, ClientModEntry, ModHandshake, ModManifest,
-    ModNegotiationError, ModReject, PROFILE_LEN, Profile, ProofChallenge, ProofNegotiationError,
+    ModNegotiationError, PROFILE_LEN, Profile, ProofChallenge, ProofNegotiationError,
     ProofPresentation, ProofResult, ProofStatus, REALM_PROOF_ALPN, SESSION_EXPIRED_MESSAGE,
     negotiate_client_profile_and_proof,
 };
@@ -1702,22 +1702,10 @@ pub fn probe_open_d2r_with_mods(
     let mut auth = connect_tls_proof(address, cfg, wire_profile, timeout)
         .map_err(proof_negotiation_error_to_io)?;
     let (manifest, channels) = if profile.supports(CAP_MOD_PROTOCOL) {
-        let manifest = ModManifest::read_from(&mut auth.stream)?;
-        let matching_mods = installed_mods
-            .iter()
-            .filter(|m| manifest.mods.iter().any(|s| s.mod_id == m.mod_id))
-            .cloned()
-            .collect();
-        let handshake = ModHandshake {
-            mods: matching_mods,
+        let manifest = d2_gs::d2r::exchange_mod_blocks(&mut auth.stream, profile, |manifest| ModHandshake {
+            mods: installed_mods.iter().filter(|m| manifest.mods.iter().any(|s| s.mod_id == m.mod_id)).cloned().collect(),
             refusal_reason: None,
-        };
-        auth.stream.write_all(&handshake.encode()?)?;
-        auth.stream.flush()?;
-        let outcome = ModReject::read_from(&mut auth.stream)?;
-        if !outcome.accepted {
-            return Err(ModNegotiationError::Rejected(outcome));
-        }
+        })?;
         let channels = crate::wire::mod_protocol::build_channel_map(&manifest)
             .map_err(|e| ModNegotiationError::Io(io::Error::new(ErrorKind::InvalidData, e.to_string())))?;
         (manifest, channels)

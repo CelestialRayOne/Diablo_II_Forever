@@ -155,6 +155,7 @@
 use super::{ActionSender, GroundChannel, GroundDispatch};
 use crate::charm_actions::{CharmMove, CharmTarget};
 use crate::mods::feature_keys::{self, FeatureKey};
+use d2r_ui::bindings::{PAD_OWNER, PadAction, PadBindings, PadChord};
 use crate::play::ground_route::{GroundLive, GroundQueued};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1315,6 +1316,7 @@ struct UiState {
     /// The chat input box (`super::chat_box` note).
     chat_box: super::chat_box::ChatBox,
     console: super::console::Console,
+    notices: d2r_ui::notice_center::NoticeCenter,
     /// The in-game chat window and friends panel (`super::chat_window` note).
     chat_window: super::chat_window::ChatWindow,
     /// The player trade panel (`super::trade` note).
@@ -1367,8 +1369,7 @@ struct UiState {
     esr_keys: crate::ui::esr_keys::EsrKeys,
     stash_finder: stash_search::Finder,
     feature_presses: Vec<FeatureKey>,
-    mod_pad: Option<crate::ui::gamepad::GamepadLayer>,
-    mod_pad_bindings: d2r_ui::bindings::PadBindings,
+    pad: Pad,
     mod_state: mod_layer::ModLayerState,
     /// The inventory's extra pages strip (`player-pages`).
     inv_tabs: d2r_ui::inventory_tabs::InventoryTabs,
@@ -1477,6 +1478,8 @@ struct UiState {
     globe_values_pinned: bool,
     /// `/fps` and `/framerate` top-left corner `FPS: <N>` / `Ping: <N>` overlay toggle.
     fps_overlay: bool,
+    /// Frame times, the place and the units around, below the frame rate.
+    details: bool,
     /// Optional timestamped live `G` toggle schedule (`D2R_LEGACY_TOGGLE_AT`).
     legacy_schedule: legacy::LegacyToggleSchedule,
     /// Unified Authentic Classic Legacy 2D UI coordinator (bottom HUD, side panels, overlays, cursor).
@@ -1493,6 +1496,8 @@ struct UiState {
     legacy_menu_keys: LegacyMenuKeys,
     /// Set when `SAVE AND EXIT GAME` is chosen from the Classic Pause Menu.
     legacy_quit_requested: bool,
+    /// The announcement of the next game reached the character select.
+    new_game_noted: bool,
     /// Monotonic animation epoch for Classic Legacy UI (`pentspin.dc6`, globe animations).
     legacy_ui_epoch: Instant,
     /// Edge-trigger guard so `wire.session_end` disconnect cleanup runs once per disconnect.
@@ -1534,6 +1539,15 @@ struct LegacyMenuKeys {
 mod trade_window; // The trade window's panel rules
 
 impl UiState {
+    /// Another game with the same players follows this one. True for its host, who leaves at once to start it.
+    fn hosts_again(&mut self) -> bool {
+        let Some(yours) = self.snapshot.wire.as_deref().and_then(|wire| wire.native.new_game) else { return false };
+        if !std::mem::replace(&mut self.new_game_noted, true) {
+            crate::own_games::again::announce();
+        }
+        yours
+    }
+
     /// The mod layer of one frame: lazy overlays, package handles, Controls rows, gamepad poll, HUD feeds, queued messages.
     fn sync_mods(&mut self, dt: f32, focus: Option<[f32; 2]>, size: [u32; 2]) {
         let resync = match self.mod_state.step(crate::mods::mod_state_generation(), crate::mods::has_active_mods()) {
@@ -1573,7 +1587,6 @@ impl UiState {
         } else {
             crate::mods::set_hud_camera(None);
         }
-        self.poll_mod_pad(dt);
         let mut lines = handles.player_pages.take_messages();
         lines.extend(handles.stash_tabs.take_messages());
         lines.extend(handles.stash_send.take_messages().into_iter().filter(|line| line != "Sent."));
@@ -1659,29 +1672,81 @@ impl UiState {
         }
     }
 
-    fn poll_mod_pad(&mut self, dt: f32) {
-        if self.mod_pad.is_none() && !self.mod_state.pad_failed {
-            match crate::ui::gamepad::GamepadLayer::live() {
-                Ok(layer) => self.mod_pad = Some(layer),
-                Err(err) => {
-                    self.mod_state.pad_failed = true;
-                    eprintln!("d2r-client: gamepad unavailable: {err}");
-                }
+    /// Reads the gamepad and gives what its hand does this frame.
+    fn pad_steps(&mut self, size: [f32; 2], focused: bool) -> Vec<crate::ui::pad_play::Step> {
+        let menu = self.overlay.screen != Screen::Closed || self.has_open_game_panel() || self.picker.open.is_some()
+            || self.gold.is_open() || self.trade.gold_open() || self.assign_all.is_open()
+            || dead_blocks_gameplay_key(self.snapshot.movement);
+        let bindings = PadBindings::of(self.overlay.options.mod_bindings());
+        let (mut frame, dt) = self.pad.device.poll(menu, &bindings);
+        let Some(layer) = self.pad.device.layer.as_mut() else { return Vec::new() };
+        // The rows are listed once a gamepad was used.
+        if frame.connected && self.overlay.options.mod_bindings().index_of(PAD_OWNER, PadAction::Confirm.command().id).is_none() {
+            self.overlay.options.register_mod_keybinds(PAD_OWNER, d2r_ui::bindings::pad_specs());
+        }
+        if self.overlay.screen == Screen::Options && self.overlay.options.capturing() {
+            let ready = self.pad.capture.get_or_insert(false);
+            *ready |= frame.state == Default::default();
+            if let Some(chord) = ready.then(|| layer.capture(bindings.settings.axis_press)).flatten() {
+                self.overlay.options.capture_key(KeyInput::Pad(chord));
+                // A key of the game takes no gamepad input.
+                self.overlay.options.cancel_capture();
             }
+            frame = Default::default();
+        } else if self.pad.capture.take().is_some() {
+            layer.end_capture();
         }
-        let menu = self.overlay.screen != Screen::Closed;
-        if let Some(pad) = self.mod_pad.as_mut() {
-            pad.set_context(if menu { d2r_ui::bindings::PadContext::Menu } else { d2r_ui::bindings::PadContext::Game });
-            pad.poll(d2_mod::global_hooks(), &self.mod_pad_bindings, dt);
+        if !focused {
+            frame = Default::default();
         }
+        let mods = self.overlay.options.mod_bindings();
+        let bound = mods.specs().iter().enumerate().filter(|(_, spec)| spec.mod_id != PAD_OWNER).flat_map(|(k, _)| mods.slots(k)).flatten().flatten();
+        let down: std::collections::BTreeSet<PadChord> = bound.filter_map(|input| match input {
+            KeyInput::Pad(chord) => Some(chord),
+            _ => None,
+        }).filter(|chord| focused && !menu && !frame.consumed && layer.is_down(&bindings, *chord)).collect();
+        let held = std::mem::replace(&mut self.pad.held, down.clone());
+        for chord in held.symmetric_difference(&down) {
+            self.mod_input_event(KeyInput::Pad(*chord), down.contains(chord));
+        }
+        for action in &frame.released {
+            self.ui.quick.key(PAD_KEYS + *action as u16, false);
+        }
+        if menu || frame.released.contains(&PadAction::ShowItems) {
+            self.pad.show_items.0 = false;
+        }
+        if frame == Default::default() && self.pad.device.play.idle() {
+            return Vec::new();
+        }
+        let sight = self.pad_sight(size, Instant::now());
+        self.pad.device.play.steps(&frame, menu, &sight, dt)
+    }
+
+    fn pad_sight(&self, size: [f32; 2], now: Instant) -> crate::ui::pad_play::Sight {
+        let middle = |r: d2r_ui::draw::Rect| [r.x + r.w / 2., r.y + r.h / 2.];
+        let view = self.snapshot.movement.and_then(|m| m.focus(now)).and_then(|focus| crate::mods::view_of(focus, size));
+        let at = |subtile| view.as_ref().and_then(|view| view.project(subtile, 0.));
+        let picks = self.snapshot.world_picks.as_deref();
+        let (mut monsters, mut things) = (Vec::new(), Vec::new());
+        for pick in picks.iter().flat_map(|p| &p.monsters).filter(|pick| pick.selectable) {
+            if self.snapshot.hero_town { &mut things } else { &mut monsters }.push(middle(pick.rect));
+        }
+        things.extend(picks.iter().flat_map(|p| &p.objects).filter(|pick| pick.selectable).map(|pick| middle(pick.rect)));
+        let items = self.snapshot.ground_items.iter().flat_map(|items| items.iter());
+        things.extend(items.filter_map(|item| at(item.subtile.map(f32::from))));
+        let cursor = self.cursor.map(|c| c as f32);
+        crate::ui::pad_play::Sight { size, cursor, hero: view.as_ref().and_then(|view| view.origin()), monsters, things }
     }
 
     /// A key event for the mod layer: panels see presses first, then bound mod keys; returns whether it was taken.
     fn mod_key_event(&mut self, vk: u16, pressed: bool) -> bool {
+        self.mod_input_event(mod_key_input(vk, self.ctrl, self.shift), pressed)
+    }
+
+    fn mod_input_event(&mut self, input: KeyInput, pressed: bool) -> bool {
         if !crate::mods::has_active_mods() {
             return false;
         }
-        let input = mod_key_input(vk, self.ctrl, self.shift);
         let was_held = self.mod_keys.is_held("esr", "stance-dance");
         let before = crate::ui::esr_keys::EsrKeys::held(&self.mod_keys);
         let features = FeatureKey::ALL.map(|key| (key, self.mod_keys.is_held(feature_keys::OWNER, key.id())));
@@ -2986,6 +3051,7 @@ impl UiState {
         self.legacy_ui.reset_transient();
         self.legacy_menu_keys = LegacyMenuKeys::default();
         self.legacy_quit_requested = false;
+        self.new_game_noted = false;
         self.legacy_viewport = None;
         self.legacy_vendor_tab = 0;
         self.legacy_stash_tab = 0;
@@ -4678,6 +4744,7 @@ impl App {
             message_log,
             chat_box,
             console: Default::default(),
+            notices: Default::default(),
             chat_window,
             trade,
             hire,
@@ -4712,8 +4779,7 @@ impl App {
             esr_keys: Default::default(),
             stash_finder: Default::default(),
             feature_presses: Vec::new(),
-            mod_pad: None,
-            mod_pad_bindings: Default::default(),
+            pad: Pad::default(),
             mod_state: Default::default(),
             inv_tabs: Default::default(),
             bank_gold_layouts,
@@ -4777,6 +4843,7 @@ impl App {
             auto_gold_epoch: Instant::now(),
             globe_values_pinned: false,
             fps_overlay: false,
+            details: false,
             legacy_schedule: legacy::LegacyToggleSchedule::from_env(),
             legacy_ui: super::legacy_overlay::LegacyUiCoordinator::new(),
             legacy_mode_active: initial_legacy_active,
@@ -4785,6 +4852,7 @@ impl App {
             legacy_stash_tab: 0,
             legacy_menu_keys: LegacyMenuKeys::default(),
             legacy_quit_requested: false,
+            new_game_noted: false,
             legacy_ui_epoch: Instant::now(),
             disconnect_cleaned: false,
             shift_stand_left_edge: None,
@@ -5782,6 +5850,7 @@ impl App {
             d2r_ui::ground_labels::show_items_keys(&ui.keys),
             ui.show_items.mode,
         );
+        let (show_held, show_pressed) = (show_held || ui.pad.show_items.0, show_pressed || std::mem::take(&mut ui.pad.show_items.1));
         // Timed keeps a press's labels for the Timed duration (`ground_labels` module rules).
         let show_all = ui.show_items.update_timed(show_held, show_pressed, show_dt,
             d2r_ui::ground_labels::timed_secs());
@@ -6277,6 +6346,7 @@ impl App {
             .map(|birth| belt_input::BagSource { player: birth.player, item: birth.id, spawn: birth.spawn, cell: birth.cell });
         let mut belt_intent = None;
         let mut bag_belt_destination = None;
+        let details = if ui.details { details_lines(ui) } else { Vec::new() };
         let belt_pointer = &mut ui.belt_pointer;
         let panel_frame = PanelFrame {
             inventory: &inventory,
@@ -6457,7 +6527,7 @@ impl App {
             });
         }
         let clock_shown = speech_options_input.is_none() && crate::ui::live::clock_enabled(&ui.overlay);
-        let fps_overlay = speech_options_input.is_none() && ui.fps_overlay;
+        let fps_overlay = speech_options_input.is_none() && (ui.fps_overlay || ui.details);
         let fps_now = ui.ui.hud.timing.recent_fps();
         let ping_ms = ui.snapshot.ping_ms;
         let (corrections, silent_s) = (ui.snapshot.corrections, ui.snapshot.silent_s);
@@ -6482,9 +6552,11 @@ impl App {
                 let text = |key: &str| ui.overlay.assets.text(key);
                 let game_type = text("@strexpansionchar1");
                 let game_id = crate::own_games::game_id();
+                // A game joined by its address has the host's description instead of a name.
+                let description = game_id.as_ref().map(|_| d2_gs::d2r_door::description()).filter(|text| !text.is_empty());
                 let info = AutomapInfo {
                     game_id: game_id.as_deref(),
-                    game_name: config.game_name.as_deref(),
+                    game_name: config.game_name.as_deref().filter(|name| !name.is_empty()).or(description.as_deref()),
                     address: config.direct_address,
                     difficulty: ui.snapshot.difficulty,
                     game_type: Some(game_type.as_str()).filter(|_| config.mode == super::GameMode::Expansion),
@@ -6569,6 +6641,7 @@ impl App {
         let trading = ui.trade.ui_flag;
         let (message_log, wire_view, chat_box) = (&mut ui.message_log, ui.snapshot.wire.clone(), &ui.chat_box);
         let console = &mut ui.console;
+        let notices = &ui.notices;
         console.hear(wire_view.as_deref().map_or(&[], |v| v.lines.as_slice()));
         #[cfg(not(feature = "world"))]
         let _ = &message_log;
@@ -7313,7 +7386,7 @@ impl App {
                 belt: belt_panel.bounds(u, &belt_state),
             };
             if fps_overlay {
-                d2r_ui::hud::fps_ping_overlay(u, fps_now, ping_ms, corrections);
+                d2r_ui::hud::fps_ping_overlay(u, fps_now, ping_ms, corrections, &details);
             }
             if let Some(seconds) = silent_s {
                 d2r_ui::hud::silent_server_overlay(u, seconds);
@@ -7733,6 +7806,9 @@ impl App {
                 local_party_row,
                 party_trace,
             );
+            if party.draw_ways_in(u, crate::own_games::ways_in).is_some_and(|r| r.contains(u.input.cursor)) {
+                over_panel = true;
+            }
             // The player trade panel (left place) while the server keeps a trade page open.
             if let Some(r) = u.with_pointer_blocked(chat_covers_trade, |u| trade.draw(
                 u, wire_view.as_deref().and_then(|v| v.trade.as_ref()), wire_view.as_deref().and_then(|v| v.trade_items.as_deref()), &trade_us,
@@ -8398,6 +8474,7 @@ impl App {
                 console.draw(u, font, [w as f32, h as f32]);
             }
             over_panel |= console.contains(u.input.cursor);
+            notices.draw_new(u, &crate::notices::all());
             // "You have died / Press ESC to continue." + CONTINUE button from youdiedmodalhd.json.
             if death_banner_on() {
                 let hardcore = ui.snapshot.party.as_deref().and_then(|p| p.hardcore).unwrap_or(false);
@@ -10861,6 +10938,11 @@ impl App {
                     request_redraw();
                 }
                 let menu_quad_base = out.list.quads.len();
+                let paused = ui.overlay.screen == Screen::Pause && crate::native_profile::data_profile().is_d2rloader();
+                let live = input.clone();
+                if paused && ui.notices.is_open() {
+                    input = Input { cursor: [-1., -1.], dt: input.dt, ..Default::default() };
+                }
                 let menu = if ui.overlay.screen == Screen::Pause {
                     let view = chronicle::available(config.mode, ui.overlay.screen, &ui.snapshot);
                     let (menu, reward) = ui.chronicle.frame(
@@ -10883,6 +10965,13 @@ impl App {
                 }
                 out.list.quads.extend(menu.list.quads);
                 out.sounds.extend(menu.sounds);
+                if paused && ui.overlay.screen == Screen::Pause {
+                    let center = &mut ui.notices;
+                    let drawn = ui.overlay.custom(&live, w, h, |u| crate::notices::draw(center, u));
+                    out.list.quads.extend(drawn.list.quads);
+                } else {
+                    crate::notices::close(&mut ui.notices);
+                }
                 if crate::ui::menu::after_frame(&mut ui.overlay) || ui.overlay.screen != Screen::Closed { // The menu stays open
                     request_redraw();
                 }
@@ -11408,6 +11497,43 @@ impl App {
         self.next_frame = Some(next);
         g.window.request_redraw();
         clamp(Some(next))
+    }
+
+    /// One frame of the gamepad, through the window's own mouse and key paths.
+    fn pad_frame(&mut self) {
+        use crate::ui::pad_play::Step;
+        use winit::event::DeviceId;
+        let Some(g) = self.gfx.as_ref().filter(|_| self.input_ready()) else { return };
+        let (size, focused) = ([g.config.width as f32, g.config.height as f32], focus::window_focused(&g.window));
+        let steps = self.ui.as_mut().map(|ui| ui.pad_steps(size, focused)).unwrap_or_default();
+        let device_id = DeviceId::dummy();
+        let button = |button, down| {
+            let state = if down { ElementState::Pressed } else { ElementState::Released };
+            WindowEvent::MouseInput { device_id, state, button }
+        };
+        for step in steps {
+            let event = match step {
+                Step::Cursor([x, y]) => WindowEvent::CursorMoved { device_id, position: PhysicalPosition { x: x.into(), y: y.into() } },
+                Step::Left(down) => button(MouseButton::Left, down),
+                Step::Right(down) => button(MouseButton::Right, down),
+                Step::Wheel(lines) => WindowEvent::MouseWheel { device_id, delta: MouseScrollDelta::LineDelta(0., lines), phase: winit::event::TouchPhase::Moved },
+                Step::Walk(_) | Step::Back | Step::Command(_) => {
+                    let Some(ui) = self.ui.as_mut() else { return };
+                    match step {
+                        Step::Walk(on) => ui.moves.pad_walk = on && !commands_blocked(ui, text_input_owns_keys(ui)),
+                        Step::Back if ui.overlay.screen != Screen::Closed => {
+                            crate::ui::menu::key_vk(&mut ui.overlay, 0x1B);
+                        }
+                        Step::Back if ui.chat_box.is_open() => ui.chat_box.close(),
+                        Step::Back => escape_in_game(ui, &self.actions),
+                        Step::Command(action) => pad_command(ui, &self.actions, action),
+                        _ => {}
+                    }
+                    continue;
+                }
+            };
+            self.dispatch_window_event(event);
+        }
     }
 
     /// One frame of the unattended mouse hand (`hand`): a cursor event and, on a change, a left
@@ -14776,13 +14902,7 @@ impl App {
                     return;
                 }
                 let text_focused = chat_key_repeat_on() && text_input_owns_keys(ui);
-                let modal_blocked = ui.overlay.screen != Screen::Closed
-                    || ui.gameplay_key_blocked(true, text_focused)
-                    || ui.chat_box.is_open()
-                    || ui.gold.is_open()
-                    || ui.trade.gold_open()
-                    || ui.assign_all.is_open()
-                    || (death_recovery_on() && dead_blocks_gameplay_key(ui.snapshot.movement));
+                let modal_blocked = commands_blocked(ui, text_focused);
                 if modal_blocked {
                     return;
                 }
@@ -14790,53 +14910,7 @@ impl App {
                 ui.moves.mouse_event(code, true, &ui.keys, ui.ctrl, ui.shift);
                 let input = KeyInput::Mouse(code);
                 if let Some(command) = ui.keys.command_of(input, &KEY_COMMANDS) {
-                    let mut action = None;
-                    match command {
-                        G::Belt(_) | G::BeltShow => {
-                            if let Some(key) = belt_input::belt_key_from_command(command) {
-                                match ui.belt_key(key, ui.shift) {
-                                    Some(BeltIntent::ToggleBelt) => ui.toggle_belt(),
-                                    Some(intent) => action = belt_action(intent),
-                                    None => {}
-                                }
-                            }
-                        }
-                        G::Inventory => ui.toggle_inventory(),
-                        G::Character => ui.toggle_character(),
-                        G::QuestLog => ui.toggle_quest_log(),
-                        G::ClearScreen => {
-                            if !ui.skip_quest_speech_by_key() {
-                                if ui.picker.esc() && picker_close_clean_on() {
-                                    ui.sorc.picker_hover = None;
-                                }
-                                ui.close_panels();
-                            }
-                        }
-                        G::SkillTree => ui.toggle_skill_tree(),
-                        G::SkillPick => {
-                            if ui.snapshot.weapon_set.is_some() && ui.snapshot.skills.is_some() {
-                                ui.picker.toggle(Side::Right);
-                                if picker_close_clean_on() && ui.picker.open.is_none() {
-                                    ui.sorc.picker_hover = None;
-                                }
-                            }
-                        }
-                        G::Skill(_) => action = ui.dispatch_skill_hotkey(command, quick_vk),
-                        G::SwapWeapons => {
-                            ui.ui.quick.release_all();
-                            if crate::inventory_actions::equip_pickup_cursor_on()
-                                && ui.snapshot.cursor_item.is_none()
-                                && let Some(birth) = ui.bag_pick
-                            {
-                                let _ = self.actions.send(Action::PickBagItem(birth));
-                            }
-                            action = swap_weapons(ui.snapshot.weapon_set);
-                        }
-                        _ => {}
-                    }
-                    if let Some(a) = action {
-                        let _ = self.actions.send(a);
-                    }
+                    game_command(ui, &self.actions, command, quick_vk, ui.shift);
                 } else {
                     let steps = crate::ui::skill_cycle::key_steps(&ui.keys, input);
                     if steps != 0 {
@@ -15126,64 +15200,7 @@ impl App {
                 }
                 // Preserve first refusal for the picker and open game panels. From the clear HUD, Esc opens Options.
                 if let Key::Named(NamedKey::Escape) = event.logical_key.as_ref() {
-                    // Softcore `Esc` while dead OR dying (`death_banner` visible) resurrects
-                    // (`0x41`) or queues `0x41` without ever opening the Pause Menu on top of the death banner.
-                    // Hardcore death still opens the Pause Menu so the player can Save & Exit.
-                    if death_recovery_on() {
-                        let hardcore = ui.snapshot.party.as_deref().is_some_and(|p| p.hardcore == Some(true));
-                        match death_escape_action(ui.snapshot.movement, hardcore) {
-                            DeathEscape::SendResurrect => {
-                                ui.pending_resurrect = false;
-                                if let Some(a) = ui.moves.escape(true) {
-                                    let _ = self.actions.send(a);
-                                }
-                                self.redraw();
-                                return;
-                            }
-                            DeathEscape::QueueResurrect => {
-                                ui.pending_resurrect = true;
-                                self.redraw();
-                                return;
-                            }
-                            DeathEscape::OpenPauseMenu => {
-                                crate::ui::menu::open_from_hud(&mut ui.overlay);
-                                self.redraw();
-                                return;
-                            }
-                            DeathEscape::NotDead => {}
-                        }
-                    } else if let Some(a) = ui.moves.escape(ui.snapshot.movement.is_some_and(|m| m.can_resurrect)) {
-                        let _ = self.actions.send(a);
-                        self.redraw();
-                        return;
-                    }
-                    // Escape cancels active Identify item targeting or smith Repair cursor
-                    // cleanly without closing the Inventory / Vendor panel or opening the Pause menu.
-                    if identify_ux_on() && ui.snapshot.item_targeting.is_some() {
-                        let _ = self.actions.send(Action::CancelItemTargeting);
-                        self.redraw();
-                        return;
-                    }
-                    if identify_ux_on() && ui.vendor.cancel_repair() {
-                        self.redraw();
-                        return;
-                    }
-                    // An open hire list takes Esc (its classic dialog callback, `super::hire` note).
-                    let hire_esc = ui.snapshot.wire.as_deref().is_some_and(|v| v.hire.open.is_some());
-                    if ui.skip_quest_speech_by_key() {
-                        // The shown NPC quest speech takes Esc first (`skip_quest_speech_by_key`).
-                    } else if ui.picker.esc() {
-                        if picker_close_clean_on() {
-                            ui.sorc.picker_hover = None;
-                        }
-                    } else if hire_esc {
-                        let state = ui.snapshot.wire.as_deref().map(|v| v.hire.clone()).unwrap_or_default();
-                        ui.hire.escape(&state);
-                    } else if ui.has_open_game_panel() {
-                        ui.close_panels();
-                    } else {
-                        crate::ui::menu::open_from_hud(&mut ui.overlay); // The pause menu
-                    }
+                    escape_in_game(ui, &self.actions);
                     self.redraw();
                     return;
                 }
@@ -15275,61 +15292,7 @@ impl App {
                         return;
                     }
                 };
-                let mut action = None;
-                match command {
-                    G::Belt(_) | G::BeltShow => {
-                        if let Some(key) = belt_input::belt_key_from_command(command) {
-                            match ui.belt_key(key, belt_on_merc) {
-                                Some(BeltIntent::ToggleBelt) => ui.toggle_belt(),
-                                Some(intent) => action = belt_action(intent),
-                                None => {}
-                            }
-                        }
-                    }
-                    G::Inventory => ui.toggle_inventory(),
-                    G::Character => ui.toggle_character(),
-                    G::QuestLog => ui.toggle_quest_log(),
-                    // Clear Screen (HYPOTHESIS, module note): the hand picker and every panel close.
-                    G::ClearScreen => {
-                        if !ui.skip_quest_speech_by_key() {
-                            if ui.picker.esc() && picker_close_clean_on() {
-                                ui.sorc.picker_hover = None;
-                            }
-                            ui.close_panels();
-                        }
-                    }
-                    G::SkillTree => ui.toggle_skill_tree(),
-                    // Skill Pick opens the right-hand picker (the original's default S; the HUD's right skill button).
-                    G::SkillPick => {
-                        if ui.snapshot.weapon_set.is_some() && ui.snapshot.skills.is_some() {
-                            ui.picker.toggle(Side::Right);
-                            if picker_close_clean_on() && ui.picker.open.is_none() {
-                                ui.sorc.picker_hover = None;
-                            }
-                        }
-                    }
-                    // The server's hotkey slot, through the product's guarded skill select (module note).
-                    G::Skill(_) => action = ui.dispatch_skill_hotkey(command, vk),
-                    // The other weapon set, as the inventory's swap tabs ask; only with a known active set. The
-                    // product's swap guard refuses it outside Expansion or while another request waits.
-                    G::SwapWeapons => {
-                        ui.ui.quick.release_all();
-                        if crate::inventory_actions::equip_pickup_cursor_on()
-                            && ui.snapshot.cursor_item.is_none()
-                            && let Some(birth) = ui.bag_pick
-                        {
-                            let _ = self.actions.send(Action::PickBagItem(birth));
-                        }
-                        action = swap_weapons(ui.snapshot.weapon_set);
-                    }
-                    _ => return,
-                }
-                if let Some(a) = action {
-                    if ui.trace {
-                        eprintln!("d2r-client ui: action {a:?}");
-                    }
-                    let _ = self.actions.send(a);
-                }
+                game_command(ui, &self.actions, command, vk, belt_on_merc);
                 self.redraw();
             }
             WindowEvent::RedrawRequested => {
@@ -15342,6 +15305,7 @@ impl App {
                     return;
                 }
                 self.hand_step(); // The test hand's cursor and button, before the frame reads its input
+                self.pad_frame();
                 // gate test driver: the move script's scripted panel hotkeys (`Move::Panel`).
                 let panels = crate::move_script::PANEL_TOGGLE.swap(0, std::sync::atomic::Ordering::Relaxed);
                 if panels != 0 && let Some(ui) = self.ui.as_mut() {
@@ -15372,7 +15336,7 @@ impl App {
                 self.next_frame = next_frame_after_redraw(self.next_frame, now, period);
                 if let Err(e) = self.draw() {
                     self.fail(e);
-                } else if self.ui.as_ref().is_some_and(|ui| crate::ui::menu::exit_requested(&ui.overlay) || ui.legacy_quit_requested) {
+                } else if self.ui.as_mut().is_some_and(|ui| crate::ui::menu::exit_requested(&ui.overlay) || ui.legacy_quit_requested || ui.hosts_again()) {
                     println!("d2r-client: Save and Exit from the menu");
                     if disconnect_cleanup_on() && let Some(ui) = self.ui.as_mut() {
                         ui.reset_for_disconnect();
@@ -17931,6 +17895,194 @@ fn console_key(ui: &mut UiState, actions: &ActionSender, key: super::chat_box::C
     }
 }
 
+/// The lines of `/details`.
+fn details_lines(ui: &UiState) -> Vec<String> {
+    let frames = ui.ui.hud.timing.intervals();
+    let slow = |p| crate::ui::hud::Timing::pct(frames, p);
+    let mut lines = vec![format!("Frame: {:.1} ms, 1 of 100 above {:.1}, longest {:.1}", slow(0.5), slow(0.99), slow(1.))];
+    if let Some(level) = ui.snapshot.hero_level.or(ui.snapshot.world_level) {
+        lines.push(format!("Area: {level} {}", ui.tables.level_name(level).unwrap_or("")));
+    }
+    if let Some([x, y]) = ui.snapshot.movement.as_ref().and_then(|m| m.confirmed) {
+        lines.push(format!("Place: {x:.0}, {y:.0}"));
+    }
+    let (monsters, objects) = ui.snapshot.world_picks.as_ref().map_or((0, 0), |p| (p.monsters.len(), p.objects.len()));
+    let items = ui.snapshot.ground_items.as_ref().map_or(0, |items| items.len());
+    lines.push(format!("Around: {monsters} monsters, {objects} objects, {items} items"));
+    lines
+}
+
+/// What Escape does in the game: first refusal goes to what is open, then the pause menu opens.
+fn escape_in_game(ui: &mut UiState, actions: &ActionSender) {
+    // Softcore `Esc` while dead OR dying (`death_banner` visible) resurrects
+    // (`0x41`) or queues `0x41` without ever opening the Pause Menu on top of the death banner.
+    // Hardcore death still opens the Pause Menu so the player can Save & Exit.
+    if death_recovery_on() {
+        let hardcore = ui.snapshot.party.as_deref().is_some_and(|p| p.hardcore == Some(true));
+        match death_escape_action(ui.snapshot.movement, hardcore) {
+            DeathEscape::SendResurrect => {
+                ui.pending_resurrect = false;
+                if let Some(a) = ui.moves.escape(true) {
+                    let _ = actions.send(a);
+                }
+                return;
+            }
+            DeathEscape::QueueResurrect => {
+                ui.pending_resurrect = true;
+                return;
+            }
+            DeathEscape::OpenPauseMenu => {
+                crate::ui::menu::open_from_hud(&mut ui.overlay);
+                return;
+            }
+            DeathEscape::NotDead => {}
+        }
+    } else if let Some(a) = ui.moves.escape(ui.snapshot.movement.is_some_and(|m| m.can_resurrect)) {
+        let _ = actions.send(a);
+        return;
+    }
+    // Escape cancels active Identify item targeting or smith Repair cursor
+    // cleanly without closing the Inventory / Vendor panel or opening the Pause menu.
+    if identify_ux_on() && ui.snapshot.item_targeting.is_some() {
+        let _ = actions.send(Action::CancelItemTargeting);
+        return;
+    }
+    if identify_ux_on() && ui.vendor.cancel_repair() {
+        return;
+    }
+    // An open hire list takes Esc (its classic dialog callback, `super::hire` note).
+    let hire_esc = ui.snapshot.wire.as_deref().is_some_and(|v| v.hire.open.is_some());
+    if ui.skip_quest_speech_by_key() {
+        // The shown NPC quest speech takes Esc first (`skip_quest_speech_by_key`).
+    } else if ui.picker.esc() {
+        if picker_close_clean_on() {
+            ui.sorc.picker_hover = None;
+        }
+    } else if hire_esc {
+        let state = ui.snapshot.wire.as_deref().map(|v| v.hire.clone()).unwrap_or_default();
+        ui.hire.escape(&state);
+    } else if ui.has_open_game_panel() {
+        ui.close_panels();
+    } else {
+        crate::ui::menu::open_from_hud(&mut ui.overlay); // The pause menu
+    }
+}
+
+/// Runs a command of the game's key list. `vk` names the key for Quick Cast, which waits for its release.
+fn game_command(ui: &mut UiState, actions: &ActionSender, command: G, vk: u16, on_merc: bool) {
+    let mut action = None;
+    match command {
+        G::Belt(_) | G::BeltShow => {
+            if let Some(key) = belt_input::belt_key_from_command(command) {
+                match ui.belt_key(key, on_merc) {
+                    Some(BeltIntent::ToggleBelt) => ui.toggle_belt(),
+                    Some(intent) => action = belt_action(intent),
+                    None => {}
+                }
+            }
+        }
+        G::Inventory => ui.toggle_inventory(),
+        G::Character => ui.toggle_character(),
+        G::QuestLog => ui.toggle_quest_log(),
+        // Clear Screen (HYPOTHESIS, module note): the hand picker and every panel close.
+        G::ClearScreen => {
+            if !ui.skip_quest_speech_by_key() {
+                if ui.picker.esc() && picker_close_clean_on() {
+                    ui.sorc.picker_hover = None;
+                }
+                ui.close_panels();
+            }
+        }
+        G::SkillTree => ui.toggle_skill_tree(),
+        // Skill Pick opens the right-hand picker (the original's default S; the HUD's right skill button).
+        G::SkillPick => {
+            if ui.snapshot.weapon_set.is_some() && ui.snapshot.skills.is_some() {
+                ui.picker.toggle(Side::Right);
+                if picker_close_clean_on() && ui.picker.open.is_none() {
+                    ui.sorc.picker_hover = None;
+                }
+            }
+        }
+        // The server's hotkey slot, through the product's guarded skill select (module note).
+        G::Skill(_) => action = ui.dispatch_skill_hotkey(command, vk),
+        // The other weapon set, as the inventory's swap tabs ask; only with a known active set. The
+        // product's swap guard refuses it outside Expansion or while another request waits.
+        G::SwapWeapons => {
+            ui.ui.quick.release_all();
+            if crate::inventory_actions::equip_pickup_cursor_on()
+                && ui.snapshot.cursor_item.is_none()
+                && let Some(birth) = ui.bag_pick
+            {
+                let _ = actions.send(Action::PickBagItem(birth));
+            }
+            action = swap_weapons(ui.snapshot.weapon_set);
+        }
+        _ => {}
+    }
+    if let Some(a) = action {
+        if ui.trace {
+            eprintln!("d2r-client ui: action {a:?}");
+        }
+        let _ = actions.send(a);
+    }
+}
+
+/// Whether a window or a text field keeps the game's commands from running.
+fn commands_blocked(ui: &UiState, text_focused: bool) -> bool {
+    ui.overlay.screen != Screen::Closed
+        || ui.gameplay_key_blocked(true, text_focused)
+        || ui.chat_box.is_open()
+        || ui.gold.is_open()
+        || ui.trade.gold_open()
+        || ui.assign_all.is_open()
+        || (death_recovery_on() && dead_blocks_gameplay_key(ui.snapshot.movement))
+}
+
+/// Runs a command of the gamepad.
+fn pad_command(ui: &mut UiState, actions: &ActionSender, action: PadAction) {
+    if commands_blocked(ui, text_input_owns_keys(ui)) {
+        return;
+    }
+    let number = |first: PadAction| action as u8 - first as u8 + 1;
+    let command = match action {
+        PadAction::Inventory => G::Inventory,
+        PadAction::Character => G::Character,
+        PadAction::SkillTree => G::SkillTree,
+        PadAction::QuestLog => G::QuestLog,
+        PadAction::SwapWeapons => G::SwapWeapons,
+        PadAction::Party => return ui.toggle_party(),
+        PadAction::ShowItems => {
+            ui.pad.show_items = (true, true);
+            return;
+        }
+        PadAction::Automap => {
+            // Any input stands for the bound one, so the map opens without a key too.
+            let key = KeyInput::Mouse(u8::MAX);
+            crate::ui::menu::viewer_key_input(&mut ui.ui, &ui.overlay, key, [Some(key), None]);
+            return;
+        }
+        a if (PadAction::Skill1..=PadAction::Skill8).contains(&a) => G::Skill(number(PadAction::Skill1)),
+        a if (PadAction::Belt1..=PadAction::Belt4).contains(&a) => G::Belt(number(PadAction::Belt1)),
+        _ => return,
+    };
+    game_command(ui, actions, command, PAD_KEYS + action as u16, false);
+}
+
+/// Codes no keyboard key has, for the Quick Cast of the gamepad's skills.
+const PAD_KEYS: u16 = 0x200;
+
+/// The gamepad of the window.
+#[derive(Default)]
+struct Pad {
+    device: crate::ui::pad_play::Pad,
+    /// The inputs of mod keys that are down.
+    held: std::collections::BTreeSet<PadChord>,
+    /// A new binding is awaited; true once every button was let go.
+    capture: Option<bool>,
+    /// Show Items is held, and was pressed since the last frame.
+    show_items: (bool, bool),
+}
+
 /// Runs a command of this client from the chat box or the console and gives what it said.
 fn run_client_command(ui: &mut UiState, actions: &ActionSender, command: crate::wire::chat_input::ClientCommand) -> String {
     use crate::wire::chat_input::ClientCommand;
@@ -17938,6 +18090,10 @@ fn run_client_command(ui: &mut UiState, actions: &ActionSender, command: crate::
         ClientCommand::ToggleFps => {
             ui.fps_overlay = !ui.fps_overlay;
             if ui.fps_overlay { "FPS display enabled." } else { "FPS display disabled." }.to_owned()
+        }
+        ClientCommand::ToggleDetails => {
+            ui.details = !ui.details;
+            if ui.details { "Details are shown." } else { "Details are hidden." }.to_owned()
         }
         ClientCommand::ToggleNoPickup => {
             ui.nopickup = !ui.nopickup;
@@ -19269,12 +19425,13 @@ fn roll_ranges(item: &super::ItemView, known: Option<&crate::item_requirements::
         stats.for_each(|s| *out.entry((s.id, s.param)).or_default() += s.value);
         out
     };
-    let own = sum(&mut if rolls.runeword { lists.runeword.iter() } else { lists.base.iter() });
+    let base = sum(&mut lists.base.iter());
+    let own = if rolls.runeword { sum(&mut lists.runeword.iter()) } else { base.clone() };
     let total = match h.socket_tooltip_stats() {
         Some(all) => sum(&mut all.stats.into_iter()),
         None => sum(&mut lists.base.iter().chain(&lists.runeword)),
     };
-    rolls.shown(&own, &total)
+    rolls.shown(&own, &base, &total)
 }
 
 fn hover_property_lines_inner(

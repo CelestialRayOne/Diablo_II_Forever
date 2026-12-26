@@ -360,6 +360,7 @@ impl ChatBox {
                 {
                     match cmd {
                         ClientCommand::ToggleFps
+                        | ClientCommand::ToggleDetails
                         | ClientCommand::ToggleNoPickup
                         | ClientCommand::Help
                         | ClientCommand::SetPlayers(_) => {
@@ -560,6 +561,7 @@ mod tests {
         // /fps, /nopickup, /help return ClientCommand
         for (cmd, want) in [
             ("/fps", ClientCommand::ToggleFps),
+            ("/details", ClientCommand::ToggleDetails),
             ("/nopickup", ClientCommand::ToggleNoPickup),
             ("/help", ClientCommand::Help),
         ] {

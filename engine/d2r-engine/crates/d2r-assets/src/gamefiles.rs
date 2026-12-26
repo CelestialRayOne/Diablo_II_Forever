@@ -781,10 +781,13 @@ impl GameFiles {
 
     /// Read raw bytes from overlays, CASC or the mirror before running any hooks.
     pub fn read_io_unhooked(&self, rel: &str) -> io::Result<Vec<u8>> {
-        if let Some((_, file)) = self.overlay(rel) {
-            return file.read();
-        }
-        self.read_base_io(rel)
+        let overlay = self.overlay(rel);
+        let read = match overlay {
+            Some((_, file)) => file.read(),
+            None => self.read_base_io(rel),
+        };
+        crate::read_log::note(rel, overlay.map(|_| "a mod"), read.as_ref().map(Vec::len));
+        read
     }
 
     fn read_base_io(&self, rel: &str) -> io::Result<Vec<u8>> {
@@ -843,7 +846,7 @@ impl GameFiles {
     pub fn read_io(&self, rel: &str) -> io::Result<Vec<u8>> {
         let bytes = self.read_io_unhooked(rel)?;
         let (bytes, _) = crate::mod_hooks::apply_global_asset_hooks(rel, bytes);
-        Ok(bytes)
+        Ok(crate::language::localized(rel, bytes))
     }
 
     /// Evict oldest entries from the in-memory CASC read cache down to `target_bytes`.

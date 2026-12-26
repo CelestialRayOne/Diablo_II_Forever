@@ -38,6 +38,9 @@ pub mod ids {
     pub const TCPIP_PUBLIC: &str = "online.tcpip_public";
     /// tcpip-ui: the TCP port of a public hosted game
     pub const TCPIP_PORT: &str = "online.tcpip_port";
+    /// What the guests of a public hosted game read about it, and what they must type to join.
+    pub const TCPIP_DESCRIPTION: &str = "online.tcpip_description";
+    pub const TCPIP_PASSWORD: &str = "online.tcpip_password";
 }
 
 /// The page's widget -> option id (the widget names of the installed page).
@@ -75,6 +78,8 @@ pub fn defs() -> Vec<Def> {
         // tcpip-ui (user brief 2026-12-12): private by default; the game port 4000 (`d2_gs::open_game::GAME_PORT`)
         flag(ids::TCPIP_PUBLIC, false),
         Def { id: ids::TCPIP_PORT, kind: Kind::Int { min: 1, max: 65535 }, default: json!(4000), env: None },
+        Def { id: ids::TCPIP_DESCRIPTION, kind: Kind::Text { max: 60 }, default: json!(""), env: None },
+        Def { id: ids::TCPIP_PASSWORD, kind: Kind::Text { max: 32 }, default: json!(""), env: None },
     ]
 }
 

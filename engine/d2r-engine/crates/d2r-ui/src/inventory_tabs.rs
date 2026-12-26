@@ -923,11 +923,12 @@ impl InventoryTabs {
         let tip_off = [0., -3. * transform.scale()];
         let pages_snapshot: Vec<(u8, String)> = self.pages.iter().map(|p| (p.page, p.name.clone())).collect();
         let multi_page = pages_snapshot.len() > 1;
-        for (i, (page_id, name)) in pages_snapshot.iter().enumerate() {
+        // More pages than tabs fit: the row moves with the open page, so its outer tabs lead on.
+        let shown = ((CLASSIC_PAGE_GRID_X - CLASSIC_TAB_GAP - CLASSIC_INNER_X0 - 1.) / CLASSIC_TAB_W) as usize;
+        let open = pages_snapshot.iter().position(|(id, _)| *id == page.page).unwrap_or(0);
+        let first = open.saturating_sub(shown / 2).min(pages_snapshot.len().saturating_sub(shown));
+        for (i, (page_id, name)) in pages_snapshot.iter().skip(first).take(shown).enumerate() {
             let x = CLASSIC_INNER_X0 + 1. + i as f32 * CLASSIC_TAB_W;
-            if x + CLASSIC_TAB_W + CLASSIC_TAB_GAP > CLASSIC_PAGE_GRID_X {
-                break;
-            }
             let r = transform.rect(LRect { x, y: lay.tab_row_y, w: CLASSIC_TAB_W, h: CLASSIC_TAB_H });
             let on = *page_id == page.page;
             let tab_sheet = classic_tab_icon_sheet(name).filter(|s| ui.sheet(s).is_some());
@@ -2820,6 +2821,36 @@ mod tests {
             multi.draw_side_panel(&mut ui, &[], &[]);
             let q = ui.finish().0.quads.into_iter().find(|q| matches!(&q.tex, crate::draw::Tex::Sheet(s) if s.name == "tab_bag2")).unwrap();
             assert_eq!(q.src, loaded_tab2.frame_uv(1), "unselected pressed tab uses frame 1");
+        }
+    }
+
+    #[test]
+    fn every_page_of_a_full_character_can_be_opened_by_its_tab() {
+        for mode in [UiMode::Hd, UiMode::classic(Rect::new(0., 0., 800., 600.), UiMode::CLASSIC_REF_SIZE)] {
+            let mut h = Harness::new();
+            let mut tabs = InventoryTabs::new((5..=21).map(|id| page(id, 10, 8, &format!("Page {id}"), Vec::new())).collect());
+            tabs.select_page(5);
+            tabs.set_side_panel_open(true);
+            let (w, height) = if mode == UiMode::Hd { (3840, 2160) } else { (800, 600) };
+            let extent = [w as f32, height as f32];
+            // The last tab of the row: with the large panel's four rows that is the last page itself.
+            let last = if mode == UiMode::Hd {
+                let lay = tabs.side_panel_layout(&h.assets).unwrap();
+                lay.transform(extent).rect(LRect { x: SIDE_INNER_X - 7. + SIDE_TAB_W, y: SIDE_TAB_Y + 3. * SIDE_TAB_H, w: SIDE_TAB_W, h: SIDE_TAB_H })
+            } else {
+                let lay = tabs.classic_side_panel_layout(&h.assets, mode).unwrap();
+                lay.transform(mode, extent).rect(LRect { x: CLASSIC_INNER_X0 + 1. + 7. * CLASSIC_TAB_W, y: lay.tab_row_y, w: CLASSIC_TAB_W, h: CLASSIC_TAB_H })
+            };
+            let mut st = UiState::default();
+            for _ in 0..4 {
+                for pressed in [true, false] {
+                    let inp = Input { cursor: last.center(), pressed, down: pressed, released: !pressed, ..Default::default() };
+                    let mut ui = Ui::new(&h.assets, &mut h.fonts, &inp, &mut st, w, height).with_mode(mode);
+                    tabs.draw_side_panel(&mut ui, &[], &[]);
+                    ui.finish();
+                }
+            }
+            assert_eq!(tabs.active_page().map(|page| page.page), Some(21));
         }
     }
 

@@ -36,13 +36,13 @@ pub enum ChatLine {
     Nothing,
 }
 
-const CLIENT_LINES: [&str; 4] = ["/fps", "/framerate", "/nopickup", "soundchaosdebug"];
+const CLIENT_LINES: [&str; 5] = ["/fps", "/details", "/framerate", "/nopickup", "soundchaosdebug"];
 const CLIENT_PREFIXES: [&str; 7] = ["/ignorepersist", "/ignore ", "/squelch ", "/unignore ", "/unsquelch ", "/filtermsg ", "/unfiltermsg "];
 const WHISPER_COMMANDS: [&str; 4] = ["/msg", "/m", "/whisper", "/w"];
-const SERVER_DEV_COMMANDS: [&str; 22] = [
+const SERVER_DEV_COMMANDS: [&str; 25] = [
     "/devhelp", "/debug", "/god", "/godmode", "/gold", "/heal", "/level", "/respec", "/killall", "/stance", "/perk", "/ascend",
     "/cheats", "/item", "/monster", "/warp", "/stat", "/waypoints", "/quests",
-    "/store-orb", "/belt-fill", "/belt-snapshot",
+    "/store-orb", "/belt-fill", "/belt-snapshot", "/newgame", "/dummy", "/hits",
 ];
 
 /// Enable interactive client slash commands (`/fps`, `/nopickup`, `/r`, `/help`,
@@ -154,6 +154,7 @@ pub fn parse_players_command(typed: &str) -> Option<PlayersCommand> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientCommand {
     ToggleFps,
+    ToggleDetails,
     ToggleNoPickup,
     Help,
     Reply { text: String },
@@ -171,6 +172,9 @@ pub fn parse_client_command(typed: &str) -> Option<ClientCommand> {
     }
     if line.eq_ignore_ascii_case("/fps") || line.eq_ignore_ascii_case("/framerate") {
         return Some(ClientCommand::ToggleFps);
+    }
+    if line.eq_ignore_ascii_case("/details") {
+        return Some(ClientCommand::ToggleDetails);
     }
     if line.eq_ignore_ascii_case("/nopickup") {
         return Some(ClientCommand::ToggleNoPickup);
@@ -214,6 +218,18 @@ fn is_server_dev_command(line: &str) -> bool {
         return false;
     };
     SERVER_DEV_COMMANDS.iter().any(|cmd| token.eq_ignore_ascii_case(cmd))
+        || token.strip_prefix('/').is_some_and(|name| mod_commands().iter().any(|(known, _)| name.eq_ignore_ascii_case(known)))
+}
+
+static MOD_COMMANDS: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+/// The chat commands of the enabled mods, each with its help.
+pub fn mod_commands() -> Vec<(String, String)> {
+    MOD_COMMANDS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn set_mod_commands(commands: Vec<(String, String)>) {
+    *MOD_COMMANDS.write().unwrap_or_else(|e| e.into_inner()) = commands;
 }
 
 /// The line typed into the chat box (the caller trims nothing). `in_roster` tells whether a name (any case) is a
@@ -289,6 +305,15 @@ fn command_line(line: &str, in_roster: impl Fn(&str) -> bool) -> Result<ChatLine
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_of_a_mod_goes_to_the_server() {
+        assert!(!matches!(parse_line("/kills all", |_| false), Ok(ChatLine::Send(_))));
+        set_mod_commands(vec![("Kills".into(), "counts".into())]);
+        assert!(matches!(parse_line("/kills all", |_| false), Ok(ChatLine::Send(WireCommand::Say { .. }))));
+        assert!(!matches!(parse_line("/killsome", |_| false), Ok(ChatLine::Send(_))));
+        set_mod_commands(Vec::new());
+    }
 
     fn roster(name: &str) -> bool {
         name.eq_ignore_ascii_case("CapDuoB")

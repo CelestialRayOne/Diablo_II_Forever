@@ -85,6 +85,7 @@ use d2r_ui::assets::GameReader;
 use d2r_ui::frontend::character_create::{CharacterCreate, CreateEvent, NewCharacter};
 use d2r_ui::frontend::chat::{ChatLine, ChatView, HISTORY};
 use d2r_ui::frontend::friends::{FriendRow, FriendsView};
+use d2r_ui::frontend::host_panel::{HostEvent, HostPanel};
 use d2r_ui::frontend::ladder::{LadderChoice, LadderRow, LadderView};
 use d2r_ui::frontend::character_select::{CharacterSelect, RosterTab, SelectEvent};
 use d2r_ui::frontend::lobby::{GameDetailsRow, GameRow, Lobby, LobbyEvent, LobbyFrame, TAB_CREATE, TAB_JOIN, TAB_LADDER};
@@ -114,6 +115,17 @@ use return_fence::{GameKey, ReturnFence};
 
 /// The MCP_REQUESTLADDERDATA ladder type of a ladder the lobby names (the Ladder tab, a member's rank). The engine's
 /// lobby UI carries no realm protocol: d2-proto `d2_bnet::mcp_client::ladder_type` (BNETDocs) maps it here.
+/// What starts the same game once more: a TCP/IP game only.
+fn repeated(cmd: &Cmd) -> Option<Cmd> {
+    match cmd {
+        Cmd::HostTcpip { character, difficulty, public, port, terror_zones } => {
+            Some(Cmd::HostTcpip { character: character.clone(), difficulty: *difficulty, public: *public, port: *port, terror_zones: *terror_zones })
+        }
+        Cmd::JoinTcpip { character, address, .. } => Some(Cmd::JoinTcpip { character: character.clone(), address: address.clone(), wait: true }),
+        _ => None,
+    }
+}
+
 pub(crate) fn mcp_ladder_type(l: LadderChoice) -> u8 {
     d2_bnet::mcp_client::ladder_type(l.expansion, l.hardcore, l.class)
 }
@@ -273,6 +285,16 @@ pub struct Frontend {
     pub outbox: Vec<Cmd>,
     /// the roster's statstring appearance (the 3D stage's heroes, `stage`)
     pub looks: Vec<worker::Look>,
+    /// The question before a hero of other mods goes into a game, and what the player had asked for.
+    mod_warning: Option<(Modal, SelectEvent)>,
+    /// Asks a guest whether to follow the host into the next game, and that game.
+    follow: Option<(Modal, Cmd)>,
+    /// The game to start once the character select is ready for it.
+    next_game: Option<Cmd>,
+    /// The TCP/IP game played last.
+    last_game: Option<Cmd>,
+    /// Heroes whose player answered it.
+    mods_accepted: std::collections::HashSet<String>,
     refreshed: f64,
     now: f64,
     pub lobby_ext: lobby_state::LobbyExt,
@@ -282,6 +304,8 @@ pub struct Frontend {
     pending_created_name: Option<String>,
     /// The TCP/IP join panel and the character it joins with
     tcpip_join: Option<(JoinPanel, String)>,
+    /// What a public game tells its guests, asked when the game is made public.
+    host_panel: Option<HostPanel>,
     /// The last joined address and the public host's port (the settings store's, synced by the window)
     tcpip_address: String,
     pub tcpip_port: u16,
@@ -339,6 +363,11 @@ impl Default for Frontend {
             host_events: Vec::new(),
             outbox: Vec::new(),
             looks: Vec::new(),
+            mod_warning: None,
+            follow: None,
+            next_game: None,
+            last_game: None,
+            mods_accepted: Default::default(),
             refreshed: 0.,
             now: 0.,
             lobby_ext: Default::default(),
@@ -346,6 +375,7 @@ impl Default for Frontend {
             pending_created_name: None,
             tcpip_join: None,
             tcpip_address: String::new(),
+            host_panel: None,
             tcpip_port: tcpip::DEFAULT_PORT,
             diag_screen: None,
             diag_region_summary: None,
@@ -599,6 +629,11 @@ impl Frontend {
     fn set_tcpip_public(&mut self, settings: &Settings, public: bool) {
         if let Ok(mut store) = settings.write() {
             store.set(tcpip::PUBLIC_ID, serde_json::Value::Bool(public));
+            // Only games of D2RLoader mods ask their guests.
+            if public && crate::native_profile::data_profile().is_d2rloader() {
+                let text = |id| store.get(id).as_str().unwrap_or_default().to_owned();
+                self.host_panel = Some(HostPanel::new(&text(tcpip::DESCRIPTION_ID), &text(tcpip::PASSWORD_ID)));
+            }
             if let Err(e) = store.save() {
                 eprintln!("tcpip-ui: the multiplayer setting was not saved: {e}");
             }
@@ -619,6 +654,7 @@ impl Frontend {
 
     fn send(&mut self, cmd: Cmd) {
         self.busy |= !matches!(cmd, Cmd::GameDetails(_) | Cmd::ListGames | Cmd::GameEnded { .. } | Cmd::CancelCreate | Cmd::Chat(_) | Cmd::JoinChannel(_) | Cmd::Friends | Cmd::AddFriend(_) | Cmd::RemoveFriend(_) | Cmd::Ladder { .. } | Cmd::Lobby(_)); // Cmd::Lobby
+        self.last_game = repeated(&cmd).or(self.last_game.take());
         match &cmd {
             Cmd::JoinGame { .. } => {
                 self.join_wait = Some(JoinModal::Wait);
@@ -1077,6 +1113,9 @@ impl Frontend {
             }
         }
         self.commit_warlock_return(&committed);
+        if crate::own_games::again::take() {
+            self.play_again();
+        }
         if let Some(rows) = zones { self.receive_realm_zones(rows); }
         Some(committed)
     }
@@ -1193,6 +1232,11 @@ impl Frontend {
         {
             return;
         }
+        if let SelectEvent::Play(i) | SelectEvent::EnterPlay(i) | SelectEvent::Join(i) = e
+            && tcpip && !self.busy && self.warn_of_mods(i, &e)
+        {
+            return;
+        }
         match e {
             // Join opens the TCP/IP join panel; the toggle and the cog are the window's
             SelectEvent::Join(i) if tcpip && self.private_play.is_none() && !self.busy && self.tcpip_join.is_none() => {
@@ -1297,11 +1341,71 @@ impl Frontend {
         }
     }
 
+    /// Asks before hero `i`, played last with other mods or tables, goes into a game.
+    fn warn_of_mods(&mut self, i: usize, asked: &SelectEvent) -> bool {
+        let Some((row, _)) = self.rows.get(i) else { return false };
+        let name = &row.name;
+        if row.mods.warnings.is_empty() || self.mods_accepted.contains(name) {
+            return false;
+        }
+        let text = format!(
+            "{name} was played with other mod files.\n{}\nItems and skills may be read wrongly, and the next save keeps that. Play anyway?",
+            row.mods.warnings.join("\n")
+        );
+        self.mod_warning = Some((Modal::new(text, "@strdeletecharok", Some("@strdeletecharnot")), asked.clone()));
+        true
+    }
+
+    fn answer_mod_warning(&mut self, play: bool) {
+        let Some((_, asked)) = self.mod_warning.take() else { return };
+        if let (true, SelectEvent::Play(i) | SelectEvent::EnterPlay(i) | SelectEvent::Join(i)) = (play, &asked)
+            && let Some(name) = self.name(*i)
+        {
+            self.mods_accepted.insert(name);
+            self.on_select(asked);
+        }
+    }
+
+    /// The host's game is followed by another one with the same players.
+    fn play_again(&mut self) {
+        // A save that failed comes first; the game is then started by hand.
+        if self.notice.is_some() {
+            return;
+        }
+        match self.last_game.take() {
+            Some(host @ Cmd::HostTcpip { .. }) => self.next_game = Some(host),
+            Some(join @ Cmd::JoinTcpip { .. }) => {
+                let text = "The host starts a new game on a new map.\nCome along?";
+                self.follow = Some((Modal::new(text, "@strdeletecharok", Some("@strdeletecharnot")), join));
+            }
+            _ => {}
+        }
+    }
+
+    fn answer_follow(&mut self, yes: bool) {
+        self.next_game = self.follow.take().filter(|_| yes).map(|(_, join)| join);
+    }
+
+    /// Starts the next game with the same players once the scene behind the select can be left.
+    fn start_next_game(&mut self) {
+        let idle = !self.stage_entry_blocked && self.screen == Screen::Select && !self.busy && self.private_play.is_none() && !self.return_fence.returning();
+        if !idle || self.notice.is_some() {
+            return;
+        }
+        let Some(cmd) = self.next_game.take() else { return };
+        if let Cmd::HostTcpip { character, .. } | Cmd::JoinTcpip { character, .. } = &cmd {
+            self.private_play = Some(PrivatePlay::Starting(character.clone()));
+        }
+        self.join_wait = Some(JoinModal::Wait);
+        self.send(cmd);
+    }
+
     /// The join panel's answer.
     fn on_tcpip_join(&mut self, e: JoinEvent) {
         let Some((panel, character)) = self.tcpip_join.as_mut() else { return };
+        let level = self.rows.iter().find(|(row, _)| row.name == *character).map_or(0, |(row, _)| row.level);
         match e {
-            JoinEvent::Join(text) => match tcpip::parse_address(&text) {
+            JoinEvent::Join(text) => match tcpip::parse_address(tcpip::split_password(&text).0) {
                 Err(error) => panel.state = JoinState::Failed(error.message()),
                 Ok(_) if self.busy || self.private_play.is_some() => {}
                 Ok(_) => {
@@ -1309,7 +1413,9 @@ impl Frontend {
                     let character = character.clone();
                     self.tcpip_address = text.clone();
                     self.private_play = Some(PrivatePlay::Starting(character.clone()));
-                    self.send(Cmd::JoinTcpip { character, address: text });
+                    let (address, password) = tcpip::split_password(&text);
+                    tcpip::bring_password(password, level);
+                    self.send(Cmd::JoinTcpip { character, address: address.to_owned(), wait: false });
                 }
             },
             JoinEvent::Cancel => self.tcpip_join = None,
@@ -1425,7 +1531,10 @@ impl Frontend {
         }
         let notice = self.notice.is_some() || self.queue.is_some() || self.join_wait.is_some() || matches!(self.screen, Screen::Connecting | Screen::Closed);
         let picking = matches!(self.private_play, Some(PrivatePlay::Picking(_)));
-        let covered = notice || picking || self.return_fence.returning() || self.tcpip_join.is_some(); // The join panel
+        // The key that asked must not answer in the same frame.
+        self.start_next_game();
+        let asked_before = self.mod_warning.is_some();
+        let covered = notice || picking || self.return_fence.returning() || self.tcpip_join.is_some() || self.mod_warning.is_some() || self.host_panel.is_some() || self.follow.is_some();
         let screen_keys: &[TextKey] = if covered { &[] } else { keys };
         // Select owns the opening frame's keys. Only an already open picker can accept a shortcut.
         let difficulty_keys: &[TextKey] = if picking { keys } else { &[] };
@@ -1578,6 +1687,22 @@ impl Frontend {
                     self.resolve_play_difficulty(None);
                 }
             }
+        }
+        let answered = self.mod_warning.as_mut().filter(|_| asked_before).and_then(|(m, _)| m.draw(ui, &l.confirm, enter, escape));
+        if let Some(play) = answered {
+            self.answer_mod_warning(play);
+            return;
+        }
+        if let Some(yes) = self.follow.as_mut().filter(|_| !notice).and_then(|(m, _)| m.draw(ui, &l.confirm, enter, escape)) {
+            self.answer_follow(yes);
+            return;
+        }
+        if let Some(event) = self.host_panel.as_mut().filter(|_| !notice).and_then(|panel| panel.draw(ui, keys)) {
+            self.host_panel = None;
+            if let HostEvent::Save { description, password } = event {
+                tcpip::keep_door(description, password);
+            }
+            return;
         }
         // The TCP/IP join panel
         if !notice || self.tcpip_join.as_ref().is_some_and(|(p, _)| p.state == JoinState::Wait) {
@@ -1901,7 +2026,7 @@ pub(super) fn open(o: Options) -> Result<bool, Box<dyn std::error::Error>> {
     let sounds = Some(crate::item_sounds::ItemSounds::open());
     let event_loop = EventLoop::<Wake>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { intro: crate::ui::intro::start_intro(&overlay.options.store), server, login_policy, worker, overlay, layouts, front, gfx: None, input: Pointer::default(), keys: Vec::new(), shift: false, last: Instant::now(), next_frame: None, error: None, ui_tx, ui_rx, sounds, character_scene_audio: Default::default(), class_select_audio: Default::default(), cinema: Default::default(), diag_logs,
+    let mut app = App { intro: crate::ui::intro::start_intro(&overlay.options.store), server, login_policy, worker, overlay, layouts, front, gfx: None, notices: Default::default(), input: Pointer::default(), keys: Vec::new(), shift: false, last: Instant::now(), next_frame: None, error: None, ui_tx, ui_rx, sounds, character_scene_audio: Default::default(), class_select_audio: Default::default(), cinema: Default::default(), pad: Default::default(), diag_logs,
         #[cfg(d2r_world_host)]
         stage: stage::StageState::new(),
         #[cfg(d2r_world_host)]
@@ -2318,6 +2443,7 @@ struct App {
     login_policy: login::LoginPolicy,
     worker: Worker,
     overlay: Overlay,
+    notices: d2r_ui::notice_center::NoticeCenter,
     layouts: Layouts,
     front: Frontend,
     gfx: Option<Gfx>,
@@ -2343,6 +2469,7 @@ struct App {
     character_scene_audio: crate::item_sounds::character_scene_audio::CharacterSceneAudio,
     class_select_audio: crate::item_sounds::character_scene_audio::ClassSelectAudio,
     cinema: cinema::Host,
+    pad: crate::ui::pad_play::Pad,
     /// The start-up logo movie (`viewer.intro_video`, `ui::intro`)
     intro: crate::ui::intro::Movie,
     diag_logs: crate::ui::live::DiagLogSync,
@@ -2925,7 +3052,11 @@ impl App {
         let keys = std::mem::take(&mut self.keys);
         let options_open = self.overlay.screen != OverlayScreen::Closed;
         let screen_input = if options_open { Input { cursor: [-1., -1.], down: false, pressed: false, released: false, wheel: 0, dt: input.dt } } else { input.clone() };
-        let screen_keys = if options_open { Vec::new() } else { keys };
+        let mut screen_keys = if options_open { Vec::new() } else { keys };
+        if self.notices.is_open() && screen_keys.drain(..).any(|key| key == TextKey::Escape) {
+            crate::notices::close(&mut self.notices);
+        }
+        let (notices, with_notices) = (&mut self.notices, crate::native_profile::data_profile().is_d2rloader());
         #[cfg(d2r_world_host)]
         let was_create = self.front.screen == Screen::Create;
         let (front, layouts) = (&mut self.front, &self.layouts);
@@ -2941,7 +3072,11 @@ impl App {
                 cinema_event = screen.draw(ui, cinema_keys);
             } else {
                 if front.screen == Screen::Select { self.cinema.tick_roster(); }
-                front.draw(ui, layouts, &screen_keys);
+                ui.with_pointer_blocked(notices.is_open(), |ui| front.draw(ui, layouts, &screen_keys));
+                if with_notices {
+                    notices.draw_new(ui, &crate::notices::all());
+                    crate::notices::draw(notices, ui);
+                }
             }
         });
         #[cfg(d2r_world_host)]
@@ -3099,6 +3234,7 @@ impl App {
             }
             (g.config.width, g.config.height)
         };
+        self.pad_frame([w as f32, h as f32]);
         if self.intro.active() {
             let skip = std::mem::take(&mut self.input.pressed) | !std::mem::take(&mut self.keys).is_empty();
             if crate::ui::intro::realm_advance(&mut self.intro, skip) {
@@ -3118,6 +3254,29 @@ impl App {
             App::acquire_frame,
             App::present_ui_frame,
         );
+    }
+
+    /// One frame of the gamepad: it moves the cursor and clicks.
+    fn pad_frame(&mut self, size: [f32; 2]) {
+        use crate::ui::pad_play::{Sight, Step};
+        let (mut frame, dt) = self.pad.poll(true, &Default::default());
+        if !self.gfx.as_ref().is_some_and(|g| g.window.has_focus()) {
+            frame = Default::default();
+        }
+        if frame == Default::default() && self.pad.play.idle() {
+            return;
+        }
+        let sight = Sight { size, cursor: self.input.cursor, ..Default::default() };
+        for step in self.pad.play.steps(&frame, true, &sight, dt) {
+            match step {
+                Step::Cursor(cursor) => self.input.cursor = cursor,
+                Step::Left(down) => self.input.left(if down { ElementState::Pressed } else { ElementState::Released }),
+                Step::Right(true) => self.front.lobby_ext.right_click = Some(self.input.cursor),
+                Step::Wheel(lines) => self.input.wheel += lines as i32,
+                Step::Back => self.key(&Key::Named(NamedKey::Escape), None),
+                _ => {}
+            }
+        }
     }
 
     fn key(&mut self, key: &Key, text: Option<&str>) {
@@ -3959,6 +4118,7 @@ mod tests {
     mod refusal_return; // D2GS 0xB4 refusals on the realm route
     mod tcpip_settings;
     mod tcpip_join_input;
+    mod same_players;
 
     /// The MCP ladder types of the lobby's ladders (moved from d2r-ui `ladder_types` / `titles_and_ladders` when
     /// the engine dropped d2-bnet): the Ladder tab's choices and a member's overall or class ladder.
@@ -4010,7 +4170,7 @@ mod tests {
     }
 
     fn row(name: &str) -> (CharacterRow, u8) {
-        (CharacterRow { name: name.into(), class: 1, level: 1, hardcore: false, dead: false, expansion: true, ladder: false, title: None }, 0)
+        (CharacterRow { name: name.into(), class: 1, level: 1, hardcore: false, dead: false, expansion: true, ladder: false, title: None, mods: Default::default() }, 0)
     }
 
     fn joined_fixture(ticket: GameTicket) -> Reply {

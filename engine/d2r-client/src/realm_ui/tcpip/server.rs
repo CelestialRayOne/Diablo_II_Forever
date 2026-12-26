@@ -463,12 +463,14 @@ pub(in crate::realm_ui) struct Warm<L: Launch> {
     /// ids of [`Warm::command`] commands and the events they caused (the last 64), for a later command lane
     commands: VecDeque<String>,
     replies: VecDeque<Event>,
+    door: Option<d2_gs::d2r_door::Host>,
 }
 
 impl<L: Launch> Warm<L> {
     pub fn new(launch: L, ready_timeout: Duration) -> Self {
         Self {
             launch,
+            door: None,
             run: None,
             phase: Phase::Down(Down::NotStarted),
             ready: None,
@@ -542,6 +544,23 @@ impl<L: Launch> Warm<L> {
         let line = command.line();
         eprintln!("tcpip-ui: to d2-server: {line}");
         run.process.send(&line)
+    }
+
+    /// Who may join the games hosted from now on. The password stays out of the log.
+    pub fn set_door(&mut self, door: d2_gs::d2r_door::Host) {
+        self.door = Some(door);
+    }
+
+    fn send_door(&mut self) -> io::Result<()> {
+        let (Some(door), Some(run)) = (&self.door, self.run.as_mut()) else { return Ok(()) };
+        let line = serde_json::json!({
+            "cmd": "door",
+            "description": door.description,
+            "password": door.password,
+            "level": door.level,
+            "levels_apart": door.levels_apart,
+        });
+        run.process.send(&line.to_string())
     }
 
     /// Sends any other command object (a later addition such as the server root's draft `debug` command; the
@@ -841,7 +860,7 @@ impl<L: Launch> Warm<L> {
         let id = self.new_id();
         self.game = Some(GameLog { id: id.clone(), ..GameLog::default() });
         let command = Command::Host { id: id.clone(), listen: spec.bind, seats: spec.seats, game_seed: None, map_seed: spec.map_seed, game: Some(spec.game.clone()) };
-        if self.send(&command).is_err() {
+        if self.send_door().and_then(|()| self.send(&command)).is_err() {
             // the process is gone (its stdin broke): it reports below
             self.check_exit();
         }

@@ -8,6 +8,7 @@ pub mod combat_telemetry;
 pub mod dev_menu;
 pub mod package;
 pub mod feature_keys;
+pub mod new_mod;
 mod orb_choices;
 pub mod player_pages;
 pub mod ragdoll_physics;
@@ -100,7 +101,7 @@ pub fn clear_diagnostics() {
 /// Records a per-mod load/init failure so the Mods panel surfaces it cleanly alongside stderr.
 pub fn record_mod_load_error(mod_id: &str, message: impl Into<String>) {
     let msg = message.into();
-    eprintln!("d2r-client: mod '{mod_id}' failed to load: {msg}");
+    crate::notices::tell(crate::notices::Level::Error, format!("The mod {mod_id} did not load: {msg}"));
     let mut diag = MOD_DIAGNOSTICS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -120,6 +121,7 @@ pub fn record_mod_runtime_error(mod_id: &str, message: impl Into<String>) {
     if list.len() >= MAX_RUNTIME_ERRORS_PER_MOD {
         list.remove(0);
     }
+    crate::notices::tell(crate::notices::Level::Error, format!("The mod {mod_id}: {msg}"));
     list.push(msg);
 }
 
@@ -135,7 +137,7 @@ pub fn clear_mod_errors(mod_id: &str) {
 /// Records a general startup warning surfaced in the Mods panel status band.
 pub fn record_startup_warning(message: impl Into<String>) {
     let msg = message.into();
-    eprintln!("d2r-client: mods warning: {msg}");
+    crate::notices::tell(crate::notices::Level::Warning, msg.clone());
     let mut diag = MOD_DIAGNOSTICS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -552,6 +554,11 @@ pub fn set_hud_camera(camera: Option<([f32; 2], [f32; 2])>) {
 /// The gameplay view the HUD projects units with, as the world frame frames the hero; `None` before the window set one.
 pub fn hud_view() -> Option<crate::monster_view::GameplayView> {
     let (focus, size) = (*HUD_CAMERA.lock().unwrap_or_else(|e| e.into_inner()))?;
+    view_of(focus, size)
+}
+
+/// The gameplay view on `focus` in a window of `size` pixels.
+pub fn view_of(focus: [f32; 2], size: [f32; 2]) -> Option<crate::monster_view::GameplayView> {
     let mut view = crate::monster_view::GameplayView::new(Some(d2_gs::d2gs::Position { x: 0, y: 0 }), size, crate::monster_view::ViewPan::Closed)?
         .with_zoom(crate::ui::live::camera_zoom_scale())
         .with_perspective(crate::ui::live::camera_perspective_on());
@@ -1191,6 +1198,30 @@ pub fn active_mod_name() -> Option<&'static str> {
     ACTIVE_MOD_NAME.get().map(String::as_str)
 }
 
+/// `[d2rloader.developer.logs]`: tells the file reader what to report, and reports the mods.
+fn log_what_the_mods_ask_for(packages: &[(ModManifest, PathBuf)]) {
+    use d2_tables::logs::{Subject, on};
+    d2r_assets::read_log::set(d2r_assets::read_log::Kinds {
+        all: on(Subject::Files),
+        json: on(Subject::Json),
+        panels: on(Subject::Panels),
+        fonts: on(Subject::Fonts),
+        sprites: on(Subject::Sprites),
+        models: on(Subject::Models),
+    });
+    for (manifest, dir) in packages {
+        let folder = dir.file_name().unwrap_or_default();
+        if on(Subject::Mods) {
+            eprintln!("mods: {} {} in {folder:?}, order {}", manifest.id, manifest.version, manifest.load_order);
+        }
+        if on(Subject::Mounts) {
+            for overlay in &manifest.asset_overlays {
+                eprintln!("mods: {} replaces files with {overlay:?}", manifest.id);
+            }
+        }
+    }
+}
+
 /// Mounts the enabled mods' asset overlays onto the game files, opening them first, so every later reader sees them.
 fn mount_asset_overlays(manager: &ModManager) -> ModResult<()> {
     use std::sync::atomic::Ordering;
@@ -1201,6 +1232,13 @@ fn mount_asset_overlays(manager: &ModManager) -> ModResult<()> {
             record_startup_warning(format!("mod settings: {problem}"));
         }
     }
+    let mut dirs: Vec<PathBuf> = packages.iter().map(|(_, dir)| dir.clone()).collect();
+    dirs.sort(); // As the server reads them.
+    d2_tables::environment::set_packages(dirs);
+    log_what_the_mods_ask_for(&packages);
+    crate::wire::chat_input::set_mod_commands(
+        packages.iter().flat_map(|(manifest, _)| &manifest.chat_commands).map(|c| (c.name.clone(), c.help.clone())).collect(),
+    );
     let manifests: Vec<ModManifest> = packages.into_iter().map(|(manifest, _)| manifest).collect();
     if let Some(profile) = declared_data_profile(&manifests)? {
         crate::native_profile::set_data_profile(profile).map_err(ModError::Asset)?;

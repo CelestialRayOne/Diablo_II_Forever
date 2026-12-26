@@ -378,7 +378,7 @@ fn terror_choice_warm_host_sends_an_explicit_boolean_on_every_native_game() {
     let mut warm = warm(&launcher);
     for (seats, enabled) in [(8, true), (1, false), (8, false), (1, true)] {
         let mut game = spec("Hero", seats);
-        game.game.native_creator = Some(control::NativeCreator { name: "Skaël".into(), terror_zones: enabled });
+        game.game.native_creator = Some(control::NativeCreator { name: "Skaël".into(), terror_zones: enabled, wide_item_drop: false });
         let hosted = warm.host(&game, &mut quiet).unwrap();
         let log = launcher.fake(0).log();
         let command: Value = serde_json::from_str(log.last().unwrap()).unwrap();
@@ -438,6 +438,18 @@ fn a_host_during_the_load_waits_and_reports_it() {
     assert!(seen.iter().filter(|x| matches!(x, Waiting::Loading(_))).count() >= 2, "the load is reported while it lasts: {seen:?}");
     assert_eq!(seen.last(), Some(&Waiting::Hosting));
     assert_eq!(launcher.fake(0).cmds(), ["host"], "sent before ready: the server queued it");
+}
+
+#[test]
+fn the_password_of_a_game_goes_to_the_server_before_the_game() {
+    let launcher = Launcher::new(vec![Script::default()]);
+    let mut w = warm(&launcher);
+    w.start();
+    w.set_door(d2_gs::d2r_door::Host { description: "Cow runs".into(), password: "moo".into(), level: 30, levels_apart: 5 });
+    w.host(&spec("Hero", 8), &mut quiet).unwrap();
+    assert_eq!(launcher.fake(0).cmds(), ["door", "host"]);
+    let door: Value = serde_json::from_str(&launcher.fake(0).log()[0]).unwrap();
+    assert_eq!((&door["description"], &door["password"], &door["level"], &door["levels_apart"]), (&"Cow runs".into(), &"moo".into(), &30.into(), &5.into()));
 }
 
 #[test]

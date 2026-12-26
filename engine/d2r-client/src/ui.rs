@@ -35,6 +35,7 @@ pub mod menu;
 pub mod mod_hud_bridge;
 pub mod mod_keys;
 pub mod mod_panel_bridge;
+pub mod pad_play;
 pub mod pets;
 pub mod allies; // the party's other players and the hireling tooltip
 pub mod quick_cast;

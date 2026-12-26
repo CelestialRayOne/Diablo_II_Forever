@@ -27,6 +27,8 @@ use server::{HostProofTls, ServerConfig};
 /// The settings ids (d2r-options `online`).
 pub(super) const PUBLIC_ID: &str = d2r_ui::options::store::online::ids::TCPIP_PUBLIC;
 pub(super) const PORT_ID: &str = d2r_ui::options::store::online::ids::TCPIP_PORT;
+pub(super) const DESCRIPTION_ID: &str = d2r_ui::options::store::online::ids::TCPIP_DESCRIPTION;
+pub(super) const PASSWORD_ID: &str = d2r_ui::options::store::online::ids::TCPIP_PASSWORD;
 /// The open-game port (d2-proto `d2_gs::open_game::GAME_PORT`).
 pub(super) const DEFAULT_PORT: u16 = d2_gs::open_game::GAME_PORT;
 /// How long d2-server may load its data before `ready` (the D2R data load reads the CASC tables).
@@ -157,6 +159,48 @@ impl AddressError {
     }
 }
 
+/// What a guest typed: the address or code of a game and, after a space, its password.
+pub(super) fn split_password(text: &str) -> (&str, &str) {
+    let text = text.trim();
+    text.split_once(char::is_whitespace).map_or((text, ""), |(address, password)| (address, password.trim()))
+}
+
+pub(super) fn bring_password(password: &str, level: u8) {
+    d2_gs::d2r_door::bring(d2_gs::d2r_door::Guest { password: password.into(), level: level.into() });
+}
+
+/// Keeps the host's answers for this and later public games.
+pub(super) fn keep_door(description: String, password: String) {
+    let Some(mut store) = d2r_ui::options::store::global().and_then(|store| store.write().ok()) else { return };
+    store.set(DESCRIPTION_ID, description.into());
+    store.set(PASSWORD_ID, password.into());
+    if let Err(e) = store.save() {
+        eprintln!("tcpip-ui: the description of the game was not saved: {e}");
+    }
+}
+
+/// The option "wider item drops" of the player's own games.
+pub(super) fn wide_item_drop() -> bool {
+    use d2r_ui::options::store::{get_i64, online::ids};
+    get_i64(ids::WIDE_ITEM_DROP) == Some(1)
+}
+
+/// Who may join a game that a hero of `level` hosts.
+pub(super) fn door(public: bool, level: u8) -> d2_gs::d2r_door::Host {
+    use d2r_ui::options::store::{get_bool, get_i64, get_word, online::ids};
+    let level = u16::from(level);
+    if !public {
+        return d2_gs::d2r_door::Host { level, ..Default::default() };
+    }
+    let apart = get_bool(ids::LEVEL_DIFFERENCE).unwrap_or(false).then(|| get_i64(ids::MAX_LEVEL_DIFFERENCE)).flatten();
+    d2_gs::d2r_door::Host {
+        description: get_word(DESCRIPTION_ID).unwrap_or_default(),
+        password: get_word(PASSWORD_ID).unwrap_or_default(),
+        level,
+        levels_apart: apart.and_then(|n| n.try_into().ok()).unwrap_or(0),
+    }
+}
+
 /// Parses the code of a game (`own_games::game_id`) or `host[:port]`; the port defaults to [`DEFAULT_PORT`]. An IPv6 address is refused (the game ticket and
 /// the classic TCP/IP game are IPv4).
 pub(super) fn parse_address(text: &str) -> Result<JoinAddress, AddressError> {
@@ -254,6 +298,8 @@ mod tests {
         let code = crate::own_games::game_id::encode("203.0.113.20:4100".parse().unwrap());
         assert_eq!(parse_address(&code), at("203.0.113.20", 4100));
         assert_eq!(parse_address(""), Err(AddressError::Empty));
+        assert_eq!(split_password("  my-host.lan:6112  secret "), ("my-host.lan:6112", "secret"));
+        assert_eq!(split_password("my-host.lan"), ("my-host.lan", ""));
         assert_eq!(parse_address("host:0"), Err(AddressError::BadPort("0".into())));
         assert_eq!(parse_address("host:70000"), Err(AddressError::BadPort("70000".into())));
         assert_eq!(parse_address("host:"), Err(AddressError::BadPort("".into())));

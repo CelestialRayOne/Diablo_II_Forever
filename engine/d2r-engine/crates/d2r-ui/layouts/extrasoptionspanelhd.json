@@ -337,6 +337,30 @@
                                     }
                                 }
                             ]
+                        },
+                        {
+                            "type": "TableRowWidget", "name": "Row Language",
+                            "children": [
+                                { "type": "TextBoxWidget", "name": "LanguageText", "fields": { "text": "Language", "style": "$StyleSettingsText" } },
+                                {
+                                    "type": "CarouselWidget", "name": "Language",
+                                    "fields": {
+                                        "rect": "$OptionsCarouselRect",
+                                        "focusIndicatorPadding": "$OptionsCarouselFocusIndicatorPadding",
+                                        "focusIndicatorFilename": "$OptionsCarouselFocusIndicatorFilename",
+                                        "states": [ "As the mod wants", "English", "German", "Spanish", "Spanish (Mexico)", "French", "Italian", "Japanese", "Korean", "Polish", "Portuguese", "Russian", "Chinese (new)", "Chinese (old)" ],
+                                        "values": [ "mod", "enUS", "deDE", "esES", "esMX", "frFR", "itIT", "jaJP", "koKR", "plPL", "ptBR", "ruRU", "zhCN", "zhTW" ],
+                                        "optionId": "extras.language",
+                                        "wrapAround": true,
+                                        "fontType": "8ptE",
+                                        "style": "$StyleSettingsCarousel",
+                                        "enabledColor": "$CarouselEnabledColor",
+                                        "disabledColor": "$CarouselDisabledColor",
+                                        "tooltipString": "The language of the texts. It changes with the next start of the game.",
+                                        "tooltipStyle": { "showAfterDelay": true }
+                                    }
+                                }
+                            ]
                         }
                     ]
                 }

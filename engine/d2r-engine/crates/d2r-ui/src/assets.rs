@@ -32,8 +32,6 @@ pub const FONT_BLIZZARD_GLOBAL: &str = "data/hd/ui/fonts/blizzardglobal-v5_81.tt
 /// The installed layout holding `LanguageFontRemapper` (SOURCE, frozen host 3.3.93847).
 pub const GLOBAL_DATA: &str = "data/global/ui/layouts/globaldatahd.json";
 /// The current UI language is English. A future Settings option passes another
-/// `LanguageFontRemapper` language name to [`font_names`].
-pub const FONT_LANGUAGE: &str = "English";
 /// Every font name of the installed `fontLoadingInfo` -> installed file. Each file's `name` table family matches its
 /// font name: `BlizzardGlobal` exactly; `Exocet Blizzard Mixed Caps`, `Formal BT`, `Philosopher`, `kodia`, `Iris`
 /// (typographic family of `Iris L`), `SNReiIWA-HW-Md`, `TBPGothic-DB`, `AR FangXinShuH7C95U20 EB`,
@@ -112,6 +110,10 @@ pub trait Files {
     fn namespaced_strings(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The fonts the mods add, as name and file.
+    fn mod_fonts(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// GameFiles when active, else CASC (`CascSource::locate`).
@@ -138,6 +140,9 @@ impl Files for GameReader {
     }
     fn namespaced_strings(&self) -> Vec<String> {
         d2r_assets::gamefiles::active().map(d2r_assets::item_catalog::overlay_string_files).unwrap_or_default()
+    }
+    fn mod_fonts(&self) -> Vec<(String, String)> {
+        d2r_assets::gamefiles::active().map(|files| added_fonts(files.paths())).unwrap_or_default()
     }
     fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
         if let Some(g) = d2r_assets::gamefiles::active() {
@@ -487,11 +492,36 @@ pub type SheetRef = Arc<Sheet>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Face {
     /// also a style without `fontFace` (HYPOTHESIS: the HD default; `StyleSettingsNumeric` names it `Exocet`).
-    Exocet = 0,
+    Exocet,
     /// `"fontFace": "Formal"` (Controls list, character stats, speech).
-    Formal = 1,
+    Formal,
     /// `"fontFace": "BlizzardGlobal"` (message log, chat, lobby, game lists, credits).
-    BlizzardGlobal = 2,
+    BlizzardGlobal,
+    /// A font a mod adds to the font folder, named by its file.
+    Mod(u8),
+}
+
+/// The font files the mods add, by their name in the layouts. The place in the list is the number of the face.
+static MOD_FONTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn mod_fonts() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    MOD_FONTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The fonts among `paths` that the game itself does not have, as name and file.
+fn added_fonts<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<(String, String)> {
+    let mut fonts: Vec<_> = paths
+        .map(|path| path.replace('\\', "/").to_ascii_lowercase())
+        .filter(|path| !FONT_FILES.iter().any(|(_, file)| file == path))
+        .filter_map(|path| {
+            let file = path.strip_prefix("data/hd/ui/fonts/")?;
+            let name = file.strip_suffix(".ttf").or_else(|| file.strip_suffix(".otf")).filter(|name| !name.contains('/'))?;
+            Some((name.to_owned(), path.clone()))
+        })
+        .collect();
+    fonts.sort_unstable();
+    fonts.dedup_by(|a, b| a.0 == b.0);
+    fonts
 }
 
 impl Face {
@@ -504,13 +534,24 @@ impl Face {
             Face::Exocet => "Exocet",
             Face::Formal => "Formal",
             Face::BlizzardGlobal => "BlizzardGlobal",
+            Face::Mod(_) => "a font of a mod",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Face::Exocet => 0,
+            Face::Formal => 1,
+            Face::BlizzardGlobal => 2,
+            Face::Mod(n) => Self::COUNT + usize::from(n),
         }
     }
 
     /// A layout `fontFace`; none = Exocet. An unknown name draws in Exocet and is logged once per name.
     pub fn of(name: Option<&str>) -> Face {
         let Some(name) = name else { return Face::Exocet };
-        match Face::ALL.into_iter().find(|f| f.name().eq_ignore_ascii_case(name)) {
+        let of_a_mod = || mod_fonts().iter().position(|(font, _)| font.eq_ignore_ascii_case(name)).map(|n| Face::Mod(n as u8));
+        match Face::ALL.into_iter().find(|f| f.name().eq_ignore_ascii_case(name)).or_else(of_a_mod) {
             Some(f) => f,
             None => {
                 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -636,12 +677,24 @@ impl Assets {
         if let Err(e) = &global {
             eprintln!("906 ui WARNING {GLOBAL_DATA}: {e}; every face draws with its own font");
         }
-        let font_names = font_names(global.as_ref().ok().and_then(remapper_of), FONT_LANGUAGE);
+        let font_names = font_names(global.as_ref().ok().and_then(remapper_of), d2r_assets::language::font_language());
         let bytes = font_names
             .iter()
             .map(|n| font_file(n).ok_or_else(|| format!("no installed file for font {n:?}")).and_then(|path| files.read(path)))
             .collect();
-        let fonts = parse_faces(bytes, &font_names, &mut missing).ok_or_else(|| format!("font Exocet ({}): unreadable", font_names[0]))?;
+        let mut fonts = parse_faces(bytes, &font_names, &mut missing).ok_or_else(|| format!("font Exocet ({}): unreadable", font_names[0]))?;
+        let added = files.mod_fonts();
+        for (name, file) in added.iter().take(usize::from(u8::MAX)) {
+            // A broken file keeps its number and draws with the first font.
+            let font = files.read(file).and_then(|b| FontArc::try_from_vec(b).map_err(|e| e.to_string()));
+            fonts.push(font.unwrap_or_else(|e| {
+                missing.push(format!("font {name} ({file}): {e}"));
+                fonts[0].clone()
+            }));
+        }
+        if !added.is_empty() {
+            *mod_fonts() = added;
+        }
         for m in &missing {
             eprintln!("906 ui WARNING {m}");
         }
@@ -944,12 +997,17 @@ impl Assets {
 
     /// The parsed font drawing face `f` (a shared handle); None for synthetic assets without fonts.
     pub fn font(&self, f: Face) -> Option<FontArc> {
-        self.fonts.get(f as usize).cloned()
+        self.fonts.get(f.index()).cloned()
+    }
+
+    /// The faces the mods added to these assets.
+    pub fn mod_faces(&self) -> impl Iterator<Item = Face> + '_ {
+        (Face::COUNT..self.fonts.len()).map(|i| Face::Mod((i - Face::COUNT) as u8))
     }
 
     /// The `fontLoadingInfo` font name drawing face `f`.
     pub fn font_name(&self, f: Face) -> &str {
-        &self.font_names[f as usize]
+        self.font_names.get(f.index()).map_or("a font of a mod", String::as_str)
     }
 
     /// Diagnostics (`ui-font-faces --legacy`): the mapping before uifont, every face but Formal drawn with the
@@ -958,8 +1016,8 @@ impl Assets {
     pub fn legacy_faces(&mut self) {
         if let Some(exocet) = self.fonts.first().cloned() {
             for f in Face::ALL.into_iter().filter(|f| *f != Face::Formal) {
-                self.fonts[f as usize] = exocet.clone();
-                self.font_names[f as usize] = Face::Exocet.name().to_string();
+                self.fonts[f.index()] = exocet.clone();
+                self.font_names[f.index()] = Face::Exocet.name().to_string();
             }
         }
     }
@@ -1393,6 +1451,30 @@ mod tests {
 
     /// Installed check. English draws each face with its own installed font, the
     /// BlizzardGlobal face is not the Exocet font, and every installed `fontLoadingInfo` font has its file.
+    /// A mod's own font file is a face under its file name.
+    #[test]
+    fn a_font_file_of_a_mod_is_a_face_by_its_name() {
+        let files = ["data/hd/ui/fonts/formal436bt.ttf", r"Data\HD\ui\fonts\My Runes.otf", "data/hd/ui/fonts/readme.txt", "data/hd/ui/fonts/more/x.ttf"];
+        assert_eq!(added_fonts(files.into_iter()), [("my runes".to_owned(), "data/hd/ui/fonts/my runes.otf".to_owned())]);
+        struct WithFont(GameReader);
+        impl Files for WithFont {
+            fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
+                self.0.read(if rel == "data/hd/ui/fonts/my runes.otf" { FONT_FORMAL } else { rel })
+            }
+            fn mod_fonts(&self) -> Vec<(String, String)> {
+                vec![("my runes".into(), "data/hd/ui/fonts/my runes.otf".into())]
+            }
+        }
+        let assets = Assets::load(Box::new(WithFont(GameReader::new().expect("the installed game files")))).unwrap();
+        let face = Face::of(Some("My Runes"));
+        assert_eq!(face, Face::Mod(0));
+        let fonts = crate::text::Fonts::new(&assets).unwrap();
+        let width = |face| fonts.measure(face, 30., 1., "Rune");
+        let (own, formal, exocet) = (width(face), width(Face::Formal), width(Face::Exocet));
+        assert!(own == formal && own != exocet, "{own} {formal} {exocet}");
+        mod_fonts().clear();
+    }
+
     #[test]
     fn installed_faces_load_their_own_fonts() {
         let reader = GameReader::new().expect("the installed game files");
@@ -1404,6 +1486,10 @@ mod tests {
             assert!(reader.read(file).is_ok_and(|b| FontArc::try_from_vec(b).is_ok()), "{name}: {file}");
         }
         assert_eq!(font_names(Some(remapper), "Russian")[1], "Philosopher");
+        for row in remapper["fontRemapping"].as_array().unwrap() {
+            let name = row["inLanguage"].as_str().unwrap();
+            assert!(d2r_assets::language::LANGUAGES.iter().any(|(_, known)| *known == name), "no language {name}: {row}");
+        }
         let a = Assets::load(Box::new(reader)).unwrap();
         assert_eq!(Face::ALL.map(|f| a.font_name(f).to_string()), ["Exocet", "Formal", "BlizzardGlobal"]);
         assert!(a.missing.borrow().iter().all(|m| !m.starts_with("font ")), "{:?}", a.missing.borrow());

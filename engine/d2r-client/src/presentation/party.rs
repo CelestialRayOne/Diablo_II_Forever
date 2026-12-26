@@ -40,6 +40,9 @@ pub struct PartyPresenter {
     panel: PartyPanel,
     /// The requests of this frame for the game state owner.
     requests: Vec<super::Action>,
+    reach: d2r_ui::party_reach::Reach,
+    /// How others reach this game, read when the screen opens.
+    ways: Option<Vec<d2r_ui::party_reach::Line>>,
 }
 
 /// The request an `InviteButton` click asks for: by the member's published party state (module note).
@@ -107,6 +110,8 @@ impl PartyPresenter {
             }
             return false;
         }
+        self.ways = None;
+        self.reach.hide();
         self.panel.set_open(true);
         true
     }
@@ -133,6 +138,22 @@ impl PartyPresenter {
     /// The open screen's rect, for the world pointer pass (None while closed).
     pub fn bounds(&self, u: &Ui<'_>) -> Option<Rect> {
         self.layout.as_ref().filter(|_| self.panel.is_open()).map(|l| PartyPanel::bounds(u, l))
+    }
+
+    /// The join code and addresses beside the open screen. Returns their place.
+    pub fn draw_ways_in(&mut self, u: &mut Ui<'_>, read: impl FnOnce() -> Vec<d2r_ui::party_reach::Line>) -> Option<Rect> {
+        let panel = self.bounds(u)?;
+        let ways = self.ways.get_or_insert_with(read);
+        if ways.is_empty() {
+            return None;
+        }
+        let (place, copy) = self.reach.draw(u, panel, ways);
+        if let Some(text) = copy
+            && let Err(e) = crate::loot::store::copy_text(&text)
+        {
+            eprintln!("d2r-client presentation: {e}");
+        }
+        Some(place)
     }
 
     /// Draws the open screen. `class_code`: the installed `playerclass.txt` `Code` of a class id.
