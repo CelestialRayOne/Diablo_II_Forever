@@ -271,6 +271,18 @@ fn use_every_skill(class: usize) {
             CastTarget::Unit { unit_type: 1, unit_id: enemies[0] }
         };
         player.wait(300);
+        if skill.text("range") == "h2h" {
+            // The client walks up to its target before it strikes.
+            for _ in 0..4 {
+                let (at, foe) = (player.at(), player.debug(json!({"op": "monster", "guid": enemies[0]})));
+                let foe = (foe["x"].as_i64().unwrap(), foe["y"].as_i64().unwrap());
+                if (foe.0 - at.0 as i64).abs().max((foe.1 - at.1 as i64).abs()) <= 3 {
+                    break;
+                }
+                player.wire.send(ClientMessage::Move(d2_gs::movement::MoveCommand::Walk(d2_gs::d2gs::Position { x: foe.0 as _, y: foe.1 as _ })));
+                player.wait(900);
+            }
+        }
         let (x, y) = player.at();
         player.steps();
         player.wire.seen.clear();
