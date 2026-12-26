@@ -297,7 +297,7 @@ impl Rig {
                 let near = g.hybrid_launch_near(p);
                 (near || !src.first_frame).then_some(if near {
                     HYBRID_START_MARGIN
-                } else if g.hybrid_stopped() {
+                } else if g.hybrid_stopped() && crate::world_limits::far_preview_fits() {
                     HYBRID_STOP_MARGIN
                 } else {
                     HYBRID_TURN_MARGIN
