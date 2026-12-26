@@ -144,7 +144,7 @@ impl LiveWorld {
                     let report = self.area.with_game_ctx(Some(&mut self.game), |ctx| ctx.training_report(unit));
                     return Ok(report.unwrap_or_default().join("\n"));
                 }
-                let made = self.debug_command(peer, &DebugCommand::SpawnMonster { class: class.unwrap_or(ZOMBIE), offset: [4, 0], dead: false })?;
+                let made = self.debug_command(peer, &DebugCommand::SpawnMonster { class: class.unwrap_or(ZOMBIE), offset: [4, 0], dead: false, life: None })?;
                 let guid = made.iter().find_map(|(name, value)| match value {
                     DebugValue::Number(guid) if *name == "guid" => u32::try_from(*guid).ok(),
                     _ => None,
