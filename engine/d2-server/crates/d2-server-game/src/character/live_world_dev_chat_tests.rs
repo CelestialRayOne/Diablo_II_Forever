@@ -732,7 +732,6 @@ fn live_world_dev_host_exposes_verified_seats_of_occupied_slots_only() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn a_mods_console_changes_the_world_only_after_cheats_on() {
     let mut world = synthetic_world();
     let said = |world: &mut LiveWorld, peer, line: &str| {
@@ -750,7 +749,9 @@ fn a_mods_console_changes_the_world_only_after_cheats_on() {
     assert_eq!(said(&mut world, HOST_PEER, "/stat zero"), ["Usage: /stat <id> [value]"]);
     assert_eq!(said(&mut world, HOST_PEER, "/cheats off"), ["Cheats are off."]);
     assert_eq!(said(&mut world, HOST_PEER, "/stat 0 1"), ["Dev commands are disabled."]);
-=======
+}
+
+#[test]
 fn a_frame_leaves_no_history_and_a_reader_gets_it() {
     use crate::monster::live::Event;
     let mut world = synthetic_world();
@@ -763,5 +764,4 @@ fn a_frame_leaves_no_history_and_a_reader_gets_it() {
     assert!(world.read_trace().iter().any(|line| line.ends_with("a test")));
     world.drain_history();
     assert!(world.read_trace().is_empty(), "nothing changed");
->>>>>>> lane-audit2
 }
