@@ -847,3 +847,33 @@ fn a_training_monster_lives_on_and_tells_what_hit_it() {
     world.apply(HOST_PEER, &chat_packet("/hits"));
     assert_eq!(system_chats(&drain_packets(&mut world, HOST_PEER)), ["1 hits took 30 life in 1.0 s: 30 a second.", "30: cold 30"]);
 }
+
+#[test]
+fn a_mod_finds_what_it_kept_in_the_save_after_a_reload() {
+    use crate::character::{live_world::LiveSave, native_load::{NativeAdmission, tests::{extended_tables, extended_warlock, game}}, native_write::write_native};
+    use d2_mod::{CharacterLoad, CharacterSave, HookFlow, Phase};
+    let hooks = d2_mod::global_hooks();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = seen.clone();
+    let load = hooks.register::<CharacterLoad, _>("counter-test", Phase::Before, 0, move |hero| {
+        heard.lock().unwrap().push(hero.stored.get("counter-test").cloned());
+        HookFlow::Continue
+    });
+    let save = hooks.register::<CharacterSave, _>("counter-test", Phase::Before, 0, |hero| {
+        hero.stored.entry("counter-test".into()).or_default().push('i');
+        HookFlow::Continue
+    });
+    let mut world = synthetic_world();
+    world.load_mod_data(0, BTreeMap::new());
+    let tables = extended_tables();
+    let live = LiveSave { mod_data: world.mod_data_to_save(0), ..Default::default() };
+    let bytes = write_native(&extended_warlock(), &LiveSave::default(), &live, 1, tables.save_tables()).unwrap();
+    let admission = NativeAdmission::from_network_save(&bytes, &game(), 3, &tables).unwrap().unwrap();
+    let kept = admission.live_player(std::num::NonZeroU32::MIN).unwrap().mod_data;
+    synthetic_world().load_mod_data(0, kept);
+    hooks.deregister(load);
+    hooks.deregister(save);
+    // Other tests join and save at the same time, so only the marks of this one count.
+    let seen = seen.lock().unwrap();
+    assert!(seen.contains(&None) && seen.iter().flatten().any(|kept| kept.starts_with('i')), "{seen:?}");
+}

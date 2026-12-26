@@ -597,7 +597,7 @@ pub(crate) mod extra_page_tests {
         assert_eq!(restored.iter().map(|r| r.record).collect::<Vec<_>>(), [0, 3]);
         let pages: Vec<_> = loot.inventory(0).items.iter().map(|i| (i.page, i.pos)).collect();
         assert_eq!(pages, [(6, (15, 15)), (5, (7, 3))]);
-        let mut worn_before = stored(3, 3, 7);
+        let mut worn_before = stored(12, 12, 7);
         worn_before.body_loc = 1;
         let mut loot = extra_loot(extra_config());
         loot.restore_carried(0, &[worn_before], 0);

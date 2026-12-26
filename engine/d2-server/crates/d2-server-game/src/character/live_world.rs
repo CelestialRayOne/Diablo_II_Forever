@@ -3107,12 +3107,7 @@ impl LiveWorld {
         if !player.skill_spends.is_empty() {
             self.area.st.combat.skill_spends.insert(unit, player.skill_spends.clone());
         }
-        let mut mod_data = player.mod_data.clone();
-        let name = String::from_utf8_lossy(&self.game.clients[index].char_name).into_owned();
-        crate::mod_hooks::dispatch_character_data::<d2_mod::CharacterLoad>(unit, &name, &mut mod_data);
-        if let Some(slot) = &mut self.slots[index] {
-            slot.mod_data = mod_data;
-        }
+        self.load_mod_data(index, player.mod_data.clone());
         let rechecked = sync_loaded_equipment(&mut self.area.st, unit, index);
         self.area.with_game_ctx(Some(&mut self.game), |ctx| ctx.sync_item_auras(unit, &BTreeMap::new()));
         // Initialize unarmed combat stats, then sync equipped and carried weapons for damage,
@@ -4997,6 +4992,16 @@ impl LiveWorld {
     /// Collect the current or final save state for `peer`.
     pub fn save_state(&mut self, peer: Peer) -> LiveSave {
         self.save_state_with_inventory(peer, None)
+    }
+
+    /// Shows the mods what they kept in the hero's save.
+    fn load_mod_data(&mut self, index: usize, mut data: BTreeMap<String, String>) {
+        let Some(unit) = self.player_unit_id(index) else { return };
+        let name = String::from_utf8_lossy(&self.game.clients[index].char_name).into_owned();
+        crate::mod_hooks::dispatch_character_data::<d2_mod::CharacterLoad>(unit, &name, &mut data);
+        if let Some(slot) = &mut self.slots[index] {
+            slot.mod_data = data;
+        }
     }
 
     /// What the mods want to keep in the hero's save. Too much is not kept: the hero matters more.
