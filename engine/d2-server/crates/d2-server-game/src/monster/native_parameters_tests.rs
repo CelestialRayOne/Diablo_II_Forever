@@ -179,10 +179,17 @@ fn native_parameters_missile_uses_cast_level_owner_synergy_and_frame_override() 
     let guid = area.with_ctx(|ctx| ctx.creating_missile(0, &args)).unwrap();
     let f = &area.st.combat.flights[&guid];
     assert_eq!((f.total, f.remaining, f.activation, f.radius), (41, 41, 38, 2));
+    let mut flight = f.clone();
     area.with_ctx(|ctx| ctx.skill_calc(0, |calc| {
         assert_eq!(calc.unit.missile_special_param(0, 0x1c, 7), 35);
         assert_eq!(calc.unit.missile_special_param(0, 0x2d, 7), 2);
     }));
+    // Function 39 asks the formula again on every pulse.
+    flight.level = 7;
+    let pulse = MissileRow { srv_do_func: 39, ..area.st.combat.rules.as_ref().unwrap().missiles[0] };
+    area.st.combat.skill_levels.entry(0).or_default().insert(1, 5);
+    area.with_ctx(|ctx| ctx.sigil_step(guid, &mut flight, &pulse));
+    assert_eq!(flight.radius, 5);
     args.frames = Some(8);
     area.st.combat.rules.as_mut().unwrap().missiles[0].radius_calc = Some(14);
     let guid = area.with_ctx(|ctx| ctx.creating_missile(0, &args)).unwrap();

@@ -3616,9 +3616,7 @@ impl Ctx<'_> {
                 stats.insert(cstat::PIERCE_IDX.into(), count);
             }
         }
-        let radius = row.radius_calc.map_or(0, |offset| {
-            self.eval_missile_calc(player, Some(&mut seed), offset, &row, level).clamp(0, 0x7fff)
-        });
+        let radius = self.missile_radius(player, &mut seed, &row, level);
         let mut flight = Flight {
             owner: player,
             missile: id,
