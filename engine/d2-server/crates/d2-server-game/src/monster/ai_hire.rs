@@ -83,6 +83,67 @@ fn fixed_chance_merc(class: i32) -> bool {
     class == CLASS_DESERT || (0x230..=0x231).contains(&class)
 }
 
+/// How a mercenary fights. Classic knows it by its class, Resurrected by the row in monstats.txt.
+struct Style {
+    /// Stays away from its enemies.
+    keeps_away: bool,
+    /// Seldom hesitates.
+    steady: bool,
+    /// Its basic attack needs an enemy in reach.
+    melee: bool,
+    basic: Basic,
+}
+
+enum Basic {
+    Skill(usize),
+    Mode(u32),
+    None,
+}
+
+fn style<H: AiHost>(h: &H, m: &AiMonster) -> Style {
+    let d = h.difficulty();
+    if h.uses_d2r34_rules() {
+        // The exe's 0x1405beac0: aip1 is the range (1 ranged, 2 melee, 3 both), aip2 the skill of the basic attack and
+        // aip3 its mode without a skill.
+        let (range, skill) = (m.stats.aip(0, d), m.stats.aip(1, d));
+        let basic = if skill > 0 { Basic::Skill(skill as usize - 1) } else { Basic::Mode(m.stats.aip(2, d) as u32) };
+        return Style { keeps_away: range != 2, steady: range == 2, melee: range != 1, basic };
+    }
+    let basic = match m.class_id {
+        CLASS_ROGUE => Basic::Skill(0),
+        CLASS_DESERT | CLASS_IRON_WOLF | 0x230 | 0x231 => Basic::Mode(mode::ATTACK1),
+        _ => Basic::None,
+    };
+    Style { keeps_away: m.stats.aip(0, d) == 0, steady: fixed_chance_merc(m.class_id), melee: m.class_id != CLASS_ROGUE, basic }
+}
+
+/// Resurrected: who takes a skill of ai type 1, the first without its state: the owner, the mercenary itself, the owner's
+/// party, the owner's pets and those of its party (the exe's 0x1405bf5a0).
+fn buff_target<H: AiHost>(h: &mut H, m: &AiMonster, owner: UnitId, skill: i32) -> Option<UnitId> {
+    const TARGET_PET: i32 = 2;
+    const TARGET_ALLY: i32 = 4;
+    let state = u32::try_from(h.skill_aura(skill)?.0).ok()?;
+    let flags = h.skill_txt(skill, SkillField::Flags3);
+    let ally = flags & TARGET_ALLY != 0;
+    if ally && !h.unit_state(owner, state) {
+        return Some(owner);
+    }
+    if !h.unit_state(m.id, state) {
+        return Some(m.id);
+    }
+    let party = h.party(owner);
+    if let Some(&player) = party.iter().find(|&&player| ally && !h.unit_state(player, state)) {
+        return Some(player);
+    }
+    if flags & TARGET_PET == 0 {
+        return None;
+    }
+    std::iter::once(owner)
+        .chain(party.into_iter().filter(|&player| player != owner))
+        .flat_map(|player| h.pets(player))
+        .find(|&pet| !h.is_dead(pet) && !h.unit_state(pet, state))
+}
+
 /// The run speed percentage the pets pass to the movement layer.
 fn pet_speed(m: &AiMonster) -> i32 {
     let (velocity, run) = (i32::from(m.stats.velocity), i32::from(m.stats.run));
@@ -242,7 +303,7 @@ fn move_or_walk<H: AiHost>(h: &mut H, m: &mut AiMonster, run: bool, x: i32, y: i
 }
 
 /// Pick a weighted skill for the hireling's level, falling back by class.
-fn hireling_select_and_cast<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32, kind: i32, target: Option<UnitId>) {
+fn hireling_select_and_cast<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32, kind: i32, owner: UnitId, style: &Style, target: Option<UnitId>) {
     if class < 0 || class >= h.monstats_count() {
         return;
     }
@@ -255,6 +316,7 @@ fn hireling_select_and_cast<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32,
     // Unvisited slots keep zero weight after an early exit.
     let mut chances = [0i32; 6];
     let skills_count = h.skills_count();
+    let d2r = h.uses_d2r34_rules();
     for i in 0..6 {
         let skill = row.skills[i];
         if skill <= 0 || skill >= skills_count {
@@ -268,11 +330,17 @@ fn hireling_select_and_cast<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32,
         if h.call(B::GetSkillLevel, &[me, handle, 1]) <= 0 {
             continue;
         }
-        if h.skill_txt(skill, SkillField::AiType) == 1 {
-            let state = i32::from(h.skill_aura(skill).map_or(0, |a| a.0));
-            if state >= 0 && state < h.states_count() && h.unit_state(m.id, state as u32) {
+        let ai_type = h.skill_txt(skill, SkillField::AiType);
+        let (state, target_state) = h.skill_aura(skill).map_or((0, 0), |a| (i32::from(a.0), i32::from(a.1)));
+        if ai_type == 1 && state >= 0 && state < h.states_count() {
+            let useless = if d2r { buff_target(h, m, owner, skill).is_none() } else { h.unit_state(m.id, state as u32) };
+            if useless {
                 continue;
             }
+        }
+        // A curse is not cast on its victim twice.
+        if d2r && ai_type == 2 && target_state > 0 && target.is_some_and(|t| h.unit_state(t, target_state as u32)) {
+            continue;
         }
         if skill == h.fixed_skill(SKILL_INFERNO) {
             let handle = h.call(B::GetSkillByIdAndOwner, &[me, skill, -1]);
@@ -298,6 +366,13 @@ fn hireling_select_and_cast<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32,
         if k < 6 {
             let skill = row.skills[k];
             if skill > 0 {
+                if d2r
+                    && h.skill_txt(skill, SkillField::AiType) == 1
+                    && let Some(friend) = buff_target(h, m, owner, skill)
+                {
+                    cast_skill(h, m, row.mode[k], skill, Some(friend), 0, 0);
+                    return;
+                }
                 // A missing skill row has no selection flags.
                 if h.skill_txt(skill, SkillField::Flags0) & 0x20 != 0 {
                     h.call(B::ServerSelectSkill, &[me, 0, skill, -1]);
@@ -309,29 +384,26 @@ fn hireling_select_and_cast<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32,
             }
         }
     }
-    let melee = match class {
-        CLASS_IRON_WOLF | 0x230 | 0x231 => true,
-        c if c > CLASS_IRON_WOLF => false,
-        CLASS_ROGUE => {
-            let (skill_mode, skill) = (m.stats.sk_mode[0], i32::from(m.stats.skills[0]));
-            cast_skill(h, m, skill_mode, skill, target, 0, 0);
-            return;
+    if !style.melee || target.is_some_and(|t| h.in_melee_range(m.id, t)) {
+        match style.basic {
+            Basic::Skill(slot) if slot < m.stats.skills.len() => {
+                cast_skill(h, m, m.stats.sk_mode[slot], i32::from(m.stats.skills[slot]), target, 0, 0);
+                return;
+            }
+            Basic::Mode(attack) => {
+                change_mode_and_target(h, m, attack, target);
+                return;
+            }
+            _ => {}
         }
-        CLASS_DESERT => true,
-        _ => false,
-    };
-    if melee && target.is_some_and(|t| h.in_melee_range(m.id, t)) {
-        change_mode_and_target(h, m, mode::ATTACK1, target);
-        return;
     }
     plan_next_ai_move(h, m, 10);
 }
 
 /// Hireling combat decisions.
-fn hireling_combat<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32, owner: UnitId, target: UnitId) {
-    let d = h.difficulty();
+fn hireling_combat<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32, owner: UnitId, style: &Style, target: UnitId) {
     let me = m.id as i32;
-    let chance = if fixed_chance_merc(class) {
+    let chance = if style.steady {
         0x62
     } else {
         let level = h.call(B::StatsGetCurrentStat, &[me, UNITSTAT_LEVEL, 0]);
@@ -345,7 +417,7 @@ fn hireling_combat<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32, owner: U
     };
     let use_skill = pct(m) < chance;
     m.ai.arg0 = if use_skill { 0 } else { m.ai.arg0.wrapping_add(10) };
-    if m.stats.aip(0, d) == 0 {
+    if style.keeps_away {
         if walked < 4 && pct(m) < 0x32 {
             if walk_random_offset_around_unit(h, m, Some(owner), 4) != 0 {
                 return;
@@ -354,11 +426,11 @@ fn hireling_combat<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32, owner: U
             if walk_towards_unit_offset(h, m, Some(target), 4, true) != 0 {
                 return;
             }
-            hireling_select_and_cast(h, m, class, kind, Some(target));
+            hireling_select_and_cast(h, m, class, kind, owner, style, Some(target));
             return;
         }
         if use_skill {
-            hireling_select_and_cast(h, m, class, kind, Some(target));
+            hireling_select_and_cast(h, m, class, kind, owner, style, Some(target));
             return;
         }
     } else {
@@ -368,7 +440,7 @@ fn hireling_combat<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32, owner: U
             return;
         }
         if use_skill {
-            hireling_select_and_cast(h, m, class, kind, Some(target));
+            hireling_select_and_cast(h, m, class, kind, owner, style, Some(target));
             return;
         }
     }
@@ -379,9 +451,10 @@ fn hireling_combat<H: AiHost>(h: &mut H, m: &mut AiMonster, class: i32, owner: U
 fn hireable<H: AiHost>(h: &mut H, m: &mut AiMonster, _p: &AiParam) {
     let class = m.class_id;
     let me = m.id as i32;
+    let style = style(h, m);
     let owner = owner_unit(h, m, m.id).filter(|&o| h.unit_type(o) == UNIT_PLAYER);
     let Some(owner) = owner else {
-        attach_correct_ai_function(h, m, if class == CLASS_ROGUE { 5 } else { 6 });
+        attach_correct_ai_function(h, m, if style.melee { 6 } else { 5 });
         plan_next_ai_move(h, m, 10);
         return;
     };
@@ -424,7 +497,7 @@ fn hireable<H: AiHost>(h: &mut H, m: &mut AiMonster, _p: &AiParam) {
         let pattern = h.collision_pattern(m.id);
         let blocked = h.block_player(h.room(m.id), x, y, pattern, 0x40);
         if blocked {
-            let limit = if fixed_chance_merc(class) { 6 } else { 0xC };
+            let limit = if style.steady { 6 } else { 0xC };
             if (m.seed.draw_masked(0x80) as i32) < limit {
                 walk_random_offset(h, m, 5);
                 return;
@@ -435,7 +508,7 @@ fn hireable<H: AiHost>(h: &mut H, m: &mut AiMonster, _p: &AiParam) {
             if let Some(t) = target
                 && (target_distance as u32) < 0x19
             {
-                hireling_combat(h, m, class, owner, t);
+                hireling_combat(h, m, class, owner, &style, t);
                 return;
             }
         }

@@ -114,12 +114,22 @@ pub enum Effect {
     ClearInventory { unit_type: u8, unit_id: u32 },
 }
 
+/// What the game tells about its terror zones.
+pub enum TerrorNews {
+    /// The levels of the zones before and now.
+    Zones { before: Vec<u32>, now: Vec<u32> },
+    /// A Herald comes for the players in this level.
+    Herald(u32),
+}
+
 /// The clientwire state of one game session (one per `ClientWorld`).
 #[derive(Default)]
 pub struct Wire {
     walk: crate::play::realm_clone::Walk,
     /// The levels whose waypoint opened as the player walked by, not yet announced.
     pub found_waypoints: Vec<u16>,
+    /// Terror zone news not yet announced.
+    pub terror_news: Vec<TerrorNews>,
     native: native::NativeView,
     native_terminated: bool,
     monster_status_unloaded: bool,
@@ -845,6 +855,9 @@ impl Wire {
         if let [0x5a, d2_gs::d2gs_events::WAYPOINT_FOUND, _, low, high, ..] = raw {
             self.found_waypoints.push(u16::from_le_bytes([*low, *high]));
         }
+        if let [0x5a, d2_gs::d2gs_events::HERALD_COMES, _, low, high, ..] = raw {
+            self.terror_news.push(TerrorNews::Herald(u32::from(u16::from_le_bytes([*low, *high]))));
+        }
         if end.is_some() || movement.ended {
             self.quickness_peer = None;
             self.warcry_recipients.close();
@@ -911,6 +924,7 @@ impl Wire {
         Self {
             walk: crate::play::realm_clone::Walk::for_window(),
             found_waypoints: Vec::new(),
+            terror_news: Vec::new(),
             #[cfg(feature = "world")]
             quickness_peer: quickness_peer::Probe::from_env(),
             hire_offers: Some(hire_offer_scope::Scope::default()), window_npc_writes: true, ..Self::for_flags(flags)

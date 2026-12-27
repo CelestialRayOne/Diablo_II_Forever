@@ -515,6 +515,10 @@ pub(crate) trait AiHost {
     fn pets(&self, _owner: UnitId) -> Vec<UnitId> {
         Vec::new()
     }
+    /// The members of the player's party, itself among them; none without a party.
+    fn party(&self, _player: UnitId) -> Vec<UnitId> {
+        Vec::new()
+    }
     /// Current index and twenty positions in the player's movement history.
     fn player_position_history(&self, _unit: UnitId) -> (u8, [(i32, i32); 20]) {
         (0, [(0, 0); 20])
@@ -730,6 +734,8 @@ pub(crate) struct HirelingRow {
 pub(crate) enum SkillField {
     /// First flag byte (u8).
     Flags0,
+    /// Fourth flag byte (u8): whom the skill may target.
+    Flags3,
     /// charclass (s8).
     CharClass,
     /// srvmissile[0] (s16).

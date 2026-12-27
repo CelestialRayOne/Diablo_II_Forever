@@ -633,7 +633,10 @@ impl Ctx<'_> {
             40 => self.hit_cast_scatter_missiles(guid, &flight, &row),
             43 => self.hit_heal_target_random(guid, &flight, &row, target),
             44 => self.area_splash_damage(guid, &flight, &row, target),
-            49 => 1, // The game's own handler is empty.
+            49 => {
+                self.herald_arrives(guid);
+                1
+            }
             50 => self.hit_block_hit_until_frame(&flight, &row, target),
             52 if self.esr_combat() => self.hit_curse_enemy(&flight, target),
             52 => self.hit_spawn_eight_direction_sub_missiles(&flight, &row),
