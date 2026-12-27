@@ -158,7 +158,7 @@ pub struct Entity {
 pub enum Unresolved {
     /// No monstats row carries this class id.
     NoSuchClass(MonsterClassId),
-    /// The row's `Id` has no monsters.json key.
+    /// The row's `Id` has no monsters.json key, and no entity file is named after it.
     NoHdToken { class: MonsterClassId, id: String },
     /// The token has neither an enemy nor an npc entity in the storage index (both candidates kept).
     NoEntity { class: MonsterClassId, token: String, tried: [String; 2] },
@@ -213,7 +213,7 @@ pub struct MonsterEntry {
     pub name: Option<String>,
     /// String file the name came from: one of [`STRING_FILES`], or a namespaced mod file.
     pub name_file: Option<String>,
-    /// HD token from monsters.json (lower case); `None` when the row has no key (UNRESOLVED).
+    /// HD token from monsters.json, else the `Id` when an entity file has its name (lower case); `None` without either.
     pub hd_token: Option<String>,
     /// Monstats `Velocity` (the base walk speed, D2Common `UNITS_GetBaseVelocity`); `None` when
     /// the cell is empty or not a number.
@@ -468,6 +468,10 @@ impl MonsterCatalog {
                 [res_i16("ResFi(N)"), res_i16("ResCo(N)"), res_i16("ResLi(N)"), res_i16("ResPo(N)"), res_i16("ResDm(N)"), res_i16("ResMa(N)")],
                 [res_i16("ResFi(H)"), res_i16("ResCo(H)"), res_i16("ResLi(H)"), res_i16("ResPo(H)"), res_i16("ResDm(H)"), res_i16("ResMa(H)")],
             ];
+            // Without a key the game takes the Id as it is (0x140664550, "will use ID as-is"): most of ESR's own monsters.
+            let own_name = |id: &str| {
+                [EntityFolder::Enemy, EntityFolder::Npc].into_iter().any(|folder| files.contains(&entity_path(folder, id))).then(|| id.to_ascii_lowercase())
+            };
             let entry = MonsterEntry {
                 class,
                 row,
@@ -486,7 +490,7 @@ impl MonsterCatalog {
                 name_key,
                 name,
                 name_file,
-                hd_token: tokens.get(&id.to_ascii_lowercase()).cloned(),
+                hd_token: tokens.get(&id.to_ascii_lowercase()).cloned().or_else(|| own_name(&id)),
                 velocity: get("Velocity").trim().parse().ok(),
                 run: get("Run").trim().parse().ok(),
                 size_x,
@@ -988,7 +992,8 @@ mod tests {
         assert!(c.missing().iter().any(|(p, _)| p == HD_MONSTERS));
         assert!(c.missing().iter().any(|(p, _)| p == STRING_FILES[1]));
         assert_eq!(c.resolve_wire(2).unwrap().name, None);
-        assert!(matches!(c.entity(MonsterClassId(0)), Err(Unresolved::NoHdToken { .. })));
+        assert_eq!(c.entity(MonsterClassId(0)).unwrap().path, "data/hd/character/enemy/skeleton1.json", "the Id as it is");
+        assert!(matches!(c.entity(MonsterClassId(1)), Err(Unresolved::NoHdToken { .. })), "no file is named skeleton2");
         let empty = MonsterCatalog::load(&Fake { files: HashMap::new(), exists: HashSet::new() }, DEFAULT_LANGUAGE);
         assert!(empty.is_empty());
     }

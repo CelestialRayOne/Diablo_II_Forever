@@ -3996,7 +3996,9 @@ impl Audio {
                 });
             self.hd_dirs = Some(map);
         }
-        self.hd_dirs.as_ref().and_then(|m| m.get(&monstats.to_ascii_lowercase()).cloned())
+        // A monster without an entry has the folder of its own Id.
+        let id = monstats.to_ascii_lowercase();
+        self.hd_dirs.as_ref().map(|m| m.get(&id).cloned().unwrap_or(id))
     }
 
     /// `prob` percent admission (monsounds `Att1Prb` / `FsPrb`). 100: always, no draw.

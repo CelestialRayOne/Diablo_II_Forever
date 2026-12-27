@@ -202,6 +202,13 @@ impl Tables {
             }
             Err(e) => missing.push(format!("{HD_MONSTERS}: {e}")),
         }
+        // A monster without an entry has the files of its own Id, if there are any.
+        for row in 0..t.monstats.len() {
+            let id = t.monstats.get(row, "Id").to_ascii_lowercase();
+            if !id.is_empty() && !t.hd_dirs.contains_key(&id) && ["enemy", "npc"].iter().any(|folder| read(&format!("data/hd/character/{folder}/{id}.json")).is_ok()) {
+                t.hd_dirs.insert(id.clone(), id);
+            }
+        }
         match read(DESECRATED).and_then(|b| TerrorRules::parse(&b)) {
             Ok(r) => t.terror = Some(r),
             Err(e) => missing.push(format!("{DESECRATED}: {e}")),
