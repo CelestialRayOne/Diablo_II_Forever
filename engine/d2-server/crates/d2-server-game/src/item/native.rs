@@ -232,7 +232,7 @@ fn extended(tables: &ItemTables, item: &Item, gold: Option<(u32, u32)>) -> Resul
     Ok(Extended {
         n_socketed: item.socketed.len() as u32,
         seed: item.init_seed,
-        ilvl: item.item_level as u32,
+        ilvl: super::serialize::written_level(tables, item),
         quality: quality_data(tables, item)?,
         gfx: (gfx || item.variant != 0).then_some(u32::from(item.variant)),
         auto_affix: (item.auto_magic != 0).then(|| affix_id(item.auto_magic, tables.affix.automagic_start)),

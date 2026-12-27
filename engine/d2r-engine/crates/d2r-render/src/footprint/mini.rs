@@ -410,7 +410,7 @@ impl Mini {
             }
             *last_xz = *focus;
             let y = src.floor.sample(focus[0], focus[1]).unwrap_or(rig.focus()[1]);
-            let u = crate::map_external_units::ExternalUnit { monstats: m.clone(), pos: [focus[0], y, focus[1]], facing: Some(*facing), mode: *mode, clip_t: *clip_t, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None };
+            let u = crate::map_external_units::ExternalUnit { monstats: m.clone(), pos: [focus[0], y, focus[1]], facing: Some(*facing), mode: *mode, clip_t: *clip_t, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None };
             crate::map_external_units::with_external_units(|e| e.set(*key, u));
             }
         }

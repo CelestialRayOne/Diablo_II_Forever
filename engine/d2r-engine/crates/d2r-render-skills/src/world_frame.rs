@@ -297,6 +297,8 @@ pub struct WorldUnit {
     /// Server-confirmed body colour shift (states.txt `colorshift`, 1-based: 108 freeze/cold/holywindcold,
     /// 104 poison, 73 revive).
     pub color_shift: Option<u32>,
+    /// The unit's colours when they are not its class's (`MonsterCatalog::own_colours`).
+    pub own_colours: Option<u8>,
     /// Server-confirmed `freeze` (state 1) pauses animation solid.
     pub frozen: bool,
     /// Server-confirmed `shatter` (state 107) triggers ice shatter particles and hides the corpse.
@@ -1123,6 +1125,7 @@ impl WorldUnits {
                         ghostly_mode: u.ghostly_mode,
                         parts: u.parts.clone(),
                         color_shift: u.color_shift,
+                        own_colours: u.own_colours,
                     };
                     if store.set(key, unit) {
                         store.set_state_flags(key, t.state_flags);
@@ -1511,7 +1514,7 @@ mod tests {
 
     /// Authored unit (no game data): fallen1 at HD (100, 200), neutral (monmode row 1), no walk, no parts.
     pub(super) fn unit(id: u32, generation: u32) -> WorldUnit {
-        WorldUnit { server_id: id, generation, monstats: "fallen1".into(), entity_path: "data/hd/character/enemy/fallen1.json".into(), ground_xz: [100., 200.], destination_xz: None, speed_xz: None, facing: None, monmode: 1, corpse_hidden: false, mode_token: 0, skill: None, life: 1., hit_class: None, ghostly_mode: None, parts: None, color_shift: None, frozen: false, shattered: false }
+        WorldUnit { server_id: id, generation, monstats: "fallen1".into(), entity_path: "data/hd/character/enemy/fallen1.json".into(), ground_xz: [100., 200.], destination_xz: None, speed_xz: None, facing: None, monmode: 1, corpse_hidden: false, mode_token: 0, skill: None, life: 1., hit_class: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None, frozen: false, shattered: false }
     }
 
     fn loaded(m: &str, _: &str) -> KindReady {

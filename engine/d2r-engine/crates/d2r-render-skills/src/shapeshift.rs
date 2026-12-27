@@ -882,7 +882,7 @@ fn unit(st: &mut State, s: &Shaped, skill_anim: &BTreeMap<u32, u8>, rewinds: &BT
     let color_shift = st.tables.as_ref().and_then(|t| t.as_ref().ok()).and_then(|t| t.tint(states_slice));
     let fade_u32: Vec<u32> = states_slice.iter().copied().map(u32::from).collect();
     let ghostly_mode = crate::equip::ethereal::unit_see_through_mode(false, &fade_u32);
-    let unit = ExternalUnit { monstats: form.monstats.clone(), pos: crate::unit_ray::feet(s.ground_hd, y), facing: Some(t.facing), mode, clip_t: t.clip_t, life: 1.0, rh: None, sh: None, ghostly_mode, parts: None, color_shift };
+    let unit = ExternalUnit { monstats: form.monstats.clone(), pos: crate::unit_ray::feet(s.ground_hd, y), facing: Some(t.facing), mode, clip_t: t.clip_t, life: 1.0, rh: None, sh: None, ghostly_mode, parts: None, color_shift, own_colours: None };
     if clear_local {
         st.local_casts.remove(&s.id);
     }
@@ -1119,7 +1119,7 @@ Attack1	A1
         use crate::map_external_units::{ExternalUnit, ExternalUnits};
         let unit = |x: f32, z: f32, mode: UnitMode| ExternalUnit {
             monstats: "zombie1".into(), pos: [x, 0.0, z], facing: Some(0.0), mode, clip_t: 0.0, life: 1.0, rh: None, sh: None,
-            ghostly_mode: None, parts: None, color_shift: None,
+            ghostly_mode: None, parts: None, color_shift: None, own_colours: None,
         };
         let key = |id: u32| crate::world_frame::server_key(1, id).unwrap();
         let none = BTreeSet::new();

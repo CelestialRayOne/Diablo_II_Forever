@@ -338,6 +338,12 @@ impl Area {
         for (slot, &umod) in umods.iter_mut().zip(summon.umods.get(&id).into_iter().flatten()) {
             *slot = umod;
         }
+        // A unique that leaves with the Jade Figurine passes it on to the next one.
+        if monster_type & 1 != 0 {
+            let (carrier, level) = (self.st.quest_target(id).unit(), self.st.units[id as usize].level);
+            let act3 = level.is_some_and(|level| crate::quest::act_of_level(level) == 2);
+            self.st.with_quests(|quests, _| crate::quest::a3q5::on_golden_bird_carrier_removed(quests, carrier, act3));
+        }
         // A monster owner transfers its GUID, AI flags and minion list.
         let mut owner = None;
         let mut minions = Vec::new();

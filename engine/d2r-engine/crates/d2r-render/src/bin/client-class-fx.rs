@@ -221,7 +221,7 @@ mod imp {
         WorldUnit {
             server_id, generation, monstats: kind.into(), entity_path: d2r_render::map_cows::entity_path(kind), ground_xz: at, destination_xz: None, speed_xz: None,
             facing: Some(std::f32::consts::FRAC_PI_2), monmode, corpse_hidden: false, mode_token: token, skill: None, life: if monmode == 0 { 0. } else { 1. }, hit_class: None, ghostly_mode: None, parts: None,
-            color_shift: None, frozen: false, shattered: false,
+            color_shift: None, own_colours: None, frozen: false, shattered: false,
         }
     }
 

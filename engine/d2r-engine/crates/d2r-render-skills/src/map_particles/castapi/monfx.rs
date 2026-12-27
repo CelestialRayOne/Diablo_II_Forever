@@ -1481,7 +1481,7 @@ mod tests {
         kinds.insert(format!("{EXT_PREFIX}andariel"), KindClips::from([("death".to_string(), (vec![ev("andariel_death.particles", 0.2)], 3.0))]));
         HD_DIRS.lock().unwrap().extend([("fallen2".to_string(), "fallen1".to_string()), ("andariel".to_string(), "andariel".to_string())]);
         let (fallen, andy) = (0x1317_0001u64, 0x1317_0002u64);
-        let unit = |m: &str, t: f32| ExternalUnit { monstats: m.into(), pos: [1., 0., 2.], facing: Some(0.5), mode: UnitMode::Death, clip_t: t, life: 0., rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None };
+        let unit = |m: &str, t: f32| ExternalUnit { monstats: m.into(), pos: [1., 0., 2.], facing: Some(0.5), mode: UnitMode::Death, clip_t: t, life: 0., rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None };
         let (fid, aid) = (external_id(fallen).unwrap(), external_id(andy).unwrap());
         let mut prev: BTreeMap<u64, Seen> = BTreeMap::new();
         let mut fired: BTreeMap<(u64, String), u32> = BTreeMap::new();
@@ -1519,7 +1519,7 @@ mod tests {
     fn external_units_give_their_clips() {
         use crate::map_external_units::{external_id, with_external_units, ExternalUnit};
         use crate::map_units::UnitMode;
-        let unit = |monstats: &str, mode, clip_t, facing| ExternalUnit { monstats: monstats.into(), pos: [1., 0., 2.], facing, mode, clip_t, life: 1., rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None };
+        let unit = |monstats: &str, mode, clip_t, facing| ExternalUnit { monstats: monstats.into(), pos: [1., 0., 2.], facing, mode, clip_t, life: 1., rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None };
         let keys = [0x1300_0001u64, 0x1300_0002, 0x1300_0003, 0x1300_0004];
         with_external_units(|u| {
             u.set(keys[0], unit("fallen1", UnitMode::Death, 0.2, Some(1.5)));
@@ -2208,7 +2208,7 @@ mod tests {
     }
 
     fn ext_unit(monstats: &str, mode: crate::map_units::UnitMode, clip_t: f32) -> crate::map_external_units::ExternalUnit {
-        crate::map_external_units::ExternalUnit { monstats: monstats.into(), pos: [3., 0., 4.], facing: Some(0.25), mode, clip_t, life: 1., rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None }
+        crate::map_external_units::ExternalUnit { monstats: monstats.into(), pos: [3., 0., 4.], facing: Some(0.25), mode, clip_t, life: 1., rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None }
     }
 
     /// A server unit crosses the events of the clip it draws: the sq state clip of its SQ / SC mode (the store's

@@ -35,13 +35,12 @@
 //! - `scrollStartOffset` is the initial scroll, so the text starts 80 units above its rect y.
 //! - The arrows repeat every 100 ms, the crate's fallback.
 //!
+//! SOURCE (0x1402d4b90): the text moves up at the speed of [`ScrollPace`] until it leaves the view top
+//! (`DialogMessage:ScrollingTextEnd`), unless the user scrolls with the wheel or scroll bar.
+//!
 //! UNRESOLVED (not applied):
 //! - where the dialog sits at run time: the installed rect, `verticalOffset` and the NPC's screen position. The
 //!   presenter keeps its own AUTHORED anchor.
-//! - how `$ScrollSpeechSpeed` relates to the classic per-line rate (classic D2Client `Text.cpp`: a leading number on
-//!   the string, offset = (ms / 4) x rate / 1024 px, default 8; legacy code reconstruction). The panel scrolls upward
-//!   at `(-scrollRate) * 60` layout units/s until the text leaves the view top (`DialogMessage:ScrollingTextEnd`),
-//!   unless the user scrolls manually with the wheel or scroll bar.
 //! - `isFullscreenScroll`, the disabled-row colour, `ButtonTemplate` use.
 
 use serde_json::Value;
@@ -105,6 +104,33 @@ pub struct DialogLayout {
     pub hover_sound: Option<String>,
 }
 
+/// `defaultScrollRate` of a speech widget whose layout names none (0x1402d40fa), layout units a second.
+pub const DEFAULT_SCROLL_RATE: f32 = -23.;
+
+/// How fast a said line scrolls (`ScrollingSpeechWidget`, 0x1402d4b90).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollPace {
+    /// The number in front of the text (0: none).
+    pub rate: u16,
+    /// Length of the spoken line from `vo_durations`, in milliseconds (0: not listed).
+    pub voice_ms: u32,
+}
+
+impl ScrollPace {
+    /// Upward speed in layout units a second of a text that starts at `start` and is `height` high. A listed voice
+    /// decides: two lines are still in view when it ends (0x1402d4e50).
+    pub fn speed(self, scroll_rate: f32, default_rate: f32, start: f32, height: f32, line: f32) -> f32 {
+        let way = start + height - 2. * line;
+        if self.voice_ms > 0 && height > 0. && way > 0. {
+            way * 1000. / self.voice_ms as f32
+        } else if self.rate > 0 && scroll_rate < 0. {
+            f32::from(self.rate) * -scroll_rate
+        } else {
+            -default_rate
+        }
+    }
+}
+
 /// The installed `ScrollSpeechPanel` (module note).
 #[derive(Clone, Debug)]
 pub struct SpeechLayout {
@@ -120,8 +146,10 @@ pub struct SpeechLayout {
     pub text_w: f32,
     pub style: Style,
     pub scroll_start_offset: f32,
-    /// Layout units per 60 Hz frame (`$ScrollSpeechSpeed`, negative = upward).
+    /// Layout units a second for each unit of a line's own number (`$ScrollSpeechSpeed`, negative = upward).
     pub scroll_rate: f32,
+    /// The speed of a line without a number.
+    pub default_scroll_rate: f32,
     /// relative to the border's right edge (`ScrollBarBackground` anchor x 1)
     pub controller: LRect,
     pub parts: ScrollParts,
@@ -196,6 +224,7 @@ impl SpeechLayout {
             style: style_of(text.get("style").unwrap_or(&Value::Null)),
             scroll_start_offset: num(f.get("scrollStartOffset")).unwrap_or(0.),
             scroll_rate: num(view.get("scrollRate")).unwrap_or(0.),
+            default_scroll_rate: num(view.get("defaultScrollRate")).unwrap_or(DEFAULT_SCROLL_RATE),
             controller: rect_of(c.get("rect")),
             parts: ScrollParts {
                 background: String::new(),
@@ -350,8 +379,7 @@ pub struct SpeechDrawn {
     pub finished: bool,
 }
 
-/// Smoothly advance the speech subtitle at D2R's installed
-/// `ScrollSpeechWidget.scrollRate` while speaking. `D2R_NPC_SPEECH_SCROLL=0` disables auto-scroll.
+/// The subtitle moves while the line is said. `D2R_NPC_SPEECH_SCROLL=0` disables auto-scroll.
 fn npc_speech_scroll_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("D2R_NPC_SPEECH_SCROLL").map_or(true, |v| v.trim() != "0"))
@@ -359,7 +387,7 @@ fn npc_speech_scroll_on() -> bool {
 
 /// Draws a said line in the installed speech panel (module note). `wid` names the line's scroll state; `fresh`:
 /// the line is new this frame (the scroll starts at `scrollStartOffset`, module HYPOTHESIS).
-pub fn draw_speech(ui: &mut Ui<'_>, l: &SpeechLayout, wid: &str, text: &str, fresh: bool) -> SpeechDrawn {
+pub fn draw_speech(ui: &mut Ui<'_>, l: &SpeechLayout, wid: &str, text: &str, pace: ScrollPace, fresh: bool) -> SpeechDrawn {
     let (border, view, bar) = speech_rects(l, |v| ui.px(v), [ui.w, ui.h]);
     let st = l.style.align(l.style.h, VAlign::Top);
     let line_h = ui.line_h(&l.style);
@@ -385,9 +413,8 @@ pub fn draw_speech(ui: &mut Ui<'_>, l: &SpeechLayout, wid: &str, text: &str, fre
         ui.st.speech_manual_scroll.insert(sid);
     }
     let auto_stopped = ui.st.speech_manual_scroll.contains(&sid);
-    // D2R's `ScrollSpeechWidget` uses negative `scrollStartOffset` (-80) and negative `scrollRate`
-    // (`$ScrollSpeechSpeed` = -0.575 layout units per 60 Hz frame = 34.5 layout units/s upward).
-    let scroll_rate_per_s = (-l.scroll_rate) * 60.;
+    let units = |px: f32| if ui.scale > 0. { px / ui.scale } else { 0. };
+    let scroll_rate_per_s = pace.speed(l.scroll_rate, l.default_scroll_rate, l.text_y, units(line_h) * lines.len() as f32, units(line_h));
     let auto_active = npc_speech_scroll_on()
         && !fresh
         && !auto_stopped

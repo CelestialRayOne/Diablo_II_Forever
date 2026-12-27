@@ -45,6 +45,19 @@ const SPEECH: &str = r#"{
     ]
 }"#;
 
+/// A line that starts with the number 60 and has no listed voice.
+const PACE: ScrollPace = ScrollPace { rate: 60, voice_ms: 0 };
+
+/// The voice decides, then the number of the line, then the speed of the panel.
+#[test]
+fn a_line_scrolls_with_its_voice() {
+    let speed = |rate, voice_ms, height| ScrollPace { rate, voice_ms }.speed(-0.5, DEFAULT_SCROLL_RATE, 200., height, 30.);
+    assert_eq!(speed(43, 10_000, 300.), 44., "all but two lines are gone after ten seconds");
+    assert_eq!(speed(43, 0, 300.), 21.5);
+    assert_eq!(speed(0, 0, 300.), 23.);
+    assert_eq!(speed(40, 10_000, 0.), 20., "no text");
+}
+
 #[test]
 fn synthetic_dialog_layout_reads_the_installed_widgets() {
     let l = DialogLayout::from_tree(&parse(DIALOG).unwrap(), &profile()).unwrap();
@@ -169,7 +182,7 @@ fn installed_dialog_hover_and_speech_start() {
     let text = "Stay a while and listen. ".repeat(40);
     let input = Input::default();
     let mut ui = Ui::new(&assets, &mut fonts, &input, &mut state, w, h);
-    let drawn = draw_speech(&mut ui, &s, "speech", &text, true);
+    let drawn = draw_speech(&mut ui, &s, "speech", &text, PACE, true);
     let px = ui.scale;
     drop(ui);
     assert_eq!(drawn.rect, Rect::new(960. - 400. * px, 50. * px, 800. * px, 345. * px));
@@ -222,7 +235,7 @@ fn installed_speech_resize_keeps_the_reading_position_and_click_regions() {
                 .iter()
                 .all(|s| ui.text_width(s, &layout.style) <= ui.px(layout.text_w))
         );
-        let drawn = draw_speech(&mut ui, &layout, "npc_menu/speech", &caption, fresh);
+        let drawn = draw_speech(&mut ui, &layout, "npc_menu/speech", &caption, PACE, fresh);
         let (list, _, consumed) = ui.finish();
         (drawn, list, lines, consumed)
     };
@@ -385,18 +398,18 @@ fn speech_auto_scrolls_at_layout_rate() {
     // Fresh frame starts at -scroll_start_offset (80.0).
     let input0 = Input::default();
     let mut ui = Ui::new(&assets, &mut fonts, &input0, &mut state, 1920, 1080);
-    let _ = draw_speech(&mut ui, &s, "speech_auto", &text, true);
+    let _ = draw_speech(&mut ui, &s, "speech_auto", &text, PACE, true);
     drop(ui);
     let start = state.scroll[&id(&["speech_auto"])];
     assert!((start - 80.).abs() < 1e-3, "expected 80.0, got {start}");
-    // Subsequent frame with dt = 0.5 s advances by (-scroll_rate * 60) * 0.5.
+    // Subsequent frame with dt = 0.5 s advances by 60 x -scroll_rate x 0.5.
     let mut input = Input::default();
     input.dt = 0.5;
     let mut ui = Ui::new(&assets, &mut fonts, &input, &mut state, 1920, 1080);
-    let _ = draw_speech(&mut ui, &s, "speech_auto", &text, false);
+    let _ = draw_speech(&mut ui, &s, "speech_auto", &text, PACE, false);
     drop(ui);
     let after = state.scroll[&id(&["speech_auto"])];
-    let expected = start + (-s.scroll_rate * 60.) * 0.5;
+    let expected = start + -s.scroll_rate * 60. * 0.5;
     assert!(
         (after - expected).abs() < 0.1,
         "expected {expected}, got {after}",
@@ -419,7 +432,7 @@ fn speech_scroll_finishes_when_text_leaves_view_top_and_manual_scroll_holds_cont
     // Frame 0 (fresh): starts at -scroll_start_offset (80.0), never finished even for short text.
     let input0 = Input::default();
     let mut ui = Ui::new(&assets, &mut fonts, &input0, &mut state, 1920, 1080);
-    let drawn0 = draw_speech(&mut ui, &s, "speech_end", text, true);
+    let drawn0 = draw_speech(&mut ui, &s, "speech_end", text, PACE, true);
     drop(ui);
     assert!(!drawn0.finished, "fresh line must not finish on its first frame");
     assert!((state.scroll[&id(&["speech_end"])] - 80.).abs() < 1e-3);
@@ -427,30 +440,30 @@ fn speech_scroll_finishes_when_text_leaves_view_top_and_manual_scroll_holds_cont
     // Mid-scroll: 1 second in (80 + 34.5 = 114.5), still below text_y (330) + line height.
     let mid_input = Input { dt: 1.0, ..Default::default() };
     let mut ui = Ui::new(&assets, &mut fonts, &mid_input, &mut state, 1920, 1080);
-    let mid = draw_speech(&mut ui, &s, "speech_end", text, false);
+    let mid = draw_speech(&mut ui, &s, "speech_end", text, PACE, false);
     drop(ui);
     assert!(!mid.finished, "line must still be scrolling while visible in the view");
 
     // Advance enough time for the whole text to scroll cleanly past the top of the view.
     let end_input = Input { dt: 20.0, ..Default::default() };
     let mut ui = Ui::new(&assets, &mut fonts, &end_input, &mut state, 1920, 1080);
-    let end = draw_speech(&mut ui, &s, "speech_end", text, false);
+    let end = draw_speech(&mut ui, &s, "speech_end", text, PACE, false);
     drop(ui);
     assert!(end.finished, "automatic scroll must report finished once text leaves the view top");
 
     // Starting a fresh line resets manual control; wheel input takes over and suppresses auto-finish.
     let mut ui = Ui::new(&assets, &mut fonts, &input0, &mut state, 1920, 1080);
-    let fresh2 = draw_speech(&mut ui, &s, "speech_end", text, true);
+    let fresh2 = draw_speech(&mut ui, &s, "speech_end", text, PACE, true);
     let (_, view, _) = speech_rects(&s, |v| ui.px(v), [ui.w, ui.h]);
     drop(ui);
     assert!(!fresh2.finished);
     let wheel_input = Input { cursor: view.center(), wheel: -1, dt: 0.1, ..Default::default() };
     let mut ui = Ui::new(&assets, &mut fonts, &wheel_input, &mut state, 1920, 1080);
-    let manual = draw_speech(&mut ui, &s, "speech_end", text, false);
+    let manual = draw_speech(&mut ui, &s, "speech_end", text, PACE, false);
     drop(ui);
     assert!(!manual.finished);
     let mut ui = Ui::new(&assets, &mut fonts, &end_input, &mut state, 1920, 1080);
-    let held = draw_speech(&mut ui, &s, "speech_end", text, false);
+    let held = draw_speech(&mut ui, &s, "speech_end", text, PACE, false);
     drop(ui);
     assert!(!held.finished, "manual scroll keeps control instead of auto-finishing");
 }

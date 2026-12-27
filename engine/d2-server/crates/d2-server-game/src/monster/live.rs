@@ -5176,7 +5176,9 @@ impl Area {
     /// Snapshot all active vortex effects (Whirlwind `151`, Hurricane `250`, Tornado `245`,
     /// Twister `240`) for the opt-in `ragdoll-physics` companion plugin.
     pub(crate) fn active_ragdoll_vortexes(&self) -> Vec<d2_server_drlg::ragdoll_mod::ActiveVortex> {
-        let mut out = self.st.combat.active_vortex_missiles(&self.st.units);
+        let base = crate::monster::live::combat::fixed_rows::FixedRows::default();
+        let fixed = self.st.combat.rules.as_ref().map_or(&base, |rules| &rules.fixed);
+        let mut out = self.st.combat.active_vortex_missiles(&self.st.units, |skill| fixed.base_skill(skill));
         // 1. Whirlwind (151): active while unit is in `combat.barb.moving` with MOVE flag.
         for &uid in &self.st.combat.barb.moving {
             if self
@@ -5184,7 +5186,7 @@ impl Area {
                 .combat
                 .barb
                 .skills
-                .get(&(uid, 151))
+                .get(&(uid, fixed.skill(151)))
                 .is_some_and(|s| s.flags & combat::skill_bar::sflag::MOVE != 0)
                 && let Some(u) = self.st.units.get(uid as usize)
                 && !u.dead()
@@ -5205,7 +5207,7 @@ impl Area {
             .combat
             .rules
             .as_ref()
-            .and_then(|r| r.skills.get(250))
+            .and_then(|r| r.skills.get(usize::try_from(fixed.skill(250)).ok()?))
             .map(|s| s.aurastate)
             .filter(|&s| s >= 0)
             .unwrap_or(144) as u32;

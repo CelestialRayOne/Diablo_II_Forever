@@ -111,7 +111,7 @@ pub fn check_golden_bird_drop(q: &mut Quests, monster: Target, act3: bool, monst
     check_golden_bird_drop_conditions(q, bird, monster.unit());
 }
 
-/// Allow another unique to carry the figurine if the previous carrier died without dropping it.
+/// Allow another unique to carry the figurine when its carrier is put away with its room.
 pub fn on_golden_bird_carrier_removed(q: &mut Quests, monster: UnitRef, act3: bool) {
     if !act3 {
         return;

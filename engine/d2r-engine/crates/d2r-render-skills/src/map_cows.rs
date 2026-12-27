@@ -1197,6 +1197,8 @@ pub fn item_models(item: &[u8]) -> std::result::Result<Vec<String>, String> {
 
 struct KindPalette {
     rows: Option<Box<crate::map_cold::VariantRows>>,
+    /// The colours one unit can have instead of `rows` (`ExternalUnit::own_colours`).
+    own: BTreeMap<u8, crate::map_cold::VariantRows>,
     custom: BTreeMap<u32, Vec<u8>>,
     receipt: Value,
 }
@@ -1225,12 +1227,23 @@ pub fn variant_identity(entity: &[u8], read: &dyn Fn(&str) -> std::result::Resul
     Ok(Some((path, entry, rows.is_none())))
 }
 
+/// The colours uniques and champions roll, the same file for every kind.
+fn random_transforms(read: &dyn Fn(&str) -> std::result::Result<Vec<u8>, String>) -> std::result::Result<&'static Value, String> {
+    static FILE: std::sync::OnceLock<std::result::Result<Value, String>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let path = "data/hd/global/palette/randtransforms.json";
+        serde_json::from_slice(&read(path)?).map_err(|e| format!("{path}: {e}"))
+    })
+    .as_ref()
+    .map_err(String::clone)
+}
+
 impl KindPalette {
     fn load(entity: &[u8], read: &dyn Fn(&str) -> std::result::Result<Vec<u8>, String>, trans_lvl: i32, enabled: bool)
         -> std::result::Result<Self, String>
     {
         let Some((path, table)) = variant_table(entity, read)? else {
-            return Ok(Self { rows: None, custom: BTreeMap::new(), receipt: json!({"table": null}) });
+            return Ok(Self { rows: None, own: BTreeMap::new(), custom: BTreeMap::new(), receipt: json!({"table": null}) });
         };
         let entry = crate::map_cold::variant_entry(trans_lvl);
         let custom = crate::map_cold::custom_rows(&table).unwrap_or_else(|e| {
@@ -1239,13 +1252,29 @@ impl KindPalette {
         });
         let rows = crate::map_cold::variant_rows(&table, trans_lvl, enabled)
             .map_err(|e| format!("{path}: {e}"))?.map(Box::new);
+        let own = if enabled {
+            random_transforms(read).and_then(|random| crate::map_cold::own_rows(&table, random)).unwrap_or_else(|e| {
+                println!("906 monster own colours {path}: WITHHELD ({e})");
+                BTreeMap::new()
+            })
+        } else {
+            BTreeMap::new()
+        };
         let present = table["entries"].get(entry).is_some();
         let receipt = json!({
             "table": path, "entry": entry, "present": present,
             "identity": (enabled && present).then_some(rows.is_none()),
             "enabled": enabled, "applied": rows.is_some(), "rule": "TransLvl + 2, body only"
         });
-        Ok(Self { rows, custom, receipt })
+        Ok(Self { rows, own, custom, receipt })
+    }
+
+    /// The body colours of a unit: its own when it has them, else those of the kind.
+    fn body_rows(&self, own: Option<u8>) -> Option<&crate::map_cold::VariantRows> {
+        match own {
+            Some(selector) if !self.own.is_empty() => self.own.get(&selector),
+            _ => self.rows.as_deref(),
+        }
     }
 
     fn state_rows<'a>(&'a self, cold: &'a crate::map_cold::ColdBodies, shift: u32) -> Option<&'a [u8]> {
@@ -1655,6 +1684,7 @@ struct StagedUnit {
     ghost_mode: Option<u8>,
     state_flags: u8,
     color_shift: Option<u32>,
+    own_colours: Option<u8>,
 }
 
 /// Resolved kind reference for a unit in one frame's snapshot.
@@ -2760,6 +2790,7 @@ impl KindActors {
             ghost_mode: _ghost_mode,
             state_flags,
             color_shift: ext_color_shift,
+            own_colours,
         } in units.drain(..)
         {
             // Out of the map for this unit's staging (the closure below borrows `self` mutably); put back below.
@@ -2945,7 +2976,7 @@ impl KindActors {
                     cow.awaits_skin4 = false;
                     cow.gpu = None;
                 }
-                let variant = self.palette.rows.as_deref().and_then(|rows| cold.variant_pipeline().map(|pipe| (rows, pipe)));
+                let variant = self.palette.body_rows(own_colours).and_then(|rows| cold.variant_pipeline().map(|pipe| (rows, pipe)));
                 let binding = cow.gpu.is_none() || cow.donor.as_deref() != Some(key.as_str()) || cow.variant_bound != variant.is_some();
                 if binding {
                     any_binding = true;
@@ -4135,7 +4166,7 @@ impl Cows {
                             sh: u.component_code(k, COMPONENT_SH).map(String::from),
                             ghost_mode: None,
                             state_flags: 0,
-                            color_shift: None,
+                            color_shift: None, own_colours: None,
                         },
                     )
                 })
@@ -4178,7 +4209,7 @@ impl Cows {
                     sh: u.component_code(k, COMPONENT_SH).map(String::from),
                     ghost_mode: None,
                     state_flags: 0,
-                    color_shift: None,
+                    color_shift: None, own_colours: None,
                 },
             )
         }));
@@ -4223,6 +4254,7 @@ impl Cows {
                         ghost_mode: u.ghostly_mode,
                         state_flags,
                         color_shift: u.color_shift,
+                        own_colours: u.own_colours,
                     },
                 )
             });
@@ -5601,7 +5633,7 @@ mod tests {
             hit_class: None,
             ghostly_mode: None,
             parts: None,
-            color_shift: None,
+            color_shift: None, own_colours: None,
             frozen: false,
             shattered: false,
         };

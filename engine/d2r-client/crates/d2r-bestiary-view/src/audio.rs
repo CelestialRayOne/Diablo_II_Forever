@@ -9096,7 +9096,7 @@ sorceress {sorc:?}");
             ext::with_external_units(|s| {
                 assert!(s.set(key, ext::ExternalUnit {
                     monstats: "meshif2".into(), pos, facing: Some(0.0), mode, clip_t, life: 1.0,
-                    rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None,
+                    rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None,
                 }));
             });
         };
@@ -9169,7 +9169,7 @@ sorceress {sorc:?}");
         let wav = std::env::temp_dir().join("sound-host-unit-cues.wav").display().to_string();
         let mut a = Audio::open(Kind::Capture(wav)).unwrap_or_else(|e| panic!("open: {e}"));
         let player = [1000.0f32, 0.0, 1000.0];
-        let unit = |monstats: &str, mode: UnitMode, clip_t: f32, pos: [f32; 3]| ext::ExternalUnit { monstats: monstats.into(), pos, facing: Some(0.0), mode, clip_t, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None };
+        let unit = |monstats: &str, mode: UnitMode, clip_t: f32, pos: [f32; 3]| ext::ExternalUnit { monstats: monstats.into(), pos, facing: Some(0.0), mode, clip_t, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None };
         let key = d2r_render::world_frame::server_key(3, 77).unwrap();
         let critter = d2r_render::world_host::ambient_critters::critter_key(5);
         let id = ext::external_id(key).unwrap();

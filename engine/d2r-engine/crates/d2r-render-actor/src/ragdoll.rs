@@ -155,7 +155,8 @@ pub fn notify_skill_cast(
     delay_override_s: Option<f32>,
     leap_grace: bool,
 ) {
-    if !is_enabled() {
+    // A mod's own skill can sit on the number of a base one.
+    if !is_enabled() || !d2r_assets::skill_identity::retail(skill_id) {
         return;
     }
     if !dispatch_event_callback(&PhysicsWorldEvent::SkillCast {

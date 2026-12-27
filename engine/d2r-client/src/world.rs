@@ -1077,6 +1077,7 @@ impl ClientWorld {
             self.quest_texts.reset_act();
         }
         self.quest_difficulty = Some(difficulty);
+        self.monsters.difficulty = difficulty;
     }
 
     /// Binds how this session entered its game (main.rs, right after `Session::connect`).

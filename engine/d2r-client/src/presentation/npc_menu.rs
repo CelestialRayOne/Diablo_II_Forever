@@ -438,7 +438,7 @@ impl NpcMenuPresenter {
         self.load_layouts(u);
         let layout = self.layouts.as_ref()?.speech.as_ref()?;
         let start = u.top.quads.len();
-        let drawn = panel::draw_speech(u, layout, QUEST_SPEECH_WIDGET, text, self.quest_seen != Some(line));
+        let drawn = panel::draw_speech(u, layout, QUEST_SPEECH_WIDGET, text, crate::npc_menu_view::talk::quest_pace(line.text), self.quest_seen != Some(line));
         self.quest_seen = Some(line);
         self.quest_voice(line);
         self.drawn = Some(drawn.rect);
@@ -947,7 +947,7 @@ impl NpcMenuPresenter {
                 self.end_line(v);
                 return;
             };
-            let drawn = panel::draw_speech(u, l, SPEECH_WIDGET, text, fresh);
+            let drawn = panel::draw_speech(u, l, SPEECH_WIDGET, text, speech.pace, fresh);
             self.drawn = Some(drawn.rect);
             if u.input.pressed && drawn.rect.contains(u.input.cursor) {
                 u.consumed = true;
@@ -1422,7 +1422,7 @@ mod tests {
             vec![Action::NpcMenuChoose { npc: 200, opened: 5, talk_changes: 0, entry: MenuEntry::Talk }, Action::NpcTalkChoose { npc: 200, opened: 5, talk_changes: 1, row: TalkRow::Gossip }]
         );
         // the line: no choice, one end
-        let line = SpeechView { mode: Default::default(), kind: SpeechKind::Gossip, string: 13, key: "AkaraGossip1", text: Some("x".into()), voice: None };
+        let line = SpeechView { mode: Default::default(), kind: SpeechKind::Gossip, string: 13, key: "AkaraGossip1", text: Some("x".into()), voice: None, pace: Default::default() };
         let said = with_talk(2, Some(line.clone()));
         p.follow(Some(&said));
         p.choose_talk(row(TalkRow::Back), &said);
@@ -1741,6 +1741,7 @@ mod tests {
                 key: "AkaraIntroGossip1",
                 text: Some("I am Akara...".into()),
                 voice: None,
+                pace: Default::default(),
             }),
             changes: 1,
         });
@@ -2099,6 +2100,7 @@ mod tests {
                     key: "AkaraIntroGossip1",
                     text: Some("Greetings, stranger. Welcome to our camp.".into()),
                     voice: None,
+                    pace: Default::default(),
                 }),
                 changes: 2,
             }),
@@ -2181,6 +2183,7 @@ mod tests {
                     key: "KashyaIntro",
                     text: text.map(str::to_owned),
                     voice: None,
+                    pace: Default::default(),
                 }),
                 changes,
             }),

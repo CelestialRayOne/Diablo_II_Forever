@@ -542,6 +542,20 @@ fn a_moved_skill_keeps_its_rules() {
 }
 
 #[test]
+fn corpses_fly_by_the_skill_and_not_by_its_number() {
+    use crate::monster::live::combat::fixed_rows::FixedRows;
+    const TORNADO: i32 = 245;
+    const NOW: i32 = 420;
+    let mut area = area(ESR);
+    area.st.combat.rules.as_mut().unwrap().fixed = FixedRows::moved(&[(TORNADO, NOW)]);
+    for skill in [NOW, TORNADO] {
+        area.with_ctx(|ctx| ctx.creating_missile(PLAYER, &skill_sor::missile_args(0, skill, 1, Some((104, 100)), (104, 100))).unwrap());
+    }
+    let skills: Vec<u16> = area.active_ragdoll_vortexes().iter().map(|vortex| vortex.skill_id).collect();
+    assert_eq!(skills, [TORNADO as u16]);
+}
+
+#[test]
 fn hit_52_curses_an_enemy_with_the_owners_values() {
     const BANE: i32 = 385;
     for (profile, state) in [(VANILLA, false), (ESR, true)] {
