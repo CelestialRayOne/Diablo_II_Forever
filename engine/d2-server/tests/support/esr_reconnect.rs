@@ -168,6 +168,188 @@ fn esr_a_lost_connection_leads_back_into_the_fight() {
     assert_eq!(D2rSave::parse_extended(&save, tables.save_tables()).unwrap().items.trailing, saved_summons(&[VALKYRIE]));
 }
 
+/// A hero comes back with a save from before: it is the newest hero that plays on, whatever became of its line.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_an_older_save_brings_the_newest_hero() {
+    let mut server = None;
+    let (mut control, mut keeper, tables) = hero_over("Keeper", 1, no_goods, |address| {
+        server = Some(address);
+        Wire::connect(address)
+    });
+    let server = server.unwrap();
+    let mut source = DataRoot::native_d2r(required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let mut hero = |charm: bool| {
+        let mut save = D2rSave::parse_extended(&native_starter::create(&mut source, "Cheater", 1, false, false, 7, 1_700_000_000).unwrap(), tables.save_tables()).unwrap();
+        no_goods(&mut save);
+        if charm {
+            let item = d2r_from_item(&amulet("amu", 0, 1), &D2rItemData::default(), 0, D2RLOADER_VERSION, tables.save_tables()).unwrap();
+            save.items.player.items.push(Record { item, socketed: Vec::new() });
+            save.items.player.count = 1;
+        }
+        save.encode_extended(tables.save_tables()).unwrap()
+    };
+    let (first, strange) = (hero(false), hero(true));
+    let backpack = |item_id| ClientMessage::ItemToBuffer(c2s::ItemToBuffer { item_id, x: 0, y: 0, page: 0 });
+    // The item is won and the line dies without a save.
+    let line = Line::to(server);
+    let (mut wire, _) = returning(line.address, server);
+    wire.join("Cheater", 1, &first, false);
+    let cap = cap_to_cursor(&mut control, &mut wire, "Cheater");
+    wire.send(backpack(cap));
+    wire.settle(Duration::from_millis(400));
+    line.set(CUT);
+    thread::sleep(Duration::from_secs(1));
+    let mut wire = Wire::connect(server);
+    wire.join("Cheater", 1, &first, false);
+    wire.settle(Duration::from_millis(300));
+    let with_cap = wire.leave();
+    assert_eq!(count(&with_cap, &tables, "cap"), 1, "the cap was not lost with the line");
+    keeper.settle(Duration::from_millis(500));
+
+    // The item goes to the ground, the plug is pulled, and the save from before is brought.
+    let mut wire = Wire::connect(server);
+    wire.join("Cheater", 1, &with_cap, false);
+    let held = wire.seen.iter().find_map(|m| match m {
+        Msg::Server(ServerMessage::ItemWorld(i)) => Some(i.item_id),
+        Msg::Server(ServerMessage::ItemOwned(i)) => Some(i.item_id),
+        _ => None,
+    }).unwrap();
+    wire.send(ClientMessage::PickupBufferItem(c2s::PickupBufferItem { item_id: held }));
+    wire.settle(Duration::from_millis(300));
+    wire.send(ClientMessage::DropItem(c2s::DropItem { item_id: held }));
+    wire.settle(Duration::from_millis(500));
+    wire.writer.lock().unwrap().shutdown(Shutdown::Both).unwrap();
+    drop(wire);
+    keeper.settle(Duration::from_secs(2));
+    for older in [&with_cap, &first] {
+        let mut wire = Wire::connect(server);
+        wire.join("Cheater", 1, older, false);
+        wire.settle(Duration::from_millis(300));
+        assert_eq!(count(&wire.leave(), &tables, "cap"), 0, "the cap lies on the ground");
+        keeper.settle(Duration::from_millis(500));
+    }
+    // A save this game has never seen is taken as it is.
+    let mut wire = Wire::connect(server);
+    wire.join("Cheater", 1, &strange, false);
+    assert_eq!(count(&wire.leave(), &tables, "amu"), 1);
+}
+
+/// Gold moves between the hero and the account's stash; both files from before bring both newest ones.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_an_older_save_with_its_stash_brings_both_newest() {
+    use d2_gs::stash::{Action, Request, Tab, upload_frames};
+    use d2_save::stash::Stash;
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let t = tables.save_tables();
+    let mut hero = |name: &str| native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap();
+    let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+    stash.pages[0].gold = 5000;
+    let stash = stash.encode_native(t).unwrap();
+    let (first, keeper) = (hero("Cheater"), hero("Keeper"));
+    let carried = |snapshot: &Snapshot| {
+        let hero = D2rSave::parse_extended(&snapshot.character, t).unwrap();
+        let gold = hero.stats.stats.iter().find(|s| s.id == 14).and_then(|s| s.value).unwrap_or(0);
+        assert_eq!(gold + u64::from(Stash::parse_native(&snapshot.stash, t).unwrap().pages[0].gold), 5000, "the gold is there once");
+        gold
+    };
+    let (_control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
+    let connect = || Wire::connect_with(address, d2r::STASH_CAPABILITIES);
+    let mut waiting = connect();
+    waiting.join_with("Keeper", 1, upload_frames(&keeper, &stash, 0).unwrap(), true);
+    for round in 0..3 {
+        let mut wire = connect();
+        let owner = wire.join_with("Cheater", 1, upload_frames(&first, &stash, 0).unwrap(), false);
+        let mut inbox = Inbox::after_upload(&stash);
+        let (_, snapshot, _) = next_stash(&mut wire, &mut inbox);
+        assert_eq!(carried(&snapshot), round * 100, "round {round}");
+        wire.settle(Duration::from_millis(800));
+        open_stash(&mut wire, owner);
+        let mut generation = snapshot.generation;
+        for update in stash_updates(&mut wire, &mut inbox).0 {
+            if let Update::Snapshot(snapshot) = update {
+                generation = snapshot.generation;
+            }
+        }
+        wire.raw(&Request { nonce: 1, generation, action: Action::Gold { tab: Tab::Shared(0), amount: -100 } }.encode().unwrap());
+        let (accepted, snapshot, _) = next_stash(&mut wire, &mut inbox);
+        assert_eq!((accepted, carried(&snapshot)), (Some(true), round * 100 + 100));
+        wire.writer.lock().unwrap().shutdown(Shutdown::Both).unwrap();
+        drop(wire);
+        waiting.settle(Duration::from_secs(2));
+    }
+}
+
+/// The save of a hero with very many items is written beside the game. Meanwhile the line dies and comes back, and
+/// a client that starts anew brings the save from before.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+#[cfg(windows)]
+fn esr_a_line_breaks_while_a_hoarder_is_saved() {
+    let pages = hoard();
+    let (mods, tables) = mods_with_pages("hoarder-line", &pages);
+    let full = pages.len() * 256;
+    let (mut control, mut keeper, _) = sorceress_in(&mods, "Keeper", |_| {});
+    let server = control.address;
+    let mut source = DataRoot::native_d2r(required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let mut save = D2rSave::parse_extended(&native_starter::create(&mut source, "Hoarder", 1, false, false, 7, 1_700_000_000).unwrap(), tables.save_tables()).unwrap();
+    fill_pages(&mut save, &tables, &pages);
+    let first = save.encode_extended(tables.save_tables()).unwrap();
+    for round in 1..=2 {
+        let line = Line::to(server);
+        let (mut wire, watch) = returning(line.address, server);
+        wire.join("Hoarder", 1, &first, false);
+        wire.settle(Duration::from_millis(500));
+        let ring = control.debug(json!({"op": "spawn-item", "name": "Hoarder", "code": "rin", "quality": "magic", "level": 1}))["guid"].as_u64().unwrap() as u32;
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: ring, to_cursor: 0 }));
+        wire.settle(Duration::from_millis(500));
+        wire.pinging.store(false, Ordering::Release);
+        wire.send(ClientMessage::EndGame(c2s::EndGame {}));
+        thread::sleep(Duration::from_millis(60));
+        line.set(CUT);
+        // Somebody else at the same hero, as early as the name is free again and with the oldest save.
+        let mut again = loop {
+            let mut again = Wire::connect(server);
+            again.send(ClientMessage::JoinGame(open_game::join_request(0, 1, true, 0, b"Hoarder")));
+            let accepted = again.server("an answer", |m| match m {
+                ServerMessage::LoadSuccessful(_) => Some(true),
+                ServerMessage::SystemError(_) => Some(false),
+                _ => None,
+            });
+            if accepted {
+                break again;
+            }
+            keeper.settle(Duration::from_millis(50));
+        };
+        again.raw(&open_game::upload_parts_d2r(&first).unwrap().into_iter().flat_map(|part| ClientMessage::SaveUpload(part).encode()).collect::<Vec<_>>());
+        again.pinging.store(true, Ordering::Release);
+        again.send(ClientMessage::JoinAct(c2s::JoinAct {}));
+        again.server("0x04 load complete", |m| matches!(m, ServerMessage::LoadComplete(_)).then_some(()));
+        line.set(PASS);
+        wait_for("the return", TIMEOUT, || watch.returns() == 1);
+        let mut assembler = ReturnAssembler::new_d2r();
+        let late = loop {
+            let part = wire.server("0xB3 save part", |m| match m { ServerMessage::SavePart(p) => Some(p.clone()), _ => None });
+            if part.first_part != 0 {
+                assembler = ReturnAssembler::new_d2r();
+            }
+            if let Some(save) = assembler.push(&part).unwrap() {
+                break save;
+            }
+        };
+        assert_eq!(cells_in_use(&late, &tables), full + round, "the save over the line that came back");
+        assert_eq!(cells_in_use(&again.leave_for_good(), &tables), full + round, "the hero that joined anew");
+        keeper.settle(Duration::from_millis(50));
+    }
+    drop((control, keeper));
+    let _ = std::fs::remove_dir_all(&mods);
+}
+
 /// The stash stays open over a break: an item goes in afterwards, once.
 #[test]
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]

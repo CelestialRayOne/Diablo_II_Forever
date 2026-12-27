@@ -342,6 +342,12 @@ even if the failed connection created the game. In that case the game ends when 
 leaves. Keep the last complete, validated save if a return is interrupted. A control-channel
 `save` event reports a queued return and cannot confirm that the client stored it.
 
+The original host takes any valid save, so a player could give an item away, pull the plug and come
+back with the save from before. Here the host remembers fingerprints of the native saves each hero
+brought and got during the game. Who brings an older one continues with the newest state, with a
+shared stash both files together, also when the line broke before that state was sent. A save the host
+has not seen is accepted as before. Neither the name nor the address of a player matters for this.
+
 ## Native Warlock
 
 The server handles demon summons and commands, Blood Oath damage sharing, Levitation Mastery

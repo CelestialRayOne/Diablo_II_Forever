@@ -5246,6 +5246,11 @@ impl LiveWorld {
         save
     }
 
+    /// The state in which a player who is gone left, given out once.
+    pub fn departed_state(&mut self, peer: Peer) -> LiveSave {
+        self.departed.remove(&peer).unwrap_or_else(|| self.save_state(peer))
+    }
+
     /// Release the terminal snapshot whether the host takes it before or after departure.
     pub fn forget(&mut self, peer: Peer) {
         self.finish_realm_sale(peer, false);
