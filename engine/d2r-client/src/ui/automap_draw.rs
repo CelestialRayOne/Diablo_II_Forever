@@ -453,12 +453,12 @@ mod terror_tests {
         let (cow, colored) = terror_label(&assets, &rows[0], style);
         assert_eq!(cow, "a non-existent level");
         assert_eq!(Some(colored.color), jsonc::color_of(Some(&assets.var("FontColorOrange"))));
-        assert_eq!(rows[1..], ["Frigid Highlands", "The Ancients' Way", "Temple Halls"]);
+        assert_eq!(rows[1..], ["Frigid Highlands", "The Ancients' Way", "Halls of Pain"], "one of three halls has its own name");
         let (plain, plain_style) = terror_label(&assets, &rows[1], style);
         assert_eq!((plain, plain_style.color), ("Frigid Highlands", style.color));
 
-        // Sixteen distinct groups, then a second floor of the same group.
-        let active = (1..=12).chain(17..=21).map(|id| (id, 84)).collect();
+        // Fifteen names, then one for all floors of the tower.
+        let active = (1..=12).chain(17..=25).map(|id| (id, 84)).collect();
         let zone = TerrorGame { active };
         let remote = terror_hud(&zone, 40, true, Some(&tables), &assets.strings);
         assert_eq!(remote.len(), 16);
@@ -477,9 +477,12 @@ mod terror_tests {
         let reader = GameReader::new().expect("installed files");
         let tables = Terror::load(&mut |path| reader.read(path)).unwrap();
         let assets = Assets::load(Box::new(reader)).unwrap();
-        let game = TerrorGame { active: vec![(34, 86), (2, 73), (35, 91), (65535, 80)] };
+        let game = TerrorGame { active: vec![(34, 86), (2, 73), (35, 91), (36, 86), (37, 86), (65535, 80)] };
         let lines = |current, show| terror_hud(&game, current, show, Some(&tables), &assets.strings);
         assert_eq!(lines(1, true), ["Catacombs", "Blood Moor"]);
+        let part = TerrorGame { active: game.active[..3].to_vec() };
+        let part = terror_hud(&part, 1, true, Some(&tables), &assets.strings);
+        assert_eq!(part, ["Catacombs Level 1", "Catacombs Level 2", "Blood Moor"], "the group's name stands for all floors only");
         assert!(lines(1, false).is_empty());
         assert_eq!(lines(35, false), ["Terrorized: 91"]);
         assert_eq!(terror_hud(&game, 2, true, None, &assets.strings), ["Terrorized: 73"]);

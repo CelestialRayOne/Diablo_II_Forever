@@ -18,6 +18,7 @@ pub mod music;
 pub mod device;
 pub mod notice;
 pub mod prepare;
+pub mod reverb;
 // Pure arithmetic; unit voices use it directly.
 pub mod spatial;
 pub mod stream;

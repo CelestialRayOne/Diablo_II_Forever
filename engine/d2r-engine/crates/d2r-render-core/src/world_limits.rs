@@ -133,6 +133,34 @@ pub fn idle_evictions(mut idle: Vec<(String, u64)>, occupied: usize, keep: usize
 pub fn vram_window_cap(budget: u64, est: u64) -> usize {
     ((budget.saturating_sub(VRAM_BASE_RESERVE) / est.max(1)) as usize).max(VRAM_WINDOWS_MIN)
 }
+/// The windows a hero who stands still asks for when everything two windows past the view is prepared (18 in the Blood
+/// Moor at 1280x720).
+pub const FAR_PREVIEW_WINDOWS: usize = 18;
+static WINDOW_CAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+/// The GPU window cap of the open scene.
+pub fn set_window_cap(cap: usize) {
+    WINDOW_CAP.store(cap, Ordering::Relaxed);
+}
+/// Whether the card can hold the far preview. Windows prepared past the cap were never bound: they stayed in memory,
+/// and because one was always wanted the source files were never released either.
+pub fn far_preview_fits() -> bool {
+    WINDOW_CAP.load(Ordering::Relaxed) >= FAR_PREVIEW_WINDOWS
+}
+/// The most windows a small card's client holds, finished and in production together; two more than it can bind, so
+/// that the next one is ready when one leaves. `None`: the card is large enough for the usual limits.
+pub fn small_card_windows() -> Option<usize> {
+    (!far_preview_fits()).then(|| WINDOW_CAP.load(Ordering::Relaxed) + 2)
+}
+/// Whether the files the windows are made from can go: every wanted window is bound, or, on a small card that may never
+/// bind them all, none is being made or uploaded.
+pub fn windows_settled(all_bound: bool, uploading: usize, producing: usize) -> bool {
+    all_bound || (small_card_windows().is_some() && uploading == 0 && producing == 0)
+}
+/// How many idle windows stay, and after how many frames without use a window is idle. On a small card the windows of
+/// the place left behind go at once under a travel's loading screen: the destination needs their room.
+pub fn idle_rule(travelling: bool, keep: usize, after: u64) -> (usize, u64) {
+    if travelling && !far_preview_fits() { (0, 0) } else { (keep, after) }
+}
 /// Milliseconds since process start at the last frame's streaming step (0 = not armed).
 static FRAME_HEARTBEAT_MS: AtomicU64 = AtomicU64::new(0);
 /// The process clock (viewer prep P1: process start; world step 5d-2: one clock for the heartbeat, the scene and
@@ -424,6 +452,21 @@ mod idle_keep_tests {
         assert_eq!(idle_evictions(idle.clone(), 14, 12), vec!["80-80", "48-16"]);
         assert_eq!(idle_evictions(idle.clone(), 20, 12), vec!["80-80", "48-16", "48-32"]);
         assert_eq!(idle_evictions(idle, 5, 0), vec!["80-80", "48-16", "48-32"]);
+    }
+
+    /// A card with room for ten windows prepares no more than it can bind and gives up the place it left.
+    #[test]
+    fn a_small_card_prepares_only_what_it_can_bind() {
+        set_window_cap(FAR_PREVIEW_WINDOWS);
+        assert!(far_preview_fits());
+        assert_eq!(small_card_windows(), None);
+        assert!(!windows_settled(false, 0, 0));
+        assert_eq!(idle_rule(true, 6, 30), (6, 30));
+        set_window_cap(VRAM_WINDOWS_MIN);
+        assert!(!far_preview_fits());
+        assert_eq!(small_card_windows(), Some(VRAM_WINDOWS_MIN + 2));
+        assert!(windows_settled(false, 0, 0) && !windows_settled(false, 1, 0) && !windows_settled(false, 0, 1));
+        assert_eq!((idle_rule(true, 6, 30), idle_rule(false, 6, 30)), ((0, 0), (6, 30)));
     }
 
     /// root 22:24 A: the cap arithmetic with the 256 MiB estimate and the env override.

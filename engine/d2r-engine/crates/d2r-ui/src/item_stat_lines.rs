@@ -328,6 +328,8 @@ pub struct SkillName {
 /// One class's `charstats.txt` templates (`item-modifiers.json` text).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClassStrings {
+    /// The `class` cell itself, which no language translates.
+    pub class: String,
     pub all_skills: Option<String>,
     /// `StrSkillTab1..3` (index = `SkillPage` - 1)
     pub tabs: [Option<String>; 3],
@@ -414,6 +416,7 @@ impl SkillNames {
         let classes = rows
             .filter(|r| cell(r, 0) != "Expansion")
             .map(|r| ClassStrings {
+                class: cell(&r, 0).to_owned(),
                 all_skills: text(cell(&r, cols[0])),
                 tabs: [text(cell(&r, cols[1])), text(cell(&r, cols[2])), text(cell(&r, cols[3]))],
                 only: text(cell(&r, cols[4])),
@@ -1881,7 +1884,7 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
         assert!(StatText::parse(&no_op, &strings()).unwrap_err().contains("`op`"));
         assert_eq!(text().get(36).map(|r| (r.func, r.priority)), Some((Some(29), 22)));
         assert_eq!(names().skill(98), Some(&SkillName { name: Some("Might".into()), class: None }), "pal is not in the authored playerclass");
-        assert_eq!(names().class(2), Some(&ClassStrings::default()), "Druid after the Expansion marker");
+        assert_eq!(names().class(2), Some(&ClassStrings { class: "Druid".into(), ..Default::default() }), "Druid after the Expansion marker");
     }
 
     #[test]

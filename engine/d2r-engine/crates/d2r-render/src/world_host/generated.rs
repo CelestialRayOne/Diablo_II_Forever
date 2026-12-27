@@ -723,15 +723,30 @@ struct Queue {
     ramp_cap: usize,
     /// ramp: the priming start set (empty after the first frame).
     start: BTreeSet<WindowKey>,
+    /// A small card's limit on windows held and in production (`world_limits::small_card_windows`). It also lets one
+    /// production run at a time, with no exception for the start, a travel or a hole: those are when memory jumps.
+    small: Option<usize>,
+    /// The pending windows of the present view.
+    onscreen: BTreeSet<WindowKey>,
 }
+/// On a small card a preview starts only while fewer windows than this hold data in memory. A preview the card has no
+/// room for kept its data (26 MB) until the hero walked there.
+const SMALL_PREVIEW_HELD: usize = 4;
 impl Queue {
+    fn cap(&self) -> usize {
+        self.small.map_or(self.cap, |small| small.min(self.cap))
+    }
     fn room(&self) -> bool {
-        self.held + self.inflight.len() < self.cap && self.unbound + self.inflight.len() < self.bind_cap
+        if self.small.is_some() && !self.inflight.is_empty() {
+            return false;
+        }
+        self.held + self.inflight.len() < self.cap() && self.unbound + self.inflight.len() < self.bind_cap
     }
     /// ramp: room for `k`: the catalogue and bind-rate bounds, and the ramp bound unless `k` is
     /// a start-set window while priming (the start set keeps every producer thread).
     fn room_for(&self, k: &WindowKey) -> bool {
-        self.room() && self.has_catalogue_seat(k) && (self.inflight.len() < self.ramp_cap || self.start.contains(k))
+        let preview = self.small.is_some() && !self.onscreen.contains(k) && !self.start.contains(k);
+        (!preview || self.held < SMALL_PREVIEW_HELD) && self.room() && self.has_catalogue_seat(k) && (self.inflight.len() < self.ramp_cap || self.start.contains(k))
     }
 
     fn has_catalogue_seat(&self, key: &WindowKey) -> bool {
@@ -743,7 +758,7 @@ impl Queue {
             let started = self.inflight.iter().filter(|key| !rows.contains(key)).count();
             let earlier = self.pending.iter().take_while(|prior| *prior != key)
                 .filter(|prior| !rows.contains(prior)).count();
-            rows.len() + started + earlier < self.cap
+            rows.len() + started + earlier < self.cap()
         })
     }
 }
@@ -885,7 +900,7 @@ impl Generated {
         let world = GeneratedWorld::with_pin_budget(descriptor, pin_budget)?;
         let wake = Arc::new(Condvar::new());
         d2r_assets::mem_hooks::register_idle_condvar(&wake);
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { pending: VecDeque::new(), inflight: BTreeSet::new(), stopping: false, held: 0, catalogued: hybrid_runtime().map(|_| BTreeSet::new()), cap: catalogue_cap.max(1), unbound: 0, bind_cap: usize::MAX, ramp_cap: usize::MAX, start: BTreeSet::new() }), wake });
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { pending: VecDeque::new(), inflight: BTreeSet::new(), stopping: false, held: 0, catalogued: hybrid_runtime().map(|_| BTreeSet::new()), cap: catalogue_cap.max(1), unbound: 0, bind_cap: usize::MAX, ramp_cap: usize::MAX, small: None, onscreen: BTreeSet::new(), start: BTreeSet::new() }), wake });
         let (tx, rx) = mpsc::channel();
         let mut handles = vec![];
         for i in 0..threads {
@@ -1188,6 +1203,11 @@ impl Generated {
             q.start = start_set; // ramp: start-set windows are exempt from the ramp bound while priming
             self.shared.wake.notify_all();
         }
+        let onscreen: BTreeSet<WindowKey> = keys.iter().filter(|x| x.5).map(|x| x.3).collect();
+        if onscreen != q.onscreen {
+            q.onscreen = onscreen;
+            self.shared.wake.notify_all();
+        }
         let wanted = keys.len();
         for (_, _, _, k, start, hole) in keys {
             if q.inflight.contains(&k) {
@@ -1325,6 +1345,19 @@ impl Generated {
             }
         }
     }
+    /// The limit of a small card (frame thread; `None` = a large card).
+    pub fn set_small(&self, small: Option<usize>) {
+        if let Ok(mut q) = self.shared.queue.lock() {
+            if q.small != small {
+                q.small = small;
+                self.shared.wake.notify_all();
+            }
+        }
+    }
+    /// The most rows the catalogue holds now.
+    pub fn row_cap(&self) -> usize {
+        self.shared.queue.lock().map_or(self.catalogue_cap, |q| q.cap())
+    }
     /// ramp: productions in flight while the ramp bound holds (usize::MAX = lifted).
     pub fn set_ramp_cap(&self, cap: usize) {
         if let Ok(mut q) = self.shared.queue.lock() {
@@ -1336,7 +1369,7 @@ impl Generated {
     }
     /// Demand pending, catalogue room, but the bind-rate bound holds production.
     pub fn bind_gated(&self) -> bool {
-        self.shared.queue.lock().map(|q| !q.pending.is_empty() && q.held + q.inflight.len() < q.cap && q.unbound + q.inflight.len() >= q.bind_cap).unwrap_or(false)
+        self.shared.queue.lock().map(|q| !q.pending.is_empty() && q.held + q.inflight.len() < q.cap() && q.unbound + q.inflight.len() >= q.bind_cap).unwrap_or(false)
     }
     /// Status suffix (" bindgate unbound U cap C gated-frames F"), empty when off.
     pub fn bind_gate_status(&self, gated_frames: u64) -> String {
@@ -1348,7 +1381,7 @@ impl Generated {
     /// Production gate full (no room for another window) while demand is pending.
     pub fn gated(&self) -> bool {
         self.shared.queue.lock().map(|q| q.pending.front().is_some_and(|key|
-            q.held + q.inflight.len() >= q.cap || !q.has_catalogue_seat(key))).unwrap_or(false)
+            q.held + q.inflight.len() >= q.cap() || !q.has_catalogue_seat(key))).unwrap_or(false)
     }
     /// (pending, in flight) demand queue lengths.
     pub fn queue_len(&self) -> (usize, usize) {
@@ -1361,7 +1394,7 @@ impl Generated {
         let needs_slot = |key: &WindowKey| !catalogued(&key.to_string());
         let incoming = q.inflight.iter().filter(|key| needs_slot(key)).count();
         let blocked = q.pending.iter().any(|key| needs_slot(key) &&
-            (q.held + q.inflight.len() >= q.cap || !q.has_catalogue_seat(key)));
+            (q.held + q.inflight.len() >= q.cap() || !q.has_catalogue_seat(key)));
         incoming.max(usize::from(blocked))
     }
     /// Content store bytes.
@@ -2255,7 +2288,7 @@ mod ramp_tests {
 
     fn q(inflight: &[(i64, i64)], start: &[(i64, i64)], ramp_cap: usize) -> Queue {
         let k = |&(x, z): &(i64, i64)| WindowKey::new(x, z).unwrap();
-        Queue { pending: VecDeque::new(), inflight: inflight.iter().map(k).collect(), stopping: false, held: 0, catalogued: None, cap: 64, unbound: 0, bind_cap: usize::MAX, ramp_cap, start: start.iter().map(k).collect() }
+        Queue { pending: VecDeque::new(), inflight: inflight.iter().map(k).collect(), stopping: false, held: 0, catalogued: None, cap: 64, unbound: 0, bind_cap: usize::MAX, ramp_cap, start: start.iter().map(k).collect(), small: None, onscreen: BTreeSet::new() }
     }
 
     #[test]
@@ -2334,6 +2367,27 @@ mod ramp_tests {
         let mut full = q(&[(0, 0)], &[(32, 0)], 1);
         full.cap = 1;
         assert!(!full.room_for(&w));
+    }
+
+    #[test]
+    fn a_small_card_counts_windows_in_production_and_makes_one_at_a_time() {
+        let w = WindowKey::new(32, 0).unwrap();
+        let mut start = q(&[(0, 0)], &[(32, 0)], usize::MAX);
+        assert!(start.room_for(&w));
+        start.small = Some(12);
+        assert!(!start.room_for(&w), "a start window waits for the one in production");
+        start.inflight.clear();
+        start.held = 11;
+        assert!(start.room_for(&w));
+        start.start.clear();
+        assert!(!start.room_for(&w), "a preview waits while four windows hold data");
+        start.held = 3;
+        assert!(start.room_for(&w));
+        start.held = 11;
+        start.onscreen.insert(w);
+        assert!(start.room_for(&w), "a window of the view does not wait");
+        start.held = 12;
+        assert!(!start.room_for(&w));
     }
 
     #[test]

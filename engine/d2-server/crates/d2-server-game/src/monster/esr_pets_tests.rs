@@ -455,6 +455,7 @@ fn damage_shares_come_from_the_difficulty_table() {
     assert_eq!((shares.player_player, shares.merc_player, shares.pet_player), (17, 17, 17));
     assert_eq!((shares.prime_merc, shares.prime_pet, shares.merc_stun), (100, 100, 13));
     assert_eq!((shares.player_prime, shares.merc_merc, shares.merc_boss), if hell { (25, 25, 25) } else { (100, 100, 50) });
+    assert_eq!(shares.pet_prime, shares.player_prime);
 }
 
 /// A player reacts to one hit at a time, and not again until ten frames after the last reaction.

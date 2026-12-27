@@ -304,7 +304,7 @@ impl Loader {
                 crate::equip::layers_for_model(model, worn, &mut hero);
             }
             let machine = self.source.read(&hero.definition.state_machine).map_err(|e| format!("{}: {e}", hero.definition.state_machine))?;
-            let states: Value = serde_json::from_slice(machine.bytes()).map_err(|e| e.to_string())?;
+            let states = crate::skill_identity::drawn_states(serde_json::from_slice(machine.bytes()).map_err(|e| e.to_string())?);
             let mut clips = family_clips(&states, &self.plrmode, &a.family);
             let hth = family_clips(&states, &self.plrmode, "hth");
             let mut actions = crate::equip::actions(&states, &self.plrmode, &self.skills, &row.code, &a.family);

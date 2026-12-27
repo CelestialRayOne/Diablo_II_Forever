@@ -2099,6 +2099,11 @@ impl<'t> MoorPopulation<'t> {
         self.inactive_processed[room] = false;
     }
 
+    /// Whether the room has its units: spawned once, and brought back since it was last freed.
+    pub fn has_units(&self, room: usize) -> bool {
+        self.populated[room] && self.inactive_processed[room]
+    }
+
     /// Allocating a room in either level marks the act dirty.
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
@@ -4764,7 +4769,7 @@ impl<'t> MoorPopulation<'t> {
                     }
                     // The linked end on the Colossal Summit receives its destination from the pair.
                     137 if mode == 2 && self.has_preset_spawn(137, 11) => 0,
-                    2..=37 | 40..=73 | 75..=102 | 103..=110 | 120 | 133..=136 => 0,
+                    2..=37 | 40..=73 | 75..=102 | 103..=110 | 120 | 133..=136 | 138.. => 0,
                     other => return Err(unsupported(format!("permanent portal in level {other}"))),
                 };
             }

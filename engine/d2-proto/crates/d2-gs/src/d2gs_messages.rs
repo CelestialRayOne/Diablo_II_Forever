@@ -2691,7 +2691,6 @@ pub mod s2c {
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     pub struct Missile {
-        /// 0, or 1 + the skill of a bolt that the client draws whole although it saw it made (ESR's bolt sync).
         pub zero_01: i32,
         pub missile: u16,
         pub x: i32,

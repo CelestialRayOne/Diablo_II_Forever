@@ -93,6 +93,19 @@ pub struct SheetHands {
     pub sides: [SheetHand; 2],
     /// The elemental damage of a hit, without poison.
     pub elements: [u32; 2],
+    /// The two skills with the weapon in the other hand, when there is one in each.
+    pub other: Option<[SheetHand; 2]>,
+}
+
+impl SheetHand {
+    fn from_wire(hand: hands::Hand) -> Self {
+        Self { rating: hand.rating, physical: [hand.min, hand.max], percent: [hand.min_percent, hand.max_percent] }
+    }
+
+    fn wire(self) -> hands::Hand {
+        let Self { rating, physical: [min, max], percent: [min_percent, max_percent] } = self;
+        hands::Hand { rating, min, max, min_percent, max_percent }
+    }
 }
 
 /// Life and resistances of one monster, for the bar over it.
@@ -273,12 +286,9 @@ impl Event {
             SHEET_HANDS => {
                 let wire = hands::D2rSheetHands::decode(data).map_err(invalid)?;
                 Ok(Self::SheetHands(SheetHands {
-                    sides: [wire.left, wire.right].map(|hand| SheetHand {
-                        rating: hand.rating,
-                        physical: [hand.min, hand.max],
-                        percent: [hand.min_percent, hand.max_percent],
-                    }),
+                    sides: [wire.left, wire.right].map(SheetHand::from_wire),
                     elements: [wire.min_element, wire.max_element],
+                    other: Some([wire.left_other, wire.right_other].map(SheetHand::from_wire)).filter(|other| *other != [SheetHand::default(); 2]),
                 }))
             }
             NEW_GAME => Ok(Self::NewGame { yours: new_game::D2rNewGame::decode(data).map_err(invalid)?.yours != 0 }),
@@ -392,19 +402,16 @@ impl Event {
                     trailing: Vec::new(),
                 }.encode())
             }
-            Self::SheetHands(SheetHands { sides, elements }) => {
-                let [left, right] = sides.map(|hand| hands::Hand {
-                    rating: hand.rating,
-                    min: hand.physical[0],
-                    max: hand.physical[1],
-                    min_percent: hand.percent[0],
-                    max_percent: hand.percent[1],
-                });
+            Self::SheetHands(SheetHands { sides, elements, other }) => {
+                let [left, right] = sides.map(SheetHand::wire);
+                let [left_other, right_other] = other.unwrap_or_default().map(SheetHand::wire);
                 Ok(hands::D2rSheetHands {
                     left,
                     right,
                     min_element: elements[0],
                     max_element: elements[1],
+                    left_other,
+                    right_other,
                     trailing: Vec::new(),
                 }.encode())
             }
@@ -620,10 +627,15 @@ mod tests {
         let hands = Event::SheetHands(SheetHands {
             sides: [SheetHand { rating: 1, physical: [256, 512], percent: [-90, 300] }, SheetHand { rating: 2, ..Default::default() }],
             elements: [3, 4],
+            other: None,
         });
-        let raw = hands.encode().unwrap();
-        assert_eq!((raw[0], raw.len()), (SHEET_HANDS, 49));
-        assert_eq!(Event::decode(&raw).unwrap(), hands);
+        let Event::SheetHands(one) = hands else { unreachable!() };
+        let two = Event::SheetHands(SheetHands { other: Some([one.sides[1], one.sides[0]]), ..one });
+        for hands in [hands, two] {
+            let raw = hands.encode().unwrap();
+            assert_eq!((raw[0], raw.len()), (SHEET_HANDS, 89));
+            assert_eq!(Event::decode(&raw).unwrap(), hands);
+        }
         let many = Event::MonsterDetails(MonsterDetails { auras: vec![(1, 1); 5], ..Default::default() });
         assert!(many.encode().is_err());
     }

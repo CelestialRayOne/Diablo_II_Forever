@@ -355,7 +355,7 @@ fn options_pages_list_no_placeholder_rows() {
             assert!(name != "Row Difficulty", "tab {tab}: {name}");
             assert!(
                 !matches!(name.as_str(), "Row NPCSpeech" | "Row Verb Disable"),
-                "Audio rows require gameplay conversation or reverb DSP: {name}"
+                "Audio rows require gameplay conversation or the area's sound: {name}"
             );
         }
     }

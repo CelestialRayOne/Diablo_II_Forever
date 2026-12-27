@@ -58,11 +58,23 @@ pub fn unit_states(unit_states: &[((u8, u32), Vec<u16>)], player: u32) -> Vec<u3
 
 /// Returns true when any active state carries a whole-unit body color shift
 /// (`freeze`/`cold`/`holywindcold`/`blue`, `poison`, `red`, `shadowwarrior`/`fade`,
-/// or Warlock sigil states `192..=194`) so unequipped players keep their body tint.
+/// or Warlock sigil states `192..=194`) so unequipped players keep their body tint. A mod's states are those with a
+/// `colorshift` in its `states.txt`.
 pub fn carries_body_state_tint(states: &[u32]) -> bool {
-    states
-        .iter()
-        .any(|s| matches!(*s, 1 | 2 | 11 | 44 | 90 | 91 | 119 | 159 | 192 | 193 | 194))
+    static OF_MOD: std::sync::OnceLock<Option<std::collections::HashSet<u32>>> = std::sync::OnceLock::new();
+    let of_mod = OF_MOD.get().or_else(|| {
+        let files = d2r_assets::gamefiles::active()?;
+        Some(OF_MOD.get_or_init(|| files.has_overlays().then(|| files.read("data/global/excel/states.txt").ok()).flatten().map(|text| coloured_states(&text))))
+    });
+    match of_mod {
+        Some(Some(coloured)) => states.iter().any(|state| coloured.contains(state)),
+        _ => states.iter().any(|s| matches!(*s, 1 | 2 | 11 | 44 | 90 | 91 | 119 | 159 | 192 | 193 | 194)),
+    }
+}
+
+fn coloured_states(states: &[u8]) -> std::collections::HashSet<u32> {
+    let table = d2_tables::table::Table::parse("states.txt", states);
+    (0u32..).zip(table.records()).filter(|&(_, row)| !table.get(row, "colorshift").trim().is_empty()).map(|(id, _)| id).collect()
 }
 
 #[cfg(test)]
@@ -120,6 +132,12 @@ mod tests {
         assert_eq!(wc.get(&8).unwrap()[0].1.unit_states, vec![2]);
         assert_eq!(wc.get(&9).unwrap()[0].1.unit_states, vec![11]);
         assert!(!wc.contains_key(&10));
+    }
+
+    #[test]
+    fn a_mods_coloured_states_come_from_its_table() {
+        let states = super::coloured_states(b"state\tcolorpri\tcolorshift\nnone\t\t\nteal\t90\t110\nplain\t5\t\nzeal\t99\t109\n");
+        assert_eq!(states, std::collections::HashSet::from([1, 3]));
     }
 
     #[test]

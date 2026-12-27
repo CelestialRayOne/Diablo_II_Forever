@@ -1061,11 +1061,12 @@ impl MonsterSounds {
     }
 
     /// Detect a Teleportation Unique Boss (`uMod 26`) `S2C 0x15` warp (>= 3 subtiles) or monster
-    /// teleport skill cast (`54`/`184`/`292`/`329`/`330`/`331`), returning `(monster_id, spawn, arrival_pos)`.
+    /// teleport skill cast (base `54`/`184`/`292`/`329`/`330`/`331`), returning `(monster_id, spawn, arrival_pos)`.
     pub fn detect_monster_teleport(
         monsters: &MonsterRegistry,
         event: &WorldEvent,
     ) -> Option<(u32, u32, Position)> {
+        let teleports = |skill: u32| matches!(crate::fixed_skills::base(skill), 54 | 184 | 292 | 329 | 330 | 331);
         match event {
             WorldEvent::Position { unit_type: 1, id, position } => {
                 let u = monsters.get(ServerUnitId(*id))?;
@@ -1074,11 +1075,11 @@ impl MonsterSounds {
                 let is_tele = u.unique_info().is_some_and(|info| info.umods.contains(&UMOD_TELEPORT));
                 (u.alive() && is_tele && dx.max(dy) >= 3).then_some((*id, u.spawn, *position))
             }
-            WorldEvent::Cast(CastPacket::OnUnit { unit_type: 1, unit_id, skill: 54 | 184 | 292 | 329 | 330 | 331, .. }) => {
+            WorldEvent::Cast(CastPacket::OnUnit { unit_type: 1, unit_id, skill, .. }) if teleports(u32::from(*skill)) => {
                 let u = monsters.get(ServerUnitId(*unit_id)).filter(|u| u.alive())?;
                 Some((*unit_id, u.spawn, u.position))
             }
-            WorldEvent::Cast(CastPacket::AtPoint { unit_type: 1, unit_id, skill: 54 | 184 | 292 | 329 | 330 | 331, .. }) => {
+            WorldEvent::Cast(CastPacket::AtPoint { unit_type: 1, unit_id, skill, .. }) if teleports(*skill) => {
                 let u = monsters.get(ServerUnitId(*unit_id)).filter(|u| u.alive())?;
                 Some((*unit_id, u.spawn, u.position))
             }

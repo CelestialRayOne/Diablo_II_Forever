@@ -9,6 +9,9 @@ use d2_gs::monsters::ServerUnitId;
 use d2_gs::skill_casts::CastHand;
 use std::collections::HashMap;
 
+/// pettype.txt `demon`; `binddemon` (21) is another type.
+const DEMON_PET: u8 = 20;
+
 #[derive(Default)]
 struct Demons {
     present: bool,
@@ -86,6 +89,16 @@ fn demons(world: &ClientWorld, native: &NativeView, player: u32, owner: SkillOwn
     result
 }
 
+/// Whether the player has a pet of this type. The Warlock's own roster also lists the demons out of view, and
+/// wins over an ordinary assignment once the server sent it.
+fn has_pet(world: &ClientWorld, native: &NativeView, kind: u8) -> bool {
+    let Some(player) = world.player_id else { return false };
+    match native.warlock_state.get(&player).filter(|_| kind == DEMON_PET) {
+        Some(state) => state.minions.iter().any(|m| !m.bound),
+        None => world.pets.entries().iter().any(|p| p.owner == player && p.pet_type == kind),
+    }
+}
+
 fn eligible(
     world: &ClientWorld,
     native: &NativeView,
@@ -144,6 +157,10 @@ impl Network {
             CastHand::Right => self.world.hud.right_skill,
         }?;
         warlock_unit_skill(skill).then_some(skill)
+    }
+
+    pub(super) fn check_pet(&mut self, skill: u16) -> Result<(), crate::casts::CastRefusal> {
+        self.casts.check_pet(skill, |kind| has_pet(&self.world, &self.wire.publish().native, kind))
     }
 
     pub(super) fn sync_warlock_targets(&mut self) {
@@ -305,6 +322,22 @@ mod tests {
         assert!(!roster(&world, &empty).present);
         world.apply(&pet(2));
         assert!(!roster(&world, &view).present);
+    }
+
+    #[test]
+    fn a_pet_counts_by_its_type_and_the_roster_answers_for_demons() {
+        let mut world = player();
+        let none = NativeView::default();
+        assert!(!has_pet(&world, &none, DEMON_PET));
+        assert!(has_pet(&world, &native(), DEMON_PET), "a demon out of view");
+        let mut empty = native();
+        empty.warlock_state.get_mut(&1).unwrap().minions.clear();
+        for owner in [2, 1] {
+            world.apply(&WorldEvent::Pet(d2_gs::hirelings::PetPacket::Update { added: true, pet_type: DEMON_PET, monster_class: 742, owner, pet: 27 }));
+            assert_eq!(has_pet(&world, &none, DEMON_PET), owner == 1);
+        }
+        assert!(!has_pet(&world, &empty, DEMON_PET), "the roster is the newer answer");
+        assert!(!has_pet(&world, &none, 21));
     }
 
     #[test]

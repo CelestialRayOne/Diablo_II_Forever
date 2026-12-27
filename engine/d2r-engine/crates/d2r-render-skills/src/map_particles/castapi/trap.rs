@@ -526,6 +526,7 @@ struct MonAttackRow {
 struct MonSkillRow {
     name: String,
     srvdofunc: i32,
+    cltstfunc: i32,
     srvmissile: Option<String>,
     srvmissilea: Option<String>,
     cltmissile: Option<String>,
@@ -592,6 +593,7 @@ impl MonsterTables {
                 MonSkillRow {
                     name: r.get("skill").cloned().unwrap_or_default(),
                     srvdofunc: int(r, "srvdofunc").unwrap_or(0),
+                    cltstfunc: int(r, "cltstfunc").unwrap_or(0),
                     srvmissile: opt("srvmissile"),
                     srvmissilea: opt("srvmissilea"),
                     cltmissile: opt("cltmissile"),
@@ -714,6 +716,18 @@ fn server_pose(id: u32) -> Option<([f32; 3], Option<f32>)> {
             .max_by_key(|(g, _)| *g)
             .map(|(_, p)| p)
     })
+}
+
+/// The start function of the catapults, and the direction in which the ball of each catapult of the chain flies.
+const CATAPULT_START: i32 = 47;
+const CATAPULT_SIDES: [[f32; 3]; 4] = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
+
+/// The fall of an imp's flame that starts `height` units up and lives `frames`: twice the height over its life in whole units a frame,
+/// so it comes down by the middle of its life.
+fn imp_fall(height: i32, frames: i32) -> Option<(f32, f32)> {
+    let step = 2 * height / frames.max(1);
+    let up = super::meteor::legacy3d_world([0, 0, i64::from(height) * 2048])[1];
+    (step > 0).then(|| (up, height as f32 / step as f32 / CLASSIC_HZ))
 }
 
 /// One flame of an imp (cltdofunc 71): either missile, up to 2 faster or slower than its row, with the life of the first.
@@ -849,14 +863,23 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                 }
                 let Some(sk) = tables.skills.get(&skill) else { continue };
                 // A mod's own skill runs its row's client functions, as a player's cast of it does.
-                if !retail
-                    && let Some(cast) = super::generic_cast_at(skill, Some(u32::from(level)), false)
+                let row_cast = match sk.cltstfunc {
+                    CATAPULT_START if retail => super::item_cast(skill, read).map(|cast| cast.at_level(read, u32::from(level), None)),
+                    _ if retail => None,
+                    _ => super::generic_cast_at(skill, Some(u32::from(level)), false),
+                };
+                if let Some(cast) = row_cast
                     && cast.gaps().is_empty()
                 {
                     let mode = tables.monstats.get(&mon_lower).and_then(|m| m.skill_modes.get(&sk.name.to_ascii_lowercase()));
                     let ticks = mode.and_then(|mode| tables.action_ticks(&mon_lower, mode)).unwrap_or(0);
                     let release = super::super::cast::Release { time: ticks as f32 / CLASSIC_HZ, bone: String::new(), offset: [0.0; 3] };
-                    let input = super::CastInput { origin, target: aim, facing: dir, release, release_rel: None, clip: String::new(), clip_s: 0.0, caster: None, grid: super::collision() };
+                    let facing = if sk.cltstfunc == CATAPULT_START {
+                        CATAPULT_SIDES[tables.monstats.get(&mon_lower).map_or(0, |m| m.chain_offset).clamp(0, 3) as usize]
+                    } else {
+                        dir
+                    };
+                    let input = super::CastInput { origin, target: aim, facing, release, release_rel: None, clip: String::new(), clip_s: 0.0, caster: None, grid: super::collision() };
                     match super::generic::with_body(c.components, || super::start_generic(s, root_path, &cast, &input)) {
                         Ok(n) => line(0x10000 + skill, || format!("monster {} ({}) skill {skill} {}: {n} units", c.monster, c.monstats, cast.name())),
                         Err(e) => line(0x10000 + skill, || format!("monster {} ({}) skill {skill} {} not drawn: {e}", c.monster, c.monstats, cast.name())),
@@ -1127,6 +1150,10 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                             let first_flame = flame_plan.clone();
                             let mut seed = super::diablight::Seed { low: c.monster.wrapping_mul(0x9e37_79b9) ^ (origin[0].to_bits()), high: 666 };
                             let cadence_s = cadence_ticks as f32 / CLASSIC_HZ;
+                            let fall = (sk.srvdofunc == 126)
+                                .then(|| super::skill_formula(skill, u32::from(level.max(1)), "cltcalc1"))
+                                .flatten()
+                                .and_then(|height| imp_fall(height, first_flame.range_frames as i32));
                             for i in 0..count {
                                 if sk.srvdofunc == 126 {
                                     flame_plan = imp_flame(&first_flame, second.as_ref(), &mut seed);
@@ -1138,6 +1165,9 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                                     base_delay_s + (i as f32) * cadence_s,
                                     format!("mon {} {} {i}", c.monster, sk.name),
                                 ));
+                                if let (Some((height, seconds)), Some(unit)) = (fall, units.last_mut()) {
+                                    unit.motion = Arc::new(super::meteor::Sinking { flight: unit.motion.clone(), height, seconds });
+                                }
                             }
                         }
                         // DiabLight (193): Red Lightning Hose (`SKILLS_SrvSt53_MonInferno` + `SKILLS_SrvDo152_DiabLight`).
@@ -2299,6 +2329,34 @@ mod tests {
             assert!((vel - 2..=vel + 2).any(|vel| flame.speed_world_per_s == speed(vel)), "{}", flame.speed_world_per_s);
         }
         assert!((0..64).all(|_| imp_flame(&first, None, &mut seed).missile == "one"));
+    }
+
+    #[test]
+    fn an_imps_flame_comes_down_to_the_floor() {
+        let (height, seconds) = imp_fall(8, 9).unwrap();
+        assert_eq!(seconds, 8.0 / CLASSIC_HZ, "one unit a frame");
+        assert_eq!(imp_fall(8, 17), None, "less than a unit a frame stays up");
+        let flight: Arc<dyn crate::map_particles::castapi::EffectMotion> = Arc::new(Straight { dir: [1.0, 0.0, 0.0], speed: 10.0, range_s: 1.0 });
+        let flame = super::super::meteor::Sinking { flight, height, seconds };
+        let y = |t| flame.path(t).0[1];
+        assert!(y(0.0) > 0.5 && (y(seconds / 2.0) - y(0.0) / 2.0).abs() < 1e-5 && y(seconds) == 0.0 && y(1.0) == 0.0);
+        assert_eq!(flame.path(0.5).0[0], 5.0, "and flies on");
+    }
+
+    #[test]
+    fn installed_catapult_skills_drop_their_ball_and_what_it_leaves() {
+        let read: Read = &|rel: &str| read_game(rel);
+        for (skill, left) in [(287, "catapultchargedballbolt"), (288, "fireexplode")] {
+            let cast = super::super::item_cast(skill, read).unwrap_or_else(|| panic!("skill {skill} is not drawn"));
+            assert!(cast.gaps().is_empty(), "{skill}: {:?}", cast.gaps());
+            let release = super::super::super::cast::Release { time: 0.4, bone: String::new(), offset: [0.0; 3] };
+            let input = super::super::CastInput { origin: [0.0; 3], target: [21.0, 0.0, 41.0], facing: CATAPULT_SIDES[0], release, release_rel: None, clip: String::new(), clip_s: 0.0, caster: None, grid: None };
+            let mut units = cast.spawn(&input).unwrap();
+            units.extend(cast.ground_hits(&input, &units).unwrap());
+            let fallen: Vec<_> = units.iter().filter(|u| u.missile.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(left))).collect();
+            assert!(!fallen.is_empty(), "{skill}: {:?}", units.iter().map(|u| (&u.missile, &u.label)).collect::<Vec<_>>());
+            assert!(fallen.iter().all(|u| (u.anchor[0] - 21.0).abs() < 2.0 && (u.anchor[2] - 41.0).abs() < 2.0 && u.anchor[1].abs() < 0.1), "{skill}: {:?}", fallen[0].anchor);
+        }
     }
 
     #[test]

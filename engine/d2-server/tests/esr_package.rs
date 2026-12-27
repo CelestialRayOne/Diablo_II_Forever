@@ -53,6 +53,8 @@ use serde_json::{Value, json};
 mod play;
 #[path = "support/esr_reconnect.rs"]
 mod reconnect;
+#[path = "support/esr_quests.rs"]
+mod quests;
 
 const PROFILE: DataProfile = DataProfile::D2rLoader;
 const BUILD: u32 = 95032;

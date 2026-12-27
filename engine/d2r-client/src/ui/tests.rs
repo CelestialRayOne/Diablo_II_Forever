@@ -329,7 +329,10 @@ fn sound_slider_reaches_the_client_mixer() {
     assert_eq!((d2r_audio::music::sound_volume(), d2r_audio::music::music_volume()), (40, 100), "music seam");
     shared.write().unwrap().set(store::viewer::ids::AUDIO, false.into());
     shared.write().unwrap().set(store::viewer::ids::AUDIO_COMPRESSOR, false.into());
+    shared.write().unwrap().set(store::audio::ids::VERB_DISABLE, true.into());
+    assert!(!d2r_bestiary_view::audio::reverb_disabled());
     audio::apply(140, -3, &shared);
+    assert!(d2r_bestiary_view::audio::reverb_disabled());
     let a = audio::applied().expect("applied");
     assert_eq!((a.sound, a.music), (100, 0));
     let m = mixer.lock().unwrap();
@@ -1838,6 +1841,11 @@ fn vram_value_and_skill_option_rows_are_listed_in_client() {
         vram_row.1.as_deref().is_some_and(|n| !n.contains("no client reader")),
         "Row VRAMUsage must not show 'no client reader': {vram_row:?}"
     );
+    // Sound tab (tab 0): the echoes of an area can be turned off
+    o.options.tab = 0;
+    o.frame(&input, 1920, 1080);
+    let row = o.options.listed.iter().find(|(name, _)| name == "Row Verb Disable").expect("Disable Reverb listed");
+    assert!(row.1.is_none(), "{row:?}");
     // Gameplay tab (tab 2): OP5 Quick Cast Skills & Display Active Skill Bindings are both listed
     o.options.tab = 2;
     o.frame(&input, 1920, 1080);

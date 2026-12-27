@@ -379,15 +379,53 @@ fn a_loader_session_gets_the_rating_and_damage_of_a_hit() {
         game.clients.iter_mut().for_each(|c| c.queue = Default::default());
         area.sync_monster_statuses(game).unwrap();
         let bytes = game.clients[0].queue.chain().concat();
-        (bytes.first() == Some(&d2_gs::d2r::SHEET_HANDS)).then(|| NativeEvent::decode(&bytes[..49]).unwrap())
+        (bytes.first() == Some(&d2_gs::d2r::SHEET_HANDS)).then(|| NativeEvent::decode(&bytes[..89]).unwrap())
     };
     // 100 + 5 * 20 + 5 of the class, half as much again; bare hands add the strength in percent.
     let expected = SheetHands {
         sides: [SheetHand { rating: 307, physical: [5 << 8, 9 << 8], percent: [100, 100] }; 2],
         elements: [11, 22],
+        other: None,
     };
     assert_eq!(hands(&mut area, &mut game), Some(NativeEvent::SheetHands(expected)));
     assert_eq!(hands(&mut area, &mut game), None, "only when it changes");
+}
+
+#[test]
+fn the_sheet_has_numbers_for_each_of_two_weapons() {
+    const SWORD: i32 = 30;
+    const AXE: i32 = 28;
+    let (mut area, _game) = fixture(true);
+    let player = area.st.units.iter().find(|unit| unit.kind == UNIT_PLAYER).unwrap().id;
+    let unit = &mut area.st.units[player as usize];
+    unit.class_id = 4;
+    for (id, value) in [(hit::stat::TOHIT, 95), (hit::stat::DEXTERITY, 7), (hit::stat::ITEM_TOHIT_PERCENT, 50)] {
+        unit.set(id, value);
+    }
+    unit.set(1000, 5);
+    // The masteries of the two kinds.
+    unit.set(crate::monster::live::combat::layer(SWORD, combat::cstat::ITEM_BONUS), 100);
+    unit.set(crate::monster::live::combat::layer(AXE, combat::cstat::ITEM_BONUS), 30);
+    let held = |guid, kind| combat::Equipped {
+        guid, quality: 2, broken: false, disabled: false, stats: Default::default(),
+        profile: combat::WeaponProfile { types: vec![kind, 45], ..Default::default() },
+    };
+    let arms = combat::Arms { weapon: Some(held(1, SWORD)), other: Some(held(2, AXE)), ..Default::default() };
+    area.st.combat.arms.insert(player, arms);
+    let ratings = |area: &mut Area| {
+        let hands = area.with_ctx(|ctx| ctx.sheet_hands(player));
+        (hands.sides[0].rating, hands.other.map(|other| other[0].rating))
+    };
+    assert_eq!(ratings(&mut area), (250, Some(180)));
+    area.st.combat.arms.get_mut(&player).unwrap().other.as_mut().unwrap().broken = true;
+    assert_eq!(ratings(&mut area), (250, None));
+    // A kick has no mastery.
+    let mut row = combat::SkillRow { flags: 0x200, ..Default::default() };
+    (row.to_hit, row.to_hit_calc) = (10, -1);
+    area.st.combat.rules = Some(combat::CombatRules { skills: vec![combat::SkillRow::default(), row].into(), ..Default::default() });
+    area.st.combat.left_skill.insert(player, 1);
+    area.st.combat.skill_levels.entry(player).or_default().insert(1, 1);
+    assert_eq!(ratings(&mut area).0, 160);
 }
 
 #[test]

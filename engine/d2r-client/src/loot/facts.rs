@@ -107,7 +107,8 @@ fn visible_defense(hover: &ItemHover, table: Option<ItemTable>) -> Option<i64> {
     hover.armor_base_defense?;
     let HoverField::Value(lists) = &hover.stats else { return None };
     if !lists.complete || lists.sets.iter().flat_map(|(_, group)| group)
-        .any(|s| matches!(s.id, 16 | 31 | 214 | 215 | 268 | 269))
+        // ESR's rows 268 and 269 count gems.
+        .any(|s| matches!(s.id, 16 | 31 | 214 | 215) || matches!(s.id, 268 | 269) && !crate::native_profile::data_profile().is_d2rloader())
     {
         return None;
     }

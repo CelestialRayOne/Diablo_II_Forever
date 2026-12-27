@@ -1,10 +1,11 @@
 """Runs a command when it is its turn: a few at once, first come first served, and only while the machine has CPU and memory to spare.
-QUEUE=<name> uses a queue of its own (the game client: one at a time; running tests: three). A command is stopped before memory runs out.
+QUEUE=<name> uses a queue of its own (running tests: up to three, builds and the game client: one). A command is stopped before memory runs out.
 The game client gets a quiet machine: while it waits or runs nothing else starts, and afterwards the others have ten minutes."""
 import atexit, ctypes, msvcrt, os, pathlib, subprocess, sys, time
 NAME = os.environ.get("QUEUE", "")
-SLOTS = int(os.environ.get("BUILD_SLOTS", "1" if NAME else "2"))
-BUSY = float(os.environ.get("BUSY_PERCENT", "90")); NEED_GB = 9; APART_S = 20
+SLOTS = int(os.environ.get("BUILD_SLOTS", "1"))
+BUSY = float(os.environ.get("BUSY_PERCENT", "90")); FULL = float(os.environ.get("FULL_PERCENT", "75"));  # memory in use when something may start
+NEED_GB = 9; APART_S = 20
 STOP_GB = float(os.environ.get("STOP_GB", "2"))  # free memory, page file included
 home = pathlib.Path(__file__).resolve().parent.parent / "run" / ("build-slots" + (f"-{NAME}" if NAME else ""))
 queue = home / "queue"; queue.mkdir(parents=True, exist_ok=True)
@@ -28,7 +29,7 @@ def cpu_percent(seconds=1):
 
 def spare():
     m = memory()
-    return m.load <= BUSY and 100 * (1 - m.all_free / m.all) <= BUSY and m.all_free >= NEED_GB * 2**30 and cpu_percent() <= BUSY
+    return m.load <= FULL and 100 * (1 - m.all_free / m.all) <= BUSY and m.all_free >= NEED_GB * 2**30 and cpu_percent() <= BUSY
 
 def lock(path):
     """The open file while this process holds it, else None. The lock ends with the process."""
