@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,8 +22,9 @@ const UNKNOWN: u8 = 0;
 const DIAL: Duration = Duration::from_secs(4);
 /// How long a session whose owner is done waits for the player to fetch the rest: the last save above all.
 const KEEP_REST: Duration = Duration::from_secs(600);
-/// Streams without an owner that are kept at once; the oldest goes first.
-const MAX_RESTS: usize = 256;
+/// Streams without an owner that are kept at once, and the bytes they may hold together.
+const MAX_RESTS: usize = 1024;
+const MAX_REST_BYTES: usize = 128 * 1024 * 1024;
 const SWEEP: Duration = Duration::from_millis(20);
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
@@ -169,7 +170,10 @@ impl Sessions {
 
     /// Delivers what sessions without an owner still hold, and forgets those that are done. Call it often.
     pub fn sweep(&self) {
-        let now = Instant::now();
+        self.sweep_at(Instant::now());
+    }
+
+    fn sweep_at(&self, now: Instant) {
         {
             let mut swept = self.swept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if swept.is_some_and(|at| now < at + SWEEP) {
@@ -185,12 +189,11 @@ impl Sessions {
             let alone = *entry.alone.get_or_insert(now);
             !entry.keeper.deliver() && now < alone + KEEP_REST
         });
-        let mut rests: Vec<_> = entries.iter().filter_map(|(id, entry)| Some((entry.alone?, *id))).collect();
-        if rests.len() > MAX_RESTS {
-            rests.sort_unstable();
-            for (_, id) in &rests[..rests.len() - MAX_RESTS] {
-                entries.remove(id);
-            }
+        let rests = entries.iter().filter_map(|(id, entry)| {
+            Some(Rest { alone: entry.alone?, id: *id, address: entry.keeper.peer_addr().ip(), bytes: entry.keeper.kept_bytes() })
+        });
+        for id in surplus(rests.collect(), MAX_RESTS, MAX_REST_BYTES) {
+            entries.remove(&id);
         }
     }
 
@@ -198,6 +201,37 @@ impl Sessions {
     pub fn has_rests(&self) -> bool {
         self.lock().values().any(|entry| !entry.keeper.owned())
     }
+}
+
+struct Rest {
+    alone: Instant,
+    id: [u8; 16],
+    address: IpAddr,
+    bytes: usize,
+}
+
+/// The rests to give up so that at most `count` with `bytes` remain. The address with the most loses its oldest, so
+/// that nobody can push out the saves of others.
+fn surplus(mut rests: Vec<Rest>, count: usize, bytes: usize) -> Vec<[u8; 16]> {
+    let mut held: usize = rests.iter().map(|rest| rest.bytes).sum();
+    if rests.len() <= count && held <= bytes {
+        return Vec::new();
+    }
+    rests.sort_unstable_by_key(|rest| (rest.alone, rest.id));
+    let mut of: BTreeMap<IpAddr, usize> = BTreeMap::new();
+    for rest in &rests {
+        *of.entry(rest.address).or_default() += 1;
+    }
+    let mut given_up = Vec::new();
+    while rests.len() > count || held > bytes {
+        let most = of.values().copied().max().unwrap_or(0);
+        let Some(at) = rests.iter().position(|rest| of[&rest.address] == most) else { break };
+        let rest = rests.remove(at);
+        held -= rest.bytes;
+        of.entry(rest.address).and_modify(|count| *count -= 1);
+        given_up.push(rest.id);
+    }
+    given_up
 }
 
 #[cfg(test)]
@@ -310,6 +344,80 @@ mod tests {
         receive::<16>(&mut raw).unwrap();
         assert_eq!(receive::<1>(&mut raw).unwrap(), [UNKNOWN]);
         drop((client, sessions));
+    }
+
+    #[test]
+    fn one_session_does_not_open_another() {
+        let (address, _sessions, streams, _open) = listen();
+        let (_one, first) = join(address);
+        let mut server = streams.recv().unwrap();
+        let (mut two, second) = join(address);
+        let mut other = streams.recv().unwrap();
+        assert_ne!((first.id, first.key), (second.id, second.key));
+        let mixed = Secret { id: second.id, key: first.key };
+        let mut raw = TcpStream::connect(address).unwrap();
+        assert!(matches!(come_back(&mut raw, &mixed, PROFILE, 0), Err(DialError::Gone)));
+        // The proof of the right session with another position than the one it was made for.
+        let mut raw = TcpStream::connect(address).unwrap();
+        raw.set_read_timeout(Some(DIAL)).unwrap();
+        let block = PROFILE.come_back(&crate::d2r::receive(&mut raw).unwrap()).unwrap();
+        raw.write_all(&[&block[..], &second.id, &[3; 16]].concat()).unwrap();
+        let nonces = [[3; 16], receive(&mut raw).unwrap()];
+        raw.write_all(&1_u64.to_le_bytes()).unwrap();
+        raw.write_all(&second.proof(b"client", &nonces, 0).finalize().into_bytes()).unwrap();
+        assert_eq!(receive::<1>(&mut raw).unwrap(), [UNKNOWN]);
+        server.write_all(b"one").unwrap();
+        other.write_all(b"two").unwrap();
+        two.set_read_timeout(Some(DIAL)).unwrap();
+        let mut got = [0; 3];
+        two.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"two");
+        assert_eq!(two.link_watch().unwrap().returns(), 0);
+    }
+
+    #[test]
+    fn a_session_is_kept_only_for_a_time() {
+        let (address, sessions, streams, _open) = listen();
+        // Without a character there is nothing to come back for.
+        let (client, secret) = join(address);
+        drop(streams.recv().unwrap());
+        sessions.sweep();
+        assert!(!sessions.has_rests());
+        let mut raw = TcpStream::connect(address).unwrap();
+        assert!(matches!(come_back(&mut raw, &secret, PROFILE, 0), Err(DialError::Gone)));
+        drop(client);
+
+        let mut raw = TcpStream::connect(address).unwrap();
+        let (_, secret) = negotiate_client_kept(&mut raw, PROFILE, &[]).unwrap();
+        let mut server = streams.recv().unwrap();
+        server.write_all(b"last save").unwrap();
+        let PeerStream::Resumable(stream) = &server else { panic!("not resumable") };
+        stream.keep_for_return();
+        drop(server);
+        let start = Instant::now();
+        sessions.sweep_at(start + SWEEP);
+        sessions.sweep_at(start + KEEP_REST - SWEEP);
+        assert!(sessions.has_rests());
+        sessions.sweep_at(start + KEEP_REST + SWEEP * 2);
+        assert!(!sessions.has_rests());
+        let mut raw = TcpStream::connect(address).unwrap();
+        assert!(matches!(come_back(&mut raw, &secret, PROFILE, 0), Err(DialError::Gone)));
+    }
+
+    #[test]
+    fn one_address_cannot_push_out_the_saves_of_others() {
+        let start = Instant::now();
+        let rest = |id: u8, address: u8, bytes| Rest {
+            alone: start + Duration::from_secs(u64::from(id)),
+            id: [id; 16],
+            address: IpAddr::from([10, 0, 0, address]),
+            bytes,
+        };
+        let rests = || vec![rest(4, 2, 10), rest(1, 1, 10), rest(3, 2, 10), rest(2, 2, 10)];
+        assert!(surplus(rests(), 4, 40).is_empty());
+        assert_eq!(surplus(rests(), 3, 40), [[2; 16]]);
+        assert_eq!(surplus(rests(), 4, 25), [[2; 16], [3; 16]]);
+        assert_eq!(surplus(rests(), 0, 40).len(), 4);
     }
 
     #[test]

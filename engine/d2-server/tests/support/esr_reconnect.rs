@@ -269,6 +269,11 @@ fn esr_an_absent_player_is_saved_and_let_go() {
     let line = Line::to(server);
     let (mut wire, _) = returning(line.address, server);
     wire.join("Absent", 1, &bytes, false);
+    // While the line lives, nobody gets in as the same hero.
+    let (mut double, _) = returning(server, server);
+    double.send(ClientMessage::JoinGame(open_game::join_request(0, 1, true, 0, b"Absent")));
+    double.server("the refusal", |m| matches!(m, ServerMessage::SystemError(_)).then_some(()));
+    wire.settle(Duration::from_millis(500));
     line.set(CUT);
     thread::sleep(Duration::from_secs(1));
     // The player starts the client anew.
@@ -277,6 +282,14 @@ fn esr_an_absent_player_is_saved_and_let_go() {
     second.join("Absent", 1, &bytes, false);
     control.debug(json!({"op": "warp", "name": "Absent", "level": 2}));
     second.settle(Duration::from_millis(500));
+    // The first client comes back to its ended session: it gets the save and no second hero, and moves nothing.
+    line.set(PASS);
+    wire.server("the end of the first session", |m| matches!(m, ServerMessage::SavePart(_)).then_some(()));
+    let place = |control: &mut Control| { let hero = control.debug(json!({"op": "player", "name": "Absent"})); (hero["guid"].clone(), hero["x"].clone(), hero["y"].clone()) };
+    let before = place(&mut control);
+    let _ = wire.writer.lock().unwrap().write_all(&ClientMessage::Move(MoveCommand::Run(Position { x: before.1.as_u64().unwrap() as u16 + 5, y: before.2.as_u64().unwrap() as u16 })).encode());
+    second.settle(Duration::from_secs(1));
+    assert_eq!(place(&mut control), before);
     cap_to_cursor(&mut control, &mut second, "Absent");
     again.set(CUT);
     // The game would have dropped the player after 45 seconds; from then on nothing hurts the hero.

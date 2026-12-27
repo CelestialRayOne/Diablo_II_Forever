@@ -589,6 +589,11 @@ impl Keeper {
         attached
     }
 
+    /// Bytes the other end has not acknowledged.
+    pub fn kept_bytes(&self) -> usize {
+        self.link.lock().kept.len()
+    }
+
     pub fn owned(&self) -> bool {
         self.link.owners.load(Ordering::Acquire) != 0
     }
