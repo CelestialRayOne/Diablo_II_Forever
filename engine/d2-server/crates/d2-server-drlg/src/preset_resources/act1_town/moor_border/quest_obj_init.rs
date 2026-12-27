@@ -3,7 +3,7 @@
 
 use std::io;
 
-use super::room_population::{MONSTER, MoorPopulation, ObjectRow, ObjectSpawn, PopulationHook};
+use super::room_population::{MoorPopulation, ObjectRow, ObjectSpawn, PopulationHook};
 
 /// Direction offsets for the spawn walk.
 const DIRECTION_X: [i32; 8] = [-1, 0, 1, -1, 1, -1, 0, 1];
@@ -422,15 +422,6 @@ fn replace_jerhyn(pop: &mut MoorPopulation<'_>, room: usize, mut point: [i32; 2]
     Ok(())
 }
 
-/// Checks whether a monster with `guid` (and optional `class`) already exists in this population.
-fn has_population_monster(pop: &MoorPopulation<'_>, guid: u32, class: Option<i32>) -> bool {
-    guid != 0
-        && pop
-            .units
-            .iter()
-            .any(|u| u.kind == MONSTER && u.guid as u32 == guid && class.is_none_or(|c| u.class == c))
-}
-
 /// Handle Act II and III object initialization. Return `Ok(false)` for IDs handled elsewhere.
 pub(super) fn init_act2_act3_object(
     pop: &mut MoorPopulation<'_>,
@@ -721,7 +712,7 @@ pub(super) fn init_act2_act3_object(
         49 => {
             let q = &pop.quest_view.act23;
             let already = q.spoke_to_hratli_just_completed
-                || (q.a3q0_hratli_spawned && (q.a3q0_hratli_alive || has_population_monster(pop, q.a3q0_hratli_guid, None)));
+                || (q.a3q0_hratli_spawned && q.a3q0_hratli_alive);
             if !already {
                 if let Some(mon) = pop.create_monster(room, None, pos, CLASS_HRATLI, MODE_NEUTRAL, -1, 0, None)? {
                     let mon_guid = pop.units[mon].guid as u32;
@@ -732,13 +723,14 @@ pub(super) fn init_act2_act3_object(
                 }
             }
         }
-        // Remember Hratli's destination and reuse a living Hratli when possible.
+        // Remember Hratli's destination and reuse a living Hratli when possible. The population
+        // also lists units that left with their room, so only the view knows who is alive.
         50 => {
             pop.quest_view.act23.a3q0_hratli_coords_valid = true;
             pop.quest_view.act23.a3q0_hratli_pos = pos;
             let q = &pop.quest_view.act23;
             if q.spoke_to_hratli_just_completed && !q.a3q0_hratli_map_ai_set {
-                let alive = q.a3q0_hratli_spawned && (q.a3q0_hratli_alive || has_population_monster(pop, q.a3q0_hratli_guid, None));
+                let alive = q.a3q0_hratli_spawned && q.a3q0_hratli_alive;
                 if alive {
                     pop.quest_view.act23.a3q0_has_hratli_coords = true;
                 } else if let Some(mon) = pop.create_monster(room, None, pos, CLASS_HRATLI, MODE_NEUTRAL, -1, 0, None)? {
@@ -758,8 +750,7 @@ pub(super) fn init_act2_act3_object(
         52 => {
             let q = &pop.quest_view.act23;
             let skip = q.guardian_just_completed
-                || (q.a3q6_natalya_state != 0
-                    && (q.a3q6_natalya_alive || has_population_monster(pop, q.a3q6_natalya_guid, Some(CLASS_NATALYA))));
+                || (q.a3q6_natalya_state != 0 && q.a3q6_natalya_alive);
             if !skip {
                 let mut mon = pop.create_monster(room, None, pos, CLASS_NATALYA, MODE_NEUTRAL, -1, 0, None)?;
                 if mon.is_none() {

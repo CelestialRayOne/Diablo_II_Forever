@@ -2259,7 +2259,8 @@ impl Area {
     }
 
     /// The monsters [`Area::add_spawns`] created take the level of their room (`level`, by
-    /// global room id); each one neither dying nor dead joins that level's quest.
+    /// global room id); each one neither dying nor dead joins that level's quest, and a unique one of Act III may
+    /// carry the Jade Figurine.
     pub(crate) fn attach_level_quests(&mut self, spawns: &[SpawnSpec], level: impl Fn(u32) -> Option<i32>) {
         for spawn in spawns {
             let Some(id) = self.with_ctx(|ctx| ctx.find_monster(spawn.guid)) else { continue };
@@ -2269,6 +2270,11 @@ impl Area {
                 continue;
             }
             quest_hooks::attach_to_level(&mut self.st, id, level);
+            if self.st.combat.summon.mon_type.get(&id).is_some_and(|kind| kind & combat::summon::montype::UNIQUE != 0) {
+                let (target, flying) = (self.st.quest_target(id), self.st.class_rules(id).class.flag(flag::FLYING));
+                let act3 = crate::quest::act_of_level(level) == 2;
+                self.st.with_quests(|quests, _| crate::quest::a3q5::check_golden_bird_drop(quests, target, act3, flying));
+            }
         }
     }
 

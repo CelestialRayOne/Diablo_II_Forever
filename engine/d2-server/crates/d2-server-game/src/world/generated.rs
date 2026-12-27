@@ -859,8 +859,10 @@ impl WorldSource {
         // The native Summit is a type-2 preset. Its LevelId selects the installed map,
         // whose scan supplies the return portal marker.
         let summit = archives.is_native_d2r().then_some(act45::COLOSSAL_SUMMIT);
-        for id in ACT5_LATER_LEVELS.into_iter().chain(summit) {
-            let level = if ACT5_MAZE_LEVELS.contains(&id) || id == act45::COLOSSAL_SUMMIT {
+        // ESR appends its maps and extra dungeons to the act. All are mazes or presets.
+        let last = if archives.data_profile().is_d2rloader() { rows.len() as i32 } else { 0 };
+        for id in ACT5_LATER_LEVELS.into_iter().chain(summit).chain(act45::COLOSSAL_SUMMIT + 1..last) {
+            let level = if ACT5_MAZE_LEVELS.contains(&id) || id >= act45::COLOSSAL_SUMMIT {
                 (|| {
                     let maze = generate_indoor_level_cached(archives, &mut maze_cache, map_seed, usize::from(difficulty), id)?;
                     let level_stage = maze_tile_stage_cached(&maze, archives, &mut maze_cache)?;
@@ -904,6 +906,8 @@ impl WorldSource {
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::Unsupported => errors.push(format!("level {id}: {error}")),
+                // A map that cannot be built must not take the act with it.
+                Err(error) if id > act45::COLOSSAL_SUMMIT => errors.push(format!("level {id}: {error}")),
                 Err(error) => return Err(error),
             }
         }

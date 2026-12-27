@@ -954,6 +954,7 @@ impl Loot {
                     });
                     is_new = created.is_some();
                     if let Some(mut item) = created {
+                        item.item_level = item.item_level.min(ITEM_LEVEL_FIELD_MAX);
                         if with_coupon {
                             super::esr_finds::coupon_ethereal(tables, &mut item);
                         }
@@ -1193,9 +1194,12 @@ impl Loot {
 /// The item level field of the serializer is 7 bits wide.
 pub(crate) const ITEM_LEVEL_FIELD_MAX: i32 = 127;
 
-/// The highest output item level: the field maximum under the classic extended rules, else 99.
+/// The highest output item level: the field maximum under the classic extended rules, else 99. ESR names outputs whose
+/// own rows ask for level 100 and 130, so its levels are taken as they are written.
 pub(crate) fn output_level_cap(tables: &ItemTables) -> i32 {
-    if tables.runtime_profile().uses_classic_113c_rules() { ITEM_LEVEL_FIELD_MAX } else { MAX_LEVEL }
+    if tables.data_profile().is_d2rloader() {
+        i32::from(u8::MAX)
+    } else if tables.runtime_profile().uses_classic_113c_rules() { ITEM_LEVEL_FIELD_MAX } else { MAX_LEVEL }
 }
 
 /// An output's item level: at least 1, at most `cap`.
