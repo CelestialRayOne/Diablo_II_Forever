@@ -343,6 +343,33 @@ mod tests {
         assert!(state.output(true, Vec::new()).is_err());
     }
 
+    /// Two checkpoints are captured before the first one is written, and the second one is written first.
+    #[test]
+    fn checkpoints_written_beside_the_game_keep_the_stash_of_their_own_moment() {
+        let with_gold = |gold: u32| {
+            let mut stash = Stash::empty();
+            stash.pages[0].gold = gold;
+            stash.encode_native(&d2_tables::TxtSaveTables::default()).unwrap()
+        };
+        let mut state = session();
+        (state.realm, state.image.bytes) = (false, with_gold(10).into());
+        state.sent = Arc::clone(&state.image.bytes);
+        let mut inbox = Inbox::after_upload(&state.sent);
+        state.image.bytes = with_gold(20).into();
+        let first = state.checkpoint_now(false).unwrap().unwrap();
+        assert!(first.wants_character());
+        state.image.bytes = with_gold(30).into();
+        let last = state.checkpoint_now(true).unwrap().unwrap();
+        let last = last.frames(vec![3; 9]).unwrap();
+        let first = first.frames(vec![2; 9]).unwrap();
+        for (frames, generation, hero, gold) in [(first, 1, 2, 20), (last, 2, 3, 30)] {
+            let updates = updates(&mut inbox, &frames);
+            let [Update::Snapshot(snapshot)] = updates.as_slice() else { panic!("one checkpoint") };
+            assert_eq!((snapshot.generation, &snapshot.character, &snapshot.stash), (generation, &vec![hero; 9], &with_gold(gold)));
+        }
+        assert!(state.checkpoint_now(true).is_err(), "nothing follows the last one");
+    }
+
     #[test]
     fn shared_stash_failed_write_cannot_be_confirmed_by_a_later_cleanup() {
         let mut state = session();

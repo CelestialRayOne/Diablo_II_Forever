@@ -24,7 +24,7 @@ pub(crate) struct Origin {
 /// Preserve input order for item skill indices. Put the cursor last so storage cannot
 /// displace it on reload and place the primary arm first when both arms are occupied.
 pub(crate) fn ordered(items: &[Item], primary: Option<u32>) -> Vec<Item> {
-    let mut out = items.to_vec();
+    let mut out = crate::later::copy(items);
     out.sort_by_key(|item| item.mode == mode::CURSOR);
     let mut arms = out.iter().enumerate().filter(|(_, item)| item.mode == mode::EQUIPMENT && matches!(item.body_loc, 4 | 5));
     if let (Some((a, _)), Some((b, second))) = (arms.next(), arms.next())

@@ -3599,7 +3599,8 @@ impl Session<'_> {
             self.write_terminal_with_receipts(Terminal::Leave, frames, receipts);
             return Ok(());
         }
-        if let Some(save) = application.leave_save_later(self.peer)? {
+        let later = application.leave_save_later(self.peer);
+        if let Ok(Some(save)) = later {
             let (nodes, receipts) = game.flush(application, id, false);
             game.remove(application, id);
             self.io.drain_after_save();
@@ -3608,7 +3609,7 @@ impl Session<'_> {
             self.write_terminal_with_receipts(Terminal::Leave, frames, receipts);
             return Ok(());
         }
-        let parts = match application.leave_save_parts(self.peer) {
+        let parts = match later.and_then(|_| application.leave_save_parts(self.peer)) {
             Ok(parts) if !self.io.native_d2r || !parts.is_empty() => parts,
             Err(error) if !self.io.native_d2r => return Err(error),
             failure => {

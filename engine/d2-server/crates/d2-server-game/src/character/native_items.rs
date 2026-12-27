@@ -156,6 +156,11 @@ impl NativeItems {
         loot.runtime_profile = desk.runtime_profile;
         loot.current_frame = desk.frame;
         let messages = self.restore_player(&mut loot, 0, gold, owner)?;
+        // An ID beyond those set aside may belong to another item of the game.
+        let used = loot.guids.as_ref().map_or(0, |guids| guids.last(UnitType::Item));
+        if used >= desk.first_guid + self.guids_needed() {
+            return Err(invalid("the hero's items need more item IDs than were set aside"));
+        }
         let inventory = std::mem::take(loot.inventory(0));
         let ordered = Arc::new(native::ordered(&inventory.items, inventory.primary_weapon));
         let items = Items::new(&loot.data, Arc::clone(&ordered));

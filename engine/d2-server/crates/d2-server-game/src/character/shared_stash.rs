@@ -14,7 +14,7 @@ use super::{LiveWorld, Peer, STAT_GOLDBANK, UnitType, pmode};
 use crate::{
     character::native_items::{read_record, record},
     item::{
-        generate::mode,
+        generate::{Item, mode},
         ground::{Loot, LootData},
         native,
         pickup::{Inventory, UPDATE_PUT_IN_CONTAINER},
@@ -884,6 +884,21 @@ fn keep_draws(rng: &mut crate::seed::streams::GameRng, mut drawn: crate::seed::s
     *rng = drawn;
 }
 
+/// Whether the stash can move this item.
+fn within_reach(item: &Item) -> bool {
+    item.mode != mode::CONTAINER || matches!(item.page, 0 | 3 | 4)
+}
+
+/// The inventory of a player with a copy of all its items, or of those the stash can move.
+fn staged(loot: &mut Loot, index: usize, all: bool) -> Inventory {
+    let inventory = loot.inventory(index);
+    let items = std::mem::take(&mut inventory.items);
+    let mut copy = inventory.clone();
+    copy.items = if all { crate::later::copy(&items) } else { items.iter().filter(|item| within_reach(item)).cloned().collect() };
+    inventory.items = items;
+    copy
+}
+
 fn local_items(inv: &Inventory, tables: &ItemTables, save: &TxtSaveTables) -> io::Result<Vec<(u32, Record)>> {
     inv.items
         .iter()
@@ -982,8 +997,7 @@ impl LiveWorld {
         if inventory.items.len() < MANY_ITEMS {
             return self.can_be_saved(index, peer, inventory, bank);
         }
-        let near = |item: &&crate::item::generate::Item| item.mode != mode::CONTAINER || matches!(item.page, 0 | 3 | 4);
-        let few = inventory.items.iter().filter(near).cloned().collect();
+        let few = inventory.items.iter().filter(|item| within_reach(item)).cloned().collect();
         let all = std::mem::replace(&mut inventory.items, few);
         let result = self.can_be_saved(index, peer, inventory, bank);
         inventory.items = all;
@@ -1086,7 +1100,7 @@ impl LiveWorld {
             let Some((gold, stored)) = balances(inv.gold, bank, amount, limits.carried(level), store) else {
                 return Ok(false);
             };
-            let mut staged = inv.clone();
+            let mut staged = staged(self.area.st.loot.as_mut().expect("checked stash inventory"), index, false);
             staged.gold = gold;
             self.stash_checkpoint(index, peer, &mut staged, if page.is_some() { personal } else { stored })?;
             if let Some(page) = page.take() {
@@ -1119,11 +1133,15 @@ impl LiveWorld {
         Grid::load(tables, &draft.personal, Tab::Personal, personal_bounds)?;
         // Reuse normal creation, removal, placement, socket, skill and packet paths on a detached inventory.
         let owner = self.game.clients[index].guid;
+        let copy = staged(self.area.st.loot.as_mut().expect("checked stash inventory"), index, true);
+        let (_, inv, save) = self.stash_owner(peer)?;
+        let loot = self.area.st.loot.as_ref().expect("checked stash inventory");
+        let tables = &loot.data.tables;
         let mut probe = Loot::new(Arc::clone(&loot.data), 1);
         probe.rng = loot.rng.clone();
         probe.rng.set_guid_counter(UnitType::Item, self.shared_guids.last(UnitType::Item));
         probe.current_frame = loot.current_frame;
-        probe.inventories.push(inv.clone());
+        probe.inventories.push(copy);
         probe.inventory(index).player_guid = owner;
         let mut shop = LootWorkshop { loot: &mut probe, save, client: index };
         let edited = match action {
@@ -1211,7 +1229,8 @@ impl LiveWorld {
         loot.replenish_timers.extend(probe.replenish_timers);
         self.shared_guids.set(UnitType::Item, probe.rng.guid_counter(UnitType::Item));
         keep_draws(&mut loot.rng, probe.rng);
-        *loot.inventory(index) = inventory;
+        let before = std::mem::replace(loot.inventory(index), inventory);
+        crate::later::discard(before.items);
         self.game.clients[index].refresh_inventory = true;
         stash.adopt(draft.stash, &pages);
         for packet in direct {

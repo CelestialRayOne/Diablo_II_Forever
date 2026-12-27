@@ -9,6 +9,8 @@ use std::{
 
 /// Heroes with fewer items are read and written within the frame; that takes a few milliseconds at most.
 pub const MANY_ITEMS: usize = 1000;
+/// Threads that copy the items of one hero.
+const COPIERS: usize = 4;
 
 /// The result of work that another thread may still be doing.
 pub struct Later<T>(State<T>);
@@ -55,9 +57,47 @@ impl<T> Later<T> {
     }
 }
 
+/// A copy of the items of one instant. The frame waits for it, so several threads copy very many.
+pub(crate) fn copy<T: Clone + Send + Sync>(items: &[T]) -> Vec<T> {
+    if items.len() < MANY_ITEMS {
+        return items.to_vec();
+    }
+    let (mine, rest) = items.split_at(items.len().div_ceil(COPIERS));
+    thread::scope(|scope| {
+        let parts: Vec<_> = rest.chunks(mine.len())
+            .map(|part| (part, thread::Builder::new().spawn_scoped(scope, move || part.to_vec())))
+            .collect();
+        let mut all = Vec::with_capacity(items.len());
+        all.extend_from_slice(mine);
+        for (part, copied) in parts {
+            match copied.map(|thread| thread.join()) {
+                Ok(Ok(mut part)) => all.append(&mut part),
+                _ => all.extend_from_slice(part),
+            }
+        }
+        all
+    })
+}
+
+/// Frees very many items without the frame waiting for it.
+pub(crate) fn discard<T: Send + 'static>(items: Vec<T>) {
+    if items.len() >= MANY_ITEMS {
+        // Without a thread they are freed here.
+        let _ = thread::Builder::new().spawn(move || drop(items));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_by_several_threads_has_every_item_in_its_place() {
+        for count in [0, 1, MANY_ITEMS - 1, MANY_ITEMS, MANY_ITEMS + 1, 4 * MANY_ITEMS + 3] {
+            let items: Vec<String> = (0..count).map(|i| i.to_string()).collect();
+            assert_eq!(copy(&items), items);
+        }
+    }
 
     #[test]
     fn work_beside_the_game_keeps_its_result_and_its_failure() {

@@ -5051,13 +5051,9 @@ impl LiveWorld {
     pub fn arrival_desk(&mut self, items: u32) -> super::native_items::Desk {
         use crate::seed::streams::UnitType;
         let loot = self.area.st.loot.as_ref().expect("the live area has items");
-        // The counter skips the last number; a range never runs over it.
-        let last = self.shared_guids.last(UnitType::Item);
-        let last = if last >= u32::MAX - 1 - items { 0 } else { last };
-        self.shared_guids.set(UnitType::Item, last + items);
         super::native_items::Desk {
             data: Arc::clone(&loot.data),
-            first_guid: last + 1,
+            first_guid: self.shared_guids.set_aside(UnitType::Item, items),
             runtime_profile: loot.runtime_profile,
             frame: self.game.frame,
         }

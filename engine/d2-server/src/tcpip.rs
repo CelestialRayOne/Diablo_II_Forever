@@ -617,7 +617,8 @@ impl Seat {
                 return Ok(());
             }
             self.arm_save(true, reason, work.wait().map(Some))?;
-            if let Some((save, reason)) = self.write_next.take() {
+            let next = self.write_next.take().filter(|_| !self.native_save_failed);
+            if let Some((save, reason)) = next {
                 self.write_beside(save, reason)?;
             }
         }
@@ -1683,19 +1684,21 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
     }
 
     fn stash_output(&mut self, peer: Peer, final_save: bool) -> io::Result<Vec<Vec<u8>>> {
-        self.settle_stash(peer)?;
-        if !final_save {
-            // One checkpoint at a time: the next one follows from what this one tells the owner.
-            let seat = self.seat_mut(peer)?;
-            if let Some(work) = seat.checkpoint.take_if(|work| work.is_ready()) {
-                return work.wait();
-            }
-            if seat.checkpoint.is_some() {
-                return Ok(Vec::new());
-            }
+        if final_save {
+            let batches: io::Result<Vec<_>> = self.final_stash_output(peer)?.into_iter().map(Later::wait).collect();
+            return Ok(batches?.concat());
         }
-        let Some(work) = self.start_checkpoint(peer, final_save)? else { return Ok(Vec::new()) };
-        if final_save || work.is_ready() {
+        self.settle_stash(peer)?;
+        // One checkpoint at a time: the next one follows from what this one tells the owner.
+        let seat = self.seat_mut(peer)?;
+        if let Some(work) = seat.checkpoint.take_if(|work| work.is_ready()) {
+            return work.wait();
+        }
+        if seat.checkpoint.is_some() {
+            return Ok(Vec::new());
+        }
+        let Some(work) = self.start_checkpoint(peer, false)? else { return Ok(Vec::new()) };
+        if work.is_ready() {
             return work.wait();
         }
         self.seat_mut(peer)?.checkpoint = Some(work);
@@ -1843,7 +1846,10 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             .iter()
             .position(|seat| seat.peer == peer)
             .ok_or_else(unknown_peer)?;
-        let seat = self.seats.remove(index);
+        let mut seat = self.seats.remove(index);
+        if seat.leave_size.as_ref().is_some_and(|size| size.get().is_none()) {
+            seat.fail_native_save(&io::Error::other("the leave save was not written"));
+        }
         // A native encoding failure is local even if the affected seat created the game.
         // Existing players continue under the host's last-player rule.
         if seat.native_save_failed
@@ -2358,6 +2364,77 @@ mod tests {
             assert_eq!(*saves.0.borrow(), [(b"Bravo".to_vec(), 300, SaveReason::Periodic)]);
             app.retire(good).unwrap();
             assert!(app.departure_ends_game(good));
+
+            // The leave save of a creator that another thread could not write.
+            app.game.as_mut().unwrap().creator = Some(ConnectionId(7));
+            app.departed_player = false;
+            app.seats.push(Seat { leave_size: Some(Arc::default()), ..hero_seat() });
+            app.seats[0].peer.connection = ConnectionId(7);
+            app.retire(app.seats[0].peer).unwrap();
+            assert!(app.game.as_ref().unwrap().creator.is_none(), "the others play on");
+            assert_eq!(saves.0.borrow().len(), 1, "no save was sent");
+        }
+    }
+
+    fn hero_seat() -> Seat {
+        Seat {
+            peer: Peer { identity: SEAT_IDENTITIES[0], connection: ConnectionId(1) },
+            name: b"Alpha".to_vec(),
+            transfer: SaveTransfer::default(),
+            stash_upload: None,
+            admission: None,
+            arriving: None,
+            reserved_unit: None,
+            writing: None,
+            write_next: None,
+            checkpoint: None,
+            leave_size: None,
+            unit_id: NonZeroU32::new(1),
+            loaded: true,
+            class_id: 0,
+            departure: None,
+            pending_save: None,
+            native_save_failed: false,
+        }
+    }
+
+    /// Waits for the save that is being written, as the frames do.
+    fn collected(seat: &mut Seat) {
+        while seat.writing.as_ref().is_some_and(|(work, _)| !work.is_ready()) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        seat.collect_save().unwrap();
+    }
+
+    #[test]
+    fn a_save_written_beside_the_game_never_replaces_a_newer_one() {
+        let mut seat = hero_seat();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let old = move || wait.recv().map(|()| vec![1; 300]).map_err(io::Error::other);
+        seat.writing = Some((Later::run(old), SaveReason::Periodic));
+        seat.collect_save().unwrap();
+        assert!(seat.transfer.accumulated().is_none(), "it is not written yet");
+        // The newer save is there first.
+        seat.drop_older_saves();
+        seat.arm_save(true, SaveReason::Checkpoint, Ok(Some(vec![2; 300]))).unwrap();
+        let _ = go.send(());
+        collected(&mut seat);
+        assert_eq!(seat.transfer.accumulated(), Some(&[2; 300][..]));
+    }
+
+    #[test]
+    fn a_thread_that_fails_to_write_a_hero_leaves_the_older_save_alone() {
+        for failure in [|| -> io::Result<Vec<u8>> { panic!("a broken hero") }, || Err(io::Error::other("no")), || Ok(Vec::new())] {
+            let mut seat = hero_seat();
+            seat.arm_save(true, SaveReason::Periodic, Ok(Some(vec![1; 300]))).unwrap();
+            let before = seat.transfer.clone();
+            seat.writing = Some((Later::run(failure), SaveReason::Periodic));
+            seat.write_next = Some((LiveSave::default(), SaveReason::Checkpoint));
+            collected(&mut seat);
+            assert!(seat.native_save_failed);
+            assert_eq!(seat.transfer, before);
+            seat.collect_save().unwrap();
+            assert!(seat.writing.is_none(), "nothing is written after a failure");
         }
     }
 

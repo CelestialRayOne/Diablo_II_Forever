@@ -1995,6 +1995,12 @@ fn fill_pages(save: &mut D2rSave, tables: &NativeTables, pages: &[u8]) {
     save.items.player.count = save.items.player.items.len() as u16;
 }
 
+/// The pages of a hoarder: as many as there can be, and few in a build that takes ten times as long.
+fn hoard() -> Vec<u8> {
+    let count = if cfg!(debug_assertions) { 8 } else { 254 };
+    (5..=254).filter(|&page| page != d2_tables::charm_page::PAGE).take(count).collect()
+}
+
 /// How many cells hold an item. Every item must have a cell of its own.
 fn cells_in_use(bytes: &[u8], tables: &NativeTables) -> usize {
     let save = D2rSave::parse_extended(bytes, tables.save_tables()).unwrap();
@@ -2015,7 +2021,7 @@ fn cells_in_use(bytes: &[u8], tables: &NativeTables) -> usize {
 #[ignore = "needs the retail install and the ESR package"]
 #[cfg(windows)]
 fn esr_a_hoarder_leaves_amid_saves_and_comes_back_at_once() {
-    let pages: Vec<u8> = (5..=254).filter(|&page| page != d2_tables::charm_page::PAGE).take(8).collect();
+    let pages = hoard();
     let (mods, tables) = mods_with_pages("hoarder", &pages);
     let full = pages.len() * 256;
     // Another player owns the game, so it goes on without the hoarder.
@@ -2076,7 +2082,7 @@ fn esr_a_hoarder_leaves_amid_saves_and_comes_back_at_once() {
 fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
     use d2_gs::stash::{Action, Request, Tab, upload_frames};
     use d2_save::stash::Stash;
-    let pages: Vec<u8> = (5..=254).filter(|&page| page != d2_tables::charm_page::PAGE).take(8).collect();
+    let pages = hoard();
     let (mods, tables) = mods_with_pages("hoarder-stash", &pages);
     let game = required("D2_SERVER_TEST_DATA_D2R");
     let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
@@ -2093,7 +2099,7 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
         let hero = D2rSave::parse_extended(&snapshot.character, t).unwrap();
         let stash = Stash::parse_native(&snapshot.stash, t).unwrap();
         let carried = hero.stats.stats.iter().find(|s| s.id == 14).and_then(|s| s.value).unwrap_or(0);
-        assert_eq!(carried + i64::from(stash.pages[0].gold), 5000, "the gold is there once");
+        assert_eq!(carried + u64::from(stash.pages[0].gold), 5000, "the gold is there once");
         assert_eq!(cells_in_use(&snapshot.character, &tables), pages.len() * 256);
         carried
     };
