@@ -219,17 +219,13 @@ fn complex_item(w: &mut BitWriter, tables: &ItemTables, item: &Item, flags: u32,
     if save {
         w.write(item.init_seed, 32);
     }
-    // Native bosses can drop items above the player level cap. Keep the
-    // level used for unique selection and native saves in the live record.
-    let level = if tables.uses_d2r_schema() {
-        if item.item_level > 0x7f {
-            return None;
-        }
-        item.item_level.max(1)
+    // Native bosses can drop items above the player level cap. The field holds at most 127 (0x14037d770): a level 130
+    // unique of a mod keeps its level only while it lies on the ground.
+    if tables.uses_d2r_schema() {
+        w.clamped(7, item.item_level.max(1) as u32);
     } else {
-        item.item_level.clamp(1, 99)
-    };
-    w.write(level as u32, 7);
+        w.write(item.item_level.clamp(1, 99) as u32, 7);
+    }
     let quality = item.quality;
     w.write((quality.max(0) as u32).min(0xF), 4);
     let var = tables.item_type_row(item.item_type).map_or(0, |t| t.var_inv_gfx());
