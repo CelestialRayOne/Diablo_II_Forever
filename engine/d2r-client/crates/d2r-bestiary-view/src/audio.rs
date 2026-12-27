@@ -4967,6 +4967,11 @@ impl Audio {
                     t.units += 1;
                 }
             }
+            // A missile that stands ends when its time is up.
+            if let Some(died) = row.as_ref().filter(|r| !r.flies && !l.live_end).and_then(|r| r.on_died.clone()) {
+                let what = format!("skill {} {} OnDiedSound", l.skill, l.missile);
+                self.pending.push((at + f64::from(l.life_s), Then::Place { what, name: died, emit: Some(Emit::At(l.world)), gain: 1.0, dedup: true }));
+            }
             // Meteor `meteorcenter` (pCltDoFunc 9) plays its `missiles.txt` `ProgSound` (`sorceress_meteor_impact`)
             // once at impact when the `meteorexplode` cluster starts at `after_cast_s = impact_s`.
             if l.missile == "meteorexplode"
@@ -8692,6 +8697,23 @@ sorceress {sorc:?}");
             api::publish_missiles(vec![edge(12, End)], vec![]);
             a.host_cast_missiles(true);
             assert_eq!(a.cast_voices(), (0, 0));
+        }
+
+        #[test]
+        fn a_standing_missile_is_heard_when_its_time_is_up() {
+            let _serial = serial();
+            d2r_assets::gamefiles::require();
+            let mut a = Audio::open(Kind::Pull).unwrap();
+            let died = |a: &Audio| a.pending.iter().filter(|(_, then)| matches!(then, Then::Place { name, .. } if name == "desecrated_zone_unique_spawned")).count();
+            life(0, "heraldspawner");
+            a.host_cast_missiles(true);
+            assert_eq!(died(&a), 1);
+            a.time += 0.4;
+            a.host_cast_missiles(true);
+            assert_eq!(died(&a), 0, "played at its end");
+            life(0, "firebolt");
+            a.host_cast_missiles(true);
+            assert_eq!(died(&a), 0);
         }
 
         #[test]

@@ -51,13 +51,17 @@ fn encounter(rules: Rules, active: &ActiveZone, level: i32) -> (Area, Game) {
 }
 
 fn fixture() -> (Area, Game) {
+    fixture_at(&zone(), 2)
+}
+
+fn fixture_at(active: &ActiveZone, level: i32) -> (Area, Game) {
     let mut rules = fixture_rules();
     rules.runtime_profile = crate::RuntimeProfile::d2r34_vanilla();
     rules.difficulty = 2;
     rules.class.spawn_col = Some(0);
     rules.states.flags.resize(HERALD as usize + 1, 0);
     rules.monlvl.resize(100, rules.monlvl[1]);
-    let (mut area, game) = encounter(rules, &zone(), 2);
+    let (mut area, game) = encounter(rules, active, level);
     let mut combat = combat::CombatRules::default();
     combat.summon.monstats_count = 100;
     combat.missiles = vec![combat::MissileRow { srv_hit_func: HIT_SPAWN_HERALD, range: DELAY, always_explode: true, ..Default::default() }];
@@ -141,6 +145,44 @@ fn every_kill_calls_its_own_herald_where_it_fell() {
     assert!(area.kill_scripted(guid, 0));
     assert!(area.take_called_heralds().is_empty(), "a Herald calls no other");
     assert!(area.st.heralds.coming.is_empty());
+}
+
+#[test]
+fn the_players_in_sight_see_where_a_herald_will_come() {
+    use d2_gs::d2gs_messages::ServerMessage;
+    let (mut area, mut game) = fixture();
+    populate(&mut area, 2, 9, 1);
+    area.add_spawns(&game, &[spawn(1)], 1);
+    let fell = area.st.units[1].pos;
+    area.with_game_ctx(Some(&mut game), |ctx| ctx.herald_kill(1));
+    let shown = game.clients[0].queue.chain().iter().find_map(|packet| match ServerMessage::decode(packet.as_ref()) {
+        Ok(ServerMessage::Missile(m)) => Some(m),
+        _ => None,
+    }).unwrap();
+    assert_eq!((shown.zero_01, shown.missile, shown.level, shown.current_frame), (1, 0, 1, DELAY as i16));
+    assert_eq!(((shown.x, shown.y), (shown.first_x, shown.first_y)), (fell, fell));
+}
+
+/// D2RCore c0de538a326.
+#[test]
+fn after_the_seals_the_heralds_of_the_chaos_sanctuary_come_to_a_player() {
+    use crate::quest::{Quests, int};
+    for (level, seals, to_player) in [(108, true, true), (108, false, false), (2, true, false)] {
+        let mut active = zone();
+        active.levels.push(108);
+        active.herald_levels.push(HeraldLevel { level_id: 108, zone_data_id: "c".into(), zone_completion_weight: 1.0 });
+        let (mut area, game) = fixture_at(&active, level);
+        let mut quests = Quests::new(0, true, 2);
+        let index = quests.find(int::TERRORS_END).unwrap();
+        quests.list[index].sp.a4q2.all_seals_activated = seals;
+        area.st.quests = Some(Box::new(quests));
+        populate(&mut area, level, 9, 0);
+        area.add_spawns(&game, &[spawn(1)], 1);
+        let fell = area.st.units[1].pos;
+        assert!(area.kill_scripted(1, 0));
+        let at = area.st.combat.flights.values().map(|f| combat::cell(f.fixed)).next().unwrap();
+        assert_eq!(at, if to_player { (100, 100) } else { fell }, "level {level}, seals {seals}");
+    }
 }
 
 #[test]

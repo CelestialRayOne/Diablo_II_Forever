@@ -14,6 +14,7 @@ const N_P1: usize = 1;
 const N_P2: usize = 2;
 const N_P3: usize = 3;
 const N_P4: usize = 4;
+const N_P5: usize = 5;
 const N_INIT: usize = 6;
 
 /// Frames since creation: `GetRemainingFrames` ascends (InitSteps gating and the recorded Blizzard events agree).
@@ -24,7 +25,7 @@ const NO_LIVE: &str = "no live units in the viewer";
 pub(crate) struct Tail;
 pub(crate) static TAIL: Tail = Tail;
 
-const IDS: &[u32] = &[2, 3, 7, 10, 13, 16, 18, 23, 25, 28, 30, 37, 43, 45, 46, 47, 48, 49, 51, 53, 60, 63, 67, 68, 69];
+const IDS: &[u32] = &[2, 3, 7, 10, 13, 16, 18, 23, 25, 28, 30, 37, 43, 45, 46, 47, 48, 49, 51, 53, 60, 63, 67, 68, 69, 77];
 
 const HARD_IDS: &str = "spawns hard-coded retail missile ids, which are not columns of the installed table";
 
@@ -66,7 +67,6 @@ const REFUSED: &[(u32, &str)] = &[
     (74, "id above the 68-entry classic client dispatch table; the extension function body is not in the reconstructed client source"),
     (75, "id above the 68-entry classic client dispatch table; the extension function body is not in the reconstructed client source"),
     (76, "id above the 68-entry classic client dispatch table; the extension function body is not in the reconstructed client source"),
-    (77, "id above the 68-entry classic client dispatch table; the extension function body is not in the reconstructed client source"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +91,8 @@ enum Op {
     Burst,
     Vines,
     Mist,
+    /// Mist, with lightning every so many frames, or so many bolts spread over the range, and an explosion.
+    Herald { every: i32, count: i32 },
     Chest,
     Fog,
     Falling(Falling),
@@ -252,6 +254,13 @@ fn shape_of(cx: &Ctx, func: u32, row: &Row, n: &[i64]) -> Result<Shape, String> 
         47 => trail(Pick::Fire, false, 0, false, &["CltSubMissile1", "CltSubMissile2", "CltSubMissile3"], true),
         49 => one(Op::Vines, true),
         25 => one(Op::Mist, true),
+        77 => {
+            need(row, "CltSubMissile1")?;
+            let every = slot(row, "CltCalc1").map_or(Ok(0), |calc| formula(cx, &calc))?;
+            // The level of a Herald's spawner is the Herald's tier.
+            let op = Op::Herald { every, count: cx.lvl as i32 * n[N_P4] as i32 };
+            Ok(Shape { op, kids: kids(&["CltSubMissile1", "CltSubMissile2", "CltSubMissile3"]), own_required: true, falling: false })
+        }
         30 => one(Op::Chest, false),
         45 => one(Op::Fog, false),
         28 => one(Op::Cross, false),
@@ -446,6 +455,22 @@ fn scatter_offset(r: i32, radius: i32) -> i32 {
     }
 }
 
+/// Collision that sends a Herald's lightning to another cell.
+const BLOCKS_LIGHTNING: u16 = 4;
+
+/// Whether lightning strikes at `frame` (D2RCore `c0de54b3970`): every so many frames, else `count` times at equal distances.
+fn lightning_strikes(frame: i32, range: i32, every: i32, count: i32) -> bool {
+    if every > 0 {
+        return frame % every == 0;
+    }
+    if frame <= 0 || frame >= range || count <= 0 {
+        return false;
+    }
+    let step = range as f32 / (count + 1) as f32;
+    let nth = (frame as f32 / step).round();
+    (1.0..=count as f32).contains(&nth) && (nth * step).round() as i32 == frame
+}
+
 struct Run<'a> {
     layer: &'a Layer,
     plan: &'a GenericPlan,
@@ -528,6 +553,7 @@ impl Run<'_> {
             Op::Burst => self.burst(),
             Op::Vines => self.vines(),
             Op::Mist => self.mist(),
+            Op::Herald { every, count } => self.herald(*every, *count),
             Op::Chest => self.chest(),
             Op::Fog => self.fog(),
             Op::Falling(f) => self.falling(f),
@@ -621,12 +647,12 @@ impl Run<'_> {
     fn mist(&self) -> Result<(Vec<EffectUnit>, Vec<String>), String> {
         let own = self.own_plan()?;
         let (l, cell) = snapped(self.launch);
-        let mut units = own_units(own, self.cast, &l);
+        let mut units = if own.vel > 0 { own_units(own, self.cast, &l) } else { self.body() };
         let range = own.range_frames as usize;
         let path = flight_cells(cell, aim_of(l.dir), range, firewall_velocity(own.vel));
         let (spread, base) = (self.n(N_P1).max(0), self.n(N_P2).max(0));
         let every = self.n(N_P3).max(1) as usize;
-        let kid = self.kid(0).ok_or("pCltDoFunc 25: no sub-missile planned")?;
+        let kid = self.kid(0).ok_or("the mist has no sub-missile planned")?;
         let mut seed = host_seed(cell[0]);
         for f in (0..range).step_by(every) {
             let (rx, ry) = (sel(&mut seed, 2 * spread + 1), sel(&mut seed, 2 * spread + 1));
@@ -636,7 +662,31 @@ impl Run<'_> {
             let site = Site { at: self.at([here[0] + ox, here[1] + oy]), dir, heading: dir, delay_s: l.delay_s + secs(f as i32), lit: true };
             units.extend(self.emit(kid, site)?);
         }
-        let notes = vec![format!("pCltDoFunc 25 MISSILE_CltDoFn25_Mist: every max(CltParam3, 1) = {every} frames CltSubMissile1 at the unit +-CltParam2 {base}, aimed by a +-CltParam1 {spread} roll (SOURCE); {FRAME_NOTE}; {SEED_NOTE}")];
+        let notes = vec![format!("MISSILE_CltDoFn25_Mist: every max(CltParam3, 1) = {every} frames CltSubMissile1 at the unit +-CltParam2 {base}, aimed by a +-CltParam1 {spread} roll (SOURCE); {FRAME_NOTE}; {SEED_NOTE}")];
+        Ok((units, notes))
+    }
+
+    /// The way of a Herald: exe `1401a9690` for the mist, D2RCore `c0de5e5de80` for the lightning and the explosion.
+    fn herald(&self, every: i32, count: i32) -> Result<(Vec<EffectUnit>, Vec<String>), String> {
+        let (mut units, mut notes) = self.mist()?;
+        let cell = world_cell(self.launch.anchor);
+        let mut seed = host_seed(cell[0]);
+        let explodes = self.kid(2).map(|_| self.n(N_P5));
+        for f in 0..self.n(N_RANGE) {
+            if explodes == Some(f) {
+                units.extend(self.emit(self.kid(2).unwrap(), self.site(self.at(cell), f))?);
+            } else if let Some(bolt) = self.kid(1).filter(|_| lightning_strikes(f, self.n(N_RANGE), every, count)) {
+                let mut at = cell;
+                for _ in 0..3 {
+                    at = cell.map(|c| c + 3 - sel(&mut seed, 6));
+                    if cell_free(at, BLOCKS_LIGHTNING) {
+                        break;
+                    }
+                }
+                units.extend(self.emit(bolt, self.site(self.at(at), f))?);
+            }
+        }
+        notes.push(format!("pCltDoFunc 77: {count} CltSubMissile2 over the range (or every {every} frames) within 3 cells, CltSubMissile3 at frame CltParam5 {explodes:?}"));
         Ok((units, notes))
     }
 
@@ -779,6 +829,43 @@ mod tests {
     use crate::map_particles::generic::{audit, coverage, create, missdo, missile_layers, Tables};
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn lightning_strikes_at_equal_distances_or_every_so_many_frames() {
+        let frames = |every, count| (0..125).filter(|&f| lightning_strikes(f, 125, every, count)).collect::<Vec<_>>();
+        assert_eq!(frames(0, 3), [31, 63, 94]);
+        assert_eq!(frames(0, 15).len(), 15);
+        assert_eq!(frames(50, 3), [0, 50, 100]);
+        assert_eq!(frames(0, 0), [] as [i32; 0]);
+    }
+
+    #[test]
+    fn a_heralds_spawner_draws_mist_the_lightning_of_its_tier_and_an_explosion() {
+        let mut files = fixture(
+            &[
+                "spawner\t1\t77\t\t\t125\t\t10\t3\t1\t3\tmist\tlightning\torb",
+                "mist\t2\t1\t\t3\t40\t\t\t\t\t\t\t\t",
+                "lightning\t3\t1\t\t\t9\t\t\t\t\t\t\t\t",
+                "orb\t4\t1\t\t\t40\t\t\t\t\t\t\t\t",
+            ],
+            &[("spawner", 0, 1.0)],
+        );
+        let table = String::from_utf8(files[MISSILES_TXT].clone()).unwrap();
+        let table: Vec<_> = table.lines().enumerate().map(|(i, l)| format!("{l}\t{}", ["CltParam5", "95", "", "", ""][i])).collect();
+        files.insert(MISSILES_TXT.to_string(), (table.join("\n") + "\n").into_bytes());
+        let read = |rel: &str| files.get(rel).cloned().ok_or(format!("{rel}: missing"));
+        let tables = Tables::read(&read).unwrap();
+        let at = [101.0, 0.0, 101.0];
+        for tier in [1, 5] {
+            let units = super::super::event::bolt(&read, &tables, 1, 900, tier).unwrap().spawn(&CastInput::at_once(at, at)).unwrap();
+            let of = |name: &str| units.iter().filter(|u| u.missile.as_deref() == Some(name)).collect::<Vec<_>>();
+            assert_eq!((of("mist").len(), of("lightning").len(), of("orb").len()), (125, tier as usize * 3, 1), "tier {tier}");
+            let far = |u: &EffectUnit| ((u.anchor[0] - at[0]).abs() / 2.0).max((u.anchor[2] - at[2]).abs() / 2.0);
+            assert!(units.iter().all(|u| far(u) <= 3.0));
+            assert_eq!((of("orb")[0].delay_s, of("orb")[0].anchor), (95.0 / 25.0, at));
+            assert!(of("mist").iter().any(|u| u.motion.path(1.0).0 != [0.0; 3]), "the mist drifts away");
+        }
+    }
 
     const SIBLING: [u32; 11] = [1, 19, 5, 8, 20, 50, 6, 9, 4, 11, 52];
     const CENSUS: &[u32] = &[
