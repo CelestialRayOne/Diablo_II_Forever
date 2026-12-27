@@ -284,7 +284,6 @@ impl Placed {
         loot.replenish_timers.extend(self.timers.into_iter().map(|(guid, due)| (guid, due.wrapping_add(waited))));
         let mut inventory = self.inventory;
         inventory.client = client;
-        inventory.expansion = loot.inventory(client).expansion;
         *loot.inventory(client) = inventory;
         self.messages
     }

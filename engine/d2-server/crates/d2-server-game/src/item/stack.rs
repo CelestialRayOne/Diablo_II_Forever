@@ -175,6 +175,11 @@ impl Inventory {
         self.items.iter().enumerate().filter(move |(_, i)| i.mode == mode::CONTAINER && i.page == page).map(|(k, _)| k)
     }
 
+    /// A copy of what is worn. It is all that the checks for a body slot look at.
+    pub(crate) fn worn(&self) -> Vec<Item> {
+        self.body_items().map(|k| self.items[k].clone()).collect()
+    }
+
     /// Equipped items in body grid order.
     fn body_items(&self) -> impl Iterator<Item = usize> + '_ {
         self.items.iter().enumerate().filter(|(_, i)| i.mode == mode::EQUIPMENT).map(|(k, _)| k)
@@ -286,7 +291,9 @@ impl Inventory {
         player_guid: u32,
         unported: &mut Vec<(u32, &'static str)>,
     ) {
-        let stored: Vec<Item> = self.items.iter().filter(|i| i.mode == mode::CONTAINER).cloned().collect();
+        // Only the few books and scrolls are copied: a hero can store tens of thousands of other items.
+        let stored: Vec<Item> =
+            self.items.iter().filter(|i| i.mode == mode::CONTAINER && item_skill_id(tables, i) != NO_ITEM_SKILL).cloned().collect();
         let mut count = 0usize;
         for item in &stored {
             self.reset_book_scroll_skill_quantity(tables, player_guid, item);

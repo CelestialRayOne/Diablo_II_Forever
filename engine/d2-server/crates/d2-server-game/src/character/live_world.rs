@@ -3121,6 +3121,7 @@ impl LiveWorld {
                 }
             }
         }
+        crate::later::discard(bootstrap);
         self.area.set_learned_skills(index, &player.skills);
         if !player.skill_spends.is_empty() {
             self.area.st.combat.skill_spends.insert(unit, player.skill_spends.clone());

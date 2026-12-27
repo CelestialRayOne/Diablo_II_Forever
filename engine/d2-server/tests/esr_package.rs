@@ -253,8 +253,8 @@ impl Wire {
 }
 
 impl Wire {
-    /// Leaves, and returns the last save the host sent before it ended the game.
-    fn leave_for_good(&mut self) -> Vec<u8> {
+    /// Leaves, and takes in everything the host sends before it closes the connection.
+    fn leave_until_closed(&mut self) {
         self.pinging.store(false, Ordering::Release);
         self.send(ClientMessage::EndGame(c2s::EndGame {}));
         let deadline = Instant::now() + TIMEOUT;
@@ -264,6 +264,11 @@ impl Wire {
                 self.seen.push_back(message);
             }
         }
+    }
+
+    /// Leaves, and returns the last save the host sent before it ended the game.
+    fn leave_for_good(&mut self) -> Vec<u8> {
+        self.leave_until_closed();
         let (mut assembler, mut last) = (ReturnAssembler::new_d2r(), None);
         for message in &self.seen {
             if let Msg::Server(ServerMessage::SavePart(part)) = message {
@@ -1975,6 +1980,7 @@ fn mods_with_pages(folder: &str, pages: &[u8]) -> (PathBuf, NativeTables) {
     }
     std::fs::create_dir_all(mods.join("pages")).unwrap();
     std::fs::write(mods.join("pages/mod.toml"), manifest).unwrap();
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
     let root = DataRoot::native_d2r(required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap();
     let tables = NativeTables::read(&mut root.open(true).unwrap()).unwrap();
     (mods, tables)
@@ -2128,18 +2134,17 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
             generation = snapshot.generation;
         }
         wire.raw(&Request { nonce: 3, generation, action: Action::Gold { tab: Tab::Shared(0), amount: -100 } }.encode().unwrap());
-        wire.pinging.store(false, Ordering::Release);
-        wire.send(ClientMessage::EndGame(c2s::EndGame {}));
-        let last = loop {
-            let (_, snapshot, _) = next_stash(&mut wire, &mut inbox);
-            assert!(snapshot.generation > generation, "checkpoints arrive in order");
-            generation = snapshot.generation;
-            let now = check(&snapshot);
-            if snapshot.final_save {
-                carried = now;
-                break snapshot;
+        wire.leave_until_closed();
+        let mut last = None;
+        for update in stash_updates(&mut wire, &mut inbox).0 {
+            if let Update::Snapshot(snapshot) = update {
+                assert!(snapshot.generation > generation, "checkpoints arrive in order");
+                generation = snapshot.generation;
+                carried = check(&snapshot);
+                last = Some(snapshot);
             }
-        };
+        }
+        let last = last.filter(|last| last.final_save).expect("the save of the departure comes last");
         (hero, stash) = (last.character, last.stash);
     }
     assert!(carried >= 400);

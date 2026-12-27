@@ -57,22 +57,28 @@ impl<T> Later<T> {
     }
 }
 
-/// A copy of the items of one instant. The frame waits for it, so several threads copy very many.
+/// A copy of the items of one instant.
 pub(crate) fn copy<T: Clone + Send + Sync>(items: &[T]) -> Vec<T> {
+    map(items, T::clone)
+}
+
+/// The result of `work` for each item, in order. The frame waits for it, so several threads share very many.
+pub(crate) fn map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     if items.len() < MANY_ITEMS {
-        return items.to_vec();
+        return items.iter().map(work).collect();
     }
+    let work = &work;
     let (mine, rest) = items.split_at(items.len().div_ceil(COPIERS));
     thread::scope(|scope| {
         let parts: Vec<_> = rest.chunks(mine.len())
-            .map(|part| (part, thread::Builder::new().spawn_scoped(scope, move || part.to_vec())))
+            .map(|part| (part, thread::Builder::new().spawn_scoped(scope, move || part.iter().map(work).collect::<Vec<R>>())))
             .collect();
         let mut all = Vec::with_capacity(items.len());
-        all.extend_from_slice(mine);
+        all.extend(mine.iter().map(work));
         for (part, copied) in parts {
             match copied.map(|thread| thread.join()) {
                 Ok(Ok(mut part)) => all.append(&mut part),
-                _ => all.extend_from_slice(part),
+                _ => all.extend(part.iter().map(work)),
             }
         }
         all
@@ -82,9 +88,14 @@ pub(crate) fn copy<T: Clone + Send + Sync>(items: &[T]) -> Vec<T> {
 /// Frees very many items without the frame waiting for it.
 pub(crate) fn discard<T: Send + 'static>(items: Vec<T>) {
     if items.len() >= MANY_ITEMS {
-        // Without a thread they are freed here.
-        let _ = thread::Builder::new().spawn(move || drop(items));
+        free(items);
     }
+}
+
+/// Frees something that holds very many items.
+pub fn free<T: Send + 'static>(value: T) {
+    // Without a thread it is freed here.
+    let _ = thread::Builder::new().spawn(move || drop(value));
 }
 
 #[cfg(test)]

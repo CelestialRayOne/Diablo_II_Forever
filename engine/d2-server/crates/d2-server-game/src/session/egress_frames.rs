@@ -238,22 +238,23 @@ pub fn queue_load_into(
     priming_at: Option<usize>,
 ) -> io::Result<()> {
     let at = priming_at.unwrap_or(bootstrap.len()).min(bootstrap.len());
-    let (character, act) = bootstrap.split_at(at);
+    // The items of a hero can be tens of thousands of messages.
+    let profile = client.data_profile;
+    let mut packets = crate::later::map(bootstrap, |message| encode_for_profile(profile, message)).into_iter();
+    let character = &bootstrap[..at];
     let portal_flags = character
         .iter()
         .position(|message| matches!(message, ServerMessage::PortalFlags(_)));
-    for (index, message) in character.iter().enumerate() {
-        let packet = encode_for_profile(client.data_profile, message)?;
-        client.queue_packet(&packet);
+    for (index, packet) in packets.by_ref().take(at).enumerate() {
+        client.queue_packet(&packet?);
         if Some(index) == portal_flags {
             queue_changed_stats(client)?;
         }
     }
     queue_changed_stats(client)?;
     prime(client);
-    for message in act {
-        let packet = encode_for_profile(client.data_profile, message)?;
-        client.queue_packet(&packet);
+    for packet in packets {
+        client.queue_packet(&packet?);
     }
     Ok(())
 }

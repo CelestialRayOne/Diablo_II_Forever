@@ -343,13 +343,43 @@ mod tests {
         assert!(state.output(true, Vec::new()).is_err());
     }
 
+    /// The tables of a loader game. These stashes hold gold only.
+    struct Wide;
+
+    impl d2_tables::SaveTables for Wide {
+        fn base(&self, _: [u8; 4]) -> Option<d2_tables::BaseColumns> {
+            None
+        }
+
+        fn stat(&self, _: u16) -> Option<d2_tables::StatColumns> {
+            None
+        }
+
+        fn data_profile(&self) -> d2_tables::DataProfile {
+            d2_tables::DataProfile::D2rLoader
+        }
+    }
+
     /// Two checkpoints are captured before the first one is written, and the second one is written first.
     #[test]
     fn checkpoints_written_beside_the_game_keep_the_stash_of_their_own_moment() {
+        const VERSION: u32 = d2_save::d2r::D2RLOADER_VERSION;
+        // A header the wire takes, with a mark of its own.
+        let hero = |mark: u8| {
+            let mut bytes = vec![mark; 0x100];
+            bytes[..4].copy_from_slice(&d2_save::save_header::MAGIC);
+            bytes[4..8].copy_from_slice(&VERSION.to_le_bytes());
+            bytes[8..12].copy_from_slice(&0x100u32.to_le_bytes());
+            bytes[0xf8] = 3;
+            let sum = d2_save::save_header::checksum(&bytes);
+            bytes[12..16].copy_from_slice(&sum.to_le_bytes());
+            bytes
+        };
+        // Only the stash of a loader game leaves out what the owner has.
         let with_gold = |gold: u32| {
-            let mut stash = Stash::empty();
+            let mut stash = Stash::empty_for(VERSION);
             stash.pages[0].gold = gold;
-            stash.encode_native(&d2_tables::TxtSaveTables::default()).unwrap()
+            stash.encode_native(&Wide).unwrap()
         };
         let mut state = session();
         (state.realm, state.image.bytes) = (false, with_gold(10).into());
@@ -360,12 +390,12 @@ mod tests {
         assert!(first.wants_character());
         state.image.bytes = with_gold(30).into();
         let last = state.checkpoint_now(true).unwrap().unwrap();
-        let last = last.frames(vec![3; 9]).unwrap();
-        let first = first.frames(vec![2; 9]).unwrap();
-        for (frames, generation, hero, gold) in [(first, 1, 2, 20), (last, 2, 3, 30)] {
+        let last = last.frames(hero(3)).unwrap();
+        let first = first.frames(hero(2)).unwrap();
+        for (frames, generation, mark, gold) in [(first, 1, 2, 20), (last, 2, 3, 30)] {
             let updates = updates(&mut inbox, &frames);
             let [Update::Snapshot(snapshot)] = updates.as_slice() else { panic!("one checkpoint") };
-            assert_eq!((snapshot.generation, &snapshot.character, &snapshot.stash), (generation, &vec![hero; 9], &with_gold(gold)));
+            assert_eq!((snapshot.generation, &snapshot.character, &snapshot.stash), (generation, &hero(mark), &with_gold(gold)));
         }
         assert!(state.checkpoint_now(true).is_err(), "nothing follows the last one");
     }

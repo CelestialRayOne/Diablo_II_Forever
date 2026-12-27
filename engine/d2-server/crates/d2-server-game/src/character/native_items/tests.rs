@@ -222,6 +222,11 @@ fn items_placed_beside_the_game_are_the_ones_placed_in_it() {
     assert!(ids(&a).iter().all(|id| (500..504).contains(id)), "only the IDs set aside: {:?}", ids(&a));
     assert_eq!(inventory(&data.tables, &a.items).unwrap(), inventory(&data.tables, &b.items).unwrap());
     assert_eq!(saved, *loaded.player);
+    let rest = |mut inv: Inventory| {
+        inv.items.clear();
+        format!("{inv:?}")
+    };
+    assert_eq!(rest(a), rest(b));
 }
 
 #[test]

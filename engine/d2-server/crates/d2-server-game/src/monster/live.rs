@@ -640,7 +640,7 @@ mod cast_visibility_tests {
         }
 
         // Destroying/removing the item before delivery sends 0x99 with the target GUID.
-        area.st.loot.as_mut().unwrap().inventories.clear();
+        let carrier = area.st.loot.as_mut().unwrap().inventories.remove(0);
         for recipient in [1, 2] {
             let parts = combat::player_parts(&area.st, &game, recipient, &area.st.units[0]);
             assert_eq!(only_cast(&parts.queue), CastPacket::OnUnit {
@@ -648,6 +648,11 @@ mod cast_visibility_tests {
                 target_type: UNIT_ITEM, target_id: ITEM_GUID, item_effect: 0,
             });
         }
+
+        // A player who leaves does not leave his items in memory.
+        area.st.loot.as_mut().unwrap().inventories.push(carrier);
+        area.remove_player(0);
+        assert!(area.st.loot.as_mut().unwrap().inventory(0).items.is_empty());
     }
 }
 
@@ -2400,10 +2405,12 @@ impl Area {
                 }
                 false
             });
-            if let Some(inv) = loot.inventories.iter().find(|inv| inv.client == client) {
+            if let Some(inv) = loot.inventories.iter_mut().find(|inv| inv.client == client) {
                 for item in &inv.items {
                     crate::item::replenish::cancel_replenish_in_map(&mut loot.replenish_timers, item);
                 }
+                // The seat is not used again, so what it carried would stay in memory until the game ends.
+                crate::later::discard(std::mem::take(&mut inv.items));
             }
             loot.remove_client_ground_views(client);
         }

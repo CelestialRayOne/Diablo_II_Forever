@@ -40,7 +40,7 @@ use crate::{
     },
     data_source::DataRoot,
     host::StopHandle,
-    later::Later,
+    later::{self, Later},
     multi_peer::{
         self, AuthorizedPeer, ConnectionId, MAX_REALM_SEATS, MultiPeerApplication, OpenClaim,
         OpenLogon, PERIODIC_SAVE_FRAMES, Peer, PeerIdentity, PeerInput, PeerReply,
@@ -628,7 +628,9 @@ impl Seat {
     /// Only one save is written at a time. A newer one replaces the one that waits.
     fn write_beside(&mut self, save: LiveSave, reason: SaveReason) -> io::Result<()> {
         if self.writing.is_some() {
-            self.write_next = Some((save, reason));
+            if let Some(older) = self.write_next.replace((save, reason)) {
+                later::free(older);
+            }
             return Ok(());
         }
         let hero = self.native().ok_or_else(unknown_peer)?;
@@ -642,7 +644,9 @@ impl Seat {
     /// Older saves must not arrive after a newer one.
     fn drop_older_saves(&mut self) {
         self.writing = None;
-        self.write_next = None;
+        if let Some(older) = self.write_next.take() {
+            later::free(older);
+        }
     }
 
     fn arm_save(
@@ -1761,7 +1765,9 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         for other in self.loaded_players().into_iter().filter(|&other| other != peer) {
             self.save_to_buffer(other, SaveReason::Checkpoint)?;
         }
+        let state = crate::stall_profile::span("leave state");
         let save = self.live.installed().ok_or_else(no_game)?.final_state(peer);
+        drop(state);
         let seat = self.seat_mut(peer)?;
         seat.drop_older_saves();
         let size = Arc::<OnceLock<usize>>::default();
@@ -1868,6 +1874,8 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             let cause = seat.departure.unwrap_or(LeaveCause::Dropped);
             self.events.player_left(&Self::report(&seat), cause);
         }
+        // It keeps the hero as he came.
+        later::free(seat);
         self.publish_count()
     }
 
@@ -2093,6 +2101,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             });
         }
         if let Some(world) = self.live.installed() {
+            let _span = crate::stall_profile::span("depart");
             world.depart(peer, departure);
         }
     }
