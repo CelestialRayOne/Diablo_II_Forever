@@ -75,7 +75,7 @@
 //!   `strModEnhancedDamage` / `strMod*DamageRange` strings exist but their selection rules are hardcoded in the client
 //!   and not traced, so neither single line is printed. Poison damage (57, 58, 59) always: its values are frame-scaled
 //!   and the length conversion is not traced.
-//! - `op` 6 / 7 (by time, descfunc 17 / 18).
+//! - `op` 6 / 7 (by time) with another descfunc than 17 / 18, which are in [`by_time_of_day`].
 //! - descfunc 19 rows with param bits (including item_elemskill), and negative rows with distinct
 //!   templates whose signed behavior is still untraced. The hpregen sign is evidenced by Blizzard's Honor
 //!   and Malice listings and the installed ModStr2l / ModStr2w formats.
@@ -147,6 +147,8 @@ pub struct StatText {
     socket_damage: HashMap<&'static str, String>,
     /// `ModStre9u` ("Repairs 1 durability in %d seconds") for `descfunc 11` when value < 100.
     repair_in_seconds: Option<String>,
+    /// `ModStre9e`, `g`, `d` and `f`: what is best by day, at dusk, by night and at dawn, around the line.
+    best_at: [Option<String>; 4],
     skill_merge: Option<SkillMerge>,
     bleed: Option<Bleed>,
     /// The descfunc whose values are frames, worded as seconds.
@@ -260,7 +262,8 @@ impl StatText {
             );
         }
         let socket_damage = SOCKET_TEMPLATES.into_iter().filter_map(|key| text(key).map(|value| (key, value))).collect();
-        Ok(Self { rows, stat_id_by_name, enhanced_damage: text("strModEnhancedDamage"), socket_damage, repair_in_seconds: text("ModStre9u"), ..Self::default() })
+        Ok(Self { rows, stat_id_by_name, enhanced_damage: text("strModEnhancedDamage"), socket_damage, repair_in_seconds: text("ModStre9u"),
+            best_at: ["ModStre9e", "ModStre9g", "ModStre9d", "ModStre9f"].map(text), ..Self::default() })
     }
 
     /// Show the line of `plain` and the line of `class_only` for the same skill as one with `text`. Refused when `text`
@@ -1235,14 +1238,38 @@ fn shown_number(text: &StatText, row: &StatTextRow, value: i64, viewer: StatView
     let value = if matches!(row.op, Some(2..=5)) { by_op_base(text, row, value, viewer, extended).ok()? } else { value };
     match row.func? {
         5 => Some(value.checked_mul(100)? / 128),
-        11 | 15 | 24 => None,
+        11 | 15 | 17 | 18 | 24 => None,
         20 | 21 => Some(-value),
         29 => Some(value.saturating_abs()),
         _ => Some(value),
     }
 }
 
+/// Descfuncs 17 and 18 (one arm, 0x1402d722c in the 3.4 program): the row's own text inside the one of the time at which
+/// the bonus is highest. The value holds that time in 2 bits, then the lowest and the highest bonus in 10 bits each,
+/// 256 too high. The program works out the bonus of the moment and then prints the packed value. Here it is what the
+/// bonus moves between.
+fn by_time_of_day(row: &StatTextRow, value: i64, best_at: &str) -> Result<String, Why> {
+    let bonus = |shift: u32| (value >> shift & 0x3ff) - 0x100;
+    let (low, high) = (bonus(2), bonus(12));
+    let template = pick(&row.pos_key, &row.neg_key, row.pos.as_ref(), row.neg.as_ref(), high, true)?;
+    let own = fill_number(template, |place| {
+        let high = quotient(high, 1, place);
+        if low.to_string() == high.trim_start_matches('+') { high } else { format!("{} to {high}", quotient(low, 1, place)) }
+    });
+    positional_text(best_at, &own.ok_or(Why::Template)?).ok_or(Why::Template)
+}
+
+/// Puts `inner` at the `%s` of `template`.
+fn positional_text(template: &str, inner: &str) -> Option<String> {
+    let (before, after) = template.split_once("%s")?;
+    Some(format!("{before}{inner}{after}"))
+}
+
 fn line(text: &StatText, row: &StatTextRow, names: &SkillNames, param: u32, value: i64, viewer: StatViewer<'_>, extended: bool) -> Result<String, Why> {
+    if matches!(row.func, Some(17 | 18)) && let Some(best_at) = &text.best_at[(value & 3) as usize] {
+        return by_time_of_day(row, value, best_at);
+    }
     let value = match row.op {
         Some(2..=5) => by_op_base(text, row, value, viewer, extended)?,
         Some(6 | 7) => return Err(Why::ByTime),
@@ -2107,7 +2134,24 @@ other_base\t301\t\t2\t3\tvitality\t4\t19\tStr\tStr\tPerLvl\t\t\t\t\t
         assert_eq!(snapshot(Some(&t), &property_lines(Some(&t), &names(), &src)), ["?item_reanimate[12] 8 (NoName)"], "equal (id, param) summed");
     }
 
-    /// descfuncs 17 and 18: the by-time ops (6, 7) are untraced; without such an op the descfunc itself is not worded.
+    #[test]
+    fn descfuncs_17_18_say_when_the_bonus_is_highest() {
+        let mut t = ranged_fixture();
+        t.best_at = ["Day", "Dusk", "Night", "Dawn"].map(|time| Some(format!("%s (best at {time})")));
+        let packed = |time: i64, low: i64, high: i64| time | (low + 0x100) << 2 | (high + 0x100) << 12;
+        for (id, value, expected) in [
+            (301, packed(0, 5, 20), "+5 to +20 Fixture Time (best at Day)"),
+            (302, packed(1, -10, 40), "-10 to +40 Fixture Time (best at Dusk)"),
+            (303, packed(2, 7, 7), "+7 Fixture Time (best at Night)"),
+            (304, packed(3, -20, -5), "-20 to -5 Fixture Time (best at Dawn)"),
+        ] {
+            for extended in [false, true] {
+                assert_eq!(ranged_line(&t, s(id, 0, value), extended), [expected]);
+            }
+        }
+    }
+
+    /// Without the texts of the times the lines stay unknown.
     #[test]
     fn descfuncs_17_18_stay_unknown_by_time_or_by_func() {
         let t = ranged_fixture();

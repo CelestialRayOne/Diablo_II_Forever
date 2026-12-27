@@ -185,9 +185,14 @@ impl SharedStash {
         self.due || terminal
     }
 
-    /// The caller obtains the live character immediately before delivery.
-    /// No pre-action character buffer may accompany a newer stash.
-    pub(crate) fn output(&mut self, terminal: bool, character: Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
+    #[cfg(test)]
+    fn output(&mut self, terminal: bool, character: Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
+        self.checkpoint_now(terminal)?.map_or(Ok(Vec::new()), |checkpoint| checkpoint.frames(character))
+    }
+
+    /// What goes to the owner next. The caller captures the live character at the same instant: no pre-action
+    /// character may accompany a newer stash.
+    pub(crate) fn checkpoint_now(&mut self, terminal: bool) -> io::Result<Option<Checkpoint>> {
         self.image.check()?;
         if self.closed {
             return Err(invalid("stash stream is closed"));
@@ -196,31 +201,61 @@ impl SharedStash {
             return if terminal {
                 Err(invalid("realm write still unconfirmed"))
             } else {
-                Ok(Vec::new())
+                Ok(None)
             };
         }
-        let mut batch = Vec::new();
+        let mut checkpoint = Checkpoint { result: None, stash: None, realm: self.realm };
         if let Some((request, accepted)) = &self.result {
-            batch.push(request.result(self.generation, *accepted)?);
+            checkpoint.result = Some(request.result(self.generation, *accepted)?);
         }
         if self.needs_snapshot(terminal) {
-            if character.is_empty() != self.realm {
-                return Err(invalid("invalid character for this stash session"));
-            }
             let generation = self.generation.checked_add(1).ok_or_else(|| invalid("stash generation exhausted"))?;
-            let snapshot = Snapshot {
-                generation,
-                final_save: terminal,
-                character,
-                stash: self.image.bytes.to_vec(),
-            };
-            batch.extend(snapshot.frames_after(&self.sent)?);
-            self.sent = Arc::clone(&self.image.bytes);
+            let now = Arc::clone(&self.image.bytes);
+            let before = std::mem::replace(&mut self.sent, Arc::clone(&now));
+            checkpoint.stash = Some(CheckpointStash { generation, terminal, now, before });
             self.generation = generation;
             self.due = false;
             self.closed = terminal;
         }
         self.result = None;
+        Ok((checkpoint.result.is_some() || checkpoint.stash.is_some()).then_some(checkpoint))
+    }
+}
+
+/// One output of the account storage. It needs nothing of the game any more, so it may be written beside it.
+pub(crate) struct Checkpoint {
+    result: Option<Vec<u8>>,
+    stash: Option<CheckpointStash>,
+    realm: bool,
+}
+
+struct CheckpointStash {
+    generation: u64,
+    terminal: bool,
+    now: Arc<[u8]>,
+    /// What the owner has when this arrives.
+    before: Arc<[u8]>,
+}
+
+impl Checkpoint {
+    pub(crate) fn wants_character(&self) -> bool {
+        self.stash.is_some() && !self.realm
+    }
+
+    pub(crate) fn frames(self, character: Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
+        let mut batch: Vec<_> = self.result.into_iter().collect();
+        if let Some(stash) = self.stash {
+            if character.is_empty() != self.realm {
+                return Err(invalid("invalid character for this stash session"));
+            }
+            let snapshot = Snapshot {
+                generation: stash.generation,
+                final_save: stash.terminal,
+                character,
+                stash: stash.now.to_vec(),
+            };
+            batch.extend(snapshot.frames_after(&stash.before)?);
+        }
         Ok(batch)
     }
 }
@@ -306,6 +341,63 @@ mod tests {
         assert!(matches!(updates(&mut inbox, &last).as_slice(),
             [Update::Snapshot(Snapshot { generation: 3, final_save: true, .. })]));
         assert!(state.output(true, Vec::new()).is_err());
+    }
+
+    /// The tables of a loader game. These stashes hold gold only.
+    struct Wide;
+
+    impl d2_tables::SaveTables for Wide {
+        fn base(&self, _: [u8; 4]) -> Option<d2_tables::BaseColumns> {
+            None
+        }
+
+        fn stat(&self, _: u16) -> Option<d2_tables::StatColumns> {
+            None
+        }
+
+        fn data_profile(&self) -> d2_tables::DataProfile {
+            d2_tables::DataProfile::D2rLoader
+        }
+    }
+
+    /// Two checkpoints are captured before the first one is written, and the second one is written first.
+    #[test]
+    fn checkpoints_written_beside_the_game_keep_the_stash_of_their_own_moment() {
+        const VERSION: u32 = d2_save::d2r::D2RLOADER_VERSION;
+        // A header the wire takes, with a mark of its own.
+        let hero = |mark: u8| {
+            let mut bytes = vec![mark; 0x100];
+            bytes[..4].copy_from_slice(&d2_save::save_header::MAGIC);
+            bytes[4..8].copy_from_slice(&VERSION.to_le_bytes());
+            bytes[8..12].copy_from_slice(&0x100u32.to_le_bytes());
+            bytes[0xf8] = 3;
+            let sum = d2_save::save_header::checksum(&bytes);
+            bytes[12..16].copy_from_slice(&sum.to_le_bytes());
+            bytes
+        };
+        // Only the stash of a loader game leaves out what the owner has.
+        let with_gold = |gold: u32| {
+            let mut stash = Stash::empty_for(VERSION);
+            stash.pages[0].gold = gold;
+            stash.encode_native(&Wide).unwrap()
+        };
+        let mut state = session();
+        (state.realm, state.image.bytes) = (false, with_gold(10).into());
+        state.sent = Arc::clone(&state.image.bytes);
+        let mut inbox = Inbox::after_upload(&state.sent);
+        state.image.bytes = with_gold(20).into();
+        let first = state.checkpoint_now(false).unwrap().unwrap();
+        assert!(first.wants_character());
+        state.image.bytes = with_gold(30).into();
+        let last = state.checkpoint_now(true).unwrap().unwrap();
+        let last = last.frames(hero(3)).unwrap();
+        let first = first.frames(hero(2)).unwrap();
+        for (frames, generation, mark, gold) in [(first, 1, 2, 20), (last, 2, 3, 30)] {
+            let updates = updates(&mut inbox, &frames);
+            let [Update::Snapshot(snapshot)] = updates.as_slice() else { panic!("one checkpoint") };
+            assert_eq!((snapshot.generation, &snapshot.character, &snapshot.stash), (generation, &hero(mark), &with_gold(gold)));
+        }
+        assert!(state.checkpoint_now(true).is_err(), "nothing follows the last one");
     }
 
     #[test]

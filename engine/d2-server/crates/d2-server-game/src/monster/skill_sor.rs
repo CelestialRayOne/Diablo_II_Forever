@@ -1375,6 +1375,7 @@ impl Ctx<'_> {
                 38 if self.st.rules.runs_d2r_added_content() && event.skill_id() == self.fixed(skill_pet::HEALTH_LINK) => {
                     self.health_link_event(unit, other, damage.as_deref_mut(), event)
                 }
+                32 if event.queue == 1 => self.explode_on_event(kind, unit, other, damage.as_deref(), event),
                 4 | 5 | 22 | 23 | 26 | 27 => self.nec_event(unit, other, damage.as_deref_mut(), event).unwrap_or(0),
                 _ => self.item_event(kind, unit, other, damage.as_deref_mut(), event).unwrap_or(0),
             };

@@ -12,7 +12,7 @@ use std::{
     net::{SocketAddr, TcpListener},
     num::NonZeroU32,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicU32, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
@@ -21,7 +21,7 @@ use std::{
 };
 
 use crate::DataProfile;
-use crate::admission::{Admission, Tables};
+use crate::admission::{Admission, NativeSeat, Tables};
 
 use d2_gs::{
     d2r::{Profile, ALL_CAPABILITIES},
@@ -40,6 +40,7 @@ use crate::{
     },
     data_source::DataRoot,
     host::StopHandle,
+    later::{self, Later},
     multi_peer::{
         self, AuthorizedPeer, ConnectionId, MAX_REALM_SEATS, MultiPeerApplication, OpenClaim,
         OpenLogon, PERIODIC_SAVE_FRAMES, Peer, PeerIdentity, PeerInput, PeerReply,
@@ -523,6 +524,9 @@ impl<T> Loading<T> {
     }
 }
 
+/// An upload of this size takes longer to read than a frame should. About a thousand items.
+const LARGE_UPLOAD: usize = 64 * 1024;
+
 /// The zone decision is independent of who can end the game. A pre-created
 /// session can have a named founder without changing its last-player rule.
 enum ZoneChoice {
@@ -565,6 +569,17 @@ struct Seat {
     stash_upload: Option<Vec<u8>>,
     /// The uploaded character, checked at JoinAct, or the 0xB4 code that refuses it.
     admission: Option<Result<Admission, u32>>,
+    /// The upload while another thread reads it.
+    arriving: Option<Later<Result<Admission, u32>>>,
+    /// The unit ID of a hero whose items are placed before it loads.
+    reserved_unit: Option<NonZeroU32>,
+    /// The save another thread is writing, and the newest one that waits for it.
+    writing: Option<(Later<Vec<u8>>, SaveReason)>,
+    write_next: Option<(LiveSave, SaveReason)>,
+    /// The same for a checkpoint with the shared stash.
+    checkpoint: Option<Later<Vec<Vec<u8>>>>,
+    /// The size of the leave save, once it is written.
+    leave_size: Option<Arc<OnceLock<usize>>>,
     unit_id: Option<NonZeroU32>,
     loaded: bool,
     /// The class of the logon request.
@@ -583,6 +598,55 @@ impl Seat {
         self.native_save_failed = true;
         self.pending_save = None;
         self.departure = Some(LeaveCause::Dropped);
+    }
+
+    fn native(&self) -> Option<&NativeSeat> {
+        match &self.admission {
+            Some(Ok(Admission::Native(hero))) => Some(hero),
+            _ => None,
+        }
+    }
+
+    /// Take in the save that was written beside the game, and start on the one that waited for it.
+    fn collect_save(&mut self) -> io::Result<()> {
+        if self.writing.as_ref().is_some_and(|(work, _)| work.is_ready())
+            && let Some((work, reason)) = self.writing.take()
+        {
+            if self.native_save_failed {
+                self.write_next = None;
+                return Ok(());
+            }
+            self.arm_save(true, reason, work.wait().map(Some))?;
+            let next = self.write_next.take().filter(|_| !self.native_save_failed);
+            if let Some((save, reason)) = next {
+                self.write_beside(save, reason)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Only one save is written at a time. A newer one replaces the one that waits.
+    fn write_beside(&mut self, save: LiveSave, reason: SaveReason) -> io::Result<()> {
+        if self.writing.is_some() {
+            if let Some(older) = self.write_next.replace((save, reason)) {
+                later::free(older);
+            }
+            return Ok(());
+        }
+        let hero = self.native().ok_or_else(unknown_peer)?;
+        match hero.encode(save, Ok) {
+            Ok(work) => self.writing = Some((work, reason)),
+            Err(error) => self.arm_save(true, reason, Err(error))?,
+        }
+        Ok(())
+    }
+
+    /// Older saves must not arrive after a newer one.
+    fn drop_older_saves(&mut self) {
+        self.writing = None;
+        if let Some(older) = self.write_next.take() {
+            later::free(older);
+        }
     }
 
     fn arm_save(
@@ -1273,6 +1337,12 @@ impl TcpIpApplication<'_> {
             transfer: SaveTransfer::default(),
             stash_upload: None,
             admission: None,
+            arriving: None,
+            reserved_unit: None,
+            writing: None,
+            write_next: None,
+            checkpoint: None,
+            leave_size: None,
             unit_id: None,
             loaded: false,
             class_id,
@@ -1309,7 +1379,6 @@ impl TcpIpApplication<'_> {
         let Some(preloaded) = self.preloaded.poll().transpose()? else {
             return Ok(());
         };
-        let tables = &preloaded.tables;
         let game = self.game.as_ref().ok_or_else(no_game)?;
         let (expansion, hardcore, difficulty, ladder, edition) = (
             game.expansion,
@@ -1320,29 +1389,42 @@ impl TcpIpApplication<'_> {
         );
         let shared = self.profile.is_some_and(Profile::shared_stash);
         let seat = self.seat_mut(peer)?;
-        if seat.admission.is_some() {
+        if seat.admission.is_some() || seat.arriving.is_some() {
             return Ok(());
         }
         let name = String::from_utf8_lossy(&seat.name).into_owned();
-        let spec = UploadGameSpec {
-            char_name: &name,
-            expansion,
-            hardcore,
-            difficulty,
-            ladder,
-            is_bnet: false,
+        let class = seat.class_id;
+        let Some(bytes) = seat.transfer.accumulated().filter(|save| !save.is_empty()).map(<[u8]>::to_vec) else {
+            seat.admission = Some(Err(NO_NETWORK_SAVE));
+            return Ok(());
         };
-        seat.admission = Some(
-            match seat.transfer.accumulated().filter(|save| !save.is_empty()) {
-                Some(save) => tables.admit(save, &spec, seat.class_id, edition)?,
-                None => Err(NO_NETWORK_SAVE),
-            },
-        );
-        if shared && let Some(Ok(hero)) = &mut seat.admission {
-            let bytes = seat.stash_upload.take().ok_or_else(|| invalid_input("missing paired account file"))?;
-            if hero.attach_stash(bytes, None).is_err() {
-                seat.admission = Some(Err(code::BAD_CHARACTER));
+        let stash = seat.stash_upload.take();
+        if shared && stash.is_none() {
+            return Err(invalid_input("missing paired account file"));
+        }
+        let large = bytes.len() + stash.as_ref().map_or(0, Vec::len) >= LARGE_UPLOAD;
+        let read = move || {
+            let _span = crate::stall_profile::span("hero parse");
+            let spec = UploadGameSpec {
+                char_name: &name,
+                expansion,
+                hardcore,
+                difficulty,
+                ladder,
+                is_bnet: false,
+            };
+            let mut hero = preloaded.tables.admit(&bytes, &spec, class, edition)?;
+            if shared && let (Some(stash), Ok(seat)) = (stash, &mut hero)
+                && seat.attach_stash(stash, None).is_err()
+            {
+                hero = Err(code::BAD_CHARACTER);
             }
+            Ok(hero)
+        };
+        if large {
+            seat.arriving = Some(Later::run(read));
+        } else {
+            seat.admission = Some(read()?);
         }
         Ok(())
     }
@@ -1373,7 +1455,13 @@ impl TcpIpApplication<'_> {
             return Ok(());
         }
         let native = self.profile.is_some_and(|p| !p.is_extended_114d_proof());
+        let state = crate::stall_profile::span("hero state");
         let snapshot = snapshot.or_else(|| self.live.installed().map(|world| world.save_state(peer)));
+        drop(state);
+        if let Some(save) = snapshot.as_ref() && save.is_large() && seat.native().is_some() {
+            return seat.write_beside(snapshot.expect("checked"), reason);
+        }
+        seat.drop_older_saves();
         let encoded = match seat.admission.as_mut() {
             Some(Ok(admission)) => admission.network_save(snapshot),
             _ => Ok(None),
@@ -1423,6 +1511,48 @@ impl TcpIpApplication<'_> {
             self.save_sent(peer);
         }
         Ok(parts)
+    }
+
+    /// Book what the hero did with the shared stash.
+    fn settle_stash(&mut self, peer: Peer) -> io::Result<()> {
+        let seat = self.seats.iter_mut().find(|s| s.peer == peer && s.loaded && !s.native_save_failed)
+            .ok_or_else(unknown_peer)?;
+        let hero = seat.admission.as_mut().and_then(|a| a.as_mut().ok()).ok_or_else(unknown_peer)?;
+        self.live.installed().map_or(Ok(()), |world| hero.settle_stash(world, peer))
+    }
+
+    /// The hero and the shared stash of this instant, if the owner is due another checkpoint.
+    fn start_checkpoint(&mut self, peer: Peer, last: bool) -> io::Result<Option<Later<Vec<Vec<u8>>>>> {
+        if last {
+            // A departing guest can change the state of the survivors as well.
+            // Their next checkpoint must be rebuilt from the live game.
+            for seat in &mut self.seats {
+                if seat.peer != peer && seat.loaded && seat.departure.is_none() && !seat.native_save_failed
+                    && let Some(Ok(hero)) = &mut seat.admission
+                {
+                    hero.stash_mut()?.checkpoint();
+                }
+            }
+        }
+        let seat = self.seats.iter_mut().find(|s| s.peer == peer).ok_or_else(unknown_peer)?;
+        let hero = seat.admission.as_mut().and_then(|a| a.as_mut().ok()).ok_or_else(unknown_peer)?;
+        let Some(checkpoint) = hero.stash_mut()?.checkpoint_now(last)? else { return Ok(None) };
+        if !checkpoint.wants_character() {
+            return Ok(Some(Later::done(checkpoint.frames(Vec::new()))));
+        }
+        let world = self.live.installed().ok_or_else(no_game)?;
+        let save = if last { world.final_state(peer) } else { world.save_state(peer) };
+        let hero = seat.native().ok_or_else(|| io::Error::other("missing native character"))?;
+        hero.encode(save, |character| checkpoint.frames(character)).map(Some)
+    }
+
+    /// Whether the upload is still being read, or the items of its hero placed.
+    fn still_arriving(&mut self, peer: Peer) -> io::Result<bool> {
+        let seat = self.seat_mut(peer)?;
+        if let Some(work) = seat.arriving.take_if(|work| work.is_ready()) {
+            seat.admission = Some(work.wait()?);
+        }
+        Ok(seat.arriving.is_some())
     }
 
     fn admission(&self, peer: Peer) -> Option<&Admission> {
@@ -1559,29 +1689,31 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
 
     fn stash_output(&mut self, peer: Peer, final_save: bool) -> io::Result<Vec<Vec<u8>>> {
         if final_save {
-            // A departing guest can change the state of the survivors as well.
-            // Their next checkpoint must be rebuilt from the live game.
-            for seat in &mut self.seats {
-                if seat.peer != peer && seat.loaded && seat.departure.is_none() && !seat.native_save_failed
-                    && let Some(Ok(hero)) = &mut seat.admission
-                {
-                    hero.stash_mut()?.checkpoint();
-                }
-            }
+            let batches: io::Result<Vec<_>> = self.final_stash_output(peer)?.into_iter().map(Later::wait).collect();
+            return Ok(batches?.concat());
         }
-        let seat = self.seats.iter_mut().find(|s| s.peer == peer && s.loaded && !s.native_save_failed)
-            .ok_or_else(unknown_peer)?;
-        let hero = seat.admission.as_mut().and_then(|a| a.as_mut().ok()).ok_or_else(unknown_peer)?;
-        if let Some(world) = self.live.installed() {
-            hero.settle_stash(world, peer)?;
+        self.settle_stash(peer)?;
+        // One checkpoint at a time: the next one follows from what this one tells the owner.
+        let seat = self.seat_mut(peer)?;
+        if let Some(work) = seat.checkpoint.take_if(|work| work.is_ready()) {
+            return work.wait();
         }
-        let character = if hero.stash_mut()?.needs_snapshot(final_save) {
-            let world = self.live.installed().ok_or_else(no_game)?;
-            hero.network_save(Some(world.save_state(peer)))?.ok_or_else(|| io::Error::other("missing native character"))?
-        } else {
-            Vec::new()
-        };
-        hero.stash_mut()?.output(final_save, character)
+        if seat.checkpoint.is_some() {
+            return Ok(Vec::new());
+        }
+        let Some(work) = self.start_checkpoint(peer, false)? else { return Ok(Vec::new()) };
+        if work.is_ready() {
+            return work.wait();
+        }
+        self.seat_mut(peer)?.checkpoint = Some(work);
+        Ok(Vec::new())
+    }
+
+    fn final_stash_output(&mut self, peer: Peer) -> io::Result<Vec<Later<Vec<Vec<u8>>>>> {
+        self.settle_stash(peer)?;
+        let last = self.start_checkpoint(peer, true)?;
+        // The owner applies them in order, so the last one goes behind the one that is being written.
+        Ok(self.seat_mut(peer)?.checkpoint.take().into_iter().chain(last).collect())
     }
 
     fn receive_d2r_upload(&mut self, peer: Peer, save: &[u8]) -> io::Result<bool> {
@@ -1624,6 +1756,37 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         }
     }
 
+    fn leave_save_later(&mut self, peer: Peer) -> io::Result<Option<Later<Vec<s2c::SavePart>>>> {
+        if !self.is_native() || self.native_save_failed(peer)
+            || !self.live.installed().is_some_and(|world| world.carries_many(peer))
+        {
+            return Ok(None);
+        }
+        for other in self.loaded_players().into_iter().filter(|&other| other != peer) {
+            self.save_to_buffer(other, SaveReason::Checkpoint)?;
+        }
+        let state = crate::stall_profile::span("leave state");
+        let save = self.live.installed().ok_or_else(no_game)?.final_state(peer);
+        drop(state);
+        let seat = self.seat_mut(peer)?;
+        seat.drop_older_saves();
+        let size = Arc::<OnceLock<usize>>::default();
+        seat.leave_size = Some(Arc::clone(&size));
+        let hero = seat.native().ok_or_else(unknown_peer)?;
+        hero.encode(save, move |bytes| {
+            let mut transfer = SaveTransfer::default();
+            transfer.save_to_buffer_d2r(&bytes)
+                .map_err(|fault| io::Error::new(io::ErrorKind::InvalidData, format!("save buffer: {fault:?}")))?;
+            let mut parts = Vec::new();
+            transfer.drain(|part| {
+                parts.push(part.clone());
+                true
+            });
+            let _ = size.set(bytes.len());
+            Ok(parts)
+        }).map(Some)
+    }
+
     fn leave_save_parts(&mut self, peer: Peer) -> io::Result<Vec<s2c::SavePart>> {
         self.save_all_players(SaveReason::Checkpoint)?;
         if let Ok(seat) = self.seat_mut(peer)
@@ -1640,7 +1803,9 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             for (peer, save) in saves {
                 if self.seat(peer).is_ok_and(|seat| seat.loaded && !seat.native_save_failed) {
                     self.buffer_snapshot(peer, SaveReason::Quest, Some(save))?;
-                    if !self.profile.is_some_and(Profile::shared_stash) && !self.native_save_failed(peer) {
+                    // A hero written beside the game follows in the parts of the next frames.
+                    let beside = self.seat(peer)?.writing.is_some();
+                    if !beside && !self.profile.is_some_and(Profile::shared_stash) && !self.native_save_failed(peer) {
                         drains.push((peer, self.drain(peer)?));
                         if self.is_native() {
                             self.seat_mut(peer)?.pending_save = None;
@@ -1667,6 +1832,12 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             seat.departure = Some(LeaveCause::Ended);
         }
         self.save_to_buffer(peer, SaveReason::End)?;
+        // Nobody plays on, so this one waits for the newest save.
+        let seat = self.seat_mut(peer)?;
+        while let Some((work, reason)) = seat.writing.take() {
+            seat.writing = Some((Later::done(work.wait()), reason));
+            seat.collect_save()?;
+        }
         self.drain(peer)
     }
 
@@ -1681,7 +1852,10 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             .iter()
             .position(|seat| seat.peer == peer)
             .ok_or_else(unknown_peer)?;
-        let seat = self.seats.remove(index);
+        let mut seat = self.seats.remove(index);
+        if seat.leave_size.as_ref().is_some_and(|size| size.get().is_none()) {
+            seat.fail_native_save(&io::Error::other("the leave save was not written"));
+        }
         // A native encoding failure is local even if the affected seat created the game.
         // Existing players continue under the host's last-player rule.
         if seat.native_save_failed
@@ -1694,9 +1868,14 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         // `save` already cleared `loaded`; a unit id marks a client whose character loaded.
         if seat.unit_id.is_some() {
             self.departed_player = true;
+            if let Some(&bytes) = seat.leave_size.as_ref().and_then(|size| size.get()) {
+                self.events.save_sent(&seat.name, bytes, SaveReason::Leave);
+            }
             let cause = seat.departure.unwrap_or(LeaveCause::Dropped);
             self.events.player_left(&Self::report(&seat), cause);
         }
+        // It keeps the hero as he came.
+        later::free(seat);
         self.publish_count()
     }
 
@@ -1709,6 +1888,9 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
 
     fn load(&mut self, peer: Peer) -> io::Result<ApplicationLoad> {
         self.admit_upload(peer)?;
+        if let Some(work) = self.seat_mut(peer)?.arriving.take() {
+            self.seat_mut(peer)?.admission = Some(work.wait()?);
+        }
         let next_unit_id = Arc::clone(&self.next_unit_id);
         let events = self.events;
         let seat = self.seat_mut(peer)?;
@@ -1720,8 +1902,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
                 }));
             }
         };
-        let unit_id = NonZeroU32::new(next_unit_id.fetch_add(1, Ordering::Relaxed))
-            .ok_or_else(|| io::Error::other("player unit IDs exhausted"))?;
+        let unit_id = seat.reserved_unit.map_or_else(|| new_unit(&next_unit_id), Ok)?;
         let load = admission.load_for_peer(unit_id)?;
         if !matches!(load, ApplicationLoad::Refused(_)) {
             if matches!(admission, Admission::Classic(_)) {
@@ -1737,6 +1918,11 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
     fn game_frame(&mut self, game_frame: u32) {
         self.game_frame = game_frame;
         self.live.note_frame(game_frame);
+        for seat in &mut self.seats {
+            if let Err(error) = seat.collect_save() {
+                seat.fail_native_save(&error);
+            }
+        }
     }
 
     fn queue_active_pongs(&self, peer: Peer) -> bool {
@@ -1769,10 +1955,12 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
     /// Buffer saves for the remaining players. The disconnected player
     /// can no longer receive a save.
     fn save(&mut self, peer: Peer) -> io::Result<()> {
+        let native = self.seat(peer).is_ok_and(|seat| seat.native().is_some());
         if let Some(world) = self.live.installed() {
-            let save = world.save_state(peer);
+            // Nobody asks a native hero for this save any more.
+            let save = (!native).then(|| world.save_state(peer));
             world.forget(peer);
-            if let Some(Ok(Admission::Classic(admission))) = self.seat_mut(peer)?.admission.as_mut() {
+            if let Some(save) = save && let Some(Ok(Admission::Classic(admission))) = self.seat_mut(peer)?.admission.as_mut() {
                 admission.set_live_save(save);
             }
         }
@@ -1805,6 +1993,9 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             return Ok(true);
         }
         self.admit_upload(peer)?;
+        if self.still_arriving(peer)? {
+            return Ok(true);
+        }
         let Some(admission) = self.admission(peer) else {
             return Ok(false);
         };
@@ -1823,10 +2014,20 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         if needs_build && refused {
             return Ok(false);
         }
-        Ok(self
-            .live
-            .world_mut()
-            .is_some_and(|world| !world.join_act_ready(saved_act)))
+        let Some(world) = self.live.world_mut() else { return Ok(false) };
+        if !world.join_act_ready(saved_act) {
+            return Ok(true);
+        }
+        let Some(seat) = self.seats.iter_mut().find(|seat| seat.peer == peer) else { return Ok(false) };
+        let Some(Ok(hero)) = &mut seat.admission else { return Ok(false) };
+        if refused || !hero.has_many_items() {
+            return Ok(false);
+        }
+        let unit = match seat.reserved_unit {
+            Some(unit) => unit,
+            None => *seat.reserved_unit.insert(new_unit(&self.next_unit_id)?),
+        };
+        Ok(hero.place_ahead(world, unit))
     }
 
     fn live_admit(
@@ -1870,7 +2071,9 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             return Err(error);
         }
         if native {
-            let original = world.save_state(peer);
+            let baseline = crate::stall_profile::span("hero baseline");
+            let original = world.baseline_state(peer);
+            drop(baseline);
             let admission = self.seat_mut(peer)?.admission.as_mut()
                 .and_then(|entry| entry.as_mut().ok()).ok_or_else(unknown_peer)?;
             if let Err(error) = admission.establish_baseline(original) {
@@ -1898,6 +2101,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             });
         }
         if let Some(world) = self.live.installed() {
+            let _span = crate::stall_profile::span("depart");
             world.depart(peer, departure);
         }
     }
@@ -2009,6 +2213,10 @@ fn ticket_for(name: &[u8], hardcore: bool) -> io::Result<JoinTicket> {
 
 fn invalid_input(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn new_unit(ids: &AtomicU32) -> io::Result<NonZeroU32> {
+    NonZeroU32::new(ids.fetch_add(1, Ordering::Relaxed)).ok_or_else(|| io::Error::other("player unit IDs exhausted"))
 }
 
 fn unknown_peer() -> io::Error {
@@ -2165,6 +2373,77 @@ mod tests {
             assert_eq!(*saves.0.borrow(), [(b"Bravo".to_vec(), 300, SaveReason::Periodic)]);
             app.retire(good).unwrap();
             assert!(app.departure_ends_game(good));
+
+            // The leave save of a creator that another thread could not write.
+            app.game.as_mut().unwrap().creator = Some(ConnectionId(7));
+            app.departed_player = false;
+            app.seats.push(Seat { leave_size: Some(Arc::default()), ..hero_seat() });
+            app.seats[0].peer.connection = ConnectionId(7);
+            app.retire(app.seats[0].peer).unwrap();
+            assert!(app.game.as_ref().unwrap().creator.is_none(), "the others play on");
+            assert_eq!(saves.0.borrow().len(), 1, "no save was sent");
+        }
+    }
+
+    fn hero_seat() -> Seat {
+        Seat {
+            peer: Peer { identity: SEAT_IDENTITIES[0], connection: ConnectionId(1) },
+            name: b"Alpha".to_vec(),
+            transfer: SaveTransfer::default(),
+            stash_upload: None,
+            admission: None,
+            arriving: None,
+            reserved_unit: None,
+            writing: None,
+            write_next: None,
+            checkpoint: None,
+            leave_size: None,
+            unit_id: NonZeroU32::new(1),
+            loaded: true,
+            class_id: 0,
+            departure: None,
+            pending_save: None,
+            native_save_failed: false,
+        }
+    }
+
+    /// Waits for the save that is being written, as the frames do.
+    fn collected(seat: &mut Seat) {
+        while seat.writing.as_ref().is_some_and(|(work, _)| !work.is_ready()) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        seat.collect_save().unwrap();
+    }
+
+    #[test]
+    fn a_save_written_beside_the_game_never_replaces_a_newer_one() {
+        let mut seat = hero_seat();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let old = move || wait.recv().map(|()| vec![1; 300]).map_err(io::Error::other);
+        seat.writing = Some((Later::run(old), SaveReason::Periodic));
+        seat.collect_save().unwrap();
+        assert!(seat.transfer.accumulated().is_none(), "it is not written yet");
+        // The newer save is there first.
+        seat.drop_older_saves();
+        seat.arm_save(true, SaveReason::Checkpoint, Ok(Some(vec![2; 300]))).unwrap();
+        let _ = go.send(());
+        collected(&mut seat);
+        assert_eq!(seat.transfer.accumulated(), Some(&[2; 300][..]));
+    }
+
+    #[test]
+    fn a_thread_that_fails_to_write_a_hero_leaves_the_older_save_alone() {
+        for failure in [|| -> io::Result<Vec<u8>> { panic!("a broken hero") }, || Err(io::Error::other("no")), || Ok(Vec::new())] {
+            let mut seat = hero_seat();
+            seat.arm_save(true, SaveReason::Periodic, Ok(Some(vec![1; 300]))).unwrap();
+            let before = seat.transfer.clone();
+            seat.writing = Some((Later::run(failure), SaveReason::Periodic));
+            seat.write_next = Some((LiveSave::default(), SaveReason::Checkpoint));
+            collected(&mut seat);
+            assert!(seat.native_save_failed);
+            assert_eq!(seat.transfer, before);
+            seat.collect_save().unwrap();
+            assert!(seat.writing.is_none(), "nothing is written after a failure");
         }
     }
 

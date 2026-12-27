@@ -16,6 +16,7 @@ use d2_tables::{DataProfile, SaveTables, TxtSaveTables};
 use crate::{
     data_source::DataSource, item::resistance_scroll, player_classes::PlayerClasses,
     save_transfer::{UploadGameSpec, valid_d2r_save_size},
+    later::Later,
     session::ApplicationLoad,
 };
 
@@ -277,7 +278,14 @@ impl NativeAdmission {
         if !tables.stash_supported || self.inventory.stash_source.is_some() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid shared stash admission"));
         }
-        self.inventory.stash_source = Some((Arc::clone(&tables.save), Arc::clone(&self.save)));
+        let save = if self.inventory.is_large() {
+            let mut save = D2rSave::clone(&self.save);
+            save.items.player = Default::default();
+            Arc::new(save)
+        } else {
+            Arc::clone(&self.save)
+        };
+        self.inventory.stash_source = Some((Arc::clone(&tables.save), save));
         Ok(())
     }
 
@@ -333,6 +341,20 @@ impl NativeAdmission {
             priming_at: None,
             profile: tables.data_profile(),
         })
+    }
+
+    /// How many item IDs the hero's items need, if there are so many items that they are placed beside the game.
+    pub fn many_items(&self) -> Option<u32> {
+        self.inventory.is_large().then(|| self.inventory.guids_needed())
+    }
+
+    pub fn place_later(&self, desk: native_items::Desk, unit_id: NonZeroU32) -> Later<native_items::Placed> {
+        let (items, player) = (self.inventory.clone(), self.live_player(unit_id));
+        Later::run(move || items.place(&desk, player?.gold, unit_id.get()))
+    }
+
+    pub fn set_placed(&mut self, placed: native_items::Placed) {
+        self.inventory.placed = Some(Arc::new(std::sync::Mutex::new(Some(placed))));
     }
 
     pub fn save(&self) -> &D2rSave {

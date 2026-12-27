@@ -23,6 +23,7 @@ use d2_gs::{
 
 use crate::{
     host::StopHandle,
+    later::Later,
     session::{ApplicationLoad, SOCKET_POLL, fits_queue_group, pong},
     transport::{
         Connection, Corked, MAX_WRITE_FRAMES, MAX_NODE_BYTES, QUEUED_PACKET_BYTES, PeerReceive, Receive,
@@ -73,6 +74,10 @@ pub(super) enum Frame {
     D2rSave(Vec<s2c::SavePart>),
     /// A result and/or a paired checkpoint, kept together across socket writes.
     Stash(Vec<Vec<u8>>),
+    /// [`Self::D2rSave`] and [`Self::Stash`] of a hero that another thread is still writing. The writer waits for it, so
+    /// what follows stays behind the save.
+    D2rSaveLater(Later<Vec<s2c::SavePart>>),
+    StashLater(Later<Vec<Vec<u8>>>),
     /// Outbound `0xEC` mod-channel frames (may exceed 512 bytes and are chunked cleanly over
     /// consecutive Huffman frames without interleaving).
     ModMessage(Vec<Vec<u8>>),
@@ -82,6 +87,19 @@ pub(super) enum Frame {
 }
 
 impl Frame {
+    /// The save itself, once it is written.
+    fn written(self) -> io::Result<Self> {
+        let frame = match self {
+            Self::D2rSaveLater(save) => Self::D2rSave(save.wait()?),
+            Self::StashLater(batch) => Self::Stash(batch.wait()?),
+            frame => return Ok(frame),
+        };
+        if !frame.bounded() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "a written save exceeds its frames"));
+        }
+        Ok(frame)
+    }
+
     fn bounded(&self) -> bool {
         match self {
             Self::Packet(packet) => packet.encode().len() <= PACKET_BYTES,
@@ -94,6 +112,8 @@ impl Frame {
                         matches!(stash::frame_len(bytes), Ok(Some(n)) if n == bytes.len())
                     })
             }
+            // Checked once it is there.
+            Self::D2rSaveLater(_) | Self::StashLater(_) => true,
             Self::ModMessage(batch) => {
                 !batch.is_empty()
                     && batch.len() <= 256
@@ -408,7 +428,8 @@ impl Job {
                 Frame::Stash(batch) => batch.iter().map(Vec::len).sum(),
                 Frame::ModMessage(batch) => batch.iter().map(Vec::len).sum(),
                 Frame::InjectedPackets(batch) => batch.iter().map(Vec::len).sum(),
-                Frame::Group(_) => 0,
+                // Only terminal jobs and checkpoints carry these, never a flush.
+                Frame::Group(_) | Frame::D2rSaveLater(_) | Frame::StashLater(_) => 0,
             })
             .sum()
     }
@@ -831,6 +852,7 @@ fn write_job(
     stop: &StopHandle,
 ) -> Result<Option<bool>, PeerError> {
     let mut completed = true;
+    let mut deadline = deadline;
     // During play the owner counts refused flushes and closes on the third.
     let mut give_up = || state.give_up_flush(stop, Instant::now());
     for frame in frames {
@@ -841,8 +863,17 @@ fn write_job(
             completed = false;
             break;
         }
+        let frame = if matches!(frame, Frame::D2rSaveLater(_) | Frame::StashLater(_)) {
+            let frame = frame.written().map_err(PeerError::Write)?;
+            // The wait does not count against the socket.
+            deadline = Instant::now() + SOCKET_WRITE_TIMEOUT;
+            frame
+        } else {
+            frame
+        };
         let s2c_hooks = crate::mods::has_any_s2c_packet_hooks();
         let written = match frame {
+            Frame::D2rSaveLater(_) | Frame::StashLater(_) => unreachable!("written above"),
             Frame::Packet(packet) if s2c_hooks && crate::mods::has_s2c_packet_hook(packet.opcode()) => {
                 let filtered = crate::mods::filter_s2c_packet_group(0, packet.encode());
                 if filtered.is_empty() {

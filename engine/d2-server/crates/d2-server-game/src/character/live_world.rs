@@ -345,6 +345,11 @@ pub struct LiveSave {
 }
 
 impl LiveSave {
+    /// Very many items: whoever writes this hero does it beside the game.
+    pub fn is_large(&self) -> bool {
+        matches!(&self.native_items, Some(Ok(items)) if items.large)
+    }
+
     pub fn audit_vitals(&self) -> (u8, u32, i64) {
         let mut level: u8 = 0;
         let mut experience: u32 = 0;
@@ -521,6 +526,8 @@ struct Slot {
     /// Edition comes from admission and must survive an empty or missing inventory.
     native_items: bool,
     stash_source: Option<Box<shared_stash::Source>>,
+    /// The items this hero came with, until the first save is compared with them.
+    arrived_with: Option<super::native_items::Arrived>,
     /// Shared stash gold that payments may use, and what they took since the last settlement.
     shared_gold: i32,
     shared_gold_spent: i32,
@@ -2729,8 +2736,11 @@ impl LiveWorld {
         }
         let index = self.game.clients.len();
         let guid = client.guid;
+        let mut placed = player.native_items.as_ref().and_then(|native| native.take_placed());
+        let arrived_with = placed.as_ref().map(|placed| placed.arrived.clone());
         if let Some(native) = &player.native_items {
-            native.preflight(&self.area, player, client.class).map_err(|error| crate::multi_peer::JoinRefused::error(&error))?;
+            let _span = crate::stall_profile::span("hero check");
+            native.preflight(&self.area, player, client.class, placed.is_some()).map_err(|error| crate::multi_peer::JoinRefused::error(&error))?;
         }
         // Create and link the player. The unit stays new through its first update frame.
         let created = self.rng.create_unit(UnitType::Player);
@@ -2770,7 +2780,11 @@ impl LiveWorld {
         // (the list stays as saved) and is disconnected after the join.
         let mut oversized_item = false;
         if let Some(native) = &player.native_items {
-            item_messages = native.restore_player(loot, index, player.gold, guid)?;
+            let _span = crate::stall_profile::span("hero place");
+            item_messages = match placed.take() {
+                Some(placed) => placed.install(loot, index),
+                None => native.restore_player(loot, index, player.gold, guid)?,
+            };
             client.refresh_inventory = !loot.inventory(index).items.is_empty();
             items_live = true;
         } else if let Some((records, saved_list)) = &player.items {
@@ -2969,7 +2983,9 @@ impl LiveWorld {
             unit.position = (0, 0);
         }
         // Prime vitals before placing the unit.
+        let queue_span = crate::stall_profile::span("hero queue");
         queue_load(&mut client, load_rest, rest_priming_at)?;
+        drop(queue_span);
         if let Some(unit) = client.unit.as_mut() {
             unit.position = (join_start[0] as u32, join_start[1] as u32);
         }
@@ -3021,6 +3037,7 @@ impl LiveWorld {
             items_live,
             native_items: player.native_items.is_some(),
             stash_source: None,
+            arrived_with,
             shared_gold: 0,
             shared_gold_spent: 0,
             orb_press: None,
@@ -3104,6 +3121,7 @@ impl LiveWorld {
                 }
             }
         }
+        crate::later::discard(bootstrap);
         self.area.set_learned_skills(index, &player.skills);
         if !player.skill_spends.is_empty() {
             self.area.st.combat.skill_spends.insert(unit, player.skill_spends.clone());
@@ -3233,7 +3251,7 @@ impl LiveWorld {
             let source = shared_stash::Source {
                 tables: Arc::clone(tables),
                 save: Arc::clone(save),
-                original: self.save_state(peer),
+                original: self.arrival_state(peer),
             };
             self.slots[index].as_mut().expect("admitted player").stash_source = Some(Box::new(source));
         }
@@ -3601,7 +3619,9 @@ impl LiveWorld {
         crate::mod_hooks::dispatch_world_leave(leave_area as u32);
         // A departure drops the client's travel that waits for its act's build.
         self.drop_travel(index);
-        let save = self.save_state(peer);
+        // A host that took the last save already does not need another.
+        let taken = self.slots[index].as_ref().is_some_and(|slot| slot.terminal_save_taken);
+        let save = (!taken).then(|| self.save_state(peer));
         // Announce departure after removing the client from the game list and before cleaning up
         // its interactions.
         frame::broadcast_player_leave(&mut self.game, index);
@@ -3639,7 +3659,7 @@ impl LiveWorld {
             }
             None => Vec::new(),
         };
-        if self.slots[index].as_ref().is_some_and(|slot| !slot.terminal_save_taken) {
+        if let Some(save) = save {
             self.departed.insert(peer, save);
         }
         // Abort the trade after saving.
@@ -4994,7 +5014,50 @@ impl LiveWorld {
 
     /// Collect the current or final save state for `peer`.
     pub fn save_state(&mut self, peer: Peer) -> LiveSave {
-        self.save_state_with_inventory(peer, None)
+        self.save_state_with_inventory(peer, None, None)
+    }
+
+    /// The save state right after the admission. It knows the items without another copy of them.
+    fn arrival_state(&mut self, peer: Peer) -> LiveSave {
+        let items = self.index(peer).and_then(|index| self.slots[index].as_ref()?.arrived_with.clone());
+        self.save_state_with_inventory(peer, None, items)
+    }
+
+    /// [`Self::arrival_state`] for the host, which asks before the hero's first frame and only once.
+    pub fn baseline_state(&mut self, peer: Peer) -> LiveSave {
+        let save = self.arrival_state(peer);
+        if let Some(items) = self.index(peer).and_then(|index| self.slots[index].as_mut()?.arrived_with.take()) {
+            crate::later::free(items);
+        }
+        save
+    }
+
+    pub fn carries_many(&mut self, peer: Peer) -> bool {
+        self.index(peer).is_some_and(|index| {
+            let loot = self.area.st.loot.as_mut().expect("the live area has items");
+            loot.inventory(index).items.len() >= crate::later::MANY_ITEMS
+        })
+    }
+
+    /// The last save of a player who leaves now. The departure does not take another.
+    pub fn final_state(&mut self, peer: Peer) -> LiveSave {
+        let save = self.save_state(peer);
+        if let Some(slot) = self.index(peer).and_then(|index| self.slots[index].as_mut()) {
+            slot.terminal_save_taken = true;
+        }
+        save
+    }
+
+    /// What placing `items` item IDs worth of a hero beside the game needs. The IDs are the caller's from now on.
+    pub fn arrival_desk(&mut self, items: u32) -> super::native_items::Desk {
+        use crate::seed::streams::UnitType;
+        let loot = self.area.st.loot.as_ref().expect("the live area has items");
+        super::native_items::Desk {
+            data: Arc::clone(&loot.data),
+            first_guid: self.shared_guids.set_aside(UnitType::Item, items),
+            runtime_profile: loot.runtime_profile,
+            frame: self.game.frame,
+        }
     }
 
     /// Shows the mods what they kept in the hero's save.
@@ -5022,7 +5085,12 @@ impl LiveWorld {
         Some(slot.mod_data.clone())
     }
 
-    fn save_state_with_inventory(&mut self, peer: Peer, staged: Option<&crate::item::pickup::Inventory>) -> LiveSave {
+    fn save_state_with_inventory(
+        &mut self,
+        peer: Peer,
+        staged: Option<&crate::item::pickup::Inventory>,
+        arrived: Option<super::native_items::Arrived>,
+    ) -> LiveSave {
         let Some(index) = self.index(peer) else {
             return self.departed.get(&peer).cloned().unwrap_or_default();
         };
@@ -5037,9 +5105,14 @@ impl LiveWorld {
         // Resolve item indices in the same order used for the native snapshot. During an
         // unfinished trade the backup excludes mirrored offers and retains the owner's originals.
         let native = self.slots[index].as_ref().is_some_and(|slot| slot.native_items).then(|| {
-            inventory.trade.native_backup.clone().unwrap_or_else(|| crate::item::native::ordered(&inventory.items, inventory.primary_weapon))
+            let _span = crate::stall_profile::span("items copy");
+            match &arrived {
+                Some(arrived) => Arc::clone(&arrived.ordered),
+                None => Arc::new(inventory.trade.native_backup.clone()
+                    .unwrap_or_else(|| crate::item::native::ordered(&inventory.items, inventory.primary_weapon))),
+            }
         });
-        let items = if items_live { native.as_deref().unwrap_or(&inventory.items) } else { &[] };
+        let items = if items_live { native.as_ref().map_or(inventory.items.as_slice(), |items| items.as_slice()) } else { &[] };
         let guids: Vec<_> = live_world_cmds::carried_guids(items).collect();
         save.hands = Some(super::save_file::SavedHands::capture(&inventory.hands, &guids));
         // Checkpoints and the departure save must agree with the seller snapshot while
@@ -5049,16 +5122,20 @@ impl LiveWorld {
         if let Some(slot) = &self.slots[index] {
             save.hotkeys = slot.hotkeys.to_saved_image(items);
         }
-        if let Some(items) = &native {
+        if let Some(items) = native.clone() {
             use crate::item::{equip::body, generate::mode};
             save.native_first_arm = items.iter()
                 .find(|item| item.mode == mode::EQUIPMENT && matches!(item.body_loc, body::RIGHT_ARM | body::LEFT_ARM))
                 .map(|item| item.body_loc);
             save.stats.push((STAT_GOLD, gold));
+            let carried = match arrived {
+                Some(arrived) => super::native_items::Carried::Ready(arrived.items),
+                None => super::native_items::Carried::Copy(items),
+            };
             save.native_items = Some(
                 self.chosen_corpse(index)
                     .map_err(|_| "cannot select native corpse".to_owned())
-                    .and_then(|body| super::native_items::capture(&self.area, index, items, body, pets)),
+                    .and_then(|body| super::native_items::capture(&self.area, index, carried, body, pets)),
             );
         } else if items_live {
             save.carried = Some((loot.carried_item_list(index), gold));

@@ -14,12 +14,13 @@ use super::{LiveWorld, Peer, STAT_GOLDBANK, UnitType, pmode};
 use crate::{
     character::native_items::{read_record, record},
     item::{
-        generate::mode,
+        generate::{Item, mode},
         ground::{Loot, LootData},
         native,
         pickup::{Inventory, UPDATE_PUT_IN_CONTAINER},
         tables::ItemTables,
     },
+    later::MANY_ITEMS,
     monster::live::stat,
     world::shrines::distance_to_xy,
 };
@@ -32,6 +33,7 @@ mod transfer;
 
 pub(super) struct Source {
     pub(super) tables: Arc<TxtSaveTables>,
+    /// The hero's save, without its items when it has very many.
     pub(super) save: Arc<d2_save::d2r::D2rSave>,
     pub(super) original: super::LiveSave,
 }
@@ -882,6 +884,21 @@ fn keep_draws(rng: &mut crate::seed::streams::GameRng, mut drawn: crate::seed::s
     *rng = drawn;
 }
 
+/// Whether the stash can move this item.
+fn within_reach(item: &Item) -> bool {
+    item.mode != mode::CONTAINER || matches!(item.page, 0 | 3 | 4)
+}
+
+/// The inventory of a player with a copy of all its items, or of those the stash can move.
+fn staged(loot: &mut Loot, index: usize, all: bool) -> Inventory {
+    let inventory = loot.inventory(index);
+    let items = std::mem::take(&mut inventory.items);
+    let mut copy = inventory.clone();
+    copy.items = if all { crate::later::copy(&items) } else { items.iter().filter(|item| within_reach(item)).cloned().collect() };
+    inventory.items = items;
+    copy
+}
+
 fn local_items(inv: &Inventory, tables: &ItemTables, save: &TxtSaveTables) -> io::Result<Vec<(u32, Record)>> {
     inv.items
         .iter()
@@ -974,8 +991,21 @@ impl LiveWorld {
         Some(ready)
     }
 
-    fn stash_checkpoint(&mut self, index: usize, peer: Peer, inventory: &Inventory, bank: i32) -> io::Result<()> {
-        let mut live = self.save_state_with_inventory(peer, Some(inventory));
+    /// Checks that the hero can be saved with `inventory`. Of a hero with very many items only those that the stash can
+    /// move are looked at, because the game waits for this.
+    fn stash_checkpoint(&mut self, index: usize, peer: Peer, inventory: &mut Inventory, bank: i32) -> io::Result<()> {
+        if inventory.items.len() < MANY_ITEMS {
+            return self.can_be_saved(index, peer, inventory, bank);
+        }
+        let few = inventory.items.iter().filter(|item| within_reach(item)).cloned().collect();
+        let all = std::mem::replace(&mut inventory.items, few);
+        let result = self.can_be_saved(index, peer, inventory, bank);
+        inventory.items = all;
+        result
+    }
+
+    fn can_be_saved(&mut self, index: usize, peer: Peer, inventory: &Inventory, bank: i32) -> io::Result<()> {
+        let mut live = self.save_state_with_inventory(peer, Some(inventory), None);
         for (id, value) in &mut live.stats {
             if *id == STAT_GOLDBANK {
                 *value = bank;
@@ -1070,9 +1100,9 @@ impl LiveWorld {
             let Some((gold, stored)) = balances(inv.gold, bank, amount, limits.carried(level), store) else {
                 return Ok(false);
             };
-            let mut staged = inv.clone();
+            let mut staged = staged(self.area.st.loot.as_mut().expect("checked stash inventory"), index, false);
             staged.gold = gold;
-            self.stash_checkpoint(index, peer, &staged, if page.is_some() { personal } else { stored })?;
+            self.stash_checkpoint(index, peer, &mut staged, if page.is_some() { personal } else { stored })?;
             if let Some(page) = page.take() {
                 page.gold = stored as u32;
             } else {
@@ -1103,11 +1133,15 @@ impl LiveWorld {
         Grid::load(tables, &draft.personal, Tab::Personal, personal_bounds)?;
         // Reuse normal creation, removal, placement, socket, skill and packet paths on a detached inventory.
         let owner = self.game.clients[index].guid;
+        let copy = staged(self.area.st.loot.as_mut().expect("checked stash inventory"), index, true);
+        let (_, inv, save) = self.stash_owner(peer)?;
+        let loot = self.area.st.loot.as_ref().expect("checked stash inventory");
+        let tables = &loot.data.tables;
         let mut probe = Loot::new(Arc::clone(&loot.data), 1);
         probe.rng = loot.rng.clone();
         probe.rng.set_guid_counter(UnitType::Item, self.shared_guids.last(UnitType::Item));
         probe.current_frame = loot.current_frame;
-        probe.inventories.push(inv.clone());
+        probe.inventories.push(copy);
         probe.inventory(index).player_guid = owner;
         let mut shop = LootWorkshop { loot: &mut probe, save, client: index };
         let edited = match action {
@@ -1139,7 +1173,7 @@ impl LiveWorld {
             if stash.excerpt(&pages) == draft.stash {
                 return Ok(false);
             }
-            self.stash_checkpoint(index, peer, &staged, personal)?;
+            self.stash_checkpoint(index, peer, &mut staged, personal)?;
             self.shared_guids.set(UnitType::Item, probe.rng.guid_counter(UnitType::Item));
             keep_draws(&mut self.area.st.loot.as_mut().expect("checked stash inventory").rng, probe.rng);
             stash.adopt(draft.stash, &pages);
@@ -1179,7 +1213,7 @@ impl LiveWorld {
             return Err(invalid("unsupported native stash update"));
         }
         let mut inventory = probe.inventories.pop().expect("staged inventory");
-        self.stash_checkpoint(index, peer, &inventory, personal)?;
+        self.stash_checkpoint(index, peer, &mut inventory, personal)?;
         let direct = std::mem::take(&mut inventory.direct);
         let loot = self.area.st.loot.as_mut().expect("checked stash inventory");
         let removed_items: Vec<_> = {
@@ -1195,7 +1229,8 @@ impl LiveWorld {
         loot.replenish_timers.extend(probe.replenish_timers);
         self.shared_guids.set(UnitType::Item, probe.rng.guid_counter(UnitType::Item));
         keep_draws(&mut loot.rng, probe.rng);
-        *loot.inventory(index) = inventory;
+        let before = std::mem::replace(loot.inventory(index), inventory);
+        crate::later::discard(before.items);
         self.game.clients[index].refresh_inventory = true;
         stash.adopt(draft.stash, &pages);
         for packet in direct {

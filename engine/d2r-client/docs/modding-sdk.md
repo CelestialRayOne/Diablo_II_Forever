@@ -610,9 +610,12 @@ choice is kept in `<hero>.d2s.model` beside the save.
 `frontend` beside `unit` names another file for the character screens. `hide` and `show` know `helmet`, `armor`,
 `weapon`, `offhand` and `shield`. A package that replaces files of the game says `"replaces": true`.
 
-For the other players of a game to see the model, they and the host need a mod with
-`builtin_plugin = "hero-models"` and `[config.hero-models] enabled = true`. A player without the package sees the
-class's own model.
+The other players of a game see the model if they and the host have the mod; the manifest needs nothing for it. A player
+without the package sees the class's own model. `[config.hero-models] enabled = false` keeps the models to oneself, and
+so do `client_only = true` and another `builtin_plugin` in the same mod. A realm keeps the choice in the hero's save.
+
+`preview.png` in the package is shown in the form that makes a hero while the model is chosen: 512 pixels on the longer
+side are enough, larger ones are made smaller. It is read when it is first shown and freed with the form.
 
 ---
 

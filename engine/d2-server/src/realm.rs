@@ -3067,7 +3067,8 @@ impl MultiPeerApplication for RealmApplication<'_> {
         if let Some(world) = self.live.as_mut().and_then(LiveRealm::installed) {
             hero.application.settle_stash(world, peer)?;
         }
-        hero.application.stash_mut()?.output(final_save, Vec::new())
+        let checkpoint = hero.application.stash_mut()?.checkpoint_now(final_save)?;
+        checkpoint.map_or(Ok(Vec::new()), |checkpoint| checkpoint.frames(Vec::new()))
     }
 
     fn input_batch(&self, peer: Peer) -> multi_peer::InputBatch {
@@ -3251,7 +3252,8 @@ impl MultiPeerApplication for RealmApplication<'_> {
             .live
             .as_mut()
             .and_then(|live| live.world_mut())
-            .is_some_and(|world| !world.join_act_ready(saved_act)))
+            .is_some_and(|world| !world.join_act_ready(saved_act))
+            || self.place_ahead(peer))
     }
 
     fn live_admit(
@@ -3291,7 +3293,7 @@ impl MultiPeerApplication for RealmApplication<'_> {
             return Err(error);
         }
         if native {
-            let original = world.save_state(peer);
+            let original = world.baseline_state(peer);
             #[cfg(feature = "quic")]
             {
                 let (level, xp, gold) = original.audit_vitals();
@@ -3807,6 +3809,14 @@ impl RealmApplication<'_> {
             .as_ref()
             .filter(|character| character.peer == peer)
             .ok_or_else(|| io::Error::other("realm character is not attached to this connection"))
+    }
+
+    /// Place the items of a hero with very many beside the game. `true` while that lasts.
+    fn place_ahead(&mut self, peer: Peer) -> bool {
+        let Some(world) = self.live.as_mut().and_then(LiveRealm::world_mut) else { return false };
+        let Ok(index) = seat_index(peer.identity) else { return false };
+        let Some(hero) = self.attached[index].as_mut().filter(|hero| hero.peer == peer) else { return false };
+        hero.pending_unit_id.is_some_and(|unit| hero.application.place_ahead(world, unit))
     }
 
     fn character_mut(&mut self, peer: Peer) -> io::Result<&mut AttachedCharacter> {

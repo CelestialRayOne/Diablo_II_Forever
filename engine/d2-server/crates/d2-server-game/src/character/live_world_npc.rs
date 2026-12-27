@@ -1243,10 +1243,10 @@ impl LiveWorld {
             inventory.primary_weapon.is_none() || !t.is_a(item.class_id, item_type::WEAPON)
         };
         if try_equip {
-            let carried = inventory.items.clone();
+            let worn = inventory.worn();
             let wearer = picker.wearer();
-            let loc = find_best_body_loc(t, &item, &carried, &wearer);
-            if loc != 0 && equip_action(t, loc, &item, &carried, &wearer) == 1 {
+            let loc = find_best_body_loc(t, &item, &worn, &wearer);
+            if loc != 0 && equip_action(t, loc, &item, &worn, &wearer) == 1 {
                 let before = EquipmentSkills::capture(inventory, t);
                 item.place_on_body(loc);
                 let placed = item.clone();
@@ -1711,8 +1711,7 @@ impl LiveWorld {
             }
             return self.npc_transaction(index, result::REPAIRED, -1, REPAIR_TRADE_TYPE);
         }
-        let carried = inventory.items.clone();
-        let Some(item) = carried.iter().find(|i| i.guid == item_guid) else {
+        let Some(item) = &inventory.items.iter().find(|i| i.guid == item_guid).cloned() else {
             return self.npc_transaction(index, result::BAD_NPC, -1, 0);
         };
         if !price::can_be_repaired(t, item) {

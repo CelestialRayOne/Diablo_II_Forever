@@ -40,6 +40,14 @@ impl UnitGuids {
         self.0[unit_type as usize].load(Ordering::Relaxed)
     }
 
+    /// Take `count` GUIDs in a row at once; returns the first. The range never runs over the reserved `u32::MAX`.
+    pub fn set_aside(&self, unit_type: UnitType, count: u32) -> u32 {
+        let last = self.last(unit_type);
+        let last = if last >= u32::MAX - 1 - count { 0 } else { last };
+        self.set(unit_type, last + count);
+        last + 1
+    }
+
     pub fn set(&self, unit_type: UnitType, value: u32) {
         self.0[unit_type as usize].store(value, Ordering::Relaxed);
     }
@@ -48,6 +56,17 @@ impl UnitGuids {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_range_set_aside_is_given_to_nobody_else() {
+        let guids = UnitGuids::default();
+        guids.next(UnitType::Item);
+        assert_eq!(guids.set_aside(UnitType::Item, 100), 2);
+        assert_eq!(guids.next(UnitType::Item), 102);
+        guids.set(UnitType::Item, u32::MAX - 50);
+        assert_eq!(guids.set_aside(UnitType::Item, 100), 1, "the range does not hold the reserved number");
+        assert_eq!(guids.next(UnitType::Item), 101);
+    }
 
     #[test]
     fn increments_per_type_and_skips_minus_one() {

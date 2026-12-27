@@ -25,6 +25,7 @@ pub(crate) mod offline_roster;
 mod offline_roster;
 mod terror_choice;
 mod realm_zones;
+mod model_choice;
 mod warlock_create;
 mod warlock_input;
 mod warlock_create_flow;
@@ -303,6 +304,8 @@ pub struct Frontend {
     pub login: Option<login::LoginStage>,
     /// Name of a newly created character to auto-select upon returning to Character Select.
     pending_created_name: Option<String>,
+    /// The model of the hero the form of the realm makes.
+    create_look: model_choice::ModelChoice,
     /// The TCP/IP join panel and the character it joins with
     tcpip_join: Option<(JoinPanel, String)>,
     /// The list of public games over the join panel.
@@ -376,6 +379,7 @@ impl Default for Frontend {
             lobby_ext: Default::default(),
             login: None,
             pending_created_name: None,
+            create_look: Default::default(),
             tcpip_join: None,
             public_games: None,
             tcpip_address: String::new(),
@@ -1474,6 +1478,22 @@ impl Frontend {
         }
     }
 
+    /// The character screen shows the models this client remembers of the heroes of a realm. The roster with a new hero
+    /// is where the model he was made with starts to be remembered.
+    fn dress_realm_heroes(&self, server: &str, looks: &mut [worker::Look]) {
+        use crate::mods::hero_models;
+        if self.select.tcpip.is_some() {
+            return;
+        }
+        for look in looks {
+            let Some(memory) = hero_models::realm_hero(server, &self.account, &look.name) else { return };
+            if self.pending_created_name.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(&look.name)) {
+                hero_models::keep(&memory, self.create_look.model.as_deref());
+            }
+            hero_models::dress(&mut look.worn, hero_models::kept(&memory));
+        }
+    }
+
     pub fn on_create(&mut self, e: CreateEvent) {
         if self.warlock.open() || (self.select.tcpip.is_some() && crate::ruleset::d2r()) { return; }
         match e {
@@ -1642,6 +1662,9 @@ impl Frontend {
                         let r = d2r_ui::frontend::tree::rect(ui, warlock, [0., 0.]);
                         ui.fill(r, [0.04, 0.03, 0.03, 0.55]);
                     }
+                }
+                if self.select.tcpip.is_none() && crate::ruleset::native_realm() {
+                    self.create_look.draw(ui, l, self.create.class, !busy);
                 }
                 if let Some(e) = ev {
                     self.on_create(e);
@@ -2806,7 +2829,10 @@ impl App {
             self.worker = w; // Log In started the session
         }
         while let Some(r) = self.front.next_worker_reply(&self.worker) {
-            let r = refusals::localize(&self.overlay.assets, r);
+            let mut r = refusals::localize(&self.overlay.assets, r);
+            if let worker::Reply::Looks(looks) = &mut r {
+                self.front.dress_realm_heroes(&self.server, looks);
+            }
             #[cfg(not(d2r_world_host))]
             if let Some(c) = self.child.as_mut() { lobby_state::to_game(&mut c.link, &r); }
             #[cfg(d2r_world_host)]
@@ -3138,6 +3164,9 @@ impl App {
     fn present_ui_frame(&mut self, mut prepared: PreparedUiFrame, frame: wgpu::SurfaceTexture) {
         let Some(g) = self.gfx.as_mut() else { return };
         let (w, h, fullscreen) = (prepared.w, prepared.h, prepared.fullscreen);
+        for picture in crate::mods::hero_models::unused_pictures() {
+            g.renderer.forget_sheet(&picture);
+        }
         if let Some(sounds) = self.sounds.as_mut() {
             if self.front.screen != Screen::Select {
                 self.character_scene_audio.retire(sounds);

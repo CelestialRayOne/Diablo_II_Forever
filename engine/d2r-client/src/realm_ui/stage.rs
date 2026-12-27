@@ -176,7 +176,9 @@ struct RosterEntry {
 fn stage_rows(looks: &[Look]) -> impl Iterator<Item = (&Look, ColoredLook, &[(String, String)])> {
     looks.iter().filter_map(|l| {
         let class = *CLASSES.get(usize::from(l.class))?;
-        let worn: &[(String, String)] = if l.appearance == [0xff; 11] { &[] } else { &l.worn };
+        // Another model does not need the header.
+        let shown = l.appearance != [0xff; 11] || l.worn.iter().any(|(_, place)| place == d2_mod::hero_models::WORN_AS);
+        let worn: &[(String, String)] = if shown { &l.worn } else { &[] };
         Some((l, (class, l.appearance, l.colors), worn))
     })
 }

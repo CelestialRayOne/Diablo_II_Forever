@@ -685,10 +685,10 @@ impl Loot {
         }
         let wearer = picker.wearer();
         let item = self.items[index].item.clone();
-        let carried = self.inventory(client).items.clone();
-        let loc = find_best_body_loc(tables, &item, &carried, &wearer);
+        let worn = self.inventory(client).worn();
+        let loc = find_best_body_loc(tables, &item, &worn, &wearer);
         if loc != 0 {
-            if equip_action(tables, loc, &item, &carried, &wearer) != 1 {
+            if equip_action(tables, loc, &item, &worn, &wearer) != 1 {
                 return true;
             }
             let mut item = self.take_picked_from_ground(map, index, client);

@@ -1,4 +1,5 @@
-//! The other models of heroes: which one the own hero has, kept in a small file beside his save, and which ones the
+//! The other models of heroes: which one the own hero has, kept in a small file beside his save (a realm keeps it in
+//! the save it holds, and the file here is only a memory of it), and which ones the
 //! other players of the game have, over the mod channel of the `hero-models` package.
 
 use std::collections::BTreeMap;
@@ -6,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use d2_mod::hero_models::{WORN_AS, installed, valid_id};
-use d2_mod::net::builtin_wire::hero_models::{decode_wears, encode_choice};
+use d2_mod::net::builtin_wire::hero_models::{decode_wears, decode_yours, encode_choice, encode_wish};
 use d2_mod::{HookFlow, LifecycleWorldEnter, LifecycleWorldLeave, ModContext, ModNetSender, ModNetTarget, ModPlugin, ModResult, Phase, PluginMetadata};
+
+use d2r_ui::assets::{Sheet, SheetRef};
 
 use super::package::PackageId;
 
@@ -19,7 +22,7 @@ fn beside(save: &Path) -> PathBuf {
 }
 
 /// Built-in plugin name shared with the server side of the package.
-pub const MOD_ID: &str = "hero-models";
+pub const MOD_ID: &str = d2_mod::hero_models::BUILTIN;
 /// Players remembered in one game.
 const PLAYERS_MAX: usize = 256;
 
@@ -28,26 +31,46 @@ struct State {
     /// The save of the hero in the game, and his model.
     save: Option<PathBuf>,
     own: Option<String>,
+    /// The server holds the save.
+    on_realm: bool,
     others: BTreeMap<u32, String>,
-    sender: Option<Arc<dyn ModNetSender>>,
+    /// One for each mod with models: each has its channel.
+    senders: Vec<Arc<dyn ModNetSender>>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { save: None, own: None, others: BTreeMap::new(), sender: None });
+static STATE: Mutex<State> = Mutex::new(State { save: None, own: None, on_realm: false, others: BTreeMap::new(), senders: Vec::new() });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl State {
-    fn tell(&self) {
-        let Some(sender) = &self.sender else { return };
+    fn send(sender: &dyn ModNetSender, frame: &[u8]) {
         let Some(channel) = sender.channel_for_mod(MOD_ID) else { return };
-        if let Err(why) = sender.send_mod_message(ModNetTarget::Server, channel, &encode_choice(self.own.as_deref())) {
+        if let Err(why) = sender.send_mod_message(ModNetTarget::Server, channel, frame) {
             eprintln!("hero models: the own model was not sent: {why}");
         }
     }
 
+    /// What the server hears as the hero enters the game.
+    fn greeting(&self) -> Vec<u8> {
+        if self.on_realm { encode_wish(self.own.as_deref()) } else { encode_choice(self.own.as_deref()) }
+    }
+
+    fn change(&mut self, model: Option<String>) {
+        self.own = model;
+        if let Some(save) = &self.save {
+            keep(save, self.own.as_deref());
+        }
+    }
+
     fn heard(&mut self, frame: &[u8]) {
+        if let Some(model) = decode_yours(frame).filter(|_| self.on_realm) {
+            if model != self.own {
+                self.change(model);
+            }
+            return;
+        }
         match decode_wears(frame) {
             Some((unit, Some(model))) if self.others.len() < PLAYERS_MAX || self.others.contains_key(&unit) => {
                 self.others.insert(unit, model);
@@ -68,7 +91,7 @@ pub fn kept(save: &Path) -> Option<String> {
 pub fn keep(save: &Path, model: Option<&str>) {
     let file = beside(save);
     let done = match model {
-        Some(id) => std::fs::write(&file, id),
+        Some(id) => file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, id)),
         None => std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
     };
     if let Err(e) = done {
@@ -76,9 +99,27 @@ pub fn keep(save: &Path, model: Option<&str>) {
     }
 }
 
+/// Where this client remembers the model of a hero on a realm, for the character screen and for a new hero.
+pub fn realm_hero(realm: &str, account: &str, hero: &str) -> Option<PathBuf> {
+    let key = crate::ui::char_bindings::CharacterKey::new(realm, account, hero)?;
+    Some(d2r_ui::options::store::file::settings_dir()?.join("hero_models").join(key.file_name()))
+}
+
 /// The hero in `save` goes into a game.
 pub fn plays(save: &Path) {
+    enters(save, false);
+}
+
+/// A hero of a realm goes into a game.
+pub fn plays_on_realm(realm: &str, account: &str, hero: &str) {
+    if let Some(memory) = realm_hero(realm, account, hero) {
+        enters(&memory, true);
+    }
+}
+
+fn enters(save: &Path, on_realm: bool) {
     let mut state = state();
+    state.on_realm = on_realm;
     state.own = kept(save);
     state.save = Some(save.to_owned());
     #[cfg(d2r_world_host)]
@@ -120,15 +161,96 @@ pub fn command(words: &str) -> String {
         },
     };
     let mut state = state();
-    state.own = model.map(|m| m.id.clone());
-    if let Some(save) = &state.save {
-        keep(save, state.own.as_deref());
-    }
-    state.tell();
+    state.change(model.map(|m| m.id.clone()));
+    let choice = encode_choice(state.own.as_deref());
+    state.senders.iter().for_each(|sender| State::send(&**sender, &choice));
     match model {
         Some(m) => format!("Your hero looks like {} now. A Sorceress changes in the next game.", m.name),
         None => "Your hero has the look of the class again.".into(),
     }
+}
+
+/// A picture of a model as the form for a new hero shows it.
+struct Picture {
+    id: String,
+    /// `None` for a package without a usable one.
+    sheet: Option<SheetRef>,
+    drawn: bool,
+}
+
+static PICTURES: Mutex<Vec<Picture>> = Mutex::new(Vec::new());
+/// Larger pictures are made smaller, so one takes a megabyte at most.
+const PICTURE_SIDE: u32 = 512;
+
+/// The picture in the package of a model, for this frame. Whoever presents the frame frees it with [`unused_pictures`].
+pub fn picture(id: &str) -> Option<SheetRef> {
+    let mut pictures = PICTURES.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = pictures.iter().position(|p| p.id == id).unwrap_or_else(|| {
+        let model = installed().iter().find(|m| m.id == id).cloned();
+        let sheet = model.and_then(|m| match read_picture(&m.dir.join(d2_mod::hero_models::PICTURE)) {
+            Ok(sheet) => sheet.map(Arc::new),
+            Err(why) => {
+                eprintln!("hero models: the picture of {id}: {why}");
+                None
+            }
+        });
+        pictures.push(Picture { id: id.to_owned(), sheet, drawn: true });
+        pictures.len() - 1
+    });
+    pictures[at].drawn = true;
+    pictures[at].sheet.clone()
+}
+
+/// The pictures the last frame did not draw, which leave the memory with the caller.
+pub fn unused_pictures() -> Vec<SheetRef> {
+    let mut pictures = PICTURES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut unused = Vec::new();
+    pictures.retain_mut(|p| {
+        let drawn = std::mem::take(&mut p.drawn);
+        if !drawn {
+            unused.extend(p.sheet.take());
+        }
+        drawn
+    });
+    unused
+}
+
+#[cfg(not(feature = "world"))]
+fn read_picture(_: &Path) -> Result<Option<Sheet>, String> {
+    Ok(None)
+}
+
+/// `None` without a file.
+#[cfg(feature = "world")]
+fn read_picture(file: &Path) -> Result<Option<Sheet>, String> {
+    const SIDE_MAX: u32 = 4096;
+    let Ok(file) = std::fs::File::open(file) else { return Ok(None) };
+    let mut decoder = png::Decoder::new_with_limits(std::io::BufReader::new(file), png::Limits { bytes: 64 << 20 });
+    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if w > SIDE_MAX || h > SIDE_MAX {
+        return Err(format!("{w} x {h} is more than {SIDE_MAX} on a side"));
+    }
+    let mut pixels = vec![0; reader.output_buffer_size().ok_or("it is too large")?];
+    let info = reader.next_frame(&mut pixels).map_err(|e| e.to_string())?;
+    // Gray with alpha has two bytes, colour with alpha four.
+    let size = info.color_type.samples();
+    let step = w.max(h).div_ceil(PICTURE_SIDE);
+    let (out_w, out_h) = (w.div_ceil(step), h.div_ceil(step));
+    let mut rgba = Vec::with_capacity((out_w * out_h * 4) as usize);
+    for (y, x) in (0..out_h).flat_map(|y| (0..out_w).map(move |x| (y * step, x * step))) {
+        let (mut sum, mut n) = ([0u32; 4], 0);
+        for (y, x) in (y..h.min(y + step)).flat_map(|y| (x..w.min(x + step)).map(move |x| (y, x))) {
+            let at = (y as usize * w as usize + x as usize) * size;
+            let p = &pixels[at..at + size];
+            let p = if size == 2 { [p[0], p[0], p[0], p[1]] } else { [p[0], p[1], p[2], p[3]] };
+            sum.iter_mut().zip(p).for_each(|(sum, p)| *sum += u32::from(p));
+            n += 1;
+        }
+        rgba.extend(sum.map(|sum| (sum / n) as u8));
+    }
+    Ok(Some(Sheet { name: "hero model".into(), frame_w: out_w, h: out_h, frames: 1, stride: out_w, strip_w: out_w, rgba, frame_rects: Vec::new() }))
 }
 
 struct HeroModels {
@@ -149,13 +271,15 @@ impl ModPlugin for HeroModels {
         let sender = ctx.net_sender().map(|sender| self.package.sender(MOD_ID, sender));
         ctx.register_hook::<LifecycleWorldEnter, _>(Phase::After, 0, move |_| {
             let mut state = state();
-            state.sender = sender.clone();
-            state.tell();
+            if let Some(sender) = &sender {
+                State::send(&**sender, &state.greeting());
+                state.senders.push(Arc::clone(sender));
+            }
             HookFlow::Continue
         });
         ctx.register_hook::<LifecycleWorldLeave, _>(Phase::After, 0, |_| {
             let mut state = state();
-            state.sender = None;
+            state.senders.clear();
             state.others.clear();
             HookFlow::Continue
         });
@@ -165,7 +289,7 @@ impl ModPlugin for HeroModels {
     fn on_disable(&mut self, _ctx: &mut ModContext) -> ModResult<()> {
         self.package.unbind();
         let mut state = state();
-        state.sender = None;
+        state.senders.clear();
         state.others.clear();
         Ok(())
     }
@@ -179,7 +303,7 @@ impl ModPlugin for HeroModels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use d2_mod::net::builtin_wire::hero_models::encode_wears;
+    use d2_mod::net::builtin_wire::hero_models::{encode_wears, encode_yours};
 
     #[test]
     fn a_model_is_kept_beside_the_save_and_goes_with_it() {
@@ -195,6 +319,59 @@ mod tests {
         keep(&save, None);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_realm_keeps_the_model_and_this_client_remembers_it() {
+        let dir = std::env::temp_dir().join(format!("hero-model-realm-{}", std::process::id()));
+        let memory = dir.join("new").join("hero.json");
+        keep(&memory, Some("knight"));
+        let mut state = State { save: Some(memory.clone()), own: kept(&memory), on_realm: true, ..State::default() };
+        assert_eq!(state.greeting(), encode_wish(Some("knight")), "a save the realm holds goes first");
+        state.heard(&encode_yours(Some("thief")));
+        assert_eq!((state.own.as_deref(), kept(&memory).as_deref()), (Some("thief"), Some("thief")));
+        state.heard(&encode_yours(None));
+        assert_eq!((state.own.as_deref(), kept(&memory)), (None, None));
+        // The own save is the truth in a game of one's own.
+        state = State { own: Some("knight".into()), ..State::default() };
+        assert_eq!(state.greeting(), encode_choice(Some("knight")));
+        state.heard(&encode_yours(None));
+        assert_eq!(state.own.as_deref(), Some("knight"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "world")]
+    #[test]
+    fn a_picture_is_made_small_and_leaves_with_the_form() {
+        let dir = std::env::temp_dir().join(format!("hero-model-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(d2_mod::hero_models::PICTURE);
+        assert!(read_picture(&file).unwrap().is_none());
+        for (color, pixel) in [(png::ColorType::Rgba, &[200, 100, 50, 255][..]), (png::ColorType::Rgb, &[200, 100, 50]), (png::ColorType::Grayscale, &[200])] {
+            let (w, h) = (1200u32, 1500u32);
+            let mut encoder = png::Encoder::new(std::fs::File::create(&file).unwrap(), w, h);
+            encoder.set_color(color);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&pixel.repeat((w * h) as usize)).unwrap();
+            writer.finish().unwrap();
+            let sheet = read_picture(&file).unwrap().unwrap();
+            assert_eq!((sheet.frame_w, sheet.h, sheet.rgba.len()), (400, 500, 400 * 500 * 4));
+            let first = if color == png::ColorType::Grayscale { [200, 200, 200, 255] } else { [200, 100, 50, 255] };
+            assert_eq!(sheet.rgba[..4], first);
+        }
+        std::fs::write(&file, b"no picture").unwrap();
+        assert!(read_picture(&file).is_err());
+        std::fs::write(&file, []).unwrap();
+        assert!(read_picture(&file).is_err());
+
+        let sheet = Arc::new(Sheet { name: String::new(), frame_w: 1, h: 1, frames: 1, stride: 1, strip_w: 1, rgba: vec![0; 4], frame_rects: Vec::new() });
+        PICTURES.lock().unwrap().push(Picture { id: "p".into(), sheet: Some(Arc::clone(&sheet)), drawn: false });
+        assert!(picture("p").is_some());
+        assert!(unused_pictures().is_empty(), "the frame drew it");
+        assert_eq!(unused_pictures().len(), 1);
+        assert_eq!(Arc::strong_count(&sheet), 1, "nothing of it stays");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

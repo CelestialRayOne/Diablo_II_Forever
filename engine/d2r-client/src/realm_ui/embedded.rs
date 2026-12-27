@@ -246,6 +246,9 @@ impl Embedded {
 
     pub(super) fn start(&mut self, app: &mut App, joined: JoinedGame) {
         crate::ui::char_bindings::set_active_scope(&app.server, &app.front.account);
+        if app.front.select.tcpip.is_none() && let Some((hero, _)) = &joined.ticket.character {
+            crate::mods::hero_models::plays_on_realm(&app.server, &app.front.account, hero);
+        }
         let key = GameKey::of(&joined);
         let request = match (key.destination, joined.direct_named_join) {
             (super::ReturnTo::Lobby, true) => Request::NamedJoin,

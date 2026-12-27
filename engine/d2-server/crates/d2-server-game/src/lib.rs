@@ -15,6 +15,7 @@ pub mod ground_item_sweep;
 pub mod host;
 pub mod in_game_dispatch;
 pub mod item;
+pub mod later;
 pub mod live_handoff;
 pub mod mod_hooks;
 pub mod monster;
