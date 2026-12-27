@@ -417,7 +417,8 @@ pub(super) fn load_selectable_with(
     }
     let set = load(&mut src, SELECTABLE_LABEL, &definition)
         .map_err(|e| format!("{entity_path} selectable: {e:?}"))?;
-    if Tags::of_set(&set).is_some() || (set.mesh_count() == 0 && !set.parts().is_empty()) {
+    // A monster may be only an effect (the loader checked that it has one).
+    if Tags::of_set(&set).is_some() || set.mesh_count() == 0 {
         return Ok(set);
     }
     let definition = d2r_assets::actor::read_actor_definition(entity, default_variant)
@@ -586,6 +587,13 @@ impl Bodies {
     fn mask(&self, monstats: &str, id: UnitId) -> Option<&Mask> {
         let default_mask = self.default_mask(monstats)?;
         Some(self.mask_for(default_mask, id))
+    }
+
+    /// Whether the unit's body has this variant of the part. True for a part without a mesh, which no mask can answer.
+    pub(super) fn has_part(&self, monstats: &str, id: UnitId, part: &str, variant: &str) -> bool {
+        let (Some(kind), Some(mask)) = (self.kinds.get(monstats), self.mask(monstats, id)) else { return true };
+        let mut of_part = kind.tags.meshes.iter().zip(&mask.shown).filter(|((p, _), _)| p == part).peekable();
+        of_part.peek().is_none() || of_part.any(|((_, v), shown)| v == variant && *shown)
     }
 
     /// Default body mask for a selectable kind, hoisted once per kind in hot draw loops.

@@ -42,6 +42,48 @@ pub struct Mesh {
     /// Exact declared source rows; positions here have NOT had vertex_scale applied.
     pub raw_vertices: RawVertexStream,
 }
+impl Mesh {
+    /// The part of `vertex_scale` that the raw rows do not bring themselves: the shader scales a row by
+    /// `exp2(13 * w)` of its position, and most models have their whole scale there.
+    pub fn scale_not_in_rows(&self) -> Result<f32> {
+        let row = self.raw_vertices.row(0)?;
+        let at = self.raw_vertices.field("Position")?.offset as usize;
+        let w = i16::from_le_bytes([row[at + 6], row[at + 7]]) as f32 / 32767.;
+        let rest = self.vertex_scale / (13. * w.max(-1.)).exp2();
+        // `w` is rounded.
+        Ok(if (rest - 1.).abs() < 1e-3 { 1. } else { rest })
+    }
+    /// This rigid mesh as a skinned one whose every vertex hangs on the one bone `name`, so it is posed, drawn and shaded
+    /// like the rest of an actor. The bone has to bring [`Self::scale_not_in_rows`]. Its rows get the weights and joints that skinned rows have between position and normal.
+    pub fn hung_on(&self, name: &str) -> Result<Mesh> {
+        let raw = &self.raw_vertices;
+        let whole = raw.stride() == 20 && raw.fields().iter().all(|f| !(f.offset < 8 && f.offset + f.byte_size > 8));
+        require(!self.skinned && whole, "Unsupported rigid actor mesh")?;
+        let mut rows = Vec::with_capacity(self.vertices.len() * 28);
+        for i in 0..self.vertices.len() as u32 {
+            let row = raw.row(i)?;
+            rows.extend_from_slice(&row[..8]);
+            rows.extend_from_slice(&[255, 0, 0, 0, 0, 0, 0, 0]);
+            rows.extend_from_slice(&row[8..]);
+        }
+        let mut fields: Vec<_> = raw.fields().to_vec();
+        for field in fields.iter_mut().filter(|f| f.offset >= 8) {
+            field.offset += 8;
+        }
+        for (name, offset, kind) in [("BoneWeights", 8, 14), ("BoneIndices", 12, 12)] {
+            fields.push(crate::vertex::RawVertexField { name: name.into(), original_kind: kind, array_len: 4, offset, byte_size: 4 });
+        }
+        let mut out = self.clone();
+        out.raw_vertices = RawVertexStream::new(rows.into(), self.vertices.len() as u32, 28, fields)?;
+        let rest = self.scale_not_in_rows()?;
+        out.vertices.iter_mut().for_each(|v| v.position = v.position.map(|p| p / rest));
+        out.vertex_scale = 1.;
+        out.skinned = true;
+        out.rigid_bone = None;
+        out.bone_names = vec![name.to_owned()];
+        Ok(out)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Model {
     pub meshes: Vec<Mesh>,

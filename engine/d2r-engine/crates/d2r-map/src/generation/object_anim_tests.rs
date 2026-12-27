@@ -7,7 +7,7 @@ fn anim(duration: f32, loop_count: u64) -> ModeClip {
 
 fn fixture() -> ObjectAnim {
     let clips = BTreeMap::from([(0, anim(1. / 30., 0)), (1, anim(0.3, 1)), (2, anim(1. / 30., 0)), (6, anim(0.1, 0))]);
-    ObjectAnim { definition: "x".into(), skeleton: Skeleton { name: "s".into(), bones: vec![] }, skeleton_embedded: false, clips, models: BTreeMap::new() }
+    ObjectAnim { definition: "x".into(), skeleton: Skeleton { name: "s".into(), bones: vec![], moved: vec![] }, skeleton_embedded: false, clips, models: BTreeMap::new() }
 }
 
 /// AUTHORED fixture: the clip clock (module notes, HYPOTHESIS rule).
@@ -322,7 +322,7 @@ fn object_anim_rows_fast_matches_legacy() {
     );
     let anim = ObjectAnim {
         definition: "test.json".into(),
-        skeleton: d2r_assets::skeleton::Skeleton { name: "test".into(), bones: vec![] },
+        skeleton: d2r_assets::skeleton::Skeleton { name: "test".into(), bones: vec![], moved: vec![] },
         skeleton_embedded: false,
         clips: BTreeMap::new(),
         models,

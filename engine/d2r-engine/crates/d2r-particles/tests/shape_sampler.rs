@@ -138,6 +138,25 @@ fn meteor_target_indicator_simulates_300_frames() {
     }
 }
 
+/// The programs that take a point of a shape and its normal by coordinates (the Lightning Spire's ball, which is
+/// all there is of a Storm Obelisk) run and have particles.
+#[test]
+fn programs_with_shape_coordinates_simulate_300_frames() {
+    for name in ["character/enemy/lightningspire/fx_lightningspire_ambient_ball", "character/enemy/baalminion1/baalminion1_deathsparks",
+        "character/enemy/izual/fx_izual_death_sparks", "env/act2/arcane/fx_stardust"] {
+        let program = EffectProgram::bind(&read(&format!("{PARTICLES}{name}.particles"))).expect("bind");
+        assert!(program.unresolved_functions.is_empty(), "{name}: {:?}", program.unresolved_functions);
+        let mut inst = EffectInstance::new(Arc::new(program), InstanceConfig { allow_reference_stubs: true, ..Default::default() }).expect("instance");
+        let mut peak = 0usize;
+        for frame in 0..300 {
+            inst.tick_frame(1.0 / 60.0).unwrap_or_else(|e| panic!("{name} frame {frame}: {}", e.0));
+            peak = peak.max((0..inst.layer_count()).map(|l| inst.alive(l)).sum());
+        }
+        println!("{name}: peak alive {peak}");
+        assert!(peak > 0, "{name}");
+    }
+}
+
 /// Census aid: FNV-1a hash of every particle register word over 120 frames, per file that holds a Shape
 /// sampler (`--ignored shape_effect_state_hashes`). Used to list which effects change between two builds.
 #[test]
