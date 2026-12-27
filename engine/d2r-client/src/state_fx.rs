@@ -99,6 +99,10 @@ impl StateSkills {
         self.by_state.get(&state).map_or(&[], Vec::as_slice)
     }
 
+    fn set_by(&self, state: u16, which: impl Fn(u16) -> bool) -> bool {
+        self.skills(state).iter().any(|&skill| which(skill))
+    }
+
     pub fn name(&self, state: u16) -> &str {
         self.names.get(&state).map_or("?", String::as_str)
     }
@@ -106,6 +110,15 @@ impl StateSkills {
     fn states(&self) -> impl Iterator<Item = u16> + '_ {
         self.by_state.keys().copied()
     }
+}
+
+/// Whether a skill the installed game has (by its look) sets `state`. True without a mounted mod.
+pub fn installed_skill_sets(state: u16) -> bool {
+    use d2r_assets::{gamefiles, item_catalog::CatalogFiles, skill_identity};
+    static SKILLS: std::sync::OnceLock<Option<StateSkills>> = std::sync::OnceLock::new();
+    let Some(files) = gamefiles::active().filter(|f| f.has_overlays()) else { return true };
+    let skills = SKILLS.get_or_init(|| StateSkills::load(|rel| CatalogFiles::read(files, rel)).ok());
+    skills.as_ref().is_none_or(|s| s.set_by(state, |skill| skill_identity::retail(skill_identity::look(skill.into()))))
 }
 
 /// One console line and the skills whose overlay ends.
@@ -226,6 +239,8 @@ mod tests {
         let t = StateSkills::parse(&k, &s).unwrap();
         assert_eq!(t.skills(10), &[40]);
         assert_eq!(t.skills(38), &[57]);
+        // A mod's skill 57 leaves Thunder Storm's state to its row, the installed Frozen Armor keeps its own drawing.
+        assert_eq!([10, 38, 11].map(|state| t.set_by(state, |skill| skill < 57)), [true, false, false]);
         assert!(t.skills(11).is_empty());
         assert!(StateSkills::parse(&k.replace("s3\t3\t", "s3\t4\t"), &s).is_err(), "*Id must be the row");
     }

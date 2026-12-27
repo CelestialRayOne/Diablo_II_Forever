@@ -18,7 +18,7 @@ pub(crate) mod misshit;
 pub(crate) mod missdo;
 pub(crate) mod missdo_tail;
 #[cfg(test)]
-mod census_tests;
+pub(crate) mod census_tests;
 #[cfg(test)]
 mod coverage_tests;
 
@@ -520,7 +520,7 @@ pub(crate) fn creator_of(skill: &Row) -> Result<&'static dyn Create, String> {
     let func = func_of(skill, FuncKind::SrvDo)?.unwrap_or(0);
     let clt = func_of(skill, FuncKind::CltDo)?;
     let has_srv = skill.get("srvmissile").is_some_and(|v| !v.trim().is_empty());
-    let default_srv = func == 0 || (func != 22 && has_srv && matches!(clt, None | Some(83)));
+    let default_srv = func == 0 || (func != 22 && has_srv && matches!(clt, None | Some(83))) || create::beside_the_client_function(skill);
     if default_srv && int(skill, "lob") == Some(1) {
         return creates().find(|h| h.lob()).ok_or_else(|| "lob missile creation (SKILLS_CreateMissileFromOrigin) not ported".to_string());
     }

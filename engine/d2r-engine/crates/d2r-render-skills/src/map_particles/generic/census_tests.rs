@@ -5,7 +5,7 @@ use d2r_assets::gamefiles;
 use std::path::PathBuf;
 
 /// The mod's files over the installed ones.
-pub(super) fn mount() -> &'static gamefiles::GameFiles {
+pub(crate) fn mount() -> &'static gamefiles::GameFiles {
     let dir = PathBuf::from(std::env::var_os("D2R_MOD_DIR").expect("D2R_MOD_DIR is not set"));
     let manifest = d2_mod::ModManifest::load_from_file(&dir.join("mod.toml")).expect("mod.toml");
     let game = gamefiles::require();
