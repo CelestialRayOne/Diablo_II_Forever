@@ -302,7 +302,7 @@ fn shared_owner_key_weak(
             (std::sync::Arc::as_ptr(b) as *const u8 as usize, range.start, range.end),
             WeakSharedOwner::Bytes(std::sync::Arc::downgrade(b)),
         ),
-        crate::snapshot::SharedOwner::Owner(o) => (
+        crate::snapshot::SharedOwner::Owner(o) | crate::snapshot::SharedOwner::File(o, _) => (
             (std::sync::Arc::as_ptr(o) as *const () as usize, range.start, range.end),
             WeakSharedOwner::Owner(std::sync::Arc::downgrade(o)),
         ),

@@ -334,7 +334,7 @@ impl InvPage {
     pub const Equip: InvPage = InvPage::TradeOffer;
 
     fn of_stored(s: &l::StoredPos, mode: u8) -> Option<Self> {
-        let further = if ItemMode::from_raw(mode) == ItemMode::Stored { s.body_loc } else { 0 };
+        let further = if ItemMode::from_raw(mode) == ItemMode::Stored { s.body_loc.saturating_add(s.further.unwrap_or(0)) } else { 0 };
         Some(match d2_tables::extra_pages::stored_page(s.page, further) {
             u8::MAX => return None,
             0 => InvPage::Inventory,

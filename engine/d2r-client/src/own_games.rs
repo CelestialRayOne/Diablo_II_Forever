@@ -1,11 +1,14 @@
 //! What this client does around the games a player runs or joins by address: the map they keep, copies of their
 //! heroes, the router and the code others type to join. The choices are the player's own (`d2r_options::extras`).
 pub mod again;
+mod firewall;
+pub mod game_list;
 pub mod backups;
 pub mod game_id;
 pub mod join_failure;
 pub mod maps;
 pub mod origin;
+pub mod reach;
 pub mod router;
 
 use std::net::{Ipv4Addr, SocketAddrV4};

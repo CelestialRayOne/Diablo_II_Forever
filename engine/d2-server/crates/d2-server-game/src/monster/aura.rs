@@ -364,6 +364,11 @@ impl Ctx<'_> {
         if self.u(unit).kind != UNIT_PLAYER {
             return true;
         }
+        let asked = crate::mod_hooks::ask(crate::mod_hooks::SKILL_COST, || {
+            serde_json::json!({ "unit": [self.u(unit).kind, self.u(unit).guid], "skill": self.st.combat.current_skill.get(&unit), "mana": cost })
+        });
+        // A mod that stops it makes the use free.
+        let cost = asked.map_or(0, |asked| crate::mod_hooks::whole(&asked, "mana", cost).max(0));
         if self.u(unit).state(can_use::STATE_BLOOD_MANA) {
             return self.pay_blood_mana(unit, cost);
         }

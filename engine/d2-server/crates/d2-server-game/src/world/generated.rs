@@ -372,7 +372,11 @@ pub(crate) fn installed_combat_rules(archives: &mut DataSource, difficulty_index
     let mut rules = combat_rules(&charstats, &difficulty, &missiles, &skills, &skill_code, &miss_code, &tables, &anim, difficulty_index)?;
     if let Some(extra) = difficulty_ext {
         let merc_boss = rules.hireable_boss_damage_percent;
-        rules.damage_shares = Some(crate::monster::live::combat::tables::damage_shares(&extra, difficulty_index, merc_boss)?);
+        let mut shares = crate::monster::live::combat::tables::damage_shares(&extra, difficulty_index, merc_boss)?;
+        if archives.data_profile().is_d2rloader() {
+            shares.pet_prime = shares.player_prime;
+        }
+        rules.damage_shares = Some(shares);
     }
     if let Some(extra) = skill_ext {
         crate::monster::live::combat::tables::load_native_parameters(&mut rules, &charstats, &skills, &extra, &missiles)?;

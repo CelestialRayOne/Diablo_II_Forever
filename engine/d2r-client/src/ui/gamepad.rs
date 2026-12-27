@@ -160,6 +160,43 @@ mod live {
         }
     }
 
+    /// What the system says about the pad, without its private codes.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum Told {
+        Button(Button, bool),
+        Level(Button, f32),
+        Axis(Axis, f32),
+        Gone,
+    }
+
+    fn told(event: EventType) -> Option<Told> {
+        Some(match event {
+            EventType::ButtonPressed(b, _) => Told::Button(b, true),
+            EventType::ButtonReleased(b, _) => Told::Button(b, false),
+            EventType::ButtonChanged(b, value, _) => Told::Level(b, value),
+            EventType::AxisChanged(a, value, _) => Told::Axis(a, value),
+            EventType::Disconnected => Told::Gone,
+            _ => return None,
+        })
+    }
+
+    /// The system counts a stick up as positive; here down is, as on the screen.
+    pub(super) fn meant(told: Told) -> Option<PadEvent> {
+        Some(match told {
+            Told::Button(b, pressed) => match button(b) {
+                Some(button) => PadEvent::Button { button, pressed },
+                None => PadEvent::Axis { axis: trigger(b)?, value: if pressed { 1.0 } else { 0.0 } },
+            },
+            Told::Level(b, value) => PadEvent::Axis { axis: trigger(b)?, value },
+            Told::Axis(Axis::LeftStickX, value) => PadEvent::Axis { axis: PadAxis::LeftX, value },
+            Told::Axis(Axis::LeftStickY, value) => PadEvent::Axis { axis: PadAxis::LeftY, value: -value },
+            Told::Axis(Axis::RightStickX, value) => PadEvent::Axis { axis: PadAxis::RightX, value },
+            Told::Axis(Axis::RightStickY, value) => PadEvent::Axis { axis: PadAxis::RightY, value: -value },
+            Told::Axis(..) => return None,
+            Told::Gone => PadEvent::Disconnected,
+        })
+    }
+
     impl GamepadBackend for GilrsBackend {
         fn poll_events(&mut self, out: &mut Vec<PadEvent>) {
             while let Some(ev) = self.gilrs.next_event() {
@@ -169,33 +206,10 @@ mod live {
                 if self.active != Some(ev.id) {
                     continue;
                 }
-                match ev.event {
-                    EventType::ButtonPressed(b, _) | EventType::ButtonReleased(b, _) => {
-                        let pressed = matches!(ev.event, EventType::ButtonPressed(..));
-                        if let Some(button) = button(b) {
-                            out.push(PadEvent::Button { button, pressed });
-                        } else if let Some(axis) = trigger(b) {
-                            out.push(PadEvent::Axis { axis, value: if pressed { 1.0 } else { 0.0 } });
-                        }
-                    }
-                    EventType::ButtonChanged(b, value, _) => {
-                        if let Some(axis) = trigger(b) {
-                            out.push(PadEvent::Axis { axis, value });
-                        }
-                    }
-                    EventType::AxisChanged(a, value, _) => match a {
-                        Axis::LeftStickX => out.push(PadEvent::Axis { axis: PadAxis::LeftX, value }),
-                        Axis::LeftStickY => out.push(PadEvent::Axis { axis: PadAxis::LeftY, value: -value }),
-                        Axis::RightStickX => out.push(PadEvent::Axis { axis: PadAxis::RightX, value }),
-                        Axis::RightStickY => out.push(PadEvent::Axis { axis: PadAxis::RightY, value: -value }),
-                        _ => {}
-                    },
-                    EventType::Disconnected => {
-                        self.active = None;
-                        out.push(PadEvent::Disconnected);
-                    }
-                    _ => {}
+                if matches!(ev.event, EventType::Disconnected) {
+                    self.active = None;
                 }
+                out.extend(told(ev.event).and_then(meant));
             }
         }
 
@@ -348,6 +362,10 @@ impl<B: GamepadBackend> GamepadLayer<B> {
 
     pub fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.backend.is_connected()
     }
 
     pub fn context(&self) -> PadContext {
@@ -575,6 +593,53 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
+    }
+
+    /// Everything between the system's own events and a step of the hero, without a pad.
+    #[cfg(all(feature = "world", windows))]
+    #[test]
+    fn the_systems_events_reach_the_hero() {
+        use crate::ui::pad_play::{PadPlay, Sight, Step};
+        use super::live::{Told, meant};
+        use gilrs::{Axis, Button};
+
+        let mut l = layer();
+        let mut play = PadPlay::default();
+        let sight = Sight { size: [1600., 1000.], cursor: [800., 400.], hero: Some([800., 500.]), monsters: vec![[950., 500.]], things: vec![[800., 300.]] };
+        let mut steps = |said: &[Told]| {
+            said.iter().filter_map(|&t| meant(t)).for_each(|event| l.backend_mut().push(event));
+            let frame = poll(&mut l, 0.02);
+            play.steps(&frame, false, &sight, 0.02)
+        };
+        // The stick away from the player walks up the screen.
+        assert_eq!(steps(&[Told::Axis(Axis::LeftStickY, 1.)]), [Step::Cursor([800., 300.]), Step::Walk(true)]);
+        assert_eq!(steps(&[Told::Axis(Axis::LeftStickY, 0.)]), [Step::Walk(false)]);
+
+        let buttons = [
+            Button::South, Button::East, Button::West, Button::North, Button::LeftTrigger, Button::RightTrigger, Button::Select, Button::Start,
+            Button::LeftThumb, Button::RightThumb, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight,
+            Button::LeftTrigger2, Button::RightTrigger2,
+        ];
+        let mut masks = std::collections::BTreeSet::new();
+        for button in buttons {
+            let mut l = layer();
+            l.backend_mut().push(meant(Told::Button(button, true)).unwrap());
+            let down = poll(&mut l, 0.02).state;
+            assert_eq!(down.buttons.count_ones(), 1, "{button:?}");
+            masks.insert(down.buttons);
+            l.backend_mut().push(meant(Told::Button(button, false)).unwrap());
+            assert_eq!(poll(&mut l, 0.02).state.buttons, 0, "{button:?}");
+        }
+        assert_eq!(masks.len(), 16, "no two buttons are the same");
+        // A trigger held halfway, and a pad that goes away with a button down.
+        let mut l = layer();
+        for said in [Told::Level(Button::RightTrigger2, 0.6), Told::Button(Button::South, true)] {
+            l.backend_mut().push(meant(said).unwrap());
+        }
+        let held = poll(&mut l, 0.02).state;
+        assert!(held.right_trigger > 0.4 && held.right_trigger < 0.8 && held.pressed(PadButton::South));
+        l.backend_mut().push(meant(Told::Gone).unwrap());
+        assert_eq!(poll(&mut l, 0.02).state, PadState::default());
     }
 
     #[test]

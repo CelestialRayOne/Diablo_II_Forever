@@ -65,7 +65,7 @@ mod spray_dump; // CPU dump of the Fallen death sprays and the Shaman flash
 mod terror_gpu;
 #[cfg(test)]
 mod critter_frames; // ui-critter: GPU frames of a critter taking off (before/after the drawn clip binding)
-pub use cast::{plan, Plan}; // Per-class plan for the client tests
+pub use cast::{plan, set_other_model, Plan}; // Per-class plan for the client tests
 /// The hero avatar's load started with the world open (`cast::ahead`).
 pub use cast::{ahead as avatar_ahead, AHEAD_ENV as AVATAR_AHEAD_ENV};
 
@@ -166,7 +166,9 @@ const SEED_WINDOWS: usize = 4;
 /// Maximum on-screen stamped windows seeded at open.
 /// Raised from 6 to 8 so a 7-window start frustum does not spill its 7th window onto frame 5
 /// (`D2R_SEED_ONSCREEN_MAX=6`: legacy cap of 6).
-const SEED_ONSCREEN_MAX: usize = 8;
+/// Now 2: a window holds 400 to 750 MB until its upload, which needs the device and the scene. The others are made
+/// while the first two upload, and the first frame came no later for it (17.4 s against 17.1 s with five seeds).
+const SEED_ONSCREEN_MAX: usize = 2;
 fn seed_onscreen_max() -> usize {
     static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *MAX.get_or_init(|| seed_onscreen_max_for(std::env::var("D2R_SEED_ONSCREEN_MAX").ok().as_deref()))
@@ -1263,7 +1265,8 @@ pub(super) fn release_device_caches() -> Result<(), String> {
     ]);
     #[cfg(not(feature = "map-shadow"))]
     let hair = Ok(());
-    crate::gpumem::forget(); // The memory report's device
+    // The memory report's device. The app's shared device lives on.
+    if !super::app_device::has_live_app_gpu() { crate::gpumem::forget(); }
     // The same for the caches that compare a view or hold one object per process: the grunge unit mask
     // (keyed by the scene depth view, which a same-plan reopen recreates with the same wgpu-core id, so the mask
     // drew into the closed instance's view: "Cannot get non-existent resource TextureViewId(1805,1)",
@@ -2430,6 +2433,9 @@ impl WorldFrameHost for WorldScene {
             self.cold_caches_released = true;
             Self::release_cold_caches();
         }
+        if self.cold_caches_released && self.frame % 300 == 0 {
+            crate::prepared::packaging::direct::DirectSession::release_shared_unused(std::time::Duration::from_secs(10));
+        }
         let telemetry = telemetry_from_frame_stats(&st, self.scene.light_sources.points.len());
         Ok(WorldFrame { frame: self.frame, settlement_sample, harrogath_scene, presented, visible: st.visible, missing: st.missing, telemetry })
     }
@@ -3518,11 +3524,11 @@ mod open_clock_tests {
 mod seed_onscreen_tests {
     #[test]
     fn seed_onscreen_max_parses_default_and_rollback() {
-        assert_eq!(super::seed_onscreen_max_for(None), 8);
+        assert_eq!(super::seed_onscreen_max_for(None), 2);
         assert_eq!(super::seed_onscreen_max_for(Some("6")), 6);
-        assert_eq!(super::seed_onscreen_max_for(Some("0")), 8);
+        assert_eq!(super::seed_onscreen_max_for(Some("0")), 2);
         assert_eq!(super::seed_onscreen_max_for(Some("99")), 16);
-        assert_eq!(super::seed_onscreen_max_for(Some("bad")), 8);
+        assert_eq!(super::seed_onscreen_max_for(Some("bad")), 2);
     }
 }
 

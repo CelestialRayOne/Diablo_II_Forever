@@ -141,13 +141,13 @@ impl PartyPresenter {
     }
 
     /// The join code and addresses beside the open screen. Returns their place.
-    pub fn draw_ways_in(&mut self, u: &mut Ui<'_>, read: impl FnOnce() -> Vec<d2r_ui::party_reach::Line>) -> Option<Rect> {
+    pub fn draw_ways_in(&mut self, u: &mut Ui<'_>, read: impl FnOnce() -> Vec<d2r_ui::party_reach::Line>, light: Option<&d2r_ui::party_reach::Light>) -> Option<Rect> {
         let panel = self.bounds(u)?;
         let ways = self.ways.get_or_insert_with(read);
         if ways.is_empty() {
             return None;
         }
-        let (place, copy) = self.reach.draw(u, panel, ways);
+        let (place, copy) = self.reach.draw(u, panel, ways, light);
         if let Some(text) = copy
             && let Err(e) = crate::loot::store::copy_text(&text)
         {

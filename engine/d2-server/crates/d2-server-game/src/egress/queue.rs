@@ -223,6 +223,11 @@ impl PacketQueue {
         self.nodes[node.0].load_complete
     }
 
+    /// The nodes that wait for dispatch.
+    pub(super) fn waiting(&self) -> usize {
+        std::iter::successors(self.head, |&i| self.nodes[i].next).take(self.nodes.len()).count()
+    }
+
     pub fn has_dispatch_head(&self) -> bool {
         self.head.is_some()
     }

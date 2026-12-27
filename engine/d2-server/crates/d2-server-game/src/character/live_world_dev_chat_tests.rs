@@ -877,3 +877,6 @@ fn a_mod_finds_what_it_kept_in_the_save_after_a_reload() {
     let seen = seen.lock().unwrap();
     assert!(seen.contains(&None) && seen.iter().flatten().any(|kept| kept.starts_with('i')), "{seen:?}");
 }
+
+#[path = "live_world_services_tests.rs"]
+mod services;

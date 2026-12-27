@@ -138,6 +138,8 @@ pub struct PointerSnapshot {
     pub units: Vec<PointerUnit>,
     /// Confirmed death lifetimes for corpse rows, included in snapshot equality.
     pub corpse_revisions: HashMap<ActorKey, u64>,
+    /// The pets whose hover shows the monster panel instead of a bare name ([`pet_panel`]).
+    pub panel_pets: std::collections::HashSet<ActorKey>,
     pub warlock_minions: HashMap<ActorKey, crate::world::SkillOwner>,
     pub objects: Vec<PickableObject>,
     /// Offered assignments allowed to use a verified hidden doorway this frame (record, shown mode).
@@ -572,6 +574,7 @@ impl PointerProducer {
         }
         now.capture_corpse_revisions(world);
         now.warlock_minions.clone_from(&self.warlock_minions);
+        let esr = crate::native_profile::data_profile().is_d2rloader();
         for unit in &mut now.units {
             let summoned = self.warlock_minions.contains_key(&unit.key);
             unit.allied_pet = summoned || friendly_pet(world, unit.key.id.0);
@@ -580,9 +583,13 @@ impl PointerProducer {
                 .map(|(assignment, _)| *assignment);
             if let Some(owner) = pet_owner(world, unit.key.id.0) {
                 unit.pet = true;
+                if world.pets.entries().iter().any(|pet| pet.pet == unit.key.id.0 && pet_panel(pet.pet_type, pet.monster_class, esr)) {
+                    now.panel_pets.insert(unit.key);
+                }
                 unit.hoverable &= pet_hover(hands, Some(owner) == world.player_id, same_party(world, owner));
             } else if summoned {
                 unit.pet = true;
+                now.panel_pets.insert(unit.key);
                 unit.hoverable &= hands.1 && world.hud.right_skill.map(crate::fixed_skills::base) == Some(381);
             }
         }
@@ -820,6 +827,12 @@ fn pet_owner(world: &ClientWorld, id: u32) -> Option<u32> {
 fn same_party(world: &ClientWorld, owner: u32) -> bool {
     let party = |id: u32| world.party.member(id).and_then(|m| m.party());
     world.player_id.and_then(party).is_some_and(|mine| party(owner) == Some(mine))
+}
+
+/// Whether a hovered pet shows the monster panel. D2R (0x1400c093a, 0x1400c0a4e) gives a hireling and the two
+/// Shadows (monstats 417 and 418) only their name, and every other summon the panel; ESR lifts the Shadows' exception.
+fn pet_panel(pet_type: u8, monster_class: u16, esr: bool) -> bool {
+    pet_type != d2_gs::hirelings::PET_TYPE_HIREABLE && (esr || !matches!(monster_class, 417 | 418))
 }
 
 /// Pet hover and pick rules (D2R parity unverified). Either selected skill can allow targeting.
@@ -1287,7 +1300,16 @@ fn multi_hit_exempt(monsters: &crate::monsters::MonsterRegistry, pets: &[d2_gs::
 
 #[cfg(test)]
 mod pet_hover_tests {
-    use super::pet_hover;
+    use super::{pet_hover, pet_panel};
+
+    #[test]
+    fn summons_show_the_monster_panel_and_hirelings_only_a_name() {
+        for esr in [false, true] {
+            assert!(!pet_panel(d2_gs::hirelings::PET_TYPE_HIREABLE, 338, esr));
+            assert!(pet_panel(3, 363, esr), "a skeleton");
+            assert_eq!([417, 418].map(|shadow| pet_panel(14, shadow, esr)), [esr; 2]);
+        }
+    }
     use crate::casts::FriendlyTargets;
 
     /// Authored skills.txt in the installed shape (row = `*Id`): 0 Attack (no flag),

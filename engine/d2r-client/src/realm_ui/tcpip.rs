@@ -29,6 +29,8 @@ pub(super) const PUBLIC_ID: &str = d2r_ui::options::store::online::ids::TCPIP_PU
 pub(super) const PORT_ID: &str = d2r_ui::options::store::online::ids::TCPIP_PORT;
 pub(super) const DESCRIPTION_ID: &str = d2r_ui::options::store::online::ids::TCPIP_DESCRIPTION;
 pub(super) const PASSWORD_ID: &str = d2r_ui::options::store::online::ids::TCPIP_PASSWORD;
+pub(super) const LIST_ID: &str = d2r_ui::options::store::online::ids::GAME_LIST;
+pub(super) const LISTED_ID: &str = d2r_ui::options::store::online::ids::LIST_GAME;
 /// The open-game port (d2-proto `d2_gs::open_game::GAME_PORT`).
 pub(super) const DEFAULT_PORT: u16 = d2_gs::open_game::GAME_PORT;
 /// How long d2-server may load its data before `ready` (the D2R data load reads the CASC tables).
@@ -169,11 +171,28 @@ pub(super) fn bring_password(password: &str, level: u8) {
     d2_gs::d2r_door::bring(d2_gs::d2r_door::Guest { password: password.into(), level: level.into() });
 }
 
+/// Whether the player wants their public games in the list. The address of the list is asked apart.
+pub(super) fn list_game() -> bool {
+    use d2r_ui::options::store::{get_bool, online::ids};
+    get_bool(ids::LIST_GAME) == Some(true)
+}
+
+/// Keeps the address of the game list.
+pub(super) fn keep_list(address: String) {
+    let Some(mut store) = d2r_ui::options::store::global().and_then(|store| store.write().ok()) else { return };
+    store.set(LIST_ID, address.into());
+    if let Err(e) = store.save() {
+        eprintln!("tcpip-ui: the address of the game list was not saved: {e}");
+    }
+}
+
 /// Keeps the host's answers for this and later public games.
-pub(super) fn keep_door(description: String, password: String) {
+pub(super) fn keep_door(description: String, password: String, list: String, listed: bool) {
     let Some(mut store) = d2r_ui::options::store::global().and_then(|store| store.write().ok()) else { return };
     store.set(DESCRIPTION_ID, description.into());
     store.set(PASSWORD_ID, password.into());
+    store.set(LIST_ID, list.into());
+    store.set(LISTED_ID, listed.into());
     if let Err(e) = store.save() {
         eprintln!("tcpip-ui: the description of the game was not saved: {e}");
     }

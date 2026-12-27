@@ -182,7 +182,7 @@ use d2r_ui::stash_panel::{GoldTransfer, StashEvent, StashFrame, StashLayout, Sta
 
 /// Inventory and Cube feedback styling is unresolved. Stash follows its original act palette separately.
 const PLACEMENT_FEEDBACK_STYLE: Option<d2r_ui::inventory::FeedbackStyle> = None;
-pub(crate) const IN_GAME_HELP: &str = "Commands: /g <msg>, /global on|off, /fps, /nopickup, /w <name> <msg>, /r <msg>, !overhead, /help";
+pub(crate) const IN_GAME_HELP: &str = "Commands: /g <msg>, /global on|off, /fps, /nopickup, /model <name>|off, /w <name> <msg>, /r <msg>, !overhead, /help";
 use d2r_ui::ui::{Input, Ui};
 use d2r_ui::vendor_panel::VendorInput;
 #[cfg(test)]
@@ -1904,8 +1904,7 @@ impl UiState {
             self.quest_layout.as_ref(),
             self.stash_layout.as_ref(),
         );
-        let refs: Vec<&str> = prefetch.iter().map(String::as_str).collect();
-        let _ = self.overlay.assets.prefetch_sheets(&refs);
+        prefetch_ui_sheets(&self.overlay.assets, prefetch);
         self.gold_layout = GoldDropLayout::load(&self.overlay.assets).ok();
         self.hireling.reload_layouts(&self.overlay.assets);
         self.ui.pets.reload_layout();
@@ -3761,6 +3760,15 @@ fn collect_ui_prefetch_sheets(
     merge_prefetch_sheet_lists(all)
 }
 
+/// Reads the HUD and the belt now, for the first frame of the world, and the panels once it shows.
+fn prefetch_ui_sheets(assets: &d2r_ui::assets::Assets, mut sheets: Vec<String>) {
+    let first = [d2r_ui::playtest_hud::Panel::sheet_files(assets), d2r_ui::belt_panel::sheet_files(assets)];
+    let first = merge_prefetch_sheet_lists(first.iter().map(|list| list.iter().map(String::as_str)));
+    let panels = sheets.split_off(first.len().min(sheets.len()));
+    let _ = assets.prefetch_sheets(&sheets.iter().map(String::as_str).collect::<Vec<_>>());
+    assets.prefetch_after_loading(panels);
+}
+
 #[cfg(all(windows, feature = "world"))]
 pub(crate) fn fit_initial_window(window: &Window) {
     initial_placement::fit_window(window);
@@ -4657,8 +4665,7 @@ impl App {
             quest_layout.as_ref(),
             stash_layout.as_ref(),
         );
-        let refs: Vec<&str> = prefetch.iter().map(String::as_str).collect();
-        let _ = overlay.assets.prefetch_sheets(&refs);
+        prefetch_ui_sheets(&overlay.assets, prefetch);
         crate::play::spawn_bin_table_prewarm();
         let gold_layout = GoldDropLayout::load(&overlay.assets)
             .map_err(|e| eprintln!("d2r-client presentation: drop gold layout not read: {e}"))
@@ -6354,11 +6361,12 @@ impl App {
         };
         let extra_items = match ui.inv_tabs.active() {
             d2r_ui::inventory_tabs::Tab::Page(page) if side_page_open => {
-                let views = ui.snapshot.extra_pages.as_deref().and_then(|pages| pages.iter().find(|(id, _)| *id == page)).map(|(_, views)| views.clone());
-                Some(extra_pages::PageItems::from_views(&pages_handle, page, views.unwrap_or_default()))
+                let views = ui.snapshot.extra_pages.as_ref().filter(|(id, _)| *id == page).map_or(&[][..], |(_, views)| views);
+                Some(extra_pages::PageItems::from_views(&pages_handle, page, views.iter().cloned()))
             }
             _ => None,
         };
+        pages_handle.set_open_page(extra_items.as_ref().map(|items| items.page));
         let extra_panel_items = extra_items.as_ref().map(|p| p.panel_items_for(ui_mode)).unwrap_or_default();
         let extra_visuals = extra_items.as_ref().map(|page| model::item_visuals(&page.items));
         let extra_fill = ui.panel.fills().map(|fills| fills.stored);
@@ -6376,6 +6384,7 @@ impl App {
         };
         let mod_overlays = &mut ui.mod_overlays;
         let inv_tabs = &mut ui.inv_tabs;
+        inv_tabs.modifiers = Some((item_ctrl, press_shift));
         inv_tabs.carried = held.as_ref().and_then(|item| item.size).or_else(|| {
             ui.panel.selected_item(&inventory).and_then(|id| inventory.items.iter().find(|i| i.id == id)).map(|i| i.size)
         });
@@ -7577,7 +7586,7 @@ impl App {
                         }
                     },
                 ));
-            // A hovered pet shows its name box, not the monster bar.
+            // A hovered hireling shows its name box, not the monster bar.
             // An hovered waypoint/object takes precedence over overlapping corpses/pets.
             let object_priority = has_object_title && crate::world_pointer::object_pick_fix_on();
             let pet_hover = !town_hover && !object_priority && label_hover.as_ref()
@@ -7805,7 +7814,7 @@ impl App {
                 local_party_row,
                 party_trace,
             );
-            if party.draw_ways_in(u, crate::own_games::ways_in).is_some_and(|r| r.contains(u.input.cursor)) {
+            if party.draw_ways_in(u, crate::own_games::ways_in, crate::own_games::reach::light().as_ref()).is_some_and(|r| r.contains(u.input.cursor)) {
                 over_panel = true;
             }
             // The player trade panel (left place) while the server keeps a trade page open.
@@ -8256,10 +8265,8 @@ impl App {
                 && let Some(label) = super::panels::bank_slot_label(code, u.assets)
             {
                 let count = stash.tabs.slot_count(code);
-                let mut lines = vec![item_tooltip::Line::new(label, Tint::Default)];
-                if count > 0 {
-                    lines.push(item_tooltip::Line::new(format!("Quantity: {count}"), Tint::Default));
-                }
+                let level = ui.snapshot.hud.attributes.get(&u16::from(model::stat::LEVEL)).copied();
+                let lines = bank_slot_lines(label, code, count.into(), tables, viewer_class, level, &u.assets.strings, &item_lookup);
                 let look = item_tooltip::Look::from_assets(u.assets);
                 let hints = material_upgrades::rules().filter(|_| count > 0).map_or_else(Vec::new, |rules| {
                     let size = super::panels::bank_item_size(code);
@@ -11001,6 +11008,23 @@ impl App {
         // The weapon swap cue on a server-confirmed set change.
         if let Some(cue) = ui.swap_cue.frame(ui.snapshot.weapon_set) {
             out.sounds.push(cue.to_owned());
+        }
+        if d2_mod::has_global_hooks() {
+            use crate::ui::mod_client_services::{Now, frame, sounds};
+            let now = Now {
+                size: [w, h],
+                pointer: ui.cursor,
+                focused: window_focused,
+                gamepad: ui.pad.device.layer.as_ref().is_some_and(|layer| layer.is_connected()),
+                panel_open: ui.overlay.screen != Screen::Closed || ui.has_open_game_panel(),
+            };
+            let assets = &ui.overlay.assets;
+            let done = frame(d2_mod::global_hooks(), &now, |key| assets.strings.get(key).cloned(), crate::loot::store::copy_text);
+            out.sounds.extend(done.sounds);
+            for line in done.lines {
+                ui.message_log.push_local(line, 4);
+            }
+            sounds(d2_mod::global_hooks(), &mut out.sounds);
         }
         // items: the inventory panel's local pick / put-back, for the item route's sounds.
         let carry = ui.panel.take_carry();
@@ -18104,6 +18128,7 @@ fn run_client_command(ui: &mut UiState, actions: &ActionSender, command: crate::
             }
             IN_GAME_HELP.to_owned()
         }
+        ClientCommand::HeroModel(words) => crate::mods::hero_models::command(&words),
         ClientCommand::SetPlayers(scaling) => {
             write_store_players_scaling(&ui.overlay.options.store, scaling);
             ui.last_difficulty_scaling = Some(scaling);
@@ -18865,6 +18890,35 @@ fn hover_facts_inner<'a>(
         properties: item_stat_lines::tooltip_lines(tables.item_stat_text(), &hover_property_lines_inner(h, tables, viewer, extended)),
         ..Default::default()
     }
+}
+
+/// The tooltip of a slot in the stash's gem, material and rune tabs. The game writes it with the ordinary item tooltip
+/// (0x1402ce716) but leaves out what using the item does; ESR shows that too.
+#[allow(clippy::too_many_arguments)]
+fn bank_slot_lines(
+    label: String, code: &str, count: u64, tables: &Tables, viewer_class: Option<&str>, viewer_level: Option<u32>,
+    ui_strings: &std::collections::HashMap<String, String>, item_lookup: &dyn Fn(&str) -> Option<String>,
+) -> Vec<item_tooltip::Line<'static>> {
+    let code = code.trim();
+    let hover = super::ItemHover { base_code: Some(code.to_owned()), ..Default::default() };
+    let lookup = |key: &str| {
+        item_lookup(key).or_else(|| ui_strings.get(key).cloned()).or_else(|| tables.weapon_rows.string(key))
+    };
+    let formula = |text: &str| tables.skill_desc.item_formula(tables.reader.as_deref()?.desc_inputs.as_ref()?, text);
+    let mut lines = vec![item_tooltip::Line::new(label, Tint::Default)];
+    if crate::native_profile::data_profile().is_d2rloader() {
+        lines.extend(tables.weapon_rows.spell_desc_line(&hover, viewer_class, &lookup, &formula).map(|text| item_tooltip::Line::new(text, Tint::Default)));
+    }
+    if count > 0 {
+        lines.push(item_tooltip::Line::new(format!("Quantity: {count}"), Tint::Default));
+    }
+    lines.extend(filler_desc_lines(&hover, tables, &lookup));
+    let facts = ItemFacts {
+        required_level: tables.weapon_rows.misc_level(code).map(|value| item_tooltip::Requirement { value, met: viewer_level.map(|level| i64::from(level) >= value) }),
+        ..Default::default()
+    };
+    lines.extend(facts.lines(item_lookup).into_iter().map(|line| item_tooltip::Line::new(line.text.into_owned(), line.tint)));
+    lines
 }
 
 fn set_roster_lines(

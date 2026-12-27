@@ -165,7 +165,7 @@ pub struct Snapshot {
     pub shared_negotiated: bool,
     pub shared_bank: Option<Arc<SharedBank>>,
     /// The local player's items on the `player-pages` extra pages, by page id, at bag cells; None: none known.
-    pub extra_pages: Option<Arc<[(u8, Vec<ItemView>)]>>,
+    pub extra_pages: Option<(u8, Arc<[ItemView]>)>,
     pub chronicle: Option<Arc<ChronicleView>>,
     pub stash_clicks: Option<Arc<[crate::inventory_actions::StashClick]>>,
     /// ui: the Horadric Cube, Some only while the game state owner holds the server's cube open (0x77 21,
@@ -1050,7 +1050,8 @@ impl ItemHover {
 // The classic decoder restores one poison count per packed wire triplet. Fixed socket rows use
 // one qualified poison triplet. Count before flattening the lists for the formatter.
 fn poison_stat(stat: &HoverStat) -> bool {
-    matches!(stat.id, 57..=59 | 101 | 229 | 283 | 326)
+    // ESR's row 283 has nothing to do with poison.
+    matches!(stat.id, 57..=59 | 101 | 229 | 326) || stat.id == 283 && !crate::native_profile::data_profile().is_d2rloader()
 }
 
 /// The poison sources of one list: 0 without poison, 1 for one complete packed triplet, `None` otherwise.

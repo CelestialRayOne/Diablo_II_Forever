@@ -314,8 +314,8 @@ pub struct HairGroup {
 pub struct HairMesh {
     pub(crate) sets: Option<preview_sets::MaterialSets>,
     pub name: String,
-    pub raw28: Vec<u8>,
-    pub indices: Vec<u32>,
+    pub raw28: Arc<[u8]>,
+    pub indices: Arc<[u32]>,
     pub palette: Vec<u32>,
     pub groups: Vec<HairGroup>,
     pub raw_facts: Value,
@@ -810,10 +810,11 @@ struct SharedHairMesh {
 /// created, so every unit of a kind shares one copy (`Arc`) and it can be created off the frame thread.
 #[cfg(feature = "map-shadow")]
 pub struct HairShared {
-    dvs: crate::precise_stage::StagePayload,
-    dfs: crate::precise_stage::StagePayload,
-    ovs: crate::precise_stage::StagePayload,
-    ofs: crate::precise_stage::StagePayload,
+    /// What the binds need of each program; the parsed programs themselves (80 MB) are only used to make the pipelines.
+    dvs: Vec<crate::precise_stage::ReceiptBinding>,
+    dfs: Vec<crate::precise_stage::ReceiptBinding>,
+    ovs: Vec<crate::precise_stage::ReceiptBinding>,
+    ofs: Vec<crate::precise_stage::ReceiptBinding>,
     wvs_bindings: Vec<crate::precise_stage::ReceiptBinding>,
     wfs_bindings: Vec<crate::precise_stage::ReceiptBinding>,
     dobj: crate::precise_stage::PreciseLayoutObjects,
@@ -1074,10 +1075,10 @@ impl HairShared {
         let weighted_fragment = wmods.as_ref().map(|m| m.fragment.summary()).ok();
         let weighted_err = if weighted_pipeline.is_some() { String::new() } else { wmods.err().unwrap_or_else(|| "pipeline not created".into()) };
         Ok(Self {
-            dvs,
-            dfs,
-            ovs,
-            ofs,
+            dvs: dvs.bindings().to_vec(),
+            dfs: dfs.bindings().to_vec(),
+            ovs: ovs.bindings().to_vec(),
+            ofs: ofs.bindings().to_vec(),
             wvs_bindings,
             wfs_bindings,
             dobj,
@@ -1280,8 +1281,8 @@ impl HairGpu {
                 }
                 Ok(device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hair VS"), layout, entries: &e }))
             };
-            let vs_depth = vs_group(&dobj.bind_group_layouts[0], dvs.bindings())?;
-            let vs_opaque = vs_group(&oobj.bind_group_layouts[0], ovs.bindings())?;
+            let vs_depth = vs_group(&dobj.bind_group_layouts[0], dvs)?;
+            let vs_opaque = vs_group(&oobj.bind_group_layouts[0], ovs)?;
             let vs_weighted = match (wobj, weighted_pipeline.is_some()) {
                 (Some(o), true) => Some(vs_group(&o.bind_group_layouts[0], wvs_bindings)?),
                 _ => None,
@@ -1334,8 +1335,8 @@ impl HairGpu {
                     Ok(e)
                 };
                 let ps_group = |layout: &wgpu::BindGroupLayout, bindings: &[ps::ReceiptBinding]| -> Result<wgpu::BindGroup> { res_group(device, layout, &ps_entries(bindings)?, None, "hair PS") };
-                let ps_depth = ps_group(&dobj.bind_group_layouts[1], dfs.bindings())?;
-                let ps_opaque = ps_group(&oobj.bind_group_layouts[1], ofs.bindings())?;
+                let ps_depth = ps_group(&dobj.bind_group_layouts[1], dfs)?;
+                let ps_opaque = ps_group(&oobj.bind_group_layouts[1], ofs)?;
                 let ps_weighted = if weighted_pipeline.is_some() { Some(ps_entries(wfs_bindings)?) } else { None };
                 bound.push(json!({"mesh": m.name, "first": g.first_index, "count": g.index_count, "maps": g.maps, "reflectance": g.material.reflectance, "values": g.material.values}));
                 draws.push(HairDraw { active: true, first: g.first_index, count: g.index_count, ps_depth, ps_opaque, ps_weighted });
@@ -1352,7 +1353,7 @@ impl HairGpu {
             return Err(bad(format!("hair pipeline/bind validation: {e}")));
         }
         let list = |b: &[ps::ReceiptBinding]| -> Vec<Value> { b.iter().map(|r| json!({"group": r.group, "binding": r.binding, "kind": format!("{:?}", r.kind)})).collect() };
-        let bound_regs: Vec<u32> = ofs.bindings().iter().filter(|r| matches!(r.kind, ps::BindingKind::Texture { .. })).map(|r| r.binding - 32).collect();
+        let bound_regs: Vec<u32> = ofs.iter().filter(|r| matches!(r.kind, ps::BindingKind::Texture { .. })).map(|r| r.binding - 32).collect();
         let nulls: Vec<Value> = NULL_GLOBALS
             .iter()
             .map(|(t, why)| {
@@ -1365,7 +1366,7 @@ impl HairGpu {
         let receipt = json!({
             "programs": programs.receipt,
             "pipelines": sh.pipelines_receipt,
-            "bindings": {"depth_vs": list(dvs.bindings()), "depth_ps": list(dfs.bindings()), "opaque_vs": list(ovs.bindings()), "opaque_ps": list(ofs.bindings())},
+            "bindings": {"depth_vs": list(dvs), "depth_ps": list(dfs), "opaque_vs": list(ovs), "opaque_ps": list(ofs)},
             "samplers": sh.sampler_facts,
             "reflectance": sh.volume_facts,
             "reflectance_cache": "one volume per reflectance path, first material in mesh order (original cache order unresolved); compute SRV = one source mip per dispatch (compute native verification)",

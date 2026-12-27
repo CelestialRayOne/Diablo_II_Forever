@@ -40,6 +40,14 @@ pub const ENV: &str = "D2R_CLIENT_AVATAR";
 /// Classic class id of the Sorceress (0x59 assignment; D2MOO `D2C_PlayerClasses`).
 pub const SORCERESS: u8 = 1;
 
+static OTHER_MODEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the own hero wears another model. The Sorceress is then drawn as the other classes are. Set before the world
+/// opens: a world keeps the way it draws its hero.
+pub fn set_other_model(on: bool) {
+    OTHER_MODEL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The hero the connected hero sample draws (`Scene::sample_connected_hero`): none while the Avatars avatar
 /// draws the Sorceress.
 pub(super) fn hero_sample(hero: Option<LocalHero>, avatar_resident: bool) -> Option<LocalHero> {
@@ -96,7 +104,7 @@ pub(super) fn all_caster_fcr_cadence_on() -> bool {
 
 /// Whether the client host draws the local player (default on).
 pub fn on() -> bool {
-    std::env::var(ENV).map_or(true, |v| v.trim() != "0")
+    !OTHER_MODEL.load(std::sync::atomic::Ordering::Relaxed) && std::env::var(ENV).map_or(true, |v| v.trim() != "0")
 }
 
 use crate::host_kind::CATALOGUE;

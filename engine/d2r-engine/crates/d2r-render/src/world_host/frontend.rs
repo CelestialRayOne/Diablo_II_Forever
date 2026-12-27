@@ -2724,6 +2724,7 @@ impl FrontendScene {
         self.close_with_status(super::scene_workers::outcomes([
             previous, matched.then_some(()).ok_or_else(|| "Stage reservation serial or owner changed".into())
         ]))?;
+        retained.release_uploads();
         identity.ok_or_else(|| "live Stage had no app device ticket".into())
     }
 

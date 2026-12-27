@@ -140,7 +140,7 @@ fn compact_record(code: &[u8; 4], x: u8, y: u8, page: u8, stack: Option<u32>) ->
         format: 2,
         mode: 0,
         ground: None,
-        stored: Some(StoredPos { body_loc: 0, x, y, page }),
+        stored: Some(StoredPos { x, y, page, ..Default::default() }),
         compact: Some(CompactBody {
             ear: None,
             coded: Some(CompactCoded { code: u32::from_le_bytes(*code), gold: None, quest_difficulty: None }),

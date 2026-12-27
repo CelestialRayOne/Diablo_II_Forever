@@ -36,12 +36,12 @@ pub const MAX_CONTROL_FRAME_LEN: usize = 65_536;
 pub const CONTROL_CHANNEL_BOUND: usize = 256;
 
 pub const MAGIC_SAVE_GROUP: [u8; 4] = *b"D2SG";
-pub const MAX_SAVE_GROUP_LEN: usize = 16 * 1024 * 1024 + 64 * 1024;
+pub const MAX_SAVE_GROUP_LEN: usize = 128 * 1024 * 1024 + 64 * 1024;
 pub const MAGIC_JOURNAL: [u8; 4] = *b"D2JR";
 pub const MAX_JOURNAL_LEN: usize = 1024 * 1024;
 pub const MAGIC_SEAT_RECORD: [u8; 4] = *b"D2SR";
-pub const MAX_SEAT_RECORD_LEN: usize = 2 * 1024 * 1024 + 1024;
-pub const MAX_IMAGE_LEN: usize = 1024 * 1024;
+pub const MAX_SEAT_RECORD_LEN: usize = 16 * 1024 * 1024 + 1024;
+pub const MAX_IMAGE_LEN: usize = 8 * 1024 * 1024;
 
 pub const HEARTBEAT_INTERVAL_MS: u32 = 2_000;
 pub const REMOTE_LEASE_TTL_MS: u32 = 30_000;

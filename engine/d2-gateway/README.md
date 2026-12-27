@@ -162,6 +162,17 @@ Every command is recorded in the authority journal and survives a restore.
 of the year 9999. It cannot read a journal that contains a `hosting` command, and it knows no blocks, so after the
 first `hosting revoke` or `hosting restore` do not roll back without a database and journal backup from before it.
 
+## Public game list
+
+`d2-gateway game-list --bind 0.0.0.0:6114` keeps a list of hosted games. It needs no realm and no
+store, and nothing runs unless it is started. A host names the list in its client and decides there
+whether its games appear; the list shows the address the host came from. It also tells a host whether
+its game can be reached from outside.
+
+Questions and answers are one line of JSON each (`d2_mod::game_list`). The service connects back
+only to the address that asked, limits sizes, rates and games per address, and drops a game that is
+not renewed for 150 seconds.
+
 ## Scope and trust
 
 - Use only a trusted machine and private network. The internal store endpoint

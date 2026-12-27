@@ -142,7 +142,7 @@ impl Namespace {
     pub(crate) const fn save_lengths(self) -> std::ops::Range<usize> {
         match self {
             Self::Legacy => 0x30..0x4000,
-            Self::Native34 => 1..1_048_576,
+            Self::Native34 => 1..8_388_608,
         }
     }
 
@@ -710,7 +710,7 @@ mod tests {
             (Namespace::Legacy, 47),
             (Namespace::Legacy, 16_384),
             (Namespace::Native34, 0),
-            (Namespace::Native34, 1_048_576),
+            (Namespace::Native34, 8_388_608),
         ] {
             let records = Db::from([(data.to_vec(), Value::Blob(vec![0; len]))]);
             let mut engine = Engine::new(Storage::Memory(records), namespace);
@@ -785,7 +785,7 @@ mod tests {
         let keys = BTreeSet::from([&image, &version]);
         assert!(keys.iter().all(|key| persistent(key)));
         let expected = Db::from([
-            (image.clone(), Value::Blob(vec![5; 1_048_575])),
+            (image.clone(), Value::Blob(vec![5; 8_388_607])),
             (version.clone(), Value::Blob(b"1".to_vec())),
         ]);
         engine

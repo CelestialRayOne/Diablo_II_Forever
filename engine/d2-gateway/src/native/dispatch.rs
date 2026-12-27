@@ -316,7 +316,7 @@ mod tests {
         ] {
             for (namespace, min, max) in [
                 (Namespace::Legacy, 48, 16_383),
-                (Namespace::Native34, 1, 1_048_575),
+                (Namespace::Native34, 1, 8_388_607),
             ] {
                 for len in [min, max] {
                     for slot in slots.clone() {
@@ -507,14 +507,14 @@ mod tests {
         let native = Namespace::Native34;
         for sale in [false, true] {
             let mut cmd = pair_save(sale);
-            cmd[11..15].fill(vec![7; 1_048_575]);
+            cmd[11..15].fill(vec![7; 8_388_607]);
             assert_eq!(
                 resp::command(&mut frame(cmd.len(), &cmd).as_slice(), native).unwrap(),
                 cmd
             );
             cmd[11..15].fill(vec![1]);
             for slot in 11..15 {
-                for len in [0, 1_048_576] {
+                for len in [0, 8_388_608] {
                     rejects_header(native, cmd.len(), &cmd[..slot], len);
                     cmd[slot].resize(len, 0);
                     assert_eq!(

@@ -282,6 +282,18 @@ fn use_every_skill(class: usize) {
             CastTarget::Unit { unit_type: 1, unit_id: enemies[0] }
         };
         player.wait(300);
+        if skill.text("range") == "h2h" {
+            // The client walks up to its target before it strikes.
+            for _ in 0..4 {
+                let (at, foe) = (player.at(), player.debug(json!({"op": "monster", "guid": enemies[0]})));
+                let foe = (foe["x"].as_i64().unwrap(), foe["y"].as_i64().unwrap());
+                if (foe.0 - at.0 as i64).abs().max((foe.1 - at.1 as i64).abs()) <= 3 {
+                    break;
+                }
+                player.wire.send(ClientMessage::Move(d2_gs::movement::MoveCommand::Walk(d2_gs::d2gs::Position { x: foe.0 as _, y: foe.1 as _ })));
+                player.wait(900);
+            }
+        }
         let (x, y) = player.at();
         player.steps();
         player.wire.seen.clear();
@@ -304,6 +316,14 @@ fn use_every_skill(class: usize) {
         player.cast(skill.id, again, 1200);
         player.wait(1300);
         steps.extend(player.steps());
+        if skill.text("srvdofunc") == "43" {
+            // The webs scatter by the target's x alone: one place may miss everybody, however often it is cast there.
+            for dx in [1, 2, 3, 5, 6] {
+                player.cast(skill.id, CastTarget::Point { x: x + dx, y }, 1200);
+                player.wait(1300);
+                steps.extend(player.steps());
+            }
+        }
         let of_enemies: Vec<_> = enemies.iter().map(|guid| format!("1:{guid}")).collect();
         // What the skill's row promises: a missile, a state or a unit of its own, else damage.
         let at = |names: &[String], column: &str| {
@@ -439,10 +459,7 @@ fn mercenaries_fight(act: usize) {
         player.wire.raw(&[0x61, HANDS[0] as u8, 0]);
         player.wait(500);
         let mut steps = Vec::new();
-        for (dx, dy) in [(4, 0), (6, 1), (5, -2), (-4, 2)] {
-            let guid = player.guid(json!({"op": "spawn-monster", "class": ZOMBIE, "dx": dx, "dy": dy}));
-            player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
-        }
+        let mut zombies = Vec::new();
         let number = |rows: &[BTreeMap<String, String>], key: &str, name: &str| {
             rows.iter().position(|row| !name.is_empty() && row[key].eq_ignore_ascii_case(name)).map(|at| at.to_string())
         };
@@ -455,7 +472,21 @@ fn mercenaries_fight(act: usize) {
                 (name.clone(), skill["*Id"].clone(), shot.to_vec(), state.to_vec())
             })
             .collect();
-        for _ in 0..60 {
+        for round in 0..60 {
+            // A skill on the ground needs free ground (the exe's 0x140434e90): new monsters elsewhere, now and then.
+            if round % 10 == 0 {
+                for guid in zombies.drain(..) {
+                    let _ = player.control.debug_quietly(json!({"op": "kill", "name": player.name, "guid": guid}));
+                }
+                let turn = round / 10;
+                for (dx, dy) in [(4, 0), (6, 1), (5, -2), (-4, 2)] {
+                    let (dx, dy) = if turn % 2 == 0 { (dx, dy) } else { (-dy, dx) };
+                    let (dx, dy) = if turn % 4 < 2 { (dx, dy) } else { (-dx, -dy) };
+                    let guid = player.guid(json!({"op": "spawn-monster", "class": ZOMBIE, "dx": dx, "dy": dy}));
+                    player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
+                    zombies.push(guid);
+                }
+            }
             player.wait(1500);
             player.refill();
             steps.extend(player.steps());

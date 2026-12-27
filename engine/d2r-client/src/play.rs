@@ -10942,10 +10942,11 @@ impl PlayNetwork {
                 let ping_ms = net.movement.round_trip_ms();
                 let (corrections, silent_s) = (net.movement.corrections(), net.movement.silent_s(net.started.elapsed().as_millis() as u64));
                 let cooling = net.item_cooldowns.items(&world.items, |stat| world.hud.attributes.get(&stat).copied().unwrap_or(0), Instant::now());
+                let open_page = crate::mods::player_pages_handle().open_page();
                 let key = (
                     (resistance_totals, (stat_totals.clone(), cooling.clone()), defense_total, vital_maxima, vital_max_stamina_q8, attack_ratings, (attack_damages, sheet_hands)),
                     (hud.clone(), fury_form.as_ref().map(|form| form.ordinal), requirement_totals),
-                    (world.items.revision(), confirmed_cursor, net.inventory.targeting(), net.inventory.targeting_cursor(), player_states.clone()), // + states + R51 targeting key
+                    ((world.items.revision(), open_page), confirmed_cursor, net.inventory.targeting(), net.inventory.targeting_cursor(), player_states.clone()), // + states + R51 targeting key
                     (weapon_set, weapon_skills),
                     (max_gold_drop, stat_point_offers),
                     skills.clone(),
@@ -10966,7 +10967,7 @@ impl PlayNetwork {
                         crate::inventory_actions::BagBirth::read(player, item)
                     }).collect());
                     let belt = world.items.belt_view();
-                    let extra_pages = Some(world.items.extra_page_views()).filter(|pages| !pages.is_empty()).map(Arc::from);
+                    let extra_pages = open_page.map(|page| (page, Arc::from(world.items.extra_page_views(page))));
                     // The change key covers the hud, item revision, stat totals and active hireling;
                     // the price wire's header facts (affixes, item format) change with the same item packets.
                     let item_requirements = net.requirement_views.publish_with_totals(
@@ -11123,7 +11124,11 @@ impl PlayNetwork {
                         })),
                         movement: Some(net.movement.with_settlement_observation(movement_view)),
                         others: Some(others_view),
-                        local_worn: world.player_id.map(|id| movement::others::worn_of(&world.items, id)),
+                        local_worn: world.player_id.map(|id| {
+                            let mut worn = movement::others::worn_of(&world.items, id);
+                            crate::mods::hero_models::dress(&mut worn, crate::mods::hero_models::own());
+                            worn
+                        }),
                         item_requirements,
                         // Identified town NPCs for the non-combat pointer path (`crate::npc_pick`); empty outside town.
                         town_npcs,
@@ -11883,7 +11888,6 @@ mod melee_hold_tests {
             let logon = GameLogon { game_hash: 0, game_token: 0, character_class: 3, locale: 0, character_name: "Pal".into() };
             let session = Session::connect(addr, &logon, timeout).unwrap();
             let peer = server.join().unwrap();
-            peer.set_nonblocking(true).unwrap();
 
             let mut world = ClientWorld::new("Pal");
             world.monsters = crate::monsters::MonsterRegistry::new(Some(monster_catalog()));
@@ -12084,14 +12088,17 @@ mod melee_hold_tests {
         }
 
         fn drain_opcodes(&mut self) -> Vec<u8> {
+            // A walk to nowhere marks the end: everything written before it has arrived when it is read.
+            const END: [u8; 5] = [0x01, 0xfe, 0xff, 0xfe, 0xff];
+            self.net.session.send_move(&d2_gs::movement::MoveCommand::Walk(Position { x: 0xfffe, y: 0xfffe })).unwrap();
             let mut buf = [0u8; 512];
             let mut raw = Vec::new();
-            while let Ok(n) = self.peer.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
+            while !raw.ends_with(&END) {
+                let n = self.peer.read(&mut buf).expect("the end mark arrives");
+                assert_ne!(n, 0, "the connection ended");
                 raw.extend_from_slice(&buf[..n]);
             }
+            raw.truncate(raw.len() - END.len());
             let mut ops = Vec::new();
             let mut i = 0;
             while i < raw.len() {

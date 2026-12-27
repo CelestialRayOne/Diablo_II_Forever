@@ -315,7 +315,7 @@ pub fn get(store: SocketAddr, key: &str) -> Vec<u8> {
 
 pub fn native_save(store: SocketAddr, key: &str) -> Vec<u8> {
     // Match the native profile's exclusive upper bound for character images.
-    get_bounded(store, key, 1_048_576)
+    get_bounded(store, key, 8_388_608)
 }
 
 fn get_bounded(store: SocketAddr, key: &str, limit: usize) -> Vec<u8> {

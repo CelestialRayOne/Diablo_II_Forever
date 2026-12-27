@@ -297,7 +297,7 @@ mod tests {
             (Namespace::Legacy, 47),
             (Namespace::Legacy, 16_384),
             (Namespace::Native34, 0),
-            (Namespace::Native34, 1_048_576),
+            (Namespace::Native34, 8_388_608),
         ] {
             db.insert(DATA.to_vec(), Value::Blob(vec![0; len]));
             assert_eq!(snapshot(&mut db, &keys, &args, namespace)?, hidden);

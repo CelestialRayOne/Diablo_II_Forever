@@ -678,3 +678,27 @@ fn esr_data_uber_rewards_roll_what_their_rows_say() {
         assert!(seen.is_empty(), "{name} has more: {seen:?}");
     }
 }
+
+/// Property function 25 draws one of the stats of the property its parameter names.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_every_property_function_is_known_and_one_stat_is_drawn() {
+    let tables = &DATA.tables;
+    for (code, row) in tables.affix.properties.iter().enumerate() {
+        for k in 0..7 {
+            assert!(matches!(row.func(k), 0..=25 | 36), "property {code} function {}", row.func(k));
+        }
+    }
+    let code = tables.property_by_code("extra-skill-dmg%-rand").unwrap();
+    let modifier = d2_tables::ascendancies::Modifier { code: "affix-rand".into(), param: code, min: 5, max: 9 };
+    let named: std::collections::BTreeSet<_> = (0..7).map(|k| tables.affix.properties[code as usize].stat(k)).filter(|&id| id as i16 > 0).collect();
+    let mut drawn = std::collections::BTreeSet::new();
+    for seed in 1..200 {
+        let stats = super::affix::modifier_stats(tables, std::slice::from_ref(&modifier), crate::seed::Seed::from_words(seed, 666));
+        let [(key, value)] = stats[..] else { panic!("{stats:?}") };
+        assert!((5..=9).contains(&value) && named.contains(&(key.stat() as u16)), "{key:?} {value}");
+        drawn.insert(key.stat() as u16);
+    }
+    assert_eq!(drawn, named);
+    assert!(named.len() >= 5);
+}

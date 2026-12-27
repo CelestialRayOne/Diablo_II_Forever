@@ -3536,6 +3536,16 @@ impl Ctx<'_> {
     /// Point launch (flags 0x21) assigns a GUID and uses one game draw for the seed. Set velocity,
     /// range and activation before damage stats and pierce.
     pub(crate) fn creating_missile(&mut self, player: UnitId, args: &MissileArgs) -> Option<u32> {
+        let asked = crate::mod_hooks::ask(crate::mod_hooks::MISSILE_MADE, || {
+            serde_json::json!({ "owner": [self.u(player).kind, self.u(player).guid], "missile": args.id, "skill": args.skill, "level": args.level, "x": args.aim.0, "y": args.aim.1 })
+        })?;
+        let asked = |key, own| crate::mod_hooks::whole(&asked, key, own);
+        let args = &MissileArgs {
+            id: usize::try_from(asked("missile", args.id as i32)).unwrap_or(args.id),
+            level: asked("level", args.level),
+            aim: (asked("x", args.aim.0), asked("y", args.aim.1)),
+            ..*args
+        };
         self.in_cast(player, args.skill, Some(args.level), false, |ctx| ctx.create_missile(player, args))
     }
 

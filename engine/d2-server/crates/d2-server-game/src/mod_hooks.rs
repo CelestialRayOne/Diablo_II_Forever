@@ -105,6 +105,57 @@ define_hooks! {
 /// Complete catalog of server-authoritative gameplay hook IDs exported by `d2-server`.
 pub const SERVER_HOOK_IDS: &[&str] = HOOK_IDS;
 
+// Hooks with a JSON object as payload. Units are `[kind, id]`. A mod may write another number into the fields named
+// here, and `Cancel` stops what was about to happen.
+
+/// `attacker`, `defender`, `chance` (percent, writable). Cancel: it misses.
+pub const HIT_ROLL: &str = "server.hit.roll";
+/// `from`, `unit`, `state`, `frames` (writable), `stat`, `value` (writable). Cancel: the state is not given.
+pub const STATE_GIVEN: &str = "server.state.given";
+/// `unit`, `skill`, `mana` (1/256 points, writable). Cancel: it is free.
+pub const SKILL_COST: &str = "server.skill.cost";
+/// `owner`, `skill`, and writable `missile`, `level`, `x`, `y`. Cancel: nothing is launched.
+pub const MISSILE_MADE: &str = "server.missile.made";
+/// `item`, `item_class`, `quality`, `npc_class`, `deal` (0 buy, 1 sell, 2 gamble, 3 repair), `price` (writable).
+pub const VENDOR_PRICE: &str = "server.vendor.price";
+/// `player`, `object`, `class`. Cancel: the object stays as it is.
+pub const OBJECT_USED: &str = "server.object.used";
+/// `player`, `npc`, `npc_class`, `service`. Cancel: the service is refused.
+pub const NPC_SERVICE: &str = "server.npc.service";
+/// A monster was made: what `unit` answers in `live_world_services`.
+pub const MONSTER_MADE: &str = "server.monster.made";
+/// `frame` and `events`, what happened in it; see `live_world_trace`.
+pub const EVENTS: &str = "server.events";
+
+/// Whether a mod listens to `hook`.
+#[inline]
+pub(crate) fn heard(hook: &str) -> bool {
+    d2_mod::has_global_hooks() && d2_mod::global_hooks().has_hooks(hook)
+}
+
+/// Shows `payload` to the mods that listen and returns it with their changes; `None` when one stopped it.
+/// Without a listener the payload is not even made.
+#[inline]
+pub(crate) fn ask(hook: &str, payload: impl FnOnce() -> serde_json::Value) -> Option<serde_json::Value> {
+    if !heard(hook) {
+        return Some(serde_json::Value::Null);
+    }
+    let mut payload = payload();
+    let report = d2_mod::global_hooks().dispatch_json(hook, &mut payload);
+    log_errors(&report);
+    (!report.cancelled).then_some(payload)
+}
+
+/// Tells the mods that listen.
+pub(crate) fn tell(hook: &str, payload: serde_json::Value) {
+    ask(hook, || payload);
+}
+
+/// The number under `key` of what [`ask`] returned, or `own` where nobody wrote one.
+pub(crate) fn whole(asked: &serde_json::Value, key: &str, own: i32) -> i32 {
+    asked.get(key).and_then(serde_json::Value::as_i64).map_or(own, |value| value.clamp(i32::MIN.into(), i32::MAX.into()) as i32)
+}
+
 fn log_errors(report: &DispatchReport) {
     for err in &report.errors {
         eprintln!(

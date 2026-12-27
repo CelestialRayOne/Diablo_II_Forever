@@ -1394,6 +1394,7 @@ pub fn encode_item_bits(item: &DecodedItem, tables: &dyn SaveTables) -> Result<V
                 x,
                 y,
                 page,
+                further: None,
             }),
         ),
     };

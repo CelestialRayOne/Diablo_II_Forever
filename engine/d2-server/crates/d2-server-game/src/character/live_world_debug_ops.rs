@@ -32,7 +32,7 @@
 use serde_json::{Map, Value};
 
 use crate::builtins::dev_menu::SocketPlan;
-use crate::character::live_world::{DebugCommand, DebugReply, DebugValue};
+use super::{DebugCommand, DebugReply, DebugValue};
 
 const QUALITY_NAMES: [&str; 8] = [
     "low", "normal", "superior", "magic", "set", "rare", "unique", "crafted",
@@ -45,7 +45,7 @@ const MAX_CORPSE_SPAWN_COUNT: u32 = 64;
 const MAX_SOCKETS: u32 = 6;
 
 /// The player name and the operation of a `debug` command.
-pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugCommand), String> {
+pub fn parse(command: &Map<String, Value>) -> Result<(String, DebugCommand), String> {
     let op = command
         .get("op")
         .and_then(Value::as_str)
@@ -55,6 +55,11 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
         .ok_or("debug requires name: a character in the game")?;
+    Ok((name.to_owned(), operation(op, command)?))
+}
+
+/// The operation `op` with the fields of `command`.
+pub fn operation(op: &str, command: &Map<String, Value>) -> Result<DebugCommand, String> {
     let whole = |key: &str, default: Option<i32>| -> Result<i32, String> {
         match command.get(key) {
             None | Some(Value::Null) => default.ok_or_else(|| format!("{op} requires {key}")),
@@ -81,7 +86,7 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
         }
     };
     let life = command.get("life").and_then(Value::as_i64).and_then(|life| i32::try_from(life).ok());
-    let operation = match op {
+    Ok(match op {
         "spawn-monster" => DebugCommand::SpawnMonster {
             class: at_least_zero("class", None)?,
             offset: [whole("dx", Some(0))?, whole("dy", Some(0))?],
@@ -147,8 +152,7 @@ pub(crate) fn parse(command: &Map<String, Value>) -> Result<(String, DebugComman
         "items" => DebugCommand::Items,
         "quests" => DebugCommand::Quests,
         other => return Err(format!("unknown debug op {other:?}")),
-    };
-    Ok((name.to_owned(), operation))
+    })
 }
 
 fn socket_count(count: i32) -> Result<u32, String> {
@@ -212,7 +216,7 @@ fn quality(quality: Option<&Value>) -> Result<u8, String> {
 }
 
 /// The fields a `debug` event carries for a command's result.
-pub(crate) fn fields(reply: DebugReply) -> Map<String, Value> {
+pub fn fields(reply: DebugReply) -> Map<String, Value> {
     reply
         .into_iter()
         .map(|(key, value)| {

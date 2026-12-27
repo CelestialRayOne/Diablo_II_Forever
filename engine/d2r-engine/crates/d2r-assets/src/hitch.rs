@@ -192,17 +192,22 @@ mod tests {
             let _s = span("measured span");
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
-        let (recs, dropped) = take();
-        assert_eq!(dropped, 0);
+        // Other tests of this process record spans too, and a busy machine makes the measured one longer.
+        const OWN: [&str; 4] = ["long frame-thread call", "short call", "background prepare", "measured span"];
+        let own = || take().0.into_iter().filter(|r| OWN.contains(&r.what.as_ref())).collect::<Vec<_>>();
+        let recs = own();
+        let measured = recs.iter().find(|r| r.what == "measured span").unwrap();
+        assert!(measured.ms >= 3.0 && measured.frame_thread);
         let names: Vec<&str> = recs.iter().map(|r| r.what.as_ref()).collect();
         assert!(names.contains(&"long frame-thread call") && names.contains(&"background prepare") && names.contains(&"measured span"), "{names:?}");
         assert!(!names.contains(&"short call"));
         let bg = recs.iter().find(|r| r.what == "background prepare").unwrap();
         assert!(!bg.frame_thread && bg.thread == "worker");
+        let recs: Vec<_> = recs.into_iter().filter(|r| r.what != "measured span").collect();
         let s = summary(&recs, 4);
         assert!(s.starts_with("frame thread: long frame-thread call 12.5 ms"), "{s}");
         assert!(s.contains("other threads: background prepare 30.0 ms [worker]"), "{s}");
-        assert!(take().0.is_empty());
+        assert!(own().is_empty());
     }
 
     /// With a cycle rate set, a span prints its thread CPU time next to its wall time.

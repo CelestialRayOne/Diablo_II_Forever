@@ -387,6 +387,7 @@ impl VariationSite {
         }
     }
 }
+static ROOTS: Mutex<Vec<(std::path::PathBuf, ExpansionCache)>> = Mutex::new(Vec::new());
 /// Expansion cache shareable between readers and threads (928): one expansion per
 /// definition name for every piece of a producer (the same result a single reader
 /// reused across pieces gives; definitions are immutable original data). 928b: the
@@ -400,7 +401,6 @@ impl ExpansionCache {
     /// of the process, or the world after the character select scene, finds the definitions the first one expanded
     /// instead of reading, parsing and expanding the same files again.
     pub fn of_root(root: &std::path::Path) -> Self {
-        static ROOTS: Mutex<Vec<(std::path::PathBuf, ExpansionCache)>> = Mutex::new(Vec::new());
         let mut roots = ROOTS.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((_, cache)) = roots.iter().find(|(r, _)| r == root) {
             return cache.clone();
@@ -414,6 +414,19 @@ impl ExpansionCache {
     }
     fn insert(&self, name: String, x: Arc<Expanded>) -> Arc<Expanded> {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).entry(name).or_insert(x).clone()
+    }
+    /// Drops the definitions that no assembled piece uses, in every root's cache: each area adds its own and they
+    /// stayed for the whole session. They are expanded again when a piece needs them. Returns the bytes freed.
+    pub fn release_unused() -> usize {
+        let roots: Vec<Self> = ROOTS.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(_, c)| c.clone()).collect();
+        roots.iter().map(Self::drop_unused).sum()
+    }
+    fn drop_unused(&self) -> usize {
+        let before = self.heap_bytes();
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).retain(|_, x| {
+            Arc::strong_count(x) > 1 || x.rows.iter().any(|r| Arc::strong_count(r) > 1) || x.ents.iter().any(|e| Arc::strong_count(e) > 1)
+        });
+        before - self.heap_bytes().min(before)
     }
     /// Definitions expanded so far.
     pub fn len(&self) -> usize {
@@ -1365,6 +1378,21 @@ mod variation_tests {
         let off = tile_definitions(&layout, &inputs, &cache);
         PREEXPAND_CLUSTERS_TEST.with(|c| c.set(true));
         assert_eq!(off, vec!["data/hd/env/preset/act1/town/a.json".to_owned()]);
+    }
+
+    #[test]
+    fn a_definition_no_piece_uses_leaves_the_cache() {
+        let cache = ExpansionCache::default();
+        let model = || Arc::new(ModelRow::new("a.model".into(), Value::Null, Vec::new().into(), Vec::new().into()));
+        let row = model();
+        let made = |rows| Arc::new(Expanded { rows, row_class: vec![0], ents: vec![], biome: Arc::new(Value::Null), issues: Vec::new().into(), sources: vec![], variations: vec![], transform_sites: vec![] });
+        cache.insert("used".into(), made(vec![row.clone()]));
+        cache.insert("unused".into(), made(vec![model()]));
+        cache.drop_unused();
+        assert!(cache.get("used").is_some() && cache.get("unused").is_none());
+        drop(row);
+        cache.drop_unused();
+        assert!(cache.is_empty());
     }
 
     #[test]

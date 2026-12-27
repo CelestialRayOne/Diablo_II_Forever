@@ -9,6 +9,8 @@ use super::{Bytes, Namespace, Reply, dispatch};
 const MAX_ARGS: usize = 4096 + 2;
 const MAX_BULK: usize = 64 * 1024;
 const MAX_PAYLOAD: usize = 4096 * 1024 + MAX_BULK;
+// The four images of a pair save.
+const MAX_NATIVE_PAYLOAD: usize = 4 * 8 * 1024 * 1024 + MAX_BULK;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid store request")
@@ -48,7 +50,7 @@ pub(super) fn command(reader: &mut impl Read, namespace: Namespace) -> io::Resul
     if count == 0 {
         return Err(invalid());
     }
-    let mut remaining = MAX_PAYLOAD;
+    let mut remaining = if namespace == Namespace::Native34 { MAX_NATIVE_PAYLOAD } else { MAX_PAYLOAD };
     let mut args = Vec::with_capacity(count);
     for _ in 0..count {
         let bounds = dispatch::save_bounds(&args, count, namespace)

@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use d2_bits::self_sized;
+use d2_tables::extra_pages::split_body_loc;
 
 use crate::stream::{
     BaseColumns, ItemForm, Reader, SaveTables, StatColumns, item_layout as layout, read_item as read_layout,
@@ -510,7 +511,7 @@ pub fn item_from_layout(l: &layout::Item, gd: &impl ItemSaveData) -> Result<Item
         format: u32::from(l.format),
         mode: u32::from(l.mode),
         ground: l.ground.as_ref().map(|g| (u32::from(g.x), u32::from(g.y))),
-        body_loc: u32::from(stored.body_loc),
+        body_loc: u32::from(stored.body_loc) + u32::from(stored.further.unwrap_or(0)),
         x: u32::from(stored.x),
         y: u32::from(stored.y),
         page: u32::from(stored.page),
@@ -636,16 +637,18 @@ fn stored_bits(value: i64, gd: &(impl ItemSaveData + ?Sized), id: u32) -> Result
 /// The save-form layout of an item, without its socketed children; the inverse of [`item_from_layout`].
 pub fn layout_from_item(it: &Item, gd: &impl ItemSaveData) -> Result<layout::Item, String> {
     let code = it.code_str();
+    let (body_loc, further) = split_body_loc(it.body_loc as u8, it.page as u8);
     let mut l = layout::Item {
         flags: it.flags,
         format: it.format as u16,
         mode: it.mode as u8,
         ground: it.ground.map(|(x, y)| layout::GroundPos { x: x as u16, y: y as u16 }),
         stored: it.ground.is_none().then(|| layout::StoredPos {
-            body_loc: it.body_loc as u8,
+            body_loc,
             x: it.x as u8,
             y: it.y as u8,
             page: it.page as u8,
+            further,
         }),
         ..layout::Item::default()
     };

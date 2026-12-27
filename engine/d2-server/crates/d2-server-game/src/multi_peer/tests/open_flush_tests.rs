@@ -242,6 +242,39 @@ fn writer_refusal_disconnects_on_the_third_consecutive_empty_flush() {
     });
 }
 
+/// A long queue goes out in bursts. A client that needs longer than three flushes for one is not dropped at once.
+#[test]
+fn a_burst_has_time_to_arrive_before_refusals_count() {
+    let stop = StopHandle::default();
+    let catalogue = Catalogue::default();
+    let clock = || 40;
+    thread::scope(|scope| {
+        let (mut session, _socket) = active_peer(scope, 1, &stop, &clock, &catalogue);
+        let peer = session.peer;
+        let mut app = Joining { peer, game: Game::default() };
+        let mut game = egress_game::EgressGame::live(0);
+        let mut client = Client::default();
+        (0..200).for_each(|_| client.queue_packet(&[4; NODE_BYTES]));
+        game.admit(&mut app, peer, client, &[], None).unwrap();
+        session.egress = Some(SessionEgress::Live);
+        session.flush_egress(&mut game, &mut app);
+        let waiting = app.game.clients[0].queue.chain().len();
+        assert_eq!(waiting, 192);
+        for _ in 0..5 {
+            session.io.set_flush_pressure_for_test(1, true);
+            session.flush_egress(&mut game, &mut app);
+        }
+        assert!(session.active());
+        assert_eq!(app.game.clients[0].queue.chain().len(), waiting, "nothing is added to a burst on its way");
+        session.io.end_burst_time_for_test();
+        for _ in 0..3 {
+            assert!(session.active());
+            session.flush_egress(&mut game, &mut app);
+        }
+        assert!(!session.active(), "a client that takes nothing is dropped as before");
+    });
+}
+
 #[test]
 fn failed_flush_notifies_only_unvisited_survivors_in_the_same_pass() {
     use crate::egress::writers::{self, EventMessage};

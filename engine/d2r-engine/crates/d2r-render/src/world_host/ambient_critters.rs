@@ -623,7 +623,7 @@ pub fn parse_critter_specs_with_sounds(
         if !is_critter && !is_ambient_bird_or_bat {
             continue;
         }
-        let Some(token) = tokens.get(&id) else { continue };
+        let token = tokens.get(&id).unwrap_or(&id);
         let enemy_path = format!("data/hd/character/enemy/{token}.json");
         let npc_path = format!("data/hd/character/npc/{token}.json");
         let entity_path = if exists(&enemy_path) {
@@ -2072,6 +2072,7 @@ bunny\tcreature_rat_1\t\t\t\n";
 
     #[test]
     fn reset_session_drains_cues_and_focus_idempotently() {
+        let _cues = CUE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         *FOCUS.lock().unwrap_or_else(|e| e.into_inner()) = [42.0, 99.0];
         *NEAREST_TRAMPLEABLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(("rat".into(), [10.0, 20.0]));
         queue_sound("critter_test_cue", [45.0, 100.0]);

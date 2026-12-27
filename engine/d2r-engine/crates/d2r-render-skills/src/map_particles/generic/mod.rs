@@ -2,11 +2,11 @@
 //! Each family (create, lob, cltdo_a, cltdo_b, missdo, missdo_tail, misshit) lives in its own file and registers through `register()`.
 use super::castapi::{CastInput, EffectUnit};
 use super::cast::{explosion_plan, int, json_of, missile_unit_plan_at, overlay_unit_plan, tsv_rows, MissilePlan, Read, SubRole, MISSILES_JSON, MISSILES_TXT, SKILLS_TXT};
-use super::shared_tsv::Rows;
+use super::shared_tsv::{filled, Rows};
 use serde_json::Value;
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 pub(crate) mod cltdo_a;
@@ -247,26 +247,63 @@ impl FuncKind {
     }
 }
 
-/// The installed rows of one read: skills.txt, missiles.txt and the missiles.json entity map.
+/// The installed rows of one read: skills.txt, missiles.txt and the missiles.json entity map. A copy shares them.
+#[derive(Clone)]
 pub(crate) struct Tables {
     pub(crate) skills: Rows,
     pub(crate) missiles: Rows,
-    pub(crate) map: Value,
+    pub(crate) map: Arc<Value>,
+    /// Row numbers by skill id, by lower-case missile name and by missile id: a plan looks up dozens of rows.
+    index: Arc<(HashMap<i32, usize>, HashMap<String, usize>, HashMap<i32, usize>)>,
+}
+
+thread_local! {
+    /// The tables every [`Tables::read`] of this thread gets while a [`SharedTables`] lives (read by the first one).
+    static SHARED: RefCell<Option<Option<Tables>>> = const { RefCell::new(None) };
+}
+
+/// While it lives, this thread reads the tables once. Only for a loop over the skills of one game: planning thousands
+/// of skills with a read of the files each took most of a minute.
+pub(crate) struct SharedTables;
+
+impl SharedTables {
+    pub(crate) fn enter() -> Self {
+        SHARED.set(Some(None));
+        Self
+    }
+}
+
+impl Drop for SharedTables {
+    fn drop(&mut self) {
+        SHARED.set(None);
+    }
 }
 
 impl Tables {
     pub(crate) fn read(read: Read) -> Result<Self, String> {
-        Ok(Self { skills: tsv_rows(&read(SKILLS_TXT)?), missiles: tsv_rows(&read(MISSILES_TXT)?), map: json_of(read, MISSILES_JSON)? })
+        if let Some(tables) = SHARED.with_borrow(|s| s.clone().flatten()) {
+            return Ok(tables);
+        }
+        let tables = Self::new(tsv_rows(&read(SKILLS_TXT)?), tsv_rows(&read(MISSILES_TXT)?), json_of(read, MISSILES_JSON)?);
+        SHARED.with_borrow_mut(|s| s.as_mut().map(|s| *s = Some(tables.clone())));
+        Ok(tables)
+    }
+    fn new(skills: Rows, missiles: Rows, map: Value) -> Self {
+        // The first of equal rows counts.
+        let numbers = |rows: &Rows, column: &str| rows.iter().enumerate().rev().filter_map(|(n, r)| Some((int(r, column)?, n))).collect();
+        let names = missiles.iter().enumerate().rev().filter_map(|(n, r)| Some((r.get("Missile")?.to_ascii_lowercase(), n))).collect();
+        let index = Arc::new((numbers(&skills, "*Id"), names, numbers(&missiles, "*ID")));
+        Self { skills, missiles, map: Arc::new(map), index }
     }
     pub(crate) fn skill(&self, id: u32) -> Result<&Row, String> {
-        self.skills.iter().find(|r| int(r, "*Id") == Some(id as i32)).ok_or(format!("skills.txt has no row {id}"))
+        self.index.0.get(&(id as i32)).map(|n| &self.skills[*n]).ok_or(format!("skills.txt has no row {id}"))
     }
     pub(crate) fn missile(&self, name: &str) -> Result<&Row, String> {
-        touched(self.missiles.iter().find(|r| r.get("Missile").is_some_and(|m| m.eq_ignore_ascii_case(name)))).ok_or(format!("missiles.txt has no row {name}"))
+        touched(self.index.1.get(&name.to_ascii_lowercase()).map(|n| &self.missiles[*n])).ok_or(format!("missiles.txt has no row {name}"))
     }
     /// The missiles.txt row of missile number `id`.
     pub(crate) fn missile_of_id(&self, id: i32) -> Option<&Row> {
-        touched(self.missiles.iter().find(|r| int(r, "*ID") == Some(id)))
+        touched(self.index.2.get(&id).map(|n| &self.missiles[*n]))
     }
 }
 
@@ -859,13 +896,13 @@ impl Kit {
             (Err(_), Err(_)) if bare || !events.is_empty() => (GenericPlan::bare(skill, tables.skill(skill)?.get("skill").map_or("", String::as_str)), None),
             (Err(e), Err(_)) => return Err(gaps.into_iter().next().map_or(e.clone(), |gap| format!("{gap}; {e}"))),
         };
-        let missiles = tables.missiles.iter().filter(|r| r.get("Missile").is_some_and(|m| names.contains(m))).cloned().collect();
+        let missiles = tables.missiles.iter().filter(|r| r.get("Missile").is_some_and(|m| names.contains(m))).map(filled).collect();
         let letters = |s: &str| s.bytes().filter(|b| *b != b'_').map(|b| b.to_ascii_lowercase()).collect::<Vec<u8>>();
         let flat: Vec<Vec<u8>> = names.iter().map(|n| letters(n)).collect();
         let map = tables.map.as_object().into_iter().flatten().filter(|(k, _)| flat.iter().any(|f| k.bytes().filter(|b| *b != b'_').eq(f.iter().copied())));
         let map = Value::Object(map.map(|(k, v)| (k.clone(), v.clone())).collect());
-        let skills = vec![tables.skill(skill)?.clone()];
-        Ok((Self { tables: Tables { skills: Rows::new(skills), missiles: Rows::new(missiles), map }, gaps, events }, low, high))
+        let skills = vec![filled(tables.skill(skill)?)];
+        Ok((Self { tables: Tables::new(Rows::new(skills), Rows::new(missiles), map), gaps, events }, low, high))
     }
 
     /// The skill's own skills.txt row.
@@ -1198,6 +1235,32 @@ mod tests {
         let hit_units = gp.spawn_hit_visible(&Hit { cast: &c, missile: "c1", pos: [0.0; 3], dir: [0.0, 0.0, 1.0], delay_s: 0.2 }).unwrap();
         assert_eq!(hit_units.len(), 1);
         assert_eq!(hit_units[0].program, "fx/spark.particles");
+    }
+
+    /// The catalogue plans thousands of skills in one go; reading the tables for each took most of a minute.
+    #[test]
+    fn shared_tables_are_read_once_and_find_the_first_row() {
+        let reads = std::cell::Cell::new(0);
+        let read = |rel: &str| {
+            reads.set(reads.get() + 1);
+            Ok(match rel {
+                SKILLS_TXT => b"skill\t*Id\none\t7\nagain\t7\n".to_vec(),
+                MISSILES_TXT => b"Missile\t*ID\nSpark\t3\nspark\t4\n".to_vec(),
+                _ => b"{}".to_vec(),
+            })
+        };
+        let shared = SharedTables::enter();
+        for _ in 0..5 {
+            let t = Tables::read(&read).unwrap();
+            assert_eq!(t.skill(7).unwrap()["skill"], "one");
+            assert_eq!(t.missile("SPARK").unwrap()["*ID"], "3");
+            assert_eq!(t.missile_of_id(4).unwrap()["Missile"], "spark");
+            assert!(t.skill(8).is_err() && t.missile("x").is_err() && t.missile_of_id(9).is_none());
+        }
+        assert_eq!(reads.get(), 3, "one read of each file");
+        drop(shared);
+        Tables::read(&read).unwrap();
+        assert_eq!(reads.get(), 6, "a later read sees the files again");
     }
 
     #[test]

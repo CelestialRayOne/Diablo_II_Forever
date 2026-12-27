@@ -67,7 +67,9 @@ fn rows<'a>(
                 }
                 // Index before filtering by act. A fixture or a mismatched side list
                 // cannot establish which equipped items belong to this header.
-                let worn = if roster.worn.len() == live.len() && l.4.is_empty() && gfx != [0xff; 11] {
+                let worn = if roster.worn.len() == live.len() && l.4.is_empty()
+                    && (gfx != [0xff; 11] || roster.worn[index].iter().any(|(_, place)| place == crate::equip::hero_models::WORN_AS))
+                {
                     roster.worn[index].as_slice()
                 } else {
                     &[]

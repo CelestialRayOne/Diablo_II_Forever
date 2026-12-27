@@ -161,7 +161,7 @@ impl Tables {
         if let (Some(s), Some(f)) = (sounds.col("Sound"), sounds.col("FileName")) {
             for r in &sounds.rows {
                 if let Some(name) = r.get(s).filter(|v| !v.is_empty()) {
-                    t.sound_files.entry(name.clone()).or_insert_with(|| r.get(f).cloned().unwrap_or_default());
+                    t.sound_files.entry(name.to_owned()).or_insert_with(|| r.get(f).unwrap_or_default().to_owned());
                 }
             }
         }
@@ -201,6 +201,13 @@ impl Tables {
                 }
             }
             Err(e) => missing.push(format!("{HD_MONSTERS}: {e}")),
+        }
+        // A monster without an entry has the files of its own Id, if there are any.
+        for row in 0..t.monstats.len() {
+            let id = t.monstats.get(row, "Id").to_ascii_lowercase();
+            if !id.is_empty() && !t.hd_dirs.contains_key(&id) && ["enemy", "npc"].iter().any(|folder| read(&format!("data/hd/character/{folder}/{id}.json")).is_ok()) {
+                t.hd_dirs.insert(id.clone(), id);
+            }
         }
         match read(DESECRATED).and_then(|b| TerrorRules::parse(&b)) {
             Ok(r) => t.terror = Some(r),

@@ -70,7 +70,7 @@ pub const OPTION_IDS: &[&str] = &[
     // Online game settings (character select's cog, `d2r_options::online`)
     "online.wide_item_drop", "online.max_players", "online.level_difference", "online.max_level_difference",
     "online.friends_join", "online.private_game_security", "online.terror_zones", "online.offline_terror_zones",
-    "online.tcpip_public", "online.tcpip_port", "online.tcpip_description", "online.tcpip_password",
+    "online.tcpip_public", "online.tcpip_port", "online.tcpip_description", "online.tcpip_password", "online.game_list", "online.list_game",
     // Extras page
     "extras.automap_area", "extras.automap_difficulty", "extras.automap_game_type", "extras.automap_address", "extras.automap_game_id", "extras.automap_version",
     "extras.ground_sockets", "extras.item_rolls", "extras.legacy_key", "extras.console", "extras.maps", "extras.backups", "extras.port_mapping", "extras.language",
@@ -202,7 +202,7 @@ pub fn option(id: &str) -> Support {
         }
         "online.offline_terror_zones" => NotApplicable("the server runs the terror zones of a connected game"),
         // the TCP/IP game (realm_ui::tcpip): the multiplayer toggle and the host's bind read them
-        "online.tcpip_public" | "online.tcpip_port" | "online.tcpip_description" | "online.tcpip_password" => Applies,
+        "online.tcpip_public" | "online.tcpip_port" | "online.tcpip_description" | "online.tcpip_password" | "online.game_list" | "online.list_game" => Applies,
         id if id.starts_with("extras.") => Applies,
         _ => NotYet("no client reader"),
     }
