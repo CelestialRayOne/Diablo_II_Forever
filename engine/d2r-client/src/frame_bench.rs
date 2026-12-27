@@ -696,7 +696,7 @@ fn bench(list: &[String]) -> Result<(), String> {
                     server_id: 200 + n, generation: 1, monstats: id.clone(), entity_path: entity_path.clone(),
                     ground_xz: ground, destination_xz: None, speed_xz: None,
                     facing: Some(facing), monmode: 1, corpse_hidden: false, mode_token: 0, skill: None, life: 1.,
-                    hit_class: None, ghostly_mode: None, parts: None, color_shift: None, frozen: false, shattered: false,
+                    hit_class: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None, frozen: false, shattered: false,
                 }));
                 n += 1;
             }
@@ -715,7 +715,7 @@ fn bench(list: &[String]) -> Result<(), String> {
                     server_id: 600 + k, generation: 1, monstats: id.clone(), entity_path: entity_path.clone(),
                     ground_xz: ground, destination_xz: None, speed_xz: None,
                     facing: Some(facing), monmode: 12, corpse_hidden: false, mode_token: 0, skill: None, life: 0.,
-                    hit_class: None, ghostly_mode: None, parts: None, color_shift: None, frozen: false, shattered: false,
+                    hit_class: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None, frozen: false, shattered: false,
                 }));
             }
         }

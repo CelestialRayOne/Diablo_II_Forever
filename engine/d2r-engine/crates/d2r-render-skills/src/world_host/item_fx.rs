@@ -658,7 +658,7 @@ mod tests {
             sh: None,
             ghostly_mode: None,
             parts: None,
-            color_shift: None,
+            color_shift: None, own_colours: None,
         };
         crate::map_external_units::with_external_units(|e| e.set(0x1329_0001, unit));
         assert!(unit_exists(id));

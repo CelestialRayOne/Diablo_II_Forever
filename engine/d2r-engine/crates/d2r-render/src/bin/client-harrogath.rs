@@ -385,7 +385,7 @@ mod imp {
                     ground_xz: [sub[0] as f32 * 2., sub[1] as f32 * 2.], destination_xz: None, speed_xz: None,
                     facing: Some(std::f32::consts::FRAC_PI_4), monmode: 1, corpse_hidden: false, mode_token: 0, skill: None, life: 1.,
                     hit_class: None, ghostly_mode: None, parts: None,
-                    color_shift: None, frozen: false, shattered: false,
+                    color_shift: None, own_colours: None, frozen: false, shattered: false,
                 }));
             }
             let feed = host.feed_units(commands);

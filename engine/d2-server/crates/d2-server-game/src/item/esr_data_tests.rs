@@ -151,6 +151,42 @@ fn esr_data_only_cows_drop_the_cow_set() {
     }
 }
 
+/// Whatever a level 113 boss drops reaches the client and the save, also the uniques of level 130.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_every_item_can_be_sent_and_saved() {
+    use super::serialize::{action, item_packet, serialize_item_save};
+    let t = &DATA.tables;
+    let mut loot = Loot::new(DATA.clone(), 5);
+    let mut lost = std::collections::BTreeSet::new();
+    let mut check = |loot: &mut Loot, class, quality, item_level, file_index, flags: u32| {
+        let base = context(class, quality);
+        let ctx = GenContext { item_level, difficulty: 2, file_index, flags: base.flags | flags, ..base };
+        let Some(item) = generate::create_item_instance(t, &mut loot.rng, &ctx) else { return };
+        if item_packet(t, &item, action::ADD_TO_GROUND, 0).is_none() || serialize_item_save(t, &item).is_none() {
+            let stats: Vec<_> = item.mods.iter().flat_map(|list| &list.stats).map(|(key, value)| (key.stat(), key.layer(), *value)).collect();
+            lost.insert(format!("{} quality {} row {}: {stats:?}", String::from_utf8_lossy(&t.item(class).unwrap().code_bytes()), item.quality, item.file_index));
+        }
+    };
+    for class in 0..t.items.len() as i32 {
+        for quality in quality::LOW..=9 {
+            for _ in 0..4 {
+                check(&mut loot, class, quality, 113, 0, 0);
+            }
+        }
+    }
+    // A treasure class can also name its unique or set item.
+    let named = t.uniques.iter().map(|row| (row.code, quality::UNIQUE)).enumerate()
+        .chain(t.sets.iter().map(|row| (row.code, quality::SET)).enumerate());
+    for (index, (code, quality)) in named {
+        let Some(class) = t.class_from_code(code) else { continue };
+        for _ in 0..4 {
+            check(&mut loot, class, quality, 130, index as i32 + 1, super::affix::CTX_FORCE_NAMED_ROW);
+        }
+    }
+    assert!(lost.is_empty(), "{} items: {:#?}", lost.len(), lost.iter().take(30).collect::<Vec<_>>());
+}
+
 #[test]
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_data_elixirs_carry_up_to_six_stats() {
@@ -703,4 +739,34 @@ fn esr_data_every_property_function_is_known_and_one_stat_is_drawn() {
     }
     assert_eq!(drawn, named);
     assert!(named.len() >= 5);
+}
+
+/// The Book of Skill and the Potion of Life give their reward in full, and nothing is noted as missing.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_quest_rewards_are_used_up() {
+    use crate::monster::states::{StateRules, UnitStates};
+    let mut loot = Loot::new(DATA.clone(), 10);
+    for (guid, code) in [(200, b"ass "), (201, b"xyz ")] {
+        loot.inventory(0).items.push(make_item(&DATA.tables, guid, code, mode::CONTAINER, super::pickup::PAGE_INVENTORY, 0));
+    }
+    let rules = StateRules::default();
+    let mut done = vec![0u16; 48];
+    done[super::pickable::quest::RADAMENTS_LAIR] = 1 << 5;
+    done[super::pickable::quest::THE_GOLDEN_BIRD] = 1 << 5;
+    for (record, left) in [(vec![0u16; 48], 2), (done, 0)] {
+        for guid in [200, 201] {
+            let mut vitals = crate::egress::vitals::PlayerVitals { hitpoints: 100 << 8, max_life: 100 << 8, ..Default::default() };
+            let mut seed = crate::seed::Seed::from_words(1, 2);
+            let mut states = UnitStates::default();
+            let mut drinker = super::belt_use::Drinker {
+                guid: 1, class_id: 1, stats: Default::default(), base_stats: Default::default(), experience_cap: 0, expansion: true,
+                seed: &mut seed, vitals: &mut vitals, frame: 100, in_town: true, trade_blocks_use: false, states: &mut states,
+                state_rules: &rules, merc: None, blood_golem: None, quest_record: &record, other_scroll_bonus: 0, town_portal: None,
+            };
+            loot.use_stored_item(0, &mut drinker, guid);
+        }
+        assert_eq!(loot.inventory(0).items.len(), left);
+        assert!(loot.unported.is_empty(), "{:?}", loot.unported);
+    }
 }

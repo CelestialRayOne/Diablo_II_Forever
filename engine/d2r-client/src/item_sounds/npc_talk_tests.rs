@@ -86,7 +86,7 @@ fn authored() -> (TalkTexts, Bank) {
     rows.push(format!("grp|{}|grp_hd|vo/eax/dialog_sd|act1\\akara\\grp.wav|1|0|210|210|100|100|0|0|0|0|0|0|1|0|0|255", n + 2));
     rows.push(format!("grp_hd|{}||vo/eax/dialog_hd|act1\\akara\\grp.wav|1|0|210|210|100|100|2|0|0|0|0|0|1|0|0|255", n + 3));
     rows.push(format!("grp_hd2|{}||vo/eax/dialog_hd|act1\\akara\\grp_2.wav|1|0|210|210|100|100|0|0|0|0|0|0|1|0|0|255", n + 4));
-    let texts = TalkTexts::parse(serde_json::to_vec(&vo).unwrap().as_slice(), serde_json::to_vec(&meta).unwrap().as_slice(), "enUS").unwrap();
+    let texts = TalkTexts::parse(serde_json::to_vec(&vo).unwrap().as_slice(), serde_json::to_vec(&meta).unwrap().as_slice(), b"", "enUS").unwrap();
     let head = "Sound|*Index|Redirect|Channel|FileName|IsLocal|IsMusic|Volume Min|Volume Max|Pitch Min|Pitch Max|Group Size|Group Weight|Loop|Fade In|Fade Out|Defer Inst|Stop Inst|Stream|Is2D|Priority";
     let tsv = Tsv::parse(format!("{head}\n{}", rows.join("\n")).replace('|', "\t").as_bytes());
     let channels = serde_json::json!({"channels": [

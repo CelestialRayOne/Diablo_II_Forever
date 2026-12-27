@@ -524,7 +524,7 @@ mod imp {
                     hit_class: None, ghostly_mode: (state == "ghost").then_some(1), parts,
                     // The body colour shift the client picks for the state (wire state_cues: the highest
                     // states.txt colorpri; freeze and cold 108, poison 104), with the frozen pose for freeze.
-                    color_shift: match state { "freeze" | "cold" => Some(108), "poison" => Some(104), "demon" => Some(130), _ => None }, frozen: state == "freeze", shattered: false,
+                    color_shift: match state { "freeze" | "cold" => Some(108), "poison" => Some(104), "demon" => Some(130), _ => None }, own_colours: None, frozen: state == "freeze", shattered: false,
                 }));
                 // The server state flags as the client forwards them (wire::fold_state_flags).
                 {

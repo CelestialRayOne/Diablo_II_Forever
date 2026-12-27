@@ -19,7 +19,7 @@ use d2r_ui::inventory::gold_drop::{GoldDropDialog, GoldDropFrame, GoldDropKeys, 
 use d2r_ui::inventory::{Inventory, Item, Location};
 use d2r_ui::inventory_layout::Variant as InvVariant;
 use d2r_ui::quest_log_panel::{self, LogQuest, QuestLogLayout, QuestLogPanel, QuestLogView, QuestNames, DEFAULT_LANGUAGE};
-use d2r_ui::quest_speech_panel::{self, QuestSpeechLayout};
+use d2r_ui::quest_speech_panel;
 use d2r_ui::stash_panel::{GoldTransfer, StashFrame, StashLayout, StashPanel};
 use d2r_ui::stash_tabs::{StashTabsLayout, SHARED};
 use d2r_ui::waypoints_panel::{self, Destinations, WaypointNames, WaypointState, WaypointsLayout, WaypointsPanel, WaypointsView};
@@ -161,7 +161,6 @@ fn panels_gpu_dump() {
     // ---- quest log (30): Tools of the Trade with the replay of the installed speech, frozen mid-scroll
     let quest_layout = QuestLogLayout::load(&overlay.assets, quest_log_panel::Variant::Expansion).expect("quest layout");
     let quest_names = QuestNames::load(read, DEFAULT_LANGUAGE).expect("quest names");
-    let speech_layout = QuestSpeechLayout::load(&overlay.assets).expect("speech layout");
     let texts = super::parse_raw(&read(super::VO_STRINGS).expect("vo.json")).expect("vo.json parse");
     let key = "A1Q3SuccessfulCharsi";
     let rate = quest_speech_panel::line_rate(texts.get(key).expect("installed speech")).0;
@@ -173,7 +172,7 @@ fn panels_gpu_dump() {
     dialogue.preview(texts.clone());
     dialogue.follow(&log);
     dialogue.play(quest, key);
-    let frozen = quest_speech_panel::auto_ms(speech_layout.text_y * 0.55, rate, speech_layout.scroll_rate);
+    let frozen = 4_000;
     dialogue.freeze_at(frozen);
     super::quest_voice::request(super::QuestVoice::Stop);
     frames.push(("30_quest_dialogue", overlay.custom(&input, w, h, |u| {

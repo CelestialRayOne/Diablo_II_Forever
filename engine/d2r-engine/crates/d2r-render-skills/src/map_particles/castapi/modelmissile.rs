@@ -326,6 +326,24 @@ pub fn model_paths() -> Vec<String> {
     v
 }
 
+/// Loads `paths` together. When that fails, the models that cannot be loaded alone are named and left out, so one of them
+/// does not take the arrows of every other missile with it.
+pub fn load_usable<T, E: std::fmt::Display>(paths: &[&str], mut load: impl FnMut(&[&str]) -> Result<T, E>) -> Option<T> {
+    let whole = load(paths);
+    if whole.is_ok() {
+        return whole.ok();
+    }
+    let mut usable = paths.to_vec();
+    usable.retain(|path| match load(&[*path]) {
+        Ok(_) => true,
+        Err(e) => {
+            println!("906 monfx model missile WITHHELD ({e})");
+            false
+        }
+    });
+    (!usable.is_empty()).then(|| load(&usable).map_err(|e| println!("906 monfx model missiles WITHHELD ({e})")).ok()).flatten()
+}
+
 enum FlightMotion {
     Straight { dir: [f32; 3], speed: f32 },
     Effect(Arc<dyn super::EffectMotion>),
@@ -599,6 +617,13 @@ pub fn modelmissile_report() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_bad_model_leaves_the_other_missiles_drawn() {
+        let load = |paths: &[&str]| if paths.contains(&"bad") { Err("no rows") } else { Ok(paths.join(" ")) };
+        assert_eq!(load_usable(&["arrow", "bad", "javelin"], load).as_deref(), Some("arrow javelin"));
+        assert_eq!(load_usable(&["bad"], load), None);
+    }
 
     fn arrow_def() -> Value {
         serde_json::json!({"dependencies":{"particles":[],"models":[{"path":"data/hd/missiles/arrow/arrow.model"}]},"type":"UnitDefinition","name":"arrow","entities":[

@@ -1316,16 +1316,18 @@ impl CombatState {
     pub(crate) fn active_vortex_missiles(
         &self,
         units: &[Unit],
+        base_skill: impl Fn(i32) -> i32,
     ) -> Vec<d2_server_drlg::ragdoll_mod::ActiveVortex> {
         self.flights
             .iter()
-            .filter(|(_, f)| matches!(f.skill, 240 | 245))
-            .filter_map(|(&missile_id, f)| {
+            .map(|(id, f)| (id, f, base_skill(f.skill)))
+            .filter(|(.., skill)| matches!(skill, 240 | 245))
+            .filter_map(|(&missile_id, f, skill)| {
                 let caster_id = units.get(f.owner as usize)?.guid;
                 let (x, y) = cell(f.fixed);
                 Some(d2_server_drlg::ragdoll_mod::ActiveVortex {
                     caster_id,
-                    skill_id: f.skill as u16,
+                    skill_id: skill as u16,
                     missile_id,
                     x,
                     y,

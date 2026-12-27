@@ -2775,6 +2775,10 @@ impl Gfx {
         }
         // The server ended a state: its state overlay ends (`crate::state_fx`).
         for skill in feed.take_state_ends() {
+            // A mod's skill draws only its missiles: its state is drawn from the state row, and they outlive it.
+            if !d2r_assets::skill_identity::retail(d2r_assets::skill_identity::look(skill)) {
+                continue;
+            }
             match world.host.player_state_end(d2r_assets::skill_identity::look(skill)) {
                 Some(line) => eprintln!("d2r-client world: {line}"),
                 None => eprintln!("d2r-client world: state of skill {skill} ended; no overlay of it runs"),

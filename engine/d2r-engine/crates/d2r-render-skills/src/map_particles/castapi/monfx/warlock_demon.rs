@@ -334,7 +334,7 @@ mod tests {
             sh: None,
             ghostly_mode: None,
             parts: None,
-            color_shift: None,
+            color_shift: None, own_colours: None,
         }
     }
 

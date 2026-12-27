@@ -504,6 +504,8 @@ pub struct MonsterUnit {
     /// Server-confirmed body colour shift (states.txt `colorshift`, 1-based: 108 freeze/cold/holywindcold,
     /// 104 poison, 73 revive `ColorTransform_072`).
     pub color_shift: Option<u32>,
+    /// The colours of this monster when they are not its class's (`MonsterCatalog::own_colours`).
+    pub own_colours: Option<u8>,
     /// Server-confirmed `freeze` (state 1) pauses animation solid.
     pub frozen: bool,
     /// Server-confirmed `shatter` (state 107) triggers frozen death ice shatter and hides the corpse.
@@ -777,6 +779,8 @@ pub struct MonsterRegistry {
     units: HashMap<ServerUnitId, MonsterUnit>,
     spawns: HashMap<ServerUnitId, u32>,
     act: Option<u8>,
+    /// From the join flags; the colours of some monsters depend on it.
+    pub(crate) difficulty: u8,
     revision: u64,
     ignored: u64,
     notes: Vec<String>,
@@ -790,6 +794,18 @@ pub struct MonsterRegistry {
     special_by_unit: HashMap<(ServerUnitId, MonsterClassId), MonsterInstance>,
 }
 
+fn own_colours(catalog: Option<&MonsterCatalog>, difficulty: u8, unit: &MonsterUnit) -> Option<u8> {
+    let info = unit.unique_info();
+    catalog?.own_colours(
+        CatalogClass(u32::from(unit.class.class.0)),
+        info.filter(|i| i.superunique).and_then(|i| i.superunique_id).map(|id| id.0),
+        info.is_some_and(|i| i.unique),
+        usize::from(difficulty),
+        unit.id.0,
+        info.map_or(0, |i| i.name_seed),
+    )
+}
+
 impl MonsterRegistry {
     /// `catalog`: `MonsterCatalog::from_active(lang).map(Arc::new)`; `None` keeps working with unresolved
     /// labels (`monster #<class>`).
@@ -800,6 +816,7 @@ impl MonsterRegistry {
             units: HashMap::new(),
             spawns: HashMap::new(),
             act: None,
+            difficulty: 0,
             revision: 0,
             ignored: 0,
             notes: Vec::new(),
@@ -903,6 +920,7 @@ impl MonsterRegistry {
         let special = MonsterInstance::Special { rank: MonsterRank::of(&info), info, superunique, text: Arc::new(text) };
         let class = unit.class.class;
         unit.instance = special.clone();
+        unit.own_colours = own_colours(self.catalog.as_deref(), self.difficulty, unit);
         if std::env::var("D2R_CORPSE_ELITE_COLOR").map_or(true, |v| v.trim() != "0") {
             self.special_by_unit.insert((id, class), special);
         }
@@ -1112,6 +1130,7 @@ impl MonsterRegistry {
                 death_revision: self.revision,
                 corpse_presentation,
                 color_shift: None,
+                own_colours: None,
                 frozen: false,
                 shattered: false,
                 state_flags: None,
@@ -1144,6 +1163,7 @@ impl MonsterRegistry {
                 had_hireling_anim_rates: false,
             };
             let mut unit = unit;
+            unit.own_colours = own_colours(self.catalog.as_deref(), self.difficulty, &unit);
             Self::recompute_hireling_anim_rates(&mut unit);
             let reused = self.units.insert(id, unit).is_some();
             self.resolve_riders_of(id);

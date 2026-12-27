@@ -19,21 +19,10 @@
 //! - `vo.json`: a leading ASCII number on a line's text is that line's scroll rate (866 of 1802 lines; per
 //!   language: `A1Q1InitAkara` enUS 43, deDE 52).
 //!
-//! AUTOMATIC SCROLL (HYPOTHESIS from installed values and the classic rule):
-//! - Classic D2Client `UI/Text.cpp` (`TEXT_ParseMultilineString`, `TEXT_DrawScrollingTextBox`; legacy code
-//!   reconstruction, redivivus): offset = (elapsed ms >> 2) x rate / 1024 px, rate = the leading number, default 8.
-//!   One unit of rate is 250 / 1024 = 0.244 px/s, which is the SD `scrollRate` 0.243.
-//! - So the port reads `|scrollRate|` as layout units per second per unit of line rate:
-//!   offset = (ms >> 2) x rate x |scrollRate| / 250 ([`auto_offset`]).
-//! - Check (CPU, installed, `installed_scroll_end_matches_the_voice`): over every quest speech line with a unique
-//!   voice, the scroll that moves the whole text out of the view top ends with its voice (wiki page, fit values).
+//! AUTOMATIC SCROLL (SOURCE, 0x1402d4b90): the speed of `npc_dialog_panel::ScrollPace`.
 //! - The dialogue is finished (`DialogueFinished`) when the text has left the view top: offset >= 205 + text height.
 //! - Line pitch: 1.3 em, measured on ref 30 (approved) (43 px between baselines; x-height 16.5 px against
 //!   the Formal font's 0.498 em gives a 33 px em). The font's own ascent - descent is 1.206 em with no line gap.
-//! - Fit (installed check above, 52 quest speech lines): the voice length x rate x 0.6 = 198.7 + 48.9 x lines
-//!   (r 0.993, lines wrapped by this crate at 770 units). The intercept is the 205-unit lead-in; the slope is
-//!   1.41 em per wrapped line against the measured 1.3 em, so the text ends a little before the voice (median
-//!   scroll / voice 0.947, p10 0.896, p90 1.047).
 //!
 //! HYPOTHESIS (not checked in the game):
 //! - The replay hides the long description while it plays (both share the lower box; reference capture 30).
@@ -48,13 +37,12 @@ use serde_json::Value;
 use crate::assets::Assets;
 use crate::draw::Rect;
 use crate::jsonc::{self, num, rect_of, LRect, Profile};
+use crate::npc_dialog_panel::{ScrollPace, DEFAULT_SCROLL_RATE};
 use crate::style::style_of;
 use crate::text::{Style, VAlign, PX_PER_POINT};
 use crate::ui::{id, ScrollParts, Ui};
 
 pub const LAYOUT: &str = "questlogspeechpanelhd.json";
-/// The classic default rate of a line without a leading number (module note).
-pub const DEFAULT_LINE_RATE: u16 = 8;
 /// Arrow repeat when the layout names none (the crate's fallback, HYPOTHESIS), seconds.
 const BUTTON_DELAY_S: f32 = 0.1;
 
@@ -69,6 +57,8 @@ pub struct QuestSpeechLayout {
     pub style: Style,
     /// `scrollRate` (signed as installed).
     pub scroll_rate: f32,
+    /// `defaultScrollRate`.
+    pub default_scroll_rate: f32,
     /// `onSpeechOverMessage`.
     pub finished_message: String,
     /// `ScrollController`, relative to the view's top right corner (`ScrollBarBackground` anchor x 1).
@@ -109,6 +99,7 @@ impl QuestSpeechLayout {
             text_w: text_rect.w,
             style: style_of(text.get("style").unwrap_or(&Value::Null)),
             scroll_rate: num(view.get("scrollRate")).unwrap_or(0.),
+            default_scroll_rate: num(view.get("defaultScrollRate")).unwrap_or(DEFAULT_SCROLL_RATE),
             finished_message: view.get("onSpeechOverMessage").and_then(Value::as_str).unwrap_or("").to_string(),
             controller: LRect { x: bg_at[0] + cr.x, y: bg_at[1] + cr.y, w: cr.w, h: cr.h },
             parts: ScrollParts {
@@ -127,28 +118,20 @@ impl QuestSpeechLayout {
 }
 
 /// A `vo.json` text split into its scroll rate and its body (module note): leading ASCII digits followed directly
-/// by text or a line break are the rate; otherwise the rate is [`DEFAULT_LINE_RATE`] and the text is unchanged.
+/// by text or a line break are the rate; otherwise the rate is 0 (none) and the text is unchanged.
 pub fn line_rate(raw: &str) -> (u16, &str) {
     let n = raw.bytes().take_while(u8::is_ascii_digit).count();
     let follows = raw[n..].chars().next().is_some_and(|c| c == '\n' || c == '\r' || !c.is_whitespace());
     match (n > 0 && follows).then(|| raw[..n].parse::<u16>().ok()).flatten() {
         Some(rate) if rate > 0 => (rate, &raw[n..]),
-        _ => (DEFAULT_LINE_RATE, raw),
+        _ => (0, raw),
     }
 }
 
-/// Layout units the text has moved up after `ms` (module note): (ms >> 2) x rate x |scrollRate| / 250.
-pub fn auto_offset(ms: u64, rate: u16, scroll_rate: f32) -> f32 {
-    (ms >> 2) as f32 * f32::from(rate) * scroll_rate.abs() / 250.
-}
-
-/// Milliseconds until the automatic scroll has moved `distance` layout units (the inverse of [`auto_offset`]).
-pub fn auto_ms(distance: f32, rate: u16, scroll_rate: f32) -> u64 {
-    let per_tick = f32::from(rate) * scroll_rate.abs() / 250.;
-    if per_tick <= 0. {
-        return u64::MAX;
-    }
-    (distance / per_tick).ceil().max(0.) as u64 * 4
+/// Upward speed of a text of `lines` lines, layout units a second.
+pub fn speed(l: &QuestSpeechLayout, pace: ScrollPace, lines: usize) -> f32 {
+    let line = line_height(l);
+    pace.speed(l.scroll_rate, l.default_scroll_rate, l.text_y, line * lines as f32, line)
 }
 
 /// Greedy word wrap at `width` pixels; `\n` starts a new line (`newlineHandling` standard).
@@ -191,17 +174,17 @@ pub fn run_distance(l: &QuestSpeechLayout, lines: usize) -> f32 {
 pub struct QuestSpeech {
     /// The `vo.json` key (also the scroll state's name).
     pub key: String,
-    pub rate: u16,
+    pub pace: ScrollPace,
     pub text: String,
     /// The user's lasting scroll delta in layout units (module HYPOTHESIS).
     pub manual: f32,
 }
 
 impl QuestSpeech {
-    /// A replay of `raw` (the `vo.json` text with its leading rate).
-    pub fn new(key: &str, raw: &str) -> Self {
+    /// A replay of `raw` (the `vo.json` text with its leading rate); `voice_ms`: `ScrollPace::voice_ms`.
+    pub fn new(key: &str, raw: &str, voice_ms: u32) -> Self {
         let (rate, body) = line_rate(raw);
-        QuestSpeech { key: key.to_owned(), rate, text: body.trim().to_owned(), manual: 0. }
+        QuestSpeech { key: key.to_owned(), pace: ScrollPace { rate, voice_ms }, text: body.trim().to_owned(), manual: 0. }
     }
 }
 
@@ -237,7 +220,7 @@ pub fn draw(ui: &mut Ui<'_>, l: &QuestSpeechLayout, origin: [f32; 2], panel_scal
     let line_h = line_height(l) * s;
     let lines = wrap(ui, &speech.text, &st, l.text_w * s);
     let distance = run_distance(l, lines.len());
-    let auto = auto_offset(elapsed_ms, speech.rate, l.scroll_rate);
+    let auto = elapsed_ms as f32 / 1000. * speed(l, speech.pace, lines.len());
     // The run is the content: lead-in, text, then one view of run-out (module HYPOTHESIS).
     let content_h = (distance + l.parent.h) * s;
     let wid = format!("quest_speech/{}", speech.key);

@@ -1247,7 +1247,7 @@ mod tests {
         use crate::map_external_units::{ExternalUnit, ExternalUnits, EXTERNAL_BIT};
         use crate::map_units::UnitMode;
         use crate::world_frame::server_key;
-        let ext = |x: f32, z: f32, mode| ExternalUnit { monstats: "zombie1".into(), pos: [x, 0.0, z], facing: Some(0.0), mode, clip_t: 0.0, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None };
+        let ext = |x: f32, z: f32, mode| ExternalUnit { monstats: "zombie1".into(), pos: [x, 0.0, z], facing: Some(0.0), mode, clip_t: 0.0, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None };
         let mut store = ExternalUnits::default();
         // Server ids 40 (on the aim line), 12 and 41 near it; 30 is dying; 50 is not published (a pet).
         store.set(server_key(1, 40).unwrap(), ext(1.0, 21.0, UnitMode::Neutral));
@@ -1279,7 +1279,7 @@ mod tests {
         use crate::map_external_units::{ExternalUnit, ExternalUnits, EXTERNAL_BIT};
         use crate::map_units::UnitMode;
         use crate::world_frame::server_key;
-        let ext = |x: f32, mode| ExternalUnit { monstats: "zombie1".into(), pos: [x, 0.0, 5.0], facing: Some(0.0), mode, clip_t: 0.0, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None };
+        let ext = |x: f32, mode| ExternalUnit { monstats: "zombie1".into(), pos: [x, 0.0, 5.0], facing: Some(0.0), mode, clip_t: 0.0, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None };
         let k = |id| server_key(1, id).unwrap();
         let mut store = ExternalUnits::default();
         store.set(k(10), ext(1.0, UnitMode::Neutral)); // alive: a live target
@@ -1316,7 +1316,7 @@ mod tests {
             for &(id, x, z, death) in &units {
                 let dying = death.is_some_and(|d| f >= d);
                 let mode = if dying { UnitMode::Death } else { UnitMode::Neutral };
-                store.set(k(id), ExternalUnit { monstats: "zombie1".into(), pos: [x, 0.0, z], facing: Some(0.0), mode, clip_t: 0.0, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None });
+                store.set(k(id), ExternalUnit { monstats: "zombie1".into(), pos: [x, 0.0, z], facing: Some(0.0), mode, clip_t: 0.0, life: 1.0, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None });
                 if !dying {
                     published.push((k(id), 2u8)); // the client publishes the living monsters only
                 }

@@ -121,6 +121,8 @@ pub struct ExternalUnit {
     /// Server-confirmed body colour shift (states.txt `colorshift`, 1-based: 108 freeze/cold,
     /// 104 poison, 73 revive `ColorTransform_072`), drawn by `ColdBodies::stage_cow`.
     pub color_shift: Option<u32>,
+    /// The unit's colours when they are not its class's (`MonsterCatalog::own_colours`).
+    pub own_colours: Option<u8>,
 }
 
 /// Bit flags forwarded from server-confirmed monster `unit_states`
@@ -335,7 +337,7 @@ mod tests {
     use super::*;
 
     fn unit(facing: Option<f32>) -> ExternalUnit {
-        ExternalUnit { monstats: "fallen1".into(), pos: [10_000., 0., 10_200.], facing, mode: UnitMode::Walk, clip_t: 0.25, life: 0.5, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None }
+        ExternalUnit { monstats: "fallen1".into(), pos: [10_000., 0., 10_200.], facing, mode: UnitMode::Walk, clip_t: 0.25, life: 0.5, rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None }
     }
 
     #[test]

@@ -666,8 +666,9 @@ impl Loot {
                     let item = &self.inventory(client).items[index];
                     Ok(add_item_value_to_stat(tables, item, out))
                 }
-                spell::FIREBALL => classic_item_spell(tables, row, out),
-                _ => Err("ItemSkillCastExplosivePotionSkill"),
+                spell::FIREBALL => Ok(classic_item_spell(tables, row, out)),
+                // The Potion of Life: `use_quest_consumable` gives the reward and answers for a missing quest.
+                _ => Ok(false),
             }
         };
         let applied = applied.unwrap_or_else(|step| {
@@ -708,14 +709,15 @@ impl Loot {
     }
 }
 
-/// Spell 10 under the classic 1.13c rules casts skill 47 for every item but the Book of Skill.
-pub(crate) fn classic_item_spell(tables: &super::tables::ItemTables, row: &super::tables::ItemRow, out: &mut BeltUse) -> Result<bool, &'static str> {
+/// Spell 10 under the classic 1.13c rules casts skill 47 for every item but the Book of Skill, whose reward
+/// comes from `use_quest_consumable`.
+pub(crate) fn classic_item_spell(tables: &super::tables::ItemTables, row: &super::tables::ItemRow, out: &mut BeltUse) -> bool {
     let code = row.code_bytes();
     if tables.game_rules().is_classic_113c_extended() && code != [0; 4] && code != *b"ass " {
         out.cast_skill = Some((CLASSIC_ITEM_SKILL, CLASSIC_ITEM_SKILL_LEVEL));
-        return Ok(true);
+        return true;
     }
-    Err("ItemCastFireballOnTarget")
+    false
 }
 
 /// Add the item's nonzero value to the player's base stat selected by the item's file index.

@@ -182,7 +182,7 @@ impl ObjectScrollPresenter {
             self.close();
             return None;
         };
-        let drawn = panel::draw_speech(u, layout, WIDGET, text, fresh);
+        let drawn = panel::draw_speech(u, layout, WIDGET, text, crate::npc_menu_view::talk::quest_pace(line.text), fresh);
         self.start_voice(line);
         if u.input.pressed && drawn.rect.contains(u.input.cursor) {
             u.consumed = true;

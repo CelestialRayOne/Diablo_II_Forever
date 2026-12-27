@@ -122,7 +122,7 @@ fn rule(func: u32) -> &'static str {
         SPRAY => "cltdofunc 19 Ama_LinearMissileSpray (legacy client reconstruction): calc1 cltmissilea created at the target and aimed at 2 * target - caster on the charged-bolt linear path",
         RING => "cltdofunc 25 Nova (legacy client reconstruction): the 64-entry ring of cltmissilea from the caster at Vel + VelLev * lvl / 8 + cltcalc1",
         VOLLEY => "cltdofunc 20: calc1 missiles, the first at the target and the next ones at the monsters within aurarangecalc by their unit number, Param6 percent of the action time apart; cltmissilea or (crossbow clip) cltmissileb",
-        BLADE => "cltdofunc 22: cltmissile at the struck target for calc2 frames",
+        BLADE => "cltdofunc 22: cltmissilea at the struck target for calc2 frames",
         47 => "cltstfunc 47: cltmissilea falls onto the target for its Range, cltcalc1 units a frame, from the side of the caster's number in its monster chain",
         SPIRAL => "cltdofunc 35: cltmissilea from the caster out along path type 14",
         DROP => "cltdofunc 28 (legacy client reconstruction): cltmissilea created at the target cell at the release, its Range the missile clock",
@@ -237,11 +237,11 @@ fn volley_plan(cx: &Ctx) -> Result<Layer, String> {
     layer_of(cx, VOLLEY, plans, Shape::Volley { count, other, range, rollback })
 }
 
-/// 22: cltmissile at the struck target, for calc2 frames.
+/// 22: cltmissilea at the struck target, for calc2 frames.
 fn blade_plan(cx: &Ctx) -> Result<Layer, String> {
-    let name = text(cx.skill, "cltmissile");
+    let name = text(cx.skill, "cltmissilea");
     if name.is_empty() {
-        return Err(format!("{}: cltdofunc 22 without cltmissile", cx.name));
+        return Ok(empty_layer(BLADE));
     }
     let frames = calc(cx, "calc2")?;
     let plan = MissilePlan { range_frames: frames.max(1) as f32, ..missile_plan(cx, name, 0)? };
@@ -257,10 +257,12 @@ fn spiral_plan(cx: &Ctx) -> Result<Layer, String> {
     layer_of(cx, SPIRAL, vec![missile_plan(cx, name, 0)?], Shape::Spiral)
 }
 
-/// 19: calc1 cltmissilea (else cltmissile) created at the target; moving rows follow the charged-bolt linear path.
+/// 19: calc1 cltmissilea created at the target; moving rows follow the charged-bolt linear path.
 fn spray_plan(cx: &Ctx) -> Result<Layer, String> {
-    let name = Some(text(cx.skill, "cltmissilea")).filter(|m| !m.is_empty()).or(Some(text(cx.skill, "cltmissile")).filter(|m| !m.is_empty()));
-    let name = name.ok_or(format!("{}: cltdofunc 19 without a client missile", cx.name))?;
+    let name = text(cx.skill, "cltmissilea");
+    if name.is_empty() {
+        return Ok(empty_layer(SPRAY));
+    }
     let count = count_of(cx)?;
     if count == 0 {
         return Ok(empty_layer(SPRAY));
@@ -647,8 +649,24 @@ mod tests {
     }
 
     #[test]
+    fn the_missile_of_a_skill_flies_beside_those_of_its_client_function() {
+        let shot = |calc| {
+            let s = S { id: 9001, srvdo: "8", func: 17, clt: "stampbolt", a: "fanarrow", calc, ..S::default() };
+            let units = resolve(&files(&[s], None, false), 9001, 1).unwrap().spawn(&cast("bow_a1")).unwrap();
+            (of_program(&units, "stampbolt").len(), of_program(&units, "fanarrow").len())
+        };
+        assert_eq!((shot("0"), shot("3")), ((1, 0), (1, 3)));
+        // 19 and 22 read cltmissilea only.
+        for func in [19, 22] {
+            let s = S { id: 9001, srvdo: "14", func, clt: "stampbolt", calc: "2", calc2: "5", ..S::default() };
+            let units = resolve(&files(&[s], None, false), 9001, 1).unwrap().spawn(&cast("a1")).unwrap();
+            assert_eq!(units.len(), 1, "cltdofunc {func}");
+        }
+    }
+
+    #[test]
     fn the_blade_stands_at_the_target_for_calc2_frames() {
-        let s = S { id: 9001, func: 22, clt: "burst", calc2: "4+lvl", ..S::default() };
+        let s = S { id: 9001, func: 22, a: "burst", calc2: "4+lvl", ..S::default() };
         let units = resolve(&files(&[s], None, false), 9001, 6).unwrap().spawn(&cast("a1")).unwrap();
         let blade = of_program(&units, "burst");
         assert_eq!((blade.len(), blade[0].life_s, blade[0].delay_s), (1, 10.0 / CLASSIC_HZ, 0.5));

@@ -644,7 +644,8 @@ mod lethal_quest_dispatch {
         ] {
             let mut area = boss_area(int::TOWER);
             area.quests_mut().unwrap().attached.clear();
-            area.st.combat.summon.mon_type.insert(BOSS, kind);
+            // Every monster with modifiers has bit 1.
+            area.st.combat.summon.mon_type.insert(BOSS, 1 | kind);
             if flying {
                 area.st.rules.class.flags[1] |= 0x40;
             }
@@ -652,6 +653,11 @@ mod lethal_quest_dispatch {
             area.attach_level_quests(&[spawn], |_| Some(level));
             let bird = area.quests().unwrap().quest(int::GOLDEN_BIRD);
             assert_eq!(bird.sp.a3q4.boss_kill_tracking && bird.has(ev::MONSTER_KILLED), carries, "{kind} in level {level}, flying {flying}");
+            // Its room unloads: the next unique may carry it, also the same one when it returns.
+            let rules = crate::monster::live::inactive::SaveRules { save_monsters: true, restore: 1 };
+            area.save_or_free_monster(BOSS, &rules, &mut || 0).unwrap();
+            let bird = &area.quests().unwrap().quest(int::GOLDEN_BIRD).sp.a3q4;
+            assert_eq!((bird.can_drop_bird, bird.boss_kill_tracking), (true, false));
         }
     }
 
