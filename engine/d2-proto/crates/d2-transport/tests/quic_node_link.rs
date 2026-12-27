@@ -87,13 +87,16 @@ fn link(client: &QuicEndpoint, hub: &Hub, node: &Identity) -> Link {
     link_via(client, hub, node)
 }
 
-/// What a dial that the hub refuses looks like to the node: the connect, or the first read, fails.
+/// What a dial that the hub refuses looks like to the node: the connect, the new stream or the first read fails.
 fn refusal_of(dial: io::Result<QuicConn>) -> io::Error {
     let conn = match dial {
         Ok(conn) => conn,
         Err(error) => return error,
     };
-    let mut stream = conn.open_bi().expect("stream credit comes with the transport parameters");
+    let mut stream = match conn.open_bi() {
+        Ok(stream) => stream,
+        Err(error) => return error,
+    };
     stream.set_read_timeout(Some(WAIT)).unwrap();
     let _ = stream.write_all(b"n");
     stream.read(&mut [0; 1]).expect_err("a refused link must not carry data")
