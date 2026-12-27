@@ -1,7 +1,12 @@
 //! The settings a D2RLoader mod ships, read from its own `d2rloader/config/*.toml` files. The server and the client
 //! read the same files, so a changed setting needs no change to the engine.
 
-use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    ptr,
+    sync::{Mutex, MutexGuard, atomic::{AtomicPtr, Ordering}},
+};
 
 pub use toml::{Table, Value};
 
@@ -287,7 +292,13 @@ impl GameSettings {
 
     /// Read `<package>/d2rloader/config`. The list names each value that is not usable, whose default then counts.
     pub fn read(package: &Path) -> Result<Option<(Self, Vec<String>)>, String> {
-        let dir = package.join("d2rloader").join("config");
+        let read = read_packages(&[Package { name: String::new(), dir: package.to_owned() }])?;
+        Ok(read.map(|(installed, problems)| (installed.settings, problems)))
+    }
+
+    /// The tables of `<package>/d2rloader/config` by file. `None`: the package has no such folder.
+    fn files(package: &Path) -> Result<Option<BTreeMap<String, Table>>, String> {
+        let dir = config_dir(package);
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -301,14 +312,10 @@ impl GameSettings {
                 continue;
             }
             let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            files.insert(stem.strip_prefix(AUTHOR).unwrap_or(stem).to_owned(), text);
+            let name = stem.strip_prefix(AUTHOR).unwrap_or(stem);
+            files.insert(name.to_owned(), table_of(name, &text)?);
         }
-        let (mut settings, problems) = Self::parse(files)?;
-        let table = std::fs::read_to_string(package.join(crate::charm_page::TABLE)).ok();
-        settings.charm_page = crate::charm_page::read(&settings, table.as_deref());
-        settings.cheats = !package.join(NO_CHEATS).exists();
-        settings.decide();
-        Ok(Some((settings, problems)))
+        Ok(Some(files))
     }
 
     /// What this game fixes itself, whatever the files say.
@@ -337,12 +344,11 @@ impl GameSettings {
 
     /// The settings of files by name (without `.toml` and the author).
     pub fn parse(files: BTreeMap<String, String>) -> Result<(Self, Vec<String>), String> {
-        let mut plugins = BTreeMap::new();
-        for (name, text) in files {
-            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-            let table = text.parse::<Table>().map_err(|e| format!("{name}.toml: {e}"))?;
-            plugins.insert(name, table);
-        }
+        let tables = files.into_iter().map(|(name, text)| table_of(&name, &text).map(|table| (name, table)));
+        Ok(Self::of_tables(tables.collect::<Result<_, _>>()?))
+    }
+
+    fn of_tables(mut plugins: BTreeMap<String, Table>) -> (Self, Vec<String>) {
         let core = plugins.remove(LOADER_FILE).unwrap_or_default();
         let mut settings = Self::D2RLOADER;
         settings.plugins = plugins;
@@ -359,7 +365,7 @@ impl GameSettings {
         let mut problems = Vec::new();
         settings.apply_core(&mut Section { file: LOADER_FILE, name: "", table: &core, problems: &mut problems });
         settings.apply_plugins(&mut problems);
-        Ok((settings, problems))
+        (settings, problems)
     }
 
     fn apply_core(&mut self, file: &mut Section<'_>) {
@@ -580,28 +586,198 @@ impl Section<'_> {
     }
 }
 
-static INSTALLED: OnceLock<GameSettings> = OnceLock::new();
+fn table_of(name: &str, text: &str) -> Result<Table, String> {
+    text.strip_prefix('\u{feff}').unwrap_or(text).parse().map_err(|e| format!("{name}.toml: {e}"))
+}
+
+/// Where a mod keeps its settings.
+pub fn config_dir(package: &Path) -> PathBuf {
+    package.join("d2rloader").join("config")
+}
+
+/// `suppress_global_extensions`: the mod plays without the mods it does not name as its own.
+pub fn plays_alone(package: &Path) -> bool {
+    let files = GameSettings::files(package).ok().flatten().unwrap_or_default();
+    let advanced = files.get(LOADER_FILE).and_then(|file| file.get("d2rloader")?.get("advanced")?.get("suppress_global_extensions"));
+    advanced.and_then(Value::as_bool) == Some(true)
+}
+
+/// An enabled mod.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Package {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+/// The settings in force, and those after each mod that brings some, to tell who decided what.
+#[derive(Clone, Debug)]
+pub(crate) struct Installed {
+    pub settings: GameSettings,
+    pub after: Vec<(String, GameSettings)>,
+}
+
+/// Adds the keys of `more`, whose values win.
+fn merge(into: &mut Table, more: Table) {
+    for (key, value) in more {
+        match (into.get_mut(&key), value) {
+            (Some(Value::Table(old)), Value::Table(new)) => merge(old, new),
+            (_, value) => {
+                into.insert(key, value);
+            }
+        }
+    }
+}
+
+/// The settings of several mods, the last with the last word. `None`: no mod brings any.
+fn read_packages(packages: &[Package]) -> Result<Option<(Installed, Vec<String>)>, String> {
+    let (mut files, mut charms, mut cheats) = (BTreeMap::<String, Table>::new(), None, true);
+    let (mut after, mut problems) = (Vec::new(), Vec::new());
+    for package in packages {
+        let Some(own) = GameSettings::files(&package.dir)? else { continue };
+        for (name, table) in own {
+            merge(files.entry(name).or_default(), table);
+        }
+        charms = std::fs::read_to_string(package.dir.join(crate::charm_page::TABLE)).ok().or(charms);
+        cheats &= !package.dir.join(NO_CHEATS).exists();
+        let (mut settings, wrong) = GameSettings::of_tables(files.clone());
+        settings.charm_page = crate::charm_page::read(&settings, charms.as_deref());
+        settings.cheats = cheats;
+        settings.decide();
+        problems = wrong;
+        after.push((package.name.clone(), settings));
+    }
+    Ok(after.last().cloned().map(|(_, settings)| (Installed { settings, after }, problems)))
+}
+
+/// Never freed: settings are read everywhere and change only when a player edits a file.
+static INSTALLED: AtomicPtr<Installed> = AtomicPtr::new(ptr::null_mut());
+static CHANGE: Mutex<()> = Mutex::new(());
+
+fn changing() -> MutexGuard<'static, ()> {
+    CHANGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn whole() -> Option<&'static Installed> {
+    let installed = INSTALLED.load(Ordering::Acquire);
+    // SAFETY: null, or a leaked box that nothing changes.
+    unsafe { installed.as_ref() }
+}
+
+fn put(new: Installed) {
+    INSTALLED.store(Box::leak(Box::new(new)), Ordering::Release);
+}
 
 pub(crate) fn installed() -> Option<&'static GameSettings> {
-    INSTALLED.get()
+    whole().map(|installed| &installed.settings)
 }
 
 /// Make `settings` those of [`DataProfile::D2rLoader`] for the rest of the process. The first call wins; a later one
 /// with other settings is an error.
 pub fn install(settings: GameSettings) -> Result<(), String> {
-    if *INSTALLED.get_or_init(|| settings.clone()) == settings {
-        Ok(())
-    } else {
-        Err("the mod settings changed while the game runs; restart it".to_owned())
+    install_whole(Installed { settings, after: Vec::new() })
+}
+
+fn install_whole(new: Installed) -> Result<(), String> {
+    let _changing = changing();
+    match installed() {
+        None => put(new),
+        Some(old) if *old == new.settings => {}
+        Some(_) => return Err("the mod settings changed while the game runs; restart it".to_owned()),
+    }
+    Ok(())
+}
+
+/// Reads and installs the settings of the enabled mods, given in load order. Returns the values that are not usable.
+pub fn install_packages(packages: &[Package]) -> Result<Vec<String>, String> {
+    match read_packages(packages)? {
+        Some((new, problems)) => install_whole(new).map(|()| problems),
+        None => Ok(Vec::new()),
     }
 }
 
-/// [`GameSettings::read`] and [`install`] for a mod package. Returns the values that are not usable.
+/// [`install_packages`] for one mod.
 pub fn install_from(package: &Path) -> Result<Vec<String>, String> {
-    match GameSettings::read(package)? {
-        Some((settings, problems)) => install(settings).map(|()| problems),
-        None => Ok(Vec::new()),
+    let name = package.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    install_packages(&[Package { name, dir: package.to_owned() }])
+}
+
+/// What reading the files again changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reread {
+    /// Rules with their old and new values.
+    pub changes: Vec<crate::decided::Decision>,
+    /// Other settings changed too. They count from the next start.
+    pub later: bool,
+    /// Values that are not usable.
+    pub problems: Vec<String>,
+}
+
+impl GameSettings {
+    /// These settings with everything of `new` that nothing keeps a copy of.
+    fn with_live(&self, new: &Self) -> Self {
+        let mut now = self.clone();
+        now.rules = RuleSettings {
+            monster_density: self.rules.monster_density,
+            unique_pack_count: self.rules.unique_pack_count,
+            aura_enchanted: self.rules.aura_enchanted,
+            bind_demon_curse: self.rules.bind_demon_curse,
+            item_percent_stat_fix: self.rules.item_percent_stat_fix,
+            ..new.rules.clone()
+        };
+        now.stash.shared_gold_pays = new.stash.shared_gold_pays;
+        (now.automap, now.items, now.player) = (new.automap, new.items, new.player);
+        (now.monster_hud, now.console, now.cheats) = (new.monster_hud, new.console, new.cheats);
+        now.gold_pickup = new.gold_pickup;
+        now
     }
+}
+
+/// Reads the files again and lets what can change while the game runs count at once. `seen`: what the files said last.
+fn reread(packages: &[Package], seen: &mut GameSettings) -> Result<Option<Reread>, String> {
+    let Some((new, problems)) = read_packages(packages)? else { return Ok(None) };
+    if *seen == new.settings {
+        return Ok(None);
+    }
+    let _changing = changing();
+    let Some(old) = installed() else { return Ok(None) };
+    let settings = old.with_live(&new.settings);
+    let changes = settings.changes_from(old);
+    let later = settings != new.settings;
+    *seen = new.settings;
+    put(Installed { settings, after: new.after });
+    Ok(Some(Reread { changes, later, problems }))
+}
+
+/// Looks at the files every two seconds for the rest of the process and tells what changed. The error is that of a
+/// file nobody can read, whose old settings stay.
+pub fn watch(packages: Vec<Package>, tell: impl Fn(Result<Reread, String>) + Send + 'static) {
+    let Some(mut seen) = installed().cloned() else { return };
+    let look = move || {
+        let mut stamp = stamp(&packages);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let now = self::stamp(&packages);
+            if now == stamp {
+                continue;
+            }
+            stamp = now;
+            match reread(&packages, &mut seen) {
+                Ok(None) => {}
+                Ok(Some(read)) => tell(Ok(read)),
+                Err(why) => tell(Err(why)),
+            }
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("mod settings".into()).spawn(look) {
+        eprintln!("mod settings: they are not read again: {e}");
+    }
+}
+
+/// Changes when a settings file does.
+fn stamp(packages: &[Package]) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let entries = packages.iter().filter_map(|package| std::fs::read_dir(config_dir(&package.dir)).ok()).flatten().flatten();
+    let files = entries.filter_map(|entry| entry.metadata().ok().map(|m| (entry.path(), m.len(), m.modified().ok())));
+    files.chain(packages.iter().map(|package| (package.dir.join(NO_CHEATS), u64::from(package.dir.join(NO_CHEATS).exists()), None))).collect()
 }
 
 impl DataProfile {
@@ -609,7 +785,7 @@ impl DataProfile {
     pub fn settings(self) -> &'static GameSettings {
         static VANILLA: GameSettings = GameSettings::VANILLA;
         static LOADER: GameSettings = GameSettings::D2RLOADER;
-        if self.is_d2rloader() { INSTALLED.get().unwrap_or(&LOADER) } else { &VANILLA }
+        if self.is_d2rloader() { installed().unwrap_or(&LOADER) } else { &VANILLA }
     }
 
     /// How much gold fits where.
@@ -642,6 +818,44 @@ mod tests {
         std::fs::write(package.join(NO_CHEATS), "").unwrap();
         assert!(!cheats());
         std::fs::remove_dir_all(&package).unwrap();
+    }
+
+    #[test]
+    fn mods_are_read_in_order_and_again_when_a_file_changes() {
+        let root = std::env::temp_dir().join(format!("d2-two-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |name: &str, text: &str| {
+            let dir = config_dir(&root.join(name));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("d2rloader.toml"), text).unwrap();
+        };
+        write("big", "[d2rcore.game_rules]\nhit_chance_max_percent = 100\nplayers_command_max = 6\n");
+        write("small", "[d2rcore.game_rules]\nhit_chance_max_percent = 90\n[d2rloader.advanced]\nsuppress_global_extensions = true\n");
+        let packages = ["big", "small", "without settings"].map(|name| Package { name: name.into(), dir: root.join(name) });
+        assert_eq!(packages.each_ref().map(|package| plays_alone(&package.dir)), [false, true, false]);
+
+        // The first test that installs settings decides those of this process.
+        assert_eq!(install_packages(&packages), Ok(Vec::new()));
+        let rules = || &installed().unwrap().rules;
+        assert_eq!((rules().hit_chance.1, rules().players_max), (90, 6));
+        let by = |rule: &str| crate::decided::decisions().into_iter().find(|d| d.rule == rule).map(|d| d.by);
+        assert_eq!(by("Highest chance to hit").unwrap(), ["big", "small"]);
+        assert_eq!(by("Highest /players").unwrap(), ["big"]);
+
+        let mut seen = installed().unwrap().clone();
+        let before = stamp(&packages);
+        assert_eq!(reread(&packages, &mut seen), Ok(None));
+        write("small", "[d2rcore.game_rules]\nhit_chance_max_percent = 80\nmonster_density_percent = 300\n");
+        assert_ne!(stamp(&packages), before);
+        let read = reread(&packages, &mut seen).unwrap().unwrap();
+        let changes: Vec<_> = read.changes.iter().map(|d| (d.rule, d.plain.as_str(), d.here.as_str())).collect();
+        assert_eq!((changes, read.later), (vec![("Highest chance to hit", "90 %", "80 %")], true));
+        assert_eq!((rules().hit_chance.1, rules().monster_density), (80, 100), "levels were made with the old density");
+        assert_eq!(reread(&packages, &mut seen), Ok(None), "it is told once");
+        write("small", "half written [");
+        assert!(reread(&packages, &mut seen).unwrap_err().contains("d2rloader.toml"));
+        assert_eq!(rules().hit_chance.1, 80);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

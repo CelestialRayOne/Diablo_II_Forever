@@ -1,5 +1,6 @@
 //! Startup selection of the [`RuntimeProfile`]: CLI flags, enabled mod manifests, then `--d2r`.
 
+use d2_tables::settings::Package;
 use d2_mod::ModManifest;
 use d2_server_game::{DataProfile, GameRules, RuntimeProfile};
 use std::ffi::OsString;
@@ -63,12 +64,19 @@ pub fn extract_profile_flags(
 
 /// Reads the `d2rloader/config` settings of the enabled mods. Returns the values that are not usable.
 pub fn install_mod_settings(mods_dir: &Path, enabled_ids: &[String]) -> Result<Vec<String>, String> {
-    let mut problems = Vec::new();
-    let packages: Vec<_> = enabled_manifests(mods_dir, enabled_ids)?.into_iter().map(|(dir, _)| dir).collect();
-    for dir in &packages {
-        problems.extend(d2_tables::settings::install_from(dir)?);
-    }
-    d2_tables::environment::set_packages(packages);
+    let manifests = enabled_manifests(mods_dir, enabled_ids)?;
+    // The ids are in load order.
+    let in_order = enabled_ids.iter().filter_map(|id| manifests.iter().find(|(_, manifest)| manifest.id == *id));
+    let packages: Vec<_> = in_order.map(|(dir, manifest)| Package { name: manifest.name.clone(), dir: dir.clone() }).collect();
+    let problems = d2_tables::settings::install_packages(&packages)?;
+    d2_tables::settings::watch(packages, |read| match read {
+        Ok(read) => {
+            read.changes.iter().for_each(|c| eprintln!("d2-server: mod settings: {}: {} instead of {}", c.rule, c.here, c.plain));
+            read.problems.iter().for_each(|problem| eprintln!("d2-server: mod settings: {problem}"));
+        }
+        Err(why) => eprintln!("d2-server: mod settings: {why}"),
+    });
+    d2_tables::environment::set_packages(manifests.into_iter().map(|(dir, _)| dir).collect());
     Ok(problems)
 }
 

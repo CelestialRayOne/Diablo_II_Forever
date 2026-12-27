@@ -237,7 +237,7 @@ impl Console {
             "rules" => {
                 let rest = rest.to_lowercase();
                 let rules = notices::rules().into_iter().filter(|(rule, ..)| rule.to_lowercase().contains(&rest));
-                Ok(listed(rules.map(|(rule, plain, here)| format!("{rule}: {here} (plain game: {plain})")), "The mod changes no such rule."))
+                Ok(listed(rules.map(|(rule, plain, here, by)| format!("{rule}: {here} (plain game: {plain}) {by}").trim_end().to_owned()), "The mod changes no such rule."))
             }
             "say" if !rest.is_empty() => return self.send(rest),
             "fps" | "details" | "nopickup" | "players" | "model" => match parse_client_command(&format!("/{command} {rest}").trim_end().to_owned()) {

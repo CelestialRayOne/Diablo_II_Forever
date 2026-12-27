@@ -61,8 +61,30 @@ pub fn mark_read() {
 
 /// The rules the running mod decides.
 pub fn rules() -> Vec<Rule> {
-    let settings = crate::native_profile::data_profile().settings();
-    settings.decisions().into_iter().map(|d| (d.rule.to_owned(), d.plain, d.here)).collect()
+    if !crate::native_profile::data_profile().is_d2rloader() {
+        return Vec::new();
+    }
+    let by = |mods: Vec<String>| if mods.is_empty() { String::new() } else { format!("set by {}", mods.join(", then by ")) };
+    d2_tables::decided::decisions().into_iter().map(|d| (d.rule.to_owned(), d.plain, d.here, by(d.by))).collect()
+}
+
+/// Tells the player what changed when a settings file of a mod does.
+pub fn watch_settings(mods: Vec<d2_tables::settings::Package>) {
+    static WATCHED: std::sync::Once = std::sync::Once::new();
+    WATCHED.call_once(|| d2_tables::settings::watch(mods, |read| settings_read(read).into_iter().for_each(|(level, text)| tell(level, text))));
+}
+
+fn settings_read(read: Result<d2_tables::settings::Reread, String>) -> Vec<(Level, String)> {
+    let read = match read {
+        Ok(read) => read,
+        Err(why) => return vec![(Level::Warning, format!("The mod's settings were not read again, the old ones count. {why}"))],
+    };
+    let mut said: Vec<_> = read.problems.into_iter().map(|problem| (Level::Warning, format!("mod settings: {problem}"))).collect();
+    said.extend(read.changes.into_iter().map(|c| (Level::Info, format!("The mod changed a setting. {}: {} instead of {}.", c.rule, c.here, c.plain))));
+    if read.later {
+        said.push((Level::Info, "Other settings of the mod changed too. They count when the game starts again.".into()));
+    }
+    said
 }
 
 /// The tab and, once open, its window.
@@ -88,6 +110,16 @@ pub fn close(center: &mut NoticeCenter) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_settings_file_read_again_is_told() {
+        let change = d2_tables::decided::Decision { rule: "Console", plain: "off".into(), here: "on".into(), by: Vec::new() };
+        let read = d2_tables::settings::Reread { changes: vec![change], later: true, problems: vec!["x".into()] };
+        let said: Vec<_> = settings_read(Ok(read)).into_iter().map(|(_, text)| text).collect();
+        assert_eq!(said[1], "The mod changed a setting. Console: on instead of off.");
+        assert_eq!(said.len(), 3);
+        assert_eq!(settings_read(Err("why".into())).len(), 1);
+    }
 
     #[test]
     fn a_repeated_notice_counts_and_the_oldest_make_room() {

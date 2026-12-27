@@ -787,6 +787,10 @@ pub fn init_server_mods(
         .enable_all()
         .map_err(|err| io::Error::other(format!("failed to enable mods in {}: {err}", dir.display())))?;
 
+    for (id, host) in manager.kept_out() {
+        eprintln!("d2-mod: {id} stays off: {host} plays without other mods");
+    }
+
     let enabled_names: Vec<String> = enabled.iter().map(|id| id.as_str().to_owned()).collect();
     let overlays = load_overlays(&manager).inspect_err(|_| manager.disable_all())?;
     let server_mods = ServerMods::install(manager, overlays)?;
