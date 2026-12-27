@@ -1128,7 +1128,7 @@ impl Ctx<'_> {
         let at = self.u(player).pos;
         self.missile_ring(player, missile, skill_id, level);
         self.apply_war_cry_buff(player, player, skill_id, level);
-        if skill_id == i32::from(d2_server_drlg::ragdoll_mod::SKILL_WAR_CRY)
+        if self.base_skill(skill_id) == i32::from(d2_server_drlg::ragdoll_mod::SKILL_WAR_CRY)
             && d2_server_drlg::ragdoll_mod::is_ragdoll_active()
         {
             d2_server_drlg::ragdoll_mod::record_ragdoll_blast(
@@ -1987,12 +1987,12 @@ impl Ctx<'_> {
         self.finish_skill_movement(player, skill_id);
         let frame = self.now();
         self.barb_log(BarbEvent::Land { frame, unit: player, pos: (x, y) });
-        if matches!(skill_id, 132 | 143) && d2_server_drlg::ragdoll_mod::is_ragdoll_active() {
+        if matches!(self.base_skill(skill_id), 132 | 143) && d2_server_drlg::ragdoll_mod::is_ragdoll_active() {
             d2_server_drlg::ragdoll_mod::record_ragdoll_blast(
                 d2_server_drlg::ragdoll_mod::RagdollBlast {
                     origin_x: x,
                     origin_y: y,
-                    skill_id: skill_id as u16,
+                    skill_id: self.base_skill(skill_id) as u16,
                     radius: 6,
                     exclude_corpse_id: None,
                 },

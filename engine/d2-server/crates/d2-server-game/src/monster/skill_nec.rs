@@ -897,7 +897,7 @@ impl Ctx<'_> {
         damage.result_flags |= result_flags;
         let frame = self.now();
         self.nec_log(NecEvent::CorpseExplosion { frame, caster, corpse, damage: total, phys });
-        if skill_id == i32::from(d2_server_drlg::ragdoll_mod::SKILL_CORPSE_EXPLOSION)
+        if self.base_skill(skill_id) == i32::from(d2_server_drlg::ragdoll_mod::SKILL_CORPSE_EXPLOSION)
             && d2_server_drlg::ragdoll_mod::is_ragdoll_active()
         {
             d2_server_drlg::ragdoll_mod::record_ragdoll_blast(
