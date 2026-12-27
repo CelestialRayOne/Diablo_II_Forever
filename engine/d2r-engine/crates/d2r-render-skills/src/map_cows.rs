@@ -5346,7 +5346,7 @@ mod tests {
                 for (path, model, imported) in &rows {
                     for part in &imported.parts {
                         let raw = &model.meshes[part.raw_mesh];
-                        if raw.name != mesh.name || raw.indices != mesh.indices
+                        if raw.name != mesh.name || *raw.indices != *mesh.indices
                             || part.group.1 * 3 != i64::from(group.first_index)
                             || part.group.2 * 3 != i64::from(group.index_count)
                         {
