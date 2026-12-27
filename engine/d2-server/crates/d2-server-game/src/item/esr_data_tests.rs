@@ -654,6 +654,8 @@ fn esr_data_uber_rewards_roll_what_their_rows_say() {
         let (mut seen, mut skills) = (BTreeMap::<u32, BTreeSet<i32>>::new(), BTreeSet::new());
         for _ in 0..600 {
             let item = generate::create_item_instance(t, &mut loot.rng, &context).unwrap();
+            // Level 130 does not fit into the message, but the players must see the item.
+            assert!(super::serialize::item_packet(t, &item, 0, 0).is_some());
             let own = values(&item);
             for group in [attributes, resistances] {
                 let of: BTreeSet<_> = own.iter().filter(|(stat, _)| group.contains(stat)).map(|(_, value)| value).collect();

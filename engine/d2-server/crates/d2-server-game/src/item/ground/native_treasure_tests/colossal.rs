@@ -133,13 +133,15 @@ fn check_pickup(loot: &mut Loot, map: &mut CollisionMap, tables: &TxtSaveTables)
     rest.realm = None;
     assert_eq!(revealed.complete, Some(expected));
 
-    let mut boundary = carried.clone();
-    boundary.item_level = 127;
-    let bits = serialize::serialize_item(&data.tables, &boundary, 0).unwrap();
-    let decoded = decode_item(&bits, ItemForm::Client, tables).unwrap();
-    assert_eq!(decoded.complete.unwrap().rest.unwrap().ilvl, 127);
-    boundary.item_level = 128;
-    assert!(serialize::serialize_item(&data.tables, &boundary, 0).is_none());
+    // Seven bits hold no more than 127, and a higher item still has to reach the client and the save.
+    for level in [127, 128, 130] {
+        let mut boundary = carried.clone();
+        boundary.item_level = level;
+        let bits = serialize::serialize_item(&data.tables, &boundary, 0).unwrap();
+        let decoded = decode_item(&bits, ItemForm::Client, tables).unwrap();
+        assert_eq!(decoded.complete.unwrap().rest.unwrap().ilvl, 127);
+        assert_eq!(snapshot(&data.tables, &boundary).unwrap().item.ext.unwrap().ilvl, 127);
+    }
 }
 
 fn check_modifiers(item: &Item) {

@@ -3,6 +3,14 @@
 use super::*;
 use super::ubers::fighter;
 
+/// The level of a Herald's message.
+fn herald_level(message: &Msg) -> Option<u8> {
+    match message {
+        Msg::Server(ServerMessage::GameEvent(event)) if event.event_type == d2_gs::d2gs_events::HERALD_COMES => Some(event.payload[1]),
+        _ => None,
+    }
+}
+
 /// Every level of the zone is desecrated. The way through it calls Heralds: the message, then the Herald where a monster
 /// fell, stronger than its kind, and it dies in a fight.
 #[test]
@@ -33,14 +41,12 @@ fn esr_terror_zone_and_herald() {
                 words[1] == "state" && words[2].starts_with("1:") && words[3] == "189"
             }).count();
             player.slay_all_near();
-            false
+            // The next step would kill the Herald as well.
+            player.wire.seen.iter().any(|message| herald_level(message).is_some())
         });
         eprintln!("ESR DATA level {level}: {terrorized} desecrated monsters");
         assert!(terrorized > 0, "level {level} has no desecrated monsters");
-        called.extend(player.wire.seen.iter().filter_map(|message| match message {
-            Msg::Server(ServerMessage::GameEvent(event)) if event.event_type == d2_gs::d2gs_events::HERALD_COMES => Some(event.payload[1]),
-            _ => None,
-        }));
+        called.extend(player.wire.seen.iter().filter_map(herald_level));
         if !called.is_empty() {
             break;
         }

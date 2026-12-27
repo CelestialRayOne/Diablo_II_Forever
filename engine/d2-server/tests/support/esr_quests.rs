@@ -328,9 +328,9 @@ impl Player {
     /// Lifts a carried item with the mouse.
     fn lift(&mut self, code: &str) -> u32 {
         let item_id = self.carried(code);
-        // Picked up with empty hands, a weapon or an amulet is worn at once.
+        // Picked up with empty hands, a weapon, a cap or an amulet is worn at once.
         if self.lines("items").iter().any(|line| line[0] == item_id.to_string() && line[2] == "1") {
-            let body_loc = if code == "vip" { 2 } else { 4 };
+            let body_loc = match code { "vip" => 2, "cap" => 1, _ => 4 };
             self.wire.send(ClientMessage::PickupBodyItem(c2s::PickupBodyItem { body_loc }));
         } else {
             self.wire.send(ClientMessage::PickupBufferItem(c2s::PickupBufferItem { item_id }));

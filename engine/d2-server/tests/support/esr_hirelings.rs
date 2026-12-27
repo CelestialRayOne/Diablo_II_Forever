@@ -67,6 +67,11 @@ fn esr_a_mercenary_fights_learns_falls_and_returns() {
         }
     }
     let own = format!("1:{merc}");
+    for guid in &victims {
+        let who = format!("1:{guid}");
+        let about: Vec<_> = steps.iter().filter(|step| step.split(' ').skip(2).take(2).any(|word| word == who)).take(12).collect();
+        eprintln!("ESR DATA victim {:?}: {about:?}", player.control.debug_quietly(json!({"op": "monster", "name": player.name, "guid": guid})));
+    }
     let hits = steps.iter().filter(|step| step.split(' ').nth(1) == Some("hit") && step.split(' ').nth(2) == Some(&own)).count();
     let dead = victims.iter().filter(|guid| steps.iter().any(|step| step.ends_with(&format!(" mode 1:{guid} 0")))).count();
     eprintln!("ESR DATA the mercenary lands {hits} hits and kills {dead}");
