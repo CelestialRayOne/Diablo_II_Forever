@@ -255,6 +255,8 @@ pub(crate) struct DamageShares {
     pub(crate) prime_merc: i32,
     pub(crate) prime_pet: i32,
     pub(crate) pet_player: i32,
+    /// ESR gives a player's summons the player's percentage; the original leaves them alone (100).
+    pub(crate) pet_prime: i32,
     /// Frames after a player's last reaction before a player's or a monster's hit causes another.
     pub(crate) react_player: i32,
     pub(crate) react_monster: i32,
@@ -271,7 +273,7 @@ impl DamageShares {
         } else if attacker.flag_bit7 {
             [self.prime_player, self.prime_merc, 100, 100, self.prime_pet]
         } else if attacker.revive {
-            [self.pet_player, 100, 100, 100, 100]
+            [self.pet_player, 100, self.pet_prime, 100, 100]
         } else {
             return 100;
         };
