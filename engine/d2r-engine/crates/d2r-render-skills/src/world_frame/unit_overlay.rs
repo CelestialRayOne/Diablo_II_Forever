@@ -424,16 +424,21 @@ pub fn npc_alert_on() -> bool {
 pub struct ModOverlays {
     once: Vec<OverlayAsset>,
     holds: Vec<OverlayAsset>,
+    /// The once played rows whose definition has a program for each skill, by the state that skill sets: (state, skill, row).
+    by_skill: Vec<(u16, String, OverlayAsset)>,
     /// overlay.txt row of every name, in lower case.
     rows: std::collections::HashMap<String, u16>,
 }
 
 const MOD_ONCE: u16 = 0x4000;
+const MOD_BY_SKILL: u16 = 0x5000;
 const MOD_HOLD: u16 = 0x6000;
+/// Behind the keys of the held rows; the keys of effects without a row ([`REDEEMED_GHOST_ID`]) are higher.
+const MOD_END: u16 = 0x8000;
 
 impl ModOverlays {
-    /// `exists`: whether the mod or the game has this overlay definition.
-    fn parse(overlays: &str, states: &str, exists: impl Fn(&str) -> bool) -> Self {
+    /// `read`: a file of the mod or the game.
+    fn parse(overlays: &str, states: &str, skills: &str, read: impl Fn(&str) -> Option<Vec<u8>>) -> Self {
         let table = |text: &'_ str, columns: &[&str]| -> Vec<Vec<String>> {
             let mut lines = text.lines();
             let head: Vec<&str> = lines.next().unwrap_or_default().split('\t').map(str::trim).collect();
@@ -467,10 +472,24 @@ impl ModOverlays {
             if !once && !hold {
                 continue;
             }
-            let Some(definition) = definition_of(&row[1], name, &exists) else { continue };
+            let Some(definition) = definition_of(&row[1], name, |path| read(path).is_some()) else { continue };
             let asset = |id| OverlayAsset { id, name: Box::leak(name.clone().into_boxed_str()), definition: Box::leak(definition.clone().into_boxed_str()) };
             out.once.extend(once.then(|| asset(MOD_ONCE + id)));
             out.holds.extend(hold.then(|| asset(MOD_HOLD + id)));
+        }
+        // An entity with a source skill filter shows only for the effects of that skill, here the one that set the state.
+        let skills = table(skills, &["skill", "aurastate"]);
+        for (state, row) in table(states, &["state", "castoverlay"]).iter().enumerate() {
+            let Some(asset) = out.once.iter().find(|a| a.name.eq_ignore_ascii_case(&row[1])).copied() else { continue };
+            let definition: serde_json::Value = read(asset.definition).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let filters: Vec<&str> = definition["entities"].as_array().into_iter().flatten()
+                .flat_map(|e| e["components"].as_array().into_iter().flatten())
+                .filter_map(|c| c["sourceSkill"].as_str().filter(|s| !s.is_empty())).collect();
+            let setter = skills.iter().find(|s| s[1].eq_ignore_ascii_case(&row[0]) && filters.contains(&s[0].as_str()));
+            if let Some(skill) = setter {
+                let id = MOD_BY_SKILL + out.by_skill.len() as u16;
+                out.by_skill.push((state as u16, skill[0].clone(), OverlayAsset { id, ..asset }));
+            }
         }
         out
     }
@@ -489,7 +508,8 @@ pub fn mod_overlays() -> &'static ModOverlays {
     let Some(files) = d2r_assets::gamefiles::active().filter(|f| f.has_overlays()) else { return &NONE };
     ROWS.get_or_init(|| {
         let text = |rel: &str| files.read(rel).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let rows = ModOverlays::parse(&text("data/global/excel/overlay.txt"), &text("data/global/excel/states.txt"), |p| files.read(p).is_ok());
+        let rows = ModOverlays::parse(&text("data/global/excel/overlay.txt"), &text("data/global/excel/states.txt"),
+            &text("data/global/excel/skills.txt"), |p| files.read(p).ok());
         eprintln!("overlays of the mounted mods: {} played once, {} held", rows.once.len(), rows.holds.len());
         rows
     })
@@ -501,17 +521,27 @@ pub fn mod_overlay(name: &str, held: bool) -> Option<OverlayAsset> {
     if held { &rows.holds } else { &rows.once }.iter().copied().find(|a| a.name.eq_ignore_ascii_case(name))
 }
 
+/// The mod's row played when `state` starts, if its definition shows a program only for the skill that sets the state.
+pub fn mod_overlay_of_skill(name: &str, state: u16) -> Option<OverlayAsset> {
+    mod_overlays().by_skill.iter().find(|(s, _, a)| *s == state && a.name.eq_ignore_ascii_case(name)).map(|(.., a)| *a)
+}
+
+/// The skill whose program of its definition the overlay with this key plays.
+pub fn source_skill(id: u16) -> Option<&'static str> {
+    mod_overlays().by_skill.iter().find(|(.., a)| a.id == id).map(|(_, skill, _)| skill.as_str())
+}
+
 /// Whether the overlay with this key loops until its state ends.
 pub fn is_hold(id: u16) -> bool {
-    id & MOD_HOLD == MOD_HOLD || HOLDS.iter().any(|a| a.id == id)
+    (MOD_HOLD..MOD_END).contains(&id) || HOLDS.iter().any(|a| a.id == id)
 }
 
 /// The overlay.txt row of the overlay with this key.
 pub fn table_row(id: u16) -> u16 {
-    if id >= MOD_ONCE {
+    if (MOD_ONCE..MOD_BY_SKILL).contains(&id) || (MOD_HOLD..MOD_END).contains(&id) {
         return id & !MOD_HOLD;
     }
-    let name = OVERLAY_ASSETS.iter().chain(&HOLDS).find(|a| a.id == id).map(|a| a.name.to_ascii_lowercase());
+    let name = OVERLAY_ASSETS.iter().chain(&HOLDS).chain(mod_overlays().by_skill.iter().map(|(.., a)| a)).find(|a| a.id == id).map(|a| a.name.to_ascii_lowercase());
     name.and_then(|n| mod_overlays().rows.get(&n).copied()).unwrap_or(id)
 }
 
@@ -519,7 +549,8 @@ pub fn table_row(id: u16) -> u16 {
 /// and the ground-item gleam.
 pub fn all_assets() -> impl Iterator<Item = &'static OverlayAsset> {
     let mods = mod_overlays();
-    OVERLAY_ASSETS.iter().chain(&mods.once).chain(HOLDS.iter().chain(&mods.holds).filter(|_| holds_on()))
+    OVERLAY_ASSETS.iter().chain(&mods.once).chain(mods.by_skill.iter().map(|(.., a)| a))
+        .chain(HOLDS.iter().chain(&mods.holds).filter(|_| holds_on()))
         .chain(std::iter::once(&ITEM_GLEAM).filter(|_| item_gleam_on()))
 }
 
@@ -531,7 +562,7 @@ mod mod_overlay_tests {
     fn a_mod_brings_its_own_rows_and_may_move_the_known_ones() {
         let overlays = "overlay\tCharacter\t1ofN\nnull\t\t\nwarmup\tcommon\t1\nglow\tcommon\t2\nglow_b\tcommon\t2\nspark1\tcommon\t1\nquickness\tassassin\t1\nnofile\tcommon\t1\n";
         let states = "state\toverlay1\toverlay2\tpgsvoverlay\na\tglow\t\t\nb\tquickness\tspark1\t\nc\tnofile\t\t\n";
-        let rows = ModOverlays::parse(overlays, states, |p| !p.contains("nofile") && !p.ends_with("/spark1.json"));
+        let rows = ModOverlays::parse(overlays, states, "", |p| (!p.contains("nofile") && !p.ends_with("/spark1.json")).then(Vec::new));
         let list = |l: &[OverlayAsset]| l.iter().map(|a| (a.id & !MOD_HOLD, a.name, a.definition)).collect::<Vec<_>>();
         let (glow, glow_b, spark) = ((2, "glow", "data/hd/overlays/common/glow.json"), (3, "glow_b", "data/hd/overlays/common/glow_b.json"),
             (4, "spark1", "data/hd/overlays/common/spark_1.json"));
@@ -541,6 +572,20 @@ mod mod_overlay_tests {
         assert_eq!(rows.rows["quickness"], 5);
         assert!(rows.holds.iter().all(|a| is_hold(a.id)) && !rows.once.iter().any(|a| is_hold(a.id)));
         assert_eq!(table_row(rows.holds[2].id), 4);
+        // Keys above those of the mod: only the blood is a held row.
+        assert_eq!([REDEEMED_GHOST_ID, OPEN_WOUNDS_BLOOD_ID].map(|id| (is_hold(id), table_row(id) == id)), [(false, true), (true, true)]);
+    }
+
+    #[test]
+    fn an_overlay_with_a_program_for_each_skill_follows_the_skill_that_sets_the_state() {
+        let overlays = "overlay\tCharacter\t1ofN\nenchant_hex\twarlock\t1\n";
+        let states = "state\tcastoverlay\nnone\t\nbane\tenchant_hex\npurge\tenchant_hex\nother\tenchant_hex\n";
+        let skills = "skill\taurastate\nHex Bane\tbane\nPurge Mon\tpurge\nHex Purge\tpurge\nOther\tother\n";
+        let definition = br#"{"entities":[{"components":[{"sourceSkill":"Hex Bane"}]},{"components":[{"sourceSkill":"Hex Purge"}]}]}"#;
+        let rows = ModOverlays::parse(overlays, states, skills, |_| Some(definition.to_vec()));
+        let found: Vec<_> = rows.by_skill.iter().map(|(state, skill, a)| (*state, skill.as_str(), a.id)).collect();
+        assert_eq!(found, [(1, "Hex Bane", MOD_BY_SKILL), (2, "Hex Purge", MOD_BY_SKILL + 1)]);
+        assert!(!is_hold(MOD_BY_SKILL));
     }
 }
 

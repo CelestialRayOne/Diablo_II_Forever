@@ -59,7 +59,7 @@ pub fn overhead_recipient(
     }
 }
 
-pub use d2r_render::world_frame::unit_overlay::{OVERLAY_ASSETS, OverlayAsset, HOLDS, mod_overlay};
+pub use d2r_render::world_frame::unit_overlay::{OVERLAY_ASSETS, OverlayAsset, HOLDS, mod_overlay, mod_overlay_of_skill};
 mod render_overlays;
 mod warlock_ground;
 // state-overlays 1211: classic cast-then-loop order and linked loop keep of the state cues.
@@ -228,8 +228,13 @@ pub fn state_commands(
             bind_ground.filter(|a| matches_asset(a, r))
         }).or_else(|| mod_overlay(&r.name, true).filter(|_| !drawn_by_route))
     };
+    // No route draws the programs that belong to one skill (the three enchanting hexes).
+    let of_skill = |r: &super::state_overlays::OverlayRef| match cue {
+        Cue::Set { state, .. } | Cue::Off { state, .. } => mod_overlay_of_skill(&r.name, *state),
+        _ => None,
+    };
     let once = |r: &super::state_overlays::OverlayRef| {
-        OVERLAY_ASSETS.iter().copied().find(|a| matches_asset(a, r)).or_else(|| mod_overlay(&r.name, false).filter(|_| !drawn_by_route))
+        OVERLAY_ASSETS.iter().copied().find(|a| matches_asset(a, r)).or_else(|| of_skill(r)).or_else(|| mod_overlay(&r.name, false).filter(|_| !drawn_by_route))
     };
     match cue {
         Cue::Set { unit, state, cast, holds, linked } => {

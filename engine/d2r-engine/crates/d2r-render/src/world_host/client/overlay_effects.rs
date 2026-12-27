@@ -66,7 +66,19 @@ fn hold_fixed(row: u16) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct OverlayEffects(BTreeMap<u64, Arc<FollowOverlay>>);
+pub(super) struct OverlayEffects(BTreeMap<u64, Playing>);
+
+struct Playing {
+    follow: Arc<FollowOverlay>,
+    /// The effects of the definition's other programs; they start, follow and end with the first.
+    layers: Vec<u64>,
+}
+
+impl Playing {
+    fn live(&self, streamer: &ParticleStreamer, first: u64) -> bool {
+        live(streamer, first) || self.layers.iter().any(|&layer| live(streamer, layer))
+    }
+}
 
 impl OverlayEffects {
     pub(super) fn frame(
@@ -74,10 +86,10 @@ impl OverlayEffects {
         players: &[OtherPlayer], units: &WorldUnits, unit_now_s: f64,
         floor: &dyn Fn(f32, f32) -> Option<f32>, update: Option<&mut OverlayUpdate<'_>>,
     ) {
-        self.0.retain(|&serial, _| live(&scene.p_streamer, serial));
+        self.0.retain(|&serial, overlay| overlay.live(&scene.p_streamer, serial));
         let Some(update) = update else {
             for fx in &mut scene.p_streamer.casts {
-                if self.0.contains_key(&fx.serial()) { fx.hard_kill(); }
+                if self.0.iter().any(|(first, overlay)| *first == fx.serial() || overlay.layers.contains(&fx.serial())) { fx.hard_kill(); }
             }
             self.0.clear();
             return;
@@ -170,7 +182,7 @@ impl StagedOverlays for Host<'_> {
     fn overlay_ready(&self, row: u16) -> bool { CastFx::unit_overlay_ready(&self.streamer.catalogue, row) }
 
     fn overlay_playing(&self, serial: u64) -> bool {
-        self.own.0.contains_key(&serial) && live(self.streamer, serial)
+        self.own.0.get(&serial).is_some_and(|overlay| overlay.live(self.streamer, serial))
     }
 
     fn start_overlay(&mut self, row: u16, pose: OverlayPose) -> Option<u64> {
@@ -180,8 +192,8 @@ impl StagedOverlays for Host<'_> {
     fn start_aura_overlay(&mut self, row: u16, pose: OverlayPose, aura: Option<(StagedOverlayOwner, u16)>) -> Option<u64> {
         let aura = aura.map(|(owner, state)| (turn_unit(owner), state));
         let follow = Arc::new(FollowOverlay { origin: pose.at, pose: Mutex::new(pose), fixed: hold_fixed(row), aura });
-        let effect = match CastFx::overlay_effects(&self.streamer.catalogue, row, pose.at, follow.clone(), pose.unit) {
-            Ok(effect) => effect,
+        let effects = match CastFx::overlay_layers(&self.streamer.catalogue, row, pose.at, follow.clone(), pose.unit) {
+            Ok(effects) => effects,
             Err(e) => {
                 // A refused 0x11 start names its reason.
                 static LINES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -191,22 +203,22 @@ impl StagedOverlays for Host<'_> {
                 return None;
             }
         };
-        let serial = effect.serial();
-        self.own.0.insert(serial, follow);
-        self.streamer.casts.push(effect);
+        let mut serials = effects.iter().map(CastFx::serial);
+        let serial = serials.next()?;
+        self.own.0.insert(serial, Playing { follow, layers: serials.collect() });
+        self.streamer.casts.extend(effects);
         Some(serial)
     }
 
     fn follow_overlay(&mut self, serial: u64, pose: OverlayPose) {
-        if let Some(follow) = self.own.0.get(&serial) {
-            *follow.pose.lock().unwrap_or_else(|e| e.into_inner()) = pose;
+        if let Some(overlay) = self.own.0.get(&serial) {
+            *overlay.follow.pose.lock().unwrap_or_else(|e| e.into_inner()) = pose;
         }
     }
 
     fn cut_overlay(&mut self, serial: u64) {
-        if self.own.0.remove(&serial).is_some()
-            && let Some(fx) = self.streamer.casts.iter_mut().find(|fx| fx.serial() == serial)
-        {
+        let Some(overlay) = self.own.0.remove(&serial) else { return };
+        for fx in self.streamer.casts.iter_mut().filter(|fx| fx.serial() == serial || overlay.layers.contains(&fx.serial())) {
             fx.hard_kill();
         }
     }

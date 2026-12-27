@@ -4,13 +4,13 @@ use super::{CastFx, MissilePlan, Read, Release, STATE, bad, json_of, tsv_rows};
 use crate::map_particles::Catalogue;
 use crate::map_particles::castapi::monfx::warlock_demon;
 use crate::map_particles::castapi::{EffectMotion, EffectUnit};
-use crate::map_particles::castapi::castoverlay::{OVERLAY_TXT, overlay_program};
+use crate::map_particles::castapi::castoverlay::{OVERLAY_TXT, overlay_program, overlay_programs};
 use crate::map_particles::castapi::diabclip::clip_plan;
 use crate::map_particles::castapi::overlay_clock::overlay_clock;
 use crate::prepared::packaging::{SimulationHost, EffectSimulation};
 use crate::world_frame::unit_overlay::{
     OverlayAsset, MANA_SHRINE_PROGRAM, OPEN_WOUNDS_BLOOD_ID, REDEEMED_GHOST_ID, all_assets,
-    is_hold, mana_shrine_context_on,
+    is_hold, mana_shrine_context_on, source_skill,
 };
 use d2r_particles::pvm::{EffectInstance, EffectProgram, InstanceConfig, SeedPolicy, UpdateContext};
 use std::sync::Arc;
@@ -77,8 +77,8 @@ pub(super) fn plans(read: Read) -> Vec<(u32, Result<MissilePlan, String>)> {
                 return Err(format!("{}: unsupported overlay row", asset.name));
             }
             let def = json_of(read, asset.definition)?;
-            let (program, offset, hard_kill) = overlay_program(&def, asset.definition)?;
-            if (hard_kill && !held) || !offset.into_iter().all(f32::is_finite) {
+            let programs = overlay_programs(&def, asset.definition, source_skill(asset.id))?;
+            if programs.iter().any(|p| (p.hard_kill && !held) || !p.offset.into_iter().all(f32::is_finite)) {
                 return Err(format!("{}: unsupported one-shot definition", asset.definition));
             }
             // item 8: a held row records HOLD_S of its looping program (running throughout) and the host
@@ -89,9 +89,13 @@ pub(super) fn plans(read: Read) -> Vec<(u32, Result<MissilePlan, String>)> {
                 let wait_ms: f32 = row.get("LoopWaitTime").and_then(|v| v.trim().parse().ok()).ok_or("itemgleam: no LoopWaitTime")?;
                 crate::world_frame::unit_overlay::set_gleam_clock(life, wait_ms);
             }
-            let mut plan = clip_plan(key(asset.id), asset.name, &program, life);
+            let mut plan = clip_plan(key(asset.id), asset.name, &programs[0].program, life);
             plan.entity = asset.definition.into();
-            plan.offset = offset;
+            plan.offset = programs[0].offset;
+            // The game spawns every entity of the definition, so all its programs play together.
+            if programs.len() > 1 {
+                plan.programs = programs;
+            }
             Ok(plan)
         })();
         (key(asset.id), plan)
@@ -101,12 +105,12 @@ pub(super) fn plans(read: Read) -> Vec<(u32, Result<MissilePlan, String>)> {
 fn plan<'a>(state: &'a super::State, catalogue: &Catalogue, id: u16) -> Option<(&'a MissilePlan, &'static OverlayAsset)> {
     let asset = connected_assets().find(|asset| asset.id == id)?;
     let plan = state.plans.get(&key(id))?.as_ref().ok()?;
-    let ready = if state.lazy.is_some() {
-        state.has_effect_or_lazy(&plan.program)
+    let ready = |program: &String| if state.lazy.is_some() {
+        state.has_effect_or_lazy(program)
     } else {
-        catalogue.effects.contains_key(&plan.program) && state.effects.contains_key(&plan.program)
+        catalogue.effects.contains_key(program) && state.effects.contains_key(program)
     };
-    ready.then_some((plan, asset))
+    (ready(&plan.program) && plan.entries().iter().all(|p| ready(&p.program))).then_some((plan, asset))
 }
 
 impl CastFx {
@@ -114,10 +118,17 @@ impl CastFx {
         STATE.lock().ok().is_some_and(|state| state.as_ref().and_then(|s| plan(s, catalogue, id)).is_some())
     }
 
-    /// `unit`: the owner's overlay height column (move: the row's overlay.txt `Yoffset` + height term lifts the
-    /// effect; off `D2R_OVERLAY_HEIGHT=0`).
+    /// The first layer of [`Self::overlay_layers`], for the owners whose overlays have only one.
     pub fn overlay_effects(catalogue: &Catalogue, id: u16, origin: [f32; 3], motion: Arc<dyn EffectMotion>,
         unit: crate::classfx::barbarian_warcries::OverlayHeight) -> crate::Result<Self> {
+        Self::overlay_layers(catalogue, id, origin, motion, unit).map(|mut layers| layers.swap_remove(0))
+    }
+
+    /// The effects of one overlay, one for each program of its definition.
+    /// `unit`: the owner's overlay height column (move: the row's overlay.txt `Yoffset` + height term lifts the
+    /// effect; off `D2R_OVERLAY_HEIGHT=0`).
+    pub fn overlay_layers(catalogue: &Catalogue, id: u16, origin: [f32; 3], motion: Arc<dyn EffectMotion>,
+        unit: crate::classfx::barbarian_warcries::OverlayHeight) -> crate::Result<Vec<Self>> {
         let mut guard = STATE.lock().map_err(|_| bad("cast state poisoned"))?;
         let state = guard.as_mut().ok_or_else(|| bad("cast effects not loaded"))?;
         let (plan, asset) = plan(state, catalogue, id).ok_or_else(|| bad(format!("0x11 row {id} not prepared")))?;
@@ -142,21 +153,32 @@ impl CastFx {
             track: None, missile_frames: None, motion, running_for_life: true, hide_at_end: false,
             light: true, label: asset.name.into(), host_ints: Vec::new(), seed: None, policies: Vec::new(), model_missile: false,
         };
+        let units = if plan.entries().is_empty() { vec![unit] } else {
+            // Every entity has its own offset; the owner's height lifts them all.
+            plan.effect_units(unit, None).into_iter().map(|mut layer| {
+                layer.offset[1] += lift;
+                layer
+            }).collect()
+        };
         let mana_context = plan.program.replace('\\', "/").eq_ignore_ascii_case(MANA_SHRINE_PROGRAM) && mana_shrine_context_on();
         let release = Release { time: 0., bone: String::new(), offset: [0.; 3] };
-        let mut fx = Self::fx_of_unit(state, unit, &release, None, 0, 1)?;
-        if mana_context {
-            fx.inst.set_update_context(UpdateContext::Update);
-        }
-        // Keep this attachment on its explicit owner and use the visual-only overlay clock.
-        fx.overlay = true;
-        fx.equipment = true;
-        // Bind Paladin aura overlay rows to their aura skill so `paladin_aura::particle_view`
-        // (optical-forward ground placement) and `owner_attached_layers` (smooth render-frame rebasing)
-        // apply on other players, summons, and Conviction-debuffed monsters just as on `confirmed_aura`.
-        if let Some(aura_skill) = paladin_aura_skill_of_overlay(id) {
-            fx.report.class_skill = Some(aura_skill);
-            fx.report.aura = Some(aura_skill);
+        let mut layers = Vec::with_capacity(units.len());
+        for unit in units {
+            let mut fx = Self::fx_of_unit(state, unit, &release, None, 0, 1)?;
+            if mana_context {
+                fx.inst.set_update_context(UpdateContext::Update);
+            }
+            // Keep this attachment on its explicit owner and use the visual-only overlay clock.
+            fx.overlay = true;
+            fx.equipment = true;
+            // Bind Paladin aura overlay rows to their aura skill so `paladin_aura::particle_view`
+            // (optical-forward ground placement) and `owner_attached_layers` (smooth render-frame rebasing)
+            // apply on other players, summons, and Conviction-debuffed monsters just as on `confirmed_aura`.
+            if let Some(aura_skill) = paladin_aura_skill_of_overlay(id) {
+                fx.report.class_skill = Some(aura_skill);
+                fx.report.aura = Some(aura_skill);
+            }
+            layers.push(fx);
         }
         // S2C 0x11 one-shot overlays whose `overlay.txt` `StartSound` row is not emitted by `unit_overlays`.
         if let Some((skill, missile, sound)) = overlay_hit_sound(id) {
@@ -169,7 +191,7 @@ impl CastFx {
                 wall: false,
             });
         }
-        Ok(fx)
+        Ok(layers)
     }
 }
 
@@ -256,38 +278,66 @@ impl EffectSimulation for OneShotOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world_frame::unit_overlay::HOLDS;
 
-    /// Overlay rows of the mod's states that draw nothing, with the reason.
-    const NOTHING_TO_DRAW: [(&str, &str); 0] = [];
+    /// Overlay names of the mod's states without an overlay definition, so the game draws nothing either: `null` has no
+    /// folder, `conditionalstate_1` no file under its name or key.
+    const NO_DEFINITION: [&str; 2] = ["null", "conditionalstate_1"];
+
+    #[test]
+    fn a_definition_with_two_programs_plays_both_and_one_without_draws_nothing() {
+        let vfx = |name: &str| format!(r#"{{"type":"Entity","name":"{name}","components":[{{"type":"VfxDefinitionComponent","filename":"{name}.particles"}}]}}"#);
+        let plan = |entities: String| {
+            let asset = HOLDS[0];
+            let read = move |rel: &str| match rel {
+                OVERLAY_TXT => Ok(format!("overlay\tversion\tCharacter\n{}\t0\t{}\n", asset.name, asset.definition.split('/').nth(3).unwrap()).into_bytes()),
+                _ if rel == asset.definition => Ok(format!(r#"{{"entities":[{entities}]}}"#).into_bytes()),
+                _ => Err(format!("{rel} missing")),
+            };
+            plans(&read).into_iter().find(|(k, _)| *k == key(asset.id)).unwrap().1
+        };
+        let both = plan(format!("{},{}", vfx("ring"), vfx("beam"))).unwrap();
+        let programs: Vec<_> = both.entries().iter().map(|p| p.program.as_str()).collect();
+        assert_eq!((both.program.as_str(), programs), ("ring.particles", vec!["ring.particles", "beam.particles"]));
+        assert!(plan(vfx("ring")).unwrap().entries().is_empty(), "one program stays as it was");
+        assert!(plan(r#"{"type":"Entity","name":"entity_root","components":[]}"#.into()).unwrap_err().ends_with(": no program"));
+    }
 
     /// Every overlay the mod's states name has a drawing: held (`overlay1`, `overlay2`, the three of `pgsvoverlay`) and
     /// played once (`castoverlay`, `removerlay`).
     #[test]
     #[ignore = "live: needs D2R_MOD_DIR, D2R_GAME and D2R_GAME_FILES"]
     fn every_overlay_of_the_mods_states_has_a_drawing() {
-        use crate::world_frame::unit_overlay::{HOLDS, OVERLAY_ASSETS, mod_overlay};
+        use crate::world_frame::unit_overlay::{OVERLAY_ASSETS, mod_overlay, mod_overlay_of_skill};
+        let names_no_file = |def: &serde_json::Value| {
+            let components = def["entities"].as_array().into_iter().flatten().flat_map(|e| e["components"].as_array().into_iter().flatten());
+            components.filter_map(|c| c["filename"].as_str()).all(str::is_empty)
+        };
         let game = crate::map_particles::generic::census_tests::mount();
         let read = |rel: &str| game.read(rel).map_err(|e| e.0);
         let plans: std::collections::HashMap<_, _> = plans(&read).into_iter().collect();
         let mut undrawn = std::collections::BTreeMap::new();
-        let mut drawn = 0;
-        for state in tsv_rows(&read("data/global/excel/states.txt").unwrap()) {
+        let (mut drawn, mut empty) = (0, 0);
+        for (row, state) in tsv_rows(&read("data/global/excel/states.txt").unwrap()).into_iter().enumerate() {
             for (column, held) in [("overlay1", true), ("overlay2", true), ("pgsvoverlay", true), ("castoverlay", false), ("removerlay", false)] {
                 let Some(name) = state.get(column).filter(|n| !n.is_empty()) else { continue };
                 let known = if held { HOLDS.iter() } else { OVERLAY_ASSETS.iter() }.copied().find(|a| a.name.eq_ignore_ascii_case(name));
-                let why = match known.or_else(|| mod_overlay(name, held)) {
+                let of_skill = || mod_overlay_of_skill(name, row as u16).filter(|_| column == "castoverlay");
+                let why = match known.or_else(of_skill).or_else(|| mod_overlay(name, held)) {
                     None => "no definition".to_owned(),
                     Some(asset) => match &plans[&key(asset.id)] {
                         Ok(_) => { drawn += 1; continue }
+                        // Many back or front rows of a pair are empty on purpose: the other one draws both.
+                        Err(e) if e.ends_with(": no program") && names_no_file(&json_of(&read, asset.definition).unwrap()) => { empty += 1; continue }
                         Err(e) => e.clone(),
                     },
                 };
-                if !NOTHING_TO_DRAW.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                if !NO_DEFINITION.iter().any(|n| n.eq_ignore_ascii_case(name)) {
                     undrawn.entry(format!("{name} {}: {why}", if held { "held" } else { "once" })).or_insert_with(Vec::new).push(state["state"].clone());
                 }
             }
         }
-        println!("{drawn} state overlays drawn");
+        println!("{drawn} state overlays drawn, {empty} with an empty definition");
         assert!(undrawn.is_empty(), "{} without a drawing:\n{}", undrawn.len(), undrawn.iter().map(|(k, v)| format!("{k} {v:?}")).collect::<Vec<_>>().join("\n"));
     }
 
