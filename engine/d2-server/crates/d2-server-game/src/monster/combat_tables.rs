@@ -213,6 +213,7 @@ pub(crate) fn damage_shares(difficultylevels_ext: &[u8], difficulty: u8, merc_bo
         prime_merc: i32_at(r, 0x24),
         prime_pet: i32_at(r, 0x28),
         pet_player: i32_at(r, 0x2c),
+        pet_prime: 100,
         react_player: i32_at(r, 0xc),
         react_monster: i32_at(r, 0x10),
     })

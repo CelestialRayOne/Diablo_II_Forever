@@ -302,13 +302,14 @@ fn hovered_pet<'a>(pointer: &'a PointerSnapshot, picks: &WorldPicks, cursor: [f3
     pointer.units.iter().find(|u| u.key == key && u.pet && u.hoverable)
 }
 
-/// A hovered pet shows a name box above it. Return true to suppress the monster bar. Use the local hireling's
+/// A hovered pet without a monster panel (`PointerSnapshot::panel_pets`) shows a name box above it. Return true to
+/// suppress the monster bar. Use the local hireling's
 /// confirmed name when available and the unit title otherwise. The server omits other players' hireling names.
 pub fn draw_pet_hover(
     u: &mut Ui<'_>, pointer: &PointerSnapshot, picks: &WorldPicks, cursor: [f32; 2], covered: &[Rect],
     drawn: &[(u64, [f32; 4])], anchors: &[(u64, [f32; 2])], under: usize, hireling: Option<&super::HirelingView>,
 ) -> bool {
-    let Some(pet) = hovered_pet(pointer, picks, cursor, covered) else { return false };
+    let Some(pet) = hovered_pet(pointer, picks, cursor, covered).filter(|pet| !pointer.panel_pets.contains(&pet.key)) else { return false };
     let own = hireling.filter(|h| h.unit == pet.key.id.0).and_then(|h| h.name.clone());
     let text = own.or_else(|| pet.title.as_ref().map(|t| t.name.clone())).filter(|t| !t.is_empty());
     let bounds = hover_name_anchor(anchors, pet.key).or_else(|| hover_actor_bounds(drawn, pet.key));
