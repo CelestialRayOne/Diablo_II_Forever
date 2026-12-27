@@ -24,9 +24,12 @@ use std::sync::OnceLock;
 
 use d2_gs::npc_menu::NpcMenuSession;
 use d2_gs::npc_menu::talk::{SpeechKind, TalkRow, TalkState};
+use d2r_ui::npc_dialog_panel::ScrollPace;
 
 pub const VO_STRINGS: &str = "data/local/lng/strings/vo.json";
 pub const VO_METADATA: &str = "data/local/lng/strings/metadata/metadata-audio-vo.json";
+/// Seconds of each spoken line by its file, one file per language.
+pub const VO_DURATIONS: &str = "data/hd/global/ui/vo_durations/vo_durations_enus.json";
 pub const TEXT_LANGUAGE: &str = "enUS";
 
 /// One installed voice line.
@@ -38,6 +41,8 @@ pub struct VoLine {
     pub text: Option<String>,
     /// File stem of the line's audio file (lower case); None: no unique file.
     pub voice: Option<String>,
+    /// How fast the subtitle scrolls.
+    pub pace: ScrollPace,
 }
 
 /// The installed voice lines by `Key` and by numeric `vo.json` `id`.
@@ -108,9 +113,18 @@ pub(crate) fn quest_caption(id: u16) -> Option<&'static str> {
     }).get(&id).and_then(|text| text.as_deref())
 }
 
+/// How fast the quest speech of string id `id` scrolls.
+pub(crate) fn quest_pace(id: u16) -> ScrollPace {
+    installed().and_then(|t| t.line_by_id(id)).map(|l| l.pace).unwrap_or_default()
+}
+
 impl TalkTexts {
-    /// `vo.json` and `metadata-audio-vo.json` bytes -> lines by key (module note).
-    pub fn parse(strings: &[u8], metadata: &[u8], lang: &str) -> Result<Self, String> {
+    /// `vo.json`, `metadata-audio-vo.json` and the `vo_durations` bytes -> lines by key (module note).
+    pub fn parse(strings: &[u8], metadata: &[u8], durations: &[u8], lang: &str) -> Result<Self, String> {
+        let lengths: HashMap<String, f64> = match serde_json::from_slice(durations.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(durations)) {
+            Ok(serde_json::Value::Object(list)) => list.iter().filter_map(|(file, s)| Some((file_stem(file), s.as_f64()?))).collect(),
+            _ => HashMap::new(),
+        };
         // id -> distinct audio stems
         let mut stems: HashMap<i64, Vec<String>> = HashMap::new();
         for e in json_array(metadata, VO_METADATA)? {
@@ -126,7 +140,12 @@ impl TalkTexts {
         for e in json_array(strings, VO_STRINGS)? {
             let (Some(id), Some(key)) = (e.get("id").and_then(|x| x.as_i64()), e.get("Key").and_then(|x| x.as_str())) else { continue };
             let voice = stems.get(&id).filter(|v| v.len() == 1).map(|v| v[0].clone());
-            let line = VoLine { id, text: caption_of(&e, lang), voice };
+            let raw = e.get(lang).and_then(|x| x.as_str()).unwrap_or_default();
+            let pace = ScrollPace {
+                rate: raw[..control_digits(raw)].parse().unwrap_or(0),
+                voice_ms: voice.as_ref().and_then(|v| lengths.get(v)).map_or(0, |s| (s * 1000.) as u32),
+            };
+            let line = VoLine { id, text: caption_of(&e, lang), voice, pace };
             if let Ok(id16) = u16::try_from(id) {
                 by_id.entry(id16).or_insert_with(|| line.clone());
             }
@@ -174,7 +193,7 @@ pub fn installed() -> Option<&'static TalkTexts> {
     TEXTS
         .get_or_init(|| {
             let read = |rel: &str| files.read(rel).map_err(|e| format!("{rel}: {e}"));
-            match read(VO_STRINGS).and_then(|s| read(VO_METADATA).map(|m| (s, m))).and_then(|(s, m)| TalkTexts::parse(&s, &m, TEXT_LANGUAGE)) {
+            match read(VO_STRINGS).and_then(|s| read(VO_METADATA).map(|m| (s, m))).and_then(|(s, m)| TalkTexts::parse(&s, &m, &read(VO_DURATIONS).unwrap_or_default(), TEXT_LANGUAGE)) {
                 Ok(t) => Some(t),
                 Err(e) => {
                     eprintln!("d2r-client: NPC talk lines not read ({e}); a said line shows no text and plays no voice");
@@ -208,6 +227,7 @@ pub struct SpeechView {
     /// Installed audio file stem of the line (sound plays the sounds.txt row with that `FileName` stem); None:
     /// not found.
     pub voice: Option<String>,
+    pub pace: ScrollPace,
 }
 
 /// The open Talk submenu.
@@ -263,6 +283,7 @@ pub fn build(session: &NpcMenuSession, texts: Option<&TalkTexts>, mode: crate::i
                 key: s.line.key,
                 text: found.and_then(|l| l.text.clone()),
                 voice: found.and_then(|l| l.voice.clone()),
+                pace: found.map(|l| l.pace).unwrap_or_default(),
             })
         }
     };
@@ -282,6 +303,7 @@ mod tests {
         {"id": 3, "Key": "Twice", "enUS": "a"},
         {"id": 4, "Key": "Twice", "enUS": "b"}
     ]"#;
+    const DURATIONS: &str = r#"{"data/local/sfx/Act1/Akara/Aka_act1_intro_sor": 9.5}"#;
     const META: &str = r#"[
         {"Id": 1, "AudioFileName": "act1\\akara\\Aka_act1_intro_sor.flac", "Speaker": "Akara"},
         {"Id": 2, "AudioFileName": "act1/akara/aka_act1_intro.flac"},
@@ -305,19 +327,21 @@ mod tests {
 
     #[test]
     fn lines_by_key_with_caption_and_voice() {
-        let t = TalkTexts::parse(VO.as_bytes(), META.as_bytes(), TEXT_LANGUAGE).unwrap();
+        let t = TalkTexts::parse(VO.as_bytes(), META.as_bytes(), DURATIONS.as_bytes(), TEXT_LANGUAGE).unwrap();
         let sor = t.line("AkaraIntroSorGossip1").unwrap();
         assert_eq!((sor.id, sor.text.as_deref(), sor.voice.as_deref()), (1, Some("Fixture intro line."), Some("aka_act1_intro_sor")));
+        assert_eq!(sor.pace, ScrollPace { rate: 45, voice_ms: 9500 });
         let general = t.line("AkaraIntroGossip1").unwrap();
+        assert_eq!(general.pace, ScrollPace::default());
         assert_eq!((general.text.as_deref(), general.voice.as_deref()), (Some("1 apple"), None), "a digit before a space stays; two files: no voice");
         assert_eq!(t.line("Twice").and_then(|l| l.text.as_deref()), None);
         assert!(t.line("Missing").is_none());
-        assert!(TalkTexts::parse(b"{}", META.as_bytes(), TEXT_LANGUAGE).is_err());
+        assert!(TalkTexts::parse(b"{}", META.as_bytes(), DURATIONS.as_bytes(), TEXT_LANGUAGE).is_err());
     }
 
     #[test]
     fn the_talk_view_follows_the_session() {
-        let texts = TalkTexts::parse(VO.as_bytes(), META.as_bytes(), TEXT_LANGUAGE).unwrap();
+        let texts = TalkTexts::parse(VO.as_bytes(), META.as_bytes(), DURATIONS.as_bytes(), TEXT_LANGUAGE).unwrap();
         let mut s = NpcMenuSession::new();
         s.enable_talk(true);
         let info = NpcInfo { unit_type: 1, guid: 40, count: 1, messages: [(2, 0x3001), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)] };

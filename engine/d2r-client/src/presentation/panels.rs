@@ -104,11 +104,12 @@ impl QuestDialogue {
     /// Start the replay of `key` for `quest` (a new click restarts it).
     pub fn play(&mut self, quest: LogQuest, key: &str) {
         let Some(raw) = self.texts.as_ref().or_else(|| raw_lines()).and_then(|t| t.get(key)) else { return };
-        let speech = QuestSpeech::new(key, raw);
-        eprintln!("d2r-client quest dialogue: {key} rate {} ({} chars)", speech.rate, speech.text.len());
+        let line = crate::npc_menu_view::talk::installed().and_then(|t| t.line(key));
+        let speech = QuestSpeech::new(key, raw, line.map_or(0, |l| l.pace.voice_ms));
+        eprintln!("d2r-client quest dialogue: {key} rate {} ({} chars)", speech.pace.rate, speech.text.len());
         self.playing = Some(Playing { quest, speech, started: Instant::now(), fixed_ms: None });
         if npc_speech_audio() {
-            match crate::npc_menu_view::talk::installed().and_then(|t| t.line(key)).and_then(|l| l.voice.clone()) {
+            match line.and_then(|l| l.voice.clone()) {
                 Some(stem) => quest_voice::request(QuestVoice::Start { key: key.to_owned(), stem }),
                 None => {
                     eprintln!("d2r-client quest dialogue: {key}: no unique installed voice file: no voice");

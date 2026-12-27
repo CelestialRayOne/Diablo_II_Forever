@@ -47,24 +47,11 @@ fn synthetic_layout_reads_the_installed_widgets() {
 fn line_rate_follows_the_classic_control_number() {
     assert_eq!(line_rate("43Seek the Den of Evil"), (43, "Seek the Den of Evil"));
     assert_eq!(line_rate("72\nOh!"), (72, "\nOh!"));
-    // a number followed by a space is text, not a rate; no number: the default 8
-    assert_eq!(line_rate("5 left"), (8, "5 left"));
-    assert_eq!(line_rate("Hello"), (8, "Hello"));
-    assert_eq!(line_rate("0Zero"), (8, "0Zero"));
-    assert_eq!(QuestSpeech::new("K", "36Text \n").text, "Text");
-}
-
-#[test]
-fn auto_offset_is_the_classic_tick_rule_in_layout_units() {
-    // 1 s at rate 8 and |scrollRate| 0.6: 250 ticks x 8 x 0.6 / 250 = 4.8 units
-    assert!((auto_offset(1000, 8, -0.6) - 4.8).abs() < 1e-4);
-    // the classic 4 ms tick: 3 ms does not move yet
-    assert_eq!(auto_offset(3, 50, -0.6), 0.);
-    // classic px: rate 1024 at |scrollRate| 250/1024 moves 1 px per 4 ms tick
-    assert!((auto_offset(4, 1024, -250. / 1024.) - 1.).abs() < 1e-4);
-    let ms = auto_ms(500., 43, -0.6);
-    assert!(auto_offset(ms, 43, -0.6) >= 500. && auto_offset(ms - 4, 43, -0.6) < 500.);
-    assert_eq!(auto_ms(1., 0, -0.6), u64::MAX);
+    // a number followed by a space is text, not a rate; no number: 0
+    assert_eq!(line_rate("5 left"), (0, "5 left"));
+    assert_eq!(line_rate("Hello"), (0, "Hello"));
+    assert_eq!(line_rate("0Zero"), (0, "0Zero"));
+    assert_eq!(QuestSpeech::new("K", "36Text \n", 0).text, "Text");
 }
 
 fn installed() -> (Assets, crate::assets::GameReader) {
@@ -152,11 +139,11 @@ fn installed_scroll_end_matches_the_voice() {
         let Some([path]) = hd.get(&stem(file)).map(Vec::as_slice) else { continue };
         let Ok(bytes) = reader.read(&format!("data/local/sfx/{path}")) else { continue };
         let Some(voice_s) = flac_seconds(&bytes) else { continue };
-        let speech = QuestSpeech::new(key, raw);
+        let speech = QuestSpeech::new(key, raw, 0);
         let lines = wrap(&ui, &speech.text, &st, ui.px(l.text_w)).len();
-        let ms = auto_ms(run_distance(&l, lines), speech.rate, l.scroll_rate);
+        let ms = (run_distance(&l, lines) / speed(&l, speech.pace, lines) * 1000.) as u64;
         let ratio = ms as f64 / 1000. / voice_s;
-        table.push_str(&format!("{key:28} rate {:3} lines {lines:2} scroll {:6.2} s voice {voice_s:6.2} s ratio {ratio:.3}\n", speech.rate, ms as f64 / 1000.));
+        table.push_str(&format!("{key:28} rate {:3} lines {lines:2} scroll {:6.2} s voice {voice_s:6.2} s ratio {ratio:.3}\n", speech.pace.rate, ms as f64 / 1000.));
         ratios.push(ratio);
     }
     eprintln!("{table}");
@@ -178,7 +165,7 @@ fn installed_draw_scrolls_and_finishes() {
     let mut fonts = Fonts::new(&assets).unwrap();
     let mut state = UiState::default();
     let input = Input::default();
-    let mut speech = QuestSpeech::new("A1Q3SuccessfulCharsi", "72Oh! Thanks so much for returning the Horadric Malus! I'll make something great for you.");
+    let mut speech = QuestSpeech::new("A1Q3SuccessfulCharsi", "72Oh! Thanks so much for returning the Horadric Malus! I'll make something great for you.", 0);
     let mut frame = |state: &mut UiState, speech: &mut QuestSpeech, ms: u64| {
         let mut ui = Ui::new(&assets, &mut fonts, &input, state, 1920, 1080);
         let s = ui.scale;
@@ -187,7 +174,7 @@ fn installed_draw_scrolls_and_finishes() {
     let start = frame(&mut state, &mut speech, 0);
     assert_eq!((start.offset, start.finished), (0., false));
     let mid = frame(&mut state, &mut speech, 2000);
-    assert!((mid.offset - auto_offset(2000, 72, -0.6)).abs() < 1e-3);
+    assert!((mid.offset - 2. * 72. * 0.6).abs() < 1e-3);
     assert!(!mid.finished);
     let end = frame(&mut state, &mut speech, 60_000);
     assert!(end.finished);
