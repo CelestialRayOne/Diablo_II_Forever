@@ -350,7 +350,15 @@ pub fn discover_global_ipv6_addrs() -> Vec<Ipv6Addr> {
     Vec::new()
 }
 
-/// Binds a nonblocking UDP socket: IPv6 is dual-stack (`IPV6_V6ONLY` off); `[::]` falls back to IPv4 without IPv6.
+/// Whether a socket at `addr` hears no IPv4 at all. Left dual-stack, Windows refuses it the IPv4 options that quinn
+/// sets on every dual-stack socket (error 10022).
+#[cfg(feature = "quic")]
+pub(crate) fn only_v6(addr: SocketAddr) -> bool {
+    matches!(addr.ip(), IpAddr::V6(ip) if !ip.is_unspecified() && ip.to_ipv4_mapped().is_none())
+}
+
+/// Binds a nonblocking UDP socket: IPv6 is dual-stack (`IPV6_V6ONLY` off) unless the address is one of IPv6 alone;
+/// `[::]` falls back to IPv4 without IPv6.
 #[cfg(feature = "quic")]
 pub fn bind_dual_udp(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
@@ -358,7 +366,7 @@ pub fn bind_dual_udp(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
     fn bind(domain: Domain, addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
         let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
         if domain == Domain::IPV6 {
-            socket.set_only_v6(false)?;
+            socket.set_only_v6(only_v6(addr))?;
         }
         socket.set_nonblocking(true)?;
         socket.bind(&addr.into())?;

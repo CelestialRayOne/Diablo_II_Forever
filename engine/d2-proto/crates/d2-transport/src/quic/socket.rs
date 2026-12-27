@@ -165,7 +165,7 @@ impl WatchedUdpSocket {
         let domain = if addr.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
         let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
         if domain == Domain::IPV6 {
-            socket.set_only_v6(false)?;
+            socket.set_only_v6(crate::udp::only_v6(addr))?;
         }
         socket.set_reuse_address(true)?;
         socket.set_nonblocking(true)?;
