@@ -72,6 +72,18 @@ impl Ctx<'_> {
             .find_map(|(item, loc)| item.filter(|i| !i.broken && i.profile.is_a(ITYPE_WEAPON)).map(|i| (i.guid, loc, true)))
     }
 
+    /// The primary weapon and the one in the other hand, for a class that fights with two in its own shape.
+    pub(super) fn two_weapons(&self, player: UnitId) -> Option<[u32; 2]> {
+        if !crate::item::stats::can_dual_wield(self.u(player).class_id) || self.active_form(player).is_some() {
+            return None;
+        }
+        let arms = self.st.combat.arms.get(&player)?;
+        let usable = |item: &Option<Equipped>| item.as_ref().filter(|i| !i.broken && !i.disabled && i.profile.is_a(ITYPE_WEAPON)).map(|i| i.guid);
+        let hands = [usable(&arms.weapon)?, usable(&arms.other)?];
+        let left = self.gear_of(player).is_some_and(|gear| gear.primary == Some(hands[1]));
+        Some(if left { [hands[1], hands[0]] } else { hands })
+    }
+
     /// Select the current skill's weapon by item GUID. Without inventory data a drawn
     /// bow still takes precedence over its quiver.
     pub(crate) fn active_weapon_guid(&self, player: UnitId) -> Option<u32> {

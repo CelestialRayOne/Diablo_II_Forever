@@ -638,8 +638,7 @@ fn classic_sync() -> bool {
     *ON.get_or_init(|| std::env::var("D2R_MOVE_SYNC").map_or(true, |v| v != "rebase"))
 }
 
-/// Leap and Leap Attack use charstats `RunSpeed` 9 shifted left by 8, divided by 4096 per 25 Hz frame.
-/// The model ignores faster run/walk bonuses. Retail D2R parity remains unverified.
+/// A leap without the class tables: `RunVelocity` 9 shifted left by 8, divided by 4096 per 25 Hz frame.
 pub(crate) const LEAP_SUBTILES_PER_SECOND: f32 = 2304. / 4096. * 25.;
 
 /// `D2R_WHIRLWIND_TRAVEL=0` turns the drawn Whirlwind spin travel off (module note "Whirlwind travel").
@@ -3624,8 +3623,7 @@ impl MovementLane {
     /// The drawn flight of a written Leap (132) or Leap Attack (143) to `target` (subtiles; the caller
     /// clamps it to the skill's range), starting `delay_ms` after `now` (the take-off clip). Presentation only: the
     /// server moves the player; its confirmations, the classic verify tolerance and the resync apply exactly as for a
-    /// point request. Draw a straight flight without collision at charstats `RunSpeed << 8`
-    /// ([`LEAP_SUBTILES_PER_SECOND`]).
+    /// point request. Draw a straight flight without collision at the class's `RunVelocity`, without faster run/walk.
     pub fn leap(&mut self, target: Position, player: Option<u32>, position: Option<Position>, now: u64, delay_ms: u64) -> Result<(), Refusal> {
         self.ground.accepted = None;
         let (_, from) = self.refuse(player, position)?;
@@ -3640,8 +3638,13 @@ impl MovementLane {
             eprintln!("move: trace {now} leap: server {} drawn {} to {} lift at {lift}", at_text(from), xy(Some(start)), at_text(target));
         }
         self.halted_move = None;
-        self.request = Some(Request { from, start, target, sent_target: target, run: true, sent_ms: lift, path: RequestPath::Point, confirmed: false, written_point: None, route: Via::default(), leap: true, speed: LEAP_SUBTILES_PER_SECOND, spin: false, base_speed: 0., server_resumed: false });
+        self.request = Some(Request { from, start, target, sent_target: target, run: true, sent_ms: lift, path: RequestPath::Point, confirmed: false, written_point: None, route: Via::default(), leap: true, speed: self.leap_speed(), spin: false, base_speed: 0., server_resumed: false });
         Ok(())
+    }
+
+    fn leap_speed(&self) -> f32 {
+        let of_class = self.class.zip(self.velocities.as_ref()).and_then(|(class, v)| v.subtiles_per_second(class, true));
+        of_class.unwrap_or(LEAP_SUBTILES_PER_SECOND)
     }
 
     fn finishing_gait(&self) -> Option<(PredictedPath, locomotion::Motion)> {
@@ -6797,6 +6800,14 @@ pub mod tests {
     /// move CPU: a Leap flight keeps its drawn flight through a tolerated verify, the landing verify within the
     /// tolerance keeps the drawn landing (no drift after the landing), and a disagreement during the flight rebases
     /// without a 0x5F; the landing uses the server's distance ((min + 2 max) / 2).
+    #[test]
+    fn a_leap_flies_at_the_run_velocity_of_the_class() {
+        let mut l = lane();
+        assert_eq!(l.leap_speed(), LEAP_SUBTILES_PER_SECOND);
+        l.velocities = Some(Velocities::parse("class\tWalkVelocity\tRunVelocity\nAmazon\t9\t13\nSorceress\t9\t13\n").unwrap());
+        assert_eq!(l.leap_speed(), 13. / 16. * 25.);
+    }
+
     #[test]
     fn a_leap_lands_without_drifting() {
         let mut l = MovementLane { classic: true, ..lane() };

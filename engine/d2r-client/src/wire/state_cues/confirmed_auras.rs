@@ -78,6 +78,16 @@ impl AuraStates {
         self.by_state.get(&state).copied()
     }
 
+    /// The renderer's number of that skill when it is one of the installed game's, whose aura the renderer draws. The
+    /// overlays of a mod's own aura come from its state row.
+    pub fn drawn(&self, state: u16) -> Option<u16> {
+        self.drawn_as(state, d2r_assets::skill_identity::look16, |skill| d2r_assets::skill_identity::retail(skill.into()))
+    }
+
+    fn drawn_as(&self, state: u16, look: impl Fn(u16) -> u16, retail: impl Fn(u16) -> bool) -> Option<u16> {
+        self.skill(state).map(look).filter(|&skill| retail(skill))
+    }
+
     /// The `aurastate` of the Paladin aura `skill`.
     pub fn state_of(&self, skill: u16) -> Option<u16> {
         self.by_state.iter().find(|&(_, &s)| s == skill).map(|(&state, _)| state)
@@ -193,6 +203,10 @@ mod tests {
         let t = AuraStates::parse(skills, &states).unwrap();
         assert_eq!(t.states(), [33, 49]);
         assert_eq!((t.skill(33), t.skill(49), t.skill(48)), (Some(98), Some(122), Some(120)));
+        // A mod keeps Might under another number and brings an aura of its own.
+        let mods = AuraStates::parse(&skills.replace("\t98\t", "\t540\t").replace("\t122\t", "\t550\t"), &states).unwrap();
+        let drawn = |state| mods.drawn_as(state, |skill| if skill == 540 { 98 } else { skill }, |skill| skill < 200);
+        assert_eq!((drawn(33), drawn(49)), (Some(98), None));
         assert_eq!((t.state_of(98), t.state_of(120), t.state_of(149)), (Some(33), Some(48), None));
         assert!(AuraStates::parse(skills, &states.replace("might\t33", "might\t34")).is_err(), "*ID must be the row");
     }

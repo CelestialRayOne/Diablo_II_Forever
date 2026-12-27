@@ -88,8 +88,8 @@ pub const SLICE: u32 = 0;
 pub struct CasterMesh {
     pub name: String,
     pub render_layer: u32,
-    pub raw28: Vec<u8>,
-    pub indices: Vec<u32>,
+    pub raw28: std::sync::Arc<[u8]>,
+    pub indices: std::sync::Arc<[u32]>,
     pub palette: Vec<u32>,
     /// (first index, index count, double sided)
     pub groups: Vec<(u32, u32, bool)>,

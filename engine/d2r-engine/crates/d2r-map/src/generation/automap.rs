@@ -1770,6 +1770,8 @@ pub struct TerrorNames {
     pub group_of: Vec<u32>,
     /// By levelgroups.txt row: `NameString`.
     pub group_key: Vec<String>,
+    /// By levelgroups.txt row: the row of `ParentLevelGroupId` (0 = none) and `CompleteThreshold`.
+    pub group_rule: Vec<(u32, i32)>,
     /// By level id: `LevelName`.
     pub level_key: Vec<String>,
 }
@@ -1779,6 +1781,10 @@ impl TerrorNames {
         let groups = ExcelTable::parse(levelgroups_txt)?;
         let group_key: Vec<String> = groups.rows.iter().map(|r| field(r, "NameString").to_string()).collect();
         let group_index: std::collections::HashMap<&str, u32> = groups.rows.iter().enumerate().map(|(i, r)| (field(r, "LevelGroupId"), i as u32)).collect();
+        let group_rule = groups.rows.iter().map(|r| {
+            let parent = group_index.get(field(r, "ParentLevelGroupId")).copied().unwrap_or(0);
+            (parent, field(r, "CompleteThreshold").trim().parse().unwrap_or(0).clamp(0, 100))
+        }).collect();
         let levels = ExcelTable::parse(levels_txt)?;
         let (mut group_of, mut level_key) = (Vec::new(), Vec::new());
         for r in &levels.rows {
@@ -1791,21 +1797,63 @@ impl TerrorNames {
             group_of[id] = if g.is_empty() { 0 } else { group_index.get(g).copied().unwrap_or(0) };
             level_key[id] = field(r, "LevelName").to_string();
         }
-        Ok(Self { group_of, group_key, level_key })
+        Ok(Self { group_of, group_key, group_rule, level_key })
     }
 
-    /// The list entries of a zone's levels: a level with a valid group (row 1..count) adds its group
-    /// once, others add themselves; first-appearance order (HYPOTHESIS: the dedupe keeps it).
+    /// The list entries of a zone's levels. They form a tree of their groups and the parents of those, in the order
+    /// of first appearance. A group stands for its members when the complete part of all of them reaches its
+    /// `CompleteThreshold` percent; else its members are listed (exe `1413afbe0`, `1413b01a0`, `1413b1100`).
     pub fn entries(&self, levels: &[u32]) -> Vec<TerrorEntry> {
-        let mut out: Vec<TerrorEntry> = Vec::new();
+        let mut tree = BTreeMap::new();
         for &l in levels.iter().filter(|&&l| l > 0) {
-            let g = self.group_of.get(l as usize).copied().unwrap_or(0);
-            let e = if g > 0 && (g as usize) < self.group_key.len() { TerrorEntry::Group(g) } else { TerrorEntry::Level(l) };
-            if !out.contains(&e) {
-                out.push(e);
-            }
+            self.place(&mut tree, TerrorEntry::Level(l));
+        }
+        let mut out = Vec::new();
+        for &top in tree.get(&None).into_iter().flatten() {
+            self.list(&tree, top, &mut out);
         }
         out
+    }
+
+    fn parent(&self, e: TerrorEntry) -> Option<u32> {
+        let parent = match e {
+            TerrorEntry::Level(l) => self.group_of.get(l as usize).copied(),
+            TerrorEntry::Group(g) => self.group_rule.get(g as usize).map(|rule| rule.0),
+        };
+        parent.filter(|&g| g > 0 && (g as usize) < self.group_key.len())
+    }
+
+    /// Adds `e` and the groups above it to the members by group; `None` holds the top.
+    fn place(&self, tree: &mut BTreeMap<Option<u32>, Vec<TerrorEntry>>, e: TerrorEntry) {
+        let parent = self.parent(e);
+        let members = tree.entry(parent).or_default();
+        if !members.contains(&e) {
+            members.push(e);
+            if let Some(g) = parent {
+                self.place(tree, TerrorEntry::Group(g));
+            }
+        }
+    }
+
+    fn complete(&self, tree: &BTreeMap<Option<u32>, Vec<TerrorEntry>>, e: TerrorEntry) -> bool {
+        let TerrorEntry::Group(g) = e else { return true };
+        let of_g = |e: TerrorEntry| self.parent(e) == Some(g);
+        let all = (0..self.level_key.len() as u32).filter(|&l| of_g(TerrorEntry::Level(l))).count()
+            + (0..self.group_key.len() as u32).filter(|&g| of_g(TerrorEntry::Group(g))).count();
+        let done = tree.get(&Some(g)).map_or(0, |members| members.iter().filter(|&&m| self.complete(tree, m)).count());
+        let threshold = self.group_rule[g as usize].1;
+        threshold > 0 && done * 100 >= threshold as usize * all
+    }
+
+    fn list(&self, tree: &BTreeMap<Option<u32>, Vec<TerrorEntry>>, e: TerrorEntry, out: &mut Vec<TerrorEntry>) {
+        match e {
+            TerrorEntry::Group(g) if !self.complete(tree, e) => {
+                for &member in tree.get(&Some(g)).into_iter().flatten() {
+                    self.list(tree, member, out);
+                }
+            }
+            _ => out.push(e),
+        }
     }
 
     /// The string key of an entry (levels.json lookup by the host).

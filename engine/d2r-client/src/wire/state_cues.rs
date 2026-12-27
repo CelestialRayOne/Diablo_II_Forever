@@ -537,11 +537,11 @@ impl StateCues {
         changed
     }
 
-    /// (owner, aura skill, aura state, activation) of the visible confirmed aura states.
+    /// (owner, aura skill as the renderer numbers it, aura state, activation) of the visible confirmed aura states.
     pub(super) fn confirmed_auras(&self, world: &crate::world::ClientWorld) -> Vec<((u8, u32, u32), u16, u16, u64)> {
         let Some(table) = confirmed_auras::installed() else { return Vec::new() };
         self.auras.iter()
-            .filter_map(|(&state, projection)| table.skill(state).map(|skill| (skill, state, projection)))
+            .filter_map(|(&state, projection)| table.drawn(state).map(|skill| (skill, state, projection)))
             .flat_map(|(skill, state, projection)| projection.visible_all_monsters(world).into_iter().map(move |(owner, activation)| (owner, skill, state, activation)))
             .collect()
     }

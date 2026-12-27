@@ -16,8 +16,9 @@
 //!   derived from the FMOD Ex implementation) and feeds its parent, up to `master`. Channel volumes
 //!   stay in the voice gain (the game multiplies every
 //!   ancestor group's volume into the channel volume, before any group DSP). The other node types
-//!   (lowpass, eq, reverb, highpass, flange, normalize) are NOT reproduced (UNRESOLVED).
+//!   (lowpass, eq, highpass, flange, normalize) are NOT reproduced (UNRESOLVED).
 //! - Output: a cpal device stream (feature `device`) or an offline WAV [`Capture`] in sim time.
+use crate::reverb::{Reverb, Room};
 use std::collections::VecDeque;
 use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
@@ -493,6 +494,7 @@ struct Bus {
     parent: Option<usize>,
     depth: usize,
     comps: Vec<Compressor>,
+    reverb: Option<Reverb>,
     buf: Vec<[f32; 2]>,
     /// gains: The options sliders set the channel's target volume multiplier. The mixer ramps
     /// from the previous block's multiplier to that target over one block.
@@ -543,6 +545,8 @@ struct Voice {
     life: Option<u64>,
     /// sounds.txt `Solo`: the sounds without it are quieter while this one plays.
     solo: bool,
+    /// Whether the options `Music` slider scales the voice. None: as its channel's class says.
+    music_slider: Option<bool>,
 }
 impl Voice {
     /// Frame `i` of the source, or None past a non-looping end.
@@ -697,6 +701,7 @@ pub struct Mixer {
     bus_capture: Option<(usize, Vec<Vec<[f32; 2]>>)>,
     /// gains: runtime volume multipliers by channel id (also for channels whose bus is not built yet).
     chan_mul: std::collections::HashMap<String, f32>,
+    rooms: std::collections::HashMap<String, Room>,
     /// gains: per bus (chain product at the last block, chain product target), reused each block.
     chain: Vec<(f32, f32)>,
     /// At a full cap a start releases the lowest-priority voice of its class when that voice's
@@ -791,6 +796,7 @@ impl Mixer {
             bypass_compressors: false,
             bus_capture: None,
             chan_mul: std::collections::HashMap::new(),
+            rooms: std::collections::HashMap::new(),
             chain: Vec::new(),
             steal: true,
             last_stolen: None,
@@ -839,6 +845,17 @@ impl Mixer {
             None => false,
         }
     }
+    /// The room of a channel's `reverb` node, for the sounds of that channel and of its children. Kept for a channel
+    /// whose bus is built later.
+    pub fn set_room(&mut self, id: &str, room: Room) {
+        self.rooms.insert(id.to_owned(), room);
+        if let Some(b) = self.buses.iter_mut().find(|b| b.id == id) {
+            match &mut b.reverb {
+                Some(r) => r.set(room),
+                None => b.reverb = Some(Reverb::new(room, self.rate)),
+            }
+        }
+    }
     /// gains: a channel's runtime volume multiplier target (1.0 when never set).
     pub fn channel_multiplier(&self, id: &str) -> f32 {
         self.chan_mul.get(id).copied().unwrap_or(1.0)
@@ -872,7 +889,7 @@ impl Mixer {
                 None => {
                     let comps = comps.iter().map(|p| Compressor::new(*p, self.rate)).collect();
                     let mul = self.chan_mul.get(id).copied().unwrap_or(1.0);
-                    self.buses.push(Bus { id: id.clone(), class, parent, depth, comps, buf: Vec::new(), mul, mul_target: mul });
+                    self.buses.push(Bus { id: id.clone(), class, parent, depth, comps, reverb: self.rooms.get(id).map(|r| Reverb::new(*r, self.rate)), buf: Vec::new(), mul, mul_target: mul });
                     let buses = &self.buses;
                     let mut order: Vec<usize> = (0..buses.len()).collect();
                     order.sort_by_key(|&i| std::cmp::Reverse(buses[i].depth));
@@ -1062,7 +1079,7 @@ impl Mixer {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.voices.push(Voice { id, scope, src: Source::Pending, spec, pos: 0.0, step: 0.0, env: 0.0, env_step: 0.0, done: false, priority, dist2: 0.0, matrix: None, ramp: None, mono: false, steer: None, life: None, solo: false });
+        self.voices.push(Voice { id, scope, src: Source::Pending, spec, pos: 0.0, step: 0.0, env: 0.0, env_step: 0.0, done: false, priority, dist2: 0.0, matrix: None, ramp: None, mono: false, steer: None, life: None, solo: false, music_slider: None });
         Some(id)
     }
     /// load: give a reserved voice its source; it starts at its first frame now (the fade-in starts
@@ -1139,6 +1156,13 @@ impl Mixer {
                 true
             }
             None => false,
+        }
+    }
+    /// Whether the options `Music` slider scales a voice: the game asks the row's `Music Vol`, not the channel
+    /// (game exe 0x1401fec41).
+    pub fn set_music_slider(&mut self, id: u64, on: bool) {
+        if let Some(v) = self.voices.iter_mut().find(|v| v.id == id) {
+            v.music_slider = Some(on);
         }
     }
     /// Mark a voice as a sounds.txt `Solo` one (speech). While it is heard every other sound falls to 70%, 2% per
@@ -1404,8 +1428,13 @@ impl Mixer {
                 _ => (1.0, 1.0),
             };
             let (s0, s1) = if v.solo { (1.0, 1.0) } else { (sg0, sg1) };
-            let c0 = cg0[class] * m0 * b0 * s0;
-            let dc = (cg1[class] * m1 * b1 * s1 - c0) * inv;
+            let slider = match v.music_slider {
+                Some(true) => Class::Music as usize,
+                Some(false) if class == Class::Music as usize => Class::Sound as usize,
+                _ => class,
+            };
+            let c0 = cg0[slider] * m0 * b0 * s0;
+            let dc = (cg1[slider] * m1 * b1 * s1 - c0) * inv;
             let dst: &mut Vec<[f32; 2]> = match v.spec.bus {
                 Some(i) if i < self.buses.len() => &mut self.buses[i].buf,
                 _ => &mut direct,
@@ -1567,6 +1596,9 @@ impl Mixer {
                 for c in &mut self.buses[i].comps {
                     c.process(&mut buf);
                 }
+            }
+            if let Some(r) = &mut self.buses[i].reverb {
+                r.process(&mut buf);
             }
             // Apply the envelope once after mixing the music subtree and before
             // it joins ambience, preview voices, and UI at the common parent.

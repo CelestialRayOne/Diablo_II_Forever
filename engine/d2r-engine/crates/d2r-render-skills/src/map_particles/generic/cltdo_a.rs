@@ -1,10 +1,11 @@
 //! cltdofunc 17 (fan), 19 (spray), 20 (volley), 22 (blade), 25 (ring), 28 (target drop), 30 (curse) and 35 (spiral): the client
-//! missiles of one cast.
+//! missiles of one cast. Also the start function 47, whose missile falls onto the target.
 use super::{missile_layers, straight_units, Bound, CltDo, Ctx, GenericPlan, Launch, Layer, Registry, Row};
 use crate::classfx::amazon::{fan, strike_lanes_with_facing};
 use crate::classfx::charged_bolt_path;
 use crate::map_particles::cast::{int, Creation, MissilePlan};
 use crate::map_particles::castapi::chargedbolt::{cell_centre_world, charged_bolt_velocity, world_cell, ChargedPlan, LIFETIME_CAP};
+use crate::map_particles::castapi::meteor::MeteorFall;
 use crate::map_particles::castapi::{CastInput, EffectUnit};
 use crate::map_particles::diablo::{ring_dir, RING_X};
 use super::formula;
@@ -18,6 +19,8 @@ const RING: u32 = 25;
 const DROP: u32 = 28;
 const CURSE: u32 = 30;
 const SPIRAL: u32 = 35;
+/// The start function (cltstfunc) of the catapults.
+const FALL: i32 = 47;
 /// Most missiles one fan or spray creates; a larger calc1 is refused, not clamped.
 const MAX_COUNT: i32 = 64;
 /// The missiles.txt row the curse function creates at the target; its pCltDoFunc 17 scatters the drops.
@@ -43,6 +46,8 @@ enum Shape {
     Ring,
     Drop,
     Spiral,
+    /// Start function 47: the missile comes down by `rate` units of height a frame.
+    Fall { rate: i32 },
     /// 30: `cast` = the cltmissilec of the start function, `area` = the cursecenter at the target.
     Curse { cast: bool, area: bool },
 }
@@ -85,6 +90,7 @@ impl CltDo for CltDoA {
                 fly(layer, plan, plan_at(layer, 0)?, cast, &launch, false)?
             }
             Shape::Drop => fly(layer, plan, plan_at(layer, 0)?, cast, &launch(0, target_cell(cast), cast.facing), false)?,
+            Shape::Fall { rate } => falling_units(layer, plan, cast, *rate)?,
             Shape::Curse { cast: flies, area } => curse_units(layer, plan, cast, *flies, *area)?,
         };
         if let Some(first) = units.first_mut() {
@@ -100,13 +106,24 @@ pub(crate) fn register() -> Registry<dyn CltDo> {
     ENTRIES
 }
 
+/// What the start function of a skill draws when it has a layer of its own.
+pub(super) fn start_layer(cx: &Ctx) -> Result<Option<Bound>, String> {
+    let name = text(cx.skill, "cltmissilea");
+    if int(cx.skill, "cltstfunc") != Some(FALL) || name.is_empty() {
+        return Ok(None);
+    }
+    let rate = calc(cx, "cltcalc1")?;
+    Ok(Some(Bound::CltDo(&HANDLER, layer_of(cx, FALL as u32, vec![missile_plan(cx, name, 0)?], Shape::Fall { rate })?)))
+}
+
 fn rule(func: u32) -> &'static str {
     match func {
         FAN => "cltdofunc 17 Ama_MultiShotArrows (legacy client reconstruction): calc1 missiles fan across the target by the perpendicular rule, cltmissilea or (crossbow clip, HYPOTHESIS) cltmissileb, from the caster root",
         SPRAY => "cltdofunc 19 Ama_LinearMissileSpray (legacy client reconstruction): calc1 cltmissilea created at the target and aimed at 2 * target - caster on the charged-bolt linear path",
         RING => "cltdofunc 25 Nova (legacy client reconstruction): the 64-entry ring of cltmissilea from the caster at Vel + VelLev * lvl / 8 + cltcalc1",
-        VOLLEY => "cltdofunc 20: calc1 missiles, the first at the target and the next ones at the nearest monsters within aurarangecalc (HOST POLICY: the order), Param6 percent of the action time apart; cltmissilea or (crossbow clip) cltmissileb",
+        VOLLEY => "cltdofunc 20: calc1 missiles, the first at the target and the next ones at the monsters within aurarangecalc by their unit number, Param6 percent of the action time apart; cltmissilea or (crossbow clip) cltmissileb",
         BLADE => "cltdofunc 22: cltmissile at the struck target for calc2 frames",
+        47 => "cltstfunc 47: cltmissilea falls onto the target for its Range, cltcalc1 units a frame, from the side of the caster's number in its monster chain",
         SPIRAL => "cltdofunc 35: cltmissilea from the caster out along path type 14",
         DROP => "cltdofunc 28 (legacy client reconstruction): cltmissilea created at the target cell at the release, its Range the missile clock",
         _ => "cltdofunc 30 Curse (legacy client reconstruction): cltmissilec from the caster toward the target as the cast starts (cltstfunc 18) and the cursecenter (pCltDoFunc 17) at the target when cltmissilea names the drop",
@@ -346,33 +363,38 @@ fn fan_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, count: usize, ot
     Ok(out)
 }
 
-/// Living monsters within `range` subtiles of `origin`, nearest first.
-fn monsters_near(origin: [f32; 3], range: i32) -> Vec<[f32; 3]> {
-    let mut near: Vec<(f32, [f32; 3])> = crate::map_external_units::with_external_units(|store| {
+/// The living monsters a volley can shoot at, with their server numbers.
+pub(crate) fn volley_monsters() -> Vec<(u32, [f32; 3])> {
+    crate::map_external_units::with_external_units(|store| {
         store.iter()
             .filter(|(_, unit)| unit.mode.live() && unit.life > 0.0 && !crate::classfx::amazon::is_friendly_or_trap(&unit.monstats))
-            .map(|(_, unit)| ((unit.pos[0] - origin[0]).hypot(unit.pos[2] - origin[2]), unit.pos))
-            .filter(|&(distance, _)| distance <= range as f32 * 2.0)
+            .map(|(key, unit)| (key as u32, unit.pos))
             .collect()
-    });
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    near.into_iter().map(|(_, pos)| pos).collect()
+    })
 }
 
-/// The aim of every missile of a volley: the target first, then the others in turn.
-fn volley_aims(target: [f32; 3], others: &[[f32; 3]], count: usize) -> Vec<[f32; 3]> {
-    let apart = |pos: &&[f32; 3]| (pos[0] - target[0]).hypot(pos[2] - target[2]) > 2.0;
-    let all: Vec<_> = std::iter::once(&target).chain(others.iter().filter(apart)).copied().collect();
-    all.iter().cycle().take(count).copied().collect()
+/// The aim of every missile of a volley. The game shoots at the target and then takes, `radius` world units around the
+/// caster, the unit with the next higher number each time; after the highest it begins again at the lowest. A volley
+/// at the ground begins at the lowest, or goes to the point when nobody is near.
+pub(crate) fn volley_aims(origin: [f32; 3], target: [f32; 3], radius: f32, monsters: &[(u32, [f32; 3])], count: usize) -> Vec<[f32; 3]> {
+    let apart = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+    let aimed = monsters.iter().filter(|m| apart(m.1, target) <= 2.0).min_by(|a, b| apart(a.1, target).total_cmp(&apart(b.1, target)));
+    let mut near: Vec<_> = monsters.iter().filter(|m| apart(m.1, origin) <= radius).copied().collect();
+    near.sort_by_key(|m| m.0);
+    let Some(&(first, _)) = aimed else {
+        return if near.is_empty() { vec![target; count] } else { near.iter().cycle().take(count).map(|m| m.1).collect() };
+    };
+    let next = near.partition_point(|m| m.0 <= first);
+    std::iter::once(target).chain(near.iter().cycle().skip(next).map(|m| m.1)).take(count).collect()
 }
 
 fn volley_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, (count, other): (usize, usize), range: i32, rollback: i32) -> Result<Vec<EffectUnit>, String> {
     let mp = plan_at(layer, if cast.clip.starts_with(CROSSBOW_CLIP) { other } else { 0 })?;
     // A monster's cast comes without a clip, and the monsters around it are no targets.
-    let others = if cast.clip.is_empty() { Vec::new() } else { monsters_near(cast.origin, range) };
+    let monsters = if cast.clip.is_empty() { Vec::new() } else { volley_monsters() };
     let step_s = cast.release.time.max(0.0) * rollback as f32 / 100.0;
     let mut out = Vec::new();
-    for (i, aim) in volley_aims(cast.target, &others, count).into_iter().enumerate() {
+    for (i, aim) in volley_aims(cast.origin, cast.target, range as f32 * 2.0, &monsters, count).into_iter().enumerate() {
         let dir = heading(cast.origin, aim).unwrap_or(cast.facing);
         out.extend(fly(layer, gp, mp, cast, &Launch { delay_s: i as f32 * step_s, ..launch(i, cast.origin, dir) }, false)?);
     }
@@ -444,6 +466,22 @@ fn spray_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, count: usize, 
         out.extend(mp.effect_units(unit, cast.release_rel));
     }
     Ok(out)
+}
+
+/// The missile falls for its whole Range and lands on the target; `facing` is the side of the catapult.
+fn falling_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, rate: i32) -> Result<Vec<EffectUnit>, String> {
+    let mp = plan_at(layer, 0)?;
+    let (frames, rate) = ((mp.range_frames as i64).max(1), i64::from(rate));
+    let [x, y] = [cast.facing[0], cast.facing[2]].map(|v| v.round() as i64);
+    let moved = |frames: i64| [(x - y) * 16 * frames * 2048, (x + y) * 8 * frames * 2048, -rate * frames * 2048];
+    let fall = MeteorFall::from_payload(moved(-frames), moved(1), frames as u32);
+    let target = target_cell(cast);
+    let anchor = [0, 1, 2].map(|i| target[i] + fall.start[i]);
+    let mut units = fly(layer, gp, mp, cast, &Launch { anchor, ..at_start(cast, 0, 0.0) }, false)?;
+    for unit in &mut units {
+        unit.motion = Arc::new(fall);
+    }
+    Ok(units)
 }
 
 fn curse_units(layer: &Layer, gp: &GenericPlan, cast: &CastInput, flies: bool, area: bool) -> Result<Vec<EffectUnit>, String> {
@@ -598,10 +636,14 @@ mod tests {
     }
 
     #[test]
-    fn a_volley_takes_the_target_first_and_then_the_others_in_turn() {
-        let [target, near, far] = [[20.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 30.0]];
-        assert_eq!(volley_aims(target, &[near, [20.5, 0.0, 0.0], far], 5), [target, near, far, target, near]);
-        assert_eq!(volley_aims(target, &[], 2), [target, target]);
+    fn a_volley_takes_the_target_first_and_then_the_others_by_their_number() {
+        let [target, low, high, away] = [[20.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 30.0], [0.0, 0.0, 80.0]];
+        let monsters = [(7, [20.5, 0.0, 0.0]), (9, high), (3, low), (8, away)];
+        let aims = |target, monsters: &[_], count| volley_aims([0.0; 3], target, 70.0, monsters, count);
+        assert_eq!(aims(target, &monsters, 5), [target, high, low, monsters[0].1, high]);
+        // At the ground: from the lowest number on.
+        assert_eq!(aims([10.0, 0.0, 10.0], &monsters, 2), [low, monsters[0].1]);
+        assert_eq!(aims(target, &[], 2), [target, target]);
     }
 
     #[test]
@@ -611,6 +653,18 @@ mod tests {
         let blade = of_program(&units, "burst");
         assert_eq!((blade.len(), blade[0].life_s, blade[0].delay_s), (1, 10.0 / CLASSIC_HZ, 0.5));
         assert!((blade[0].anchor[0] - 20.0).abs() <= 1.0, "{:?}", blade[0].anchor);
+    }
+
+    #[test]
+    fn a_catapult_ball_falls_onto_the_target_from_its_side() {
+        let s = S { id: 9001, srvdo: "28", start: 47, a: "burst", cltcalc: "16", ..S::default() };
+        let units = resolve(&files(&[s], None, false), 9001, 1).unwrap().spawn(&CastInput { facing: [0.0, 0.0, 1.0], ..cast("a1") }).unwrap();
+        let ball = of_program(&units, "burst")[0];
+        assert_eq!((units.len(), ball.delay_s), (1, 0.0), "it starts with the cast");
+        let at = |t: f32| { let moved = ball.motion.path(t).0; [0, 1, 2].map(|i| ball.anchor[i] + moved[i]) };
+        let target = target_cell(&cast("a1"));
+        assert!(at(0.0)[1] > 10.0 && at(0.0)[0] > target[0] && at(0.0)[2] < target[2], "{:?}", at(0.0));
+        assert!((0..3).all(|i| (at(ball.life_s)[i] - target[i]).abs() < 1e-3), "{:?}", at(ball.life_s));
     }
 
     #[test]

@@ -121,6 +121,13 @@ fn check_equipment(source: &mut DataSource, data: &Arc<LootData>, tables: &dyn S
         stats::update_weapon_stats(&mut area.st, 0, WeaponStats::Damage { selected: Some(guid), reset: true });
         effective(&area, 2);
     }
+    // Enhanced damage counts for one weapon at a time, or for none.
+    let enhanced = |area: &mut Area, only| {
+        stats::update_weapon_stats(&mut area.st, 0, WeaponStats::Only(only));
+        area.st.units[0].stat(17)
+    };
+    let [none, one, other] = [None, Some(100), Some(200)].map(|only| enhanced(&mut area, only));
+    assert!(none == 0 && one >= 200 && other >= 200, "{none} {one} {other}");
 
     // Write both rolls and all six fillers, then join a game where new
     // crafting is restricted. Existing rolls must not change on re-entry.

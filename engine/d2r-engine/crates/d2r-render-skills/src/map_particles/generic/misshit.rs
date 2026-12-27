@@ -957,6 +957,38 @@ mod tests {
     }
 
     #[test]
+    fn one_hit_of_a_synced_fury_draws_each_bolt_once() {
+        /// A server hit function of the test alone, because the set of synced ones is shared.
+        const SERVER: u32 = 59;
+        // Client hit 25, and the empty client column of a row whose bolts only the server makes.
+        let cases = [(25, [40, 1, 0], ["subone", "", "", ""], "", "subone", [0, 0]), (0, [0; 3], [""; 4], "", "subone", [0, 0])];
+        let mut files = fixture(&cases);
+        let table = String::from_utf8(files[MISSILES_TXT].clone()).unwrap();
+        let table: String = table.lines().map(|line| match line.split('\t').next() {
+            Some("Missile") => format!("{line}\tpSrvHitFunc\n"),
+            Some(name) if name.starts_with("case") => format!("{line}\t{SERVER}\n"),
+            _ => format!("{line}\t\n"),
+        }).collect();
+        files.insert(MISSILES_TXT.into(), table.into_bytes());
+        let read = read_of(files);
+        let tables = Tables::read(&read).unwrap();
+        // The bolts a client makes itself at the hit on one unit, and the one it draws for the server's packet.
+        let own = |index: usize| {
+            let cx = Ctx { read: &read, tables: &tables, skill: tables.skill(901 + index as u32).unwrap(), id: 901 + index as u32, name: "gen", lvl: 1 };
+            missile_layers(&cx, &format!("case{index}")).unwrap().iter().map(|layer| {
+                let Some(hit) = layer.parts().1.data.as_ref().and_then(|data| data.downcast_ref::<Rule>()) else { return 0 };
+                hit.ops.iter().filter(|op| matches!(op, Op::Fury { .. })).count()
+            }).sum::<usize>()
+        };
+        assert_eq!([own(0), own(1)], [1, 0], "without the sync the client guesses, and the empty column draws none");
+        super::super::sync_bolts(&[SERVER]);
+        let sent = super::super::event::bolt(&read, &tables, 201, 902, 1).unwrap().spawn(&CastInput::at_once([0.0; 3], [9.0, 0.0, 0.0])).unwrap();
+        let both = [own(0), own(1)];
+        super::super::sync_bolts(&[]);
+        assert_eq!((both, sent.len()), ([0, 0], 1), "each bolt once, from the server");
+    }
+
+    #[test]
     fn frozen_orb_shards_fly_on_every_fourth_ring_heading() {
         let units = run(&[case(30, [4, 0, 0], ["flyer", "", "", ""])]).unwrap();
         assert_eq!(units.len(), 16);

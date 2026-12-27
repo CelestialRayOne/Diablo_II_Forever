@@ -111,7 +111,7 @@ fn meshes(bytes: &[u8], visible: u32) -> Result<(Vec<ActorMesh>, Option<crate::f
             .all(|(field, (name, kind, lanes, offset, size))| field.name == name && field.original_kind == kind
                 && field.array_len == lanes && field.offset == offset && field.byte_size == size), "original DetailNormal raw20 vertices")?;
         for v in &mesh.vertices { crate::forward_bounds::extend(&mut local, v.position); }
-        result.push(ActorMesh { name: mesh.name, raw20: raw.bytes().to_vec(), indices: mesh.indices, groups });
+        result.push(ActorMesh { name: mesh.name, raw20: raw.bytes().to_vec(), indices: mesh.indices.into(), groups });
     }
     Ok((result, local))
 }

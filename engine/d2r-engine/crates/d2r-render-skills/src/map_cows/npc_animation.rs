@@ -307,7 +307,7 @@ fn source_clip<'a>(state: &'a Value, mode: &str, stance_rule: StanceRule<'_>) ->
 
 /// The state machine json at `path`.
 pub(super) fn read_state(read: &dyn Fn(&str) -> Result<Vec<u8>, String>, path: &str) -> Result<Value, String> {
-    serde_json::from_slice(&read(path)?).map_err(|error| format!("{path}: {error}"))
+    serde_json::from_slice(&read(path)?).map(crate::skill_identity::drawn_states).map_err(|error| format!("{path}: {error}"))
 }
 
 /// The first clip of a state's binding for `stance`, else its `hth` binding, else the one clip every binding agrees on.

@@ -531,7 +531,7 @@ impl Avatars {
         let states = |source: &mut dyn AssetSource, entity: &str| -> Result<Value> {
             let e = source.read(entity)?;
             let d = d2r_assets::actor::read_actor_definition(e.bytes(), "lit")?;
-            serde_json::from_slice(source.read(&d.state_machine)?.bytes()).map_err(bad)
+            serde_json::from_slice(source.read(&d.state_machine)?.bytes()).map(crate::skill_identity::drawn_states).map_err(bad)
         };
         let mut avatars = BTreeMap::new();
 

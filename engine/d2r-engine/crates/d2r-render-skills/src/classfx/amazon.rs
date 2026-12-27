@@ -38,6 +38,7 @@
 //!   ported (straight flight, UNRESOLVED).
 //!
 //! Off switch: `D2R_AMAZON=0` (every entry).
+use crate::map_particles::generic::cltdo_a as volley;
 use super::{int, json_of, tsv_rows, Read};
 use crate::map_particles::cast::{self, Creation, MissilePlan, MISSILES_JSON, MISSILES_TXT, SKILLS_TXT};
 use crate::map_particles::castapi::chargedbolt::{cell_centre_world, charged_bolt_velocity, world_cell, ChargedLane, ChargedPlan, LIFETIME_CAP};
@@ -1202,9 +1203,8 @@ static STRAFE_SRC: Mutex<Option<Arc<StrafeSource>>> = Mutex::new(None);
 
 /// Strafe (26), `cltdofunc` 20 (`Skills_CltDoFunc_Ama_Strafe`, redivivus SkillsAma.cpp, legacy code reconstruction):
 /// fires `calc3..=calc1` (`2+lvl/4` .. `min(par3+lvl-1, par4)`) `multipleshotarrow`/`multipleshotbolt` model
-/// arrows cycling over nearby hostile units within `aurarangecalc` (`par5` subtiles), staggered at the 3-frame
-/// (0.12 s) volley step (HOST POLICY: external units from `ExternalUnits`, fallback to `cast.target` when no
-/// hostile is in range; no attack speed scaling).
+/// arrows at the target and then at the hostile units within `aurarangecalc` (`par5` subtiles) by their number
+/// ([`volley::volley_aims`]), staggered at the 3-frame (0.12 s) volley step (HOST POLICY: no attack speed scaling).
 pub struct Strafe;
 
 impl CastSkill for Strafe {
@@ -1262,37 +1262,17 @@ impl CastSkill for Strafe {
             let missile = &src.missiles[if bow { 0 } else { 1 }];
             let (vel, range, travel, row) = src.rows.get(missile).ok_or("Strafe missile not planned")?;
             let speed = crate::map_monster_missile::speed_world_per_s(*vel);
-            // Collect live hostile monsters (connected ExternalUnits + offline UnitRegistry) within radius_hd, ordered nearest first.
-            let mut targets: Vec<(f32, [f32; 3])> = Vec::new();
-            crate::map_external_units::with_external_units(|store| {
-                for (_, u) in store.iter() {
-                    if matches!(u.mode, crate::map_units::UnitMode::Death | crate::map_units::UnitMode::Dead)
-                        || u.life <= 0.0
-                        || is_friendly_or_trap(&u.monstats)
-                    {
-                        continue;
-                    }
-                    let d = (u.pos[0] - cast.origin[0]).hypot(u.pos[2] - cast.origin[2]);
-                    if d <= src.radius_hd && d > 1e-3 {
-                        targets.push((d, u.pos));
-                    }
-                }
-            });
+            // The monsters of the server, or the ones of the offline map.
+            let mut monsters = volley::volley_monsters();
             crate::map_units::with_units(|reg| {
-                for u in reg.units().iter().filter(|u| u.targetable() && !crate::corpse::in_town(reg, u.pos)) {
-                    let d = (u.pos[0] - cast.origin[0]).hypot(u.pos[2] - cast.origin[2]);
-                    if d <= src.radius_hd && d > 1e-3 {
-                        targets.push((d, u.pos));
-                    }
-                }
+                monsters.extend(reg.units().iter().filter(|u| u.targetable() && !crate::corpse::in_town(reg, u.pos)).map(|u| (u.id as u32, u.pos)));
             });
-            targets.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let count = targets.len().clamp(min_a, max_a);
+            let near = monsters.iter().filter(|(_, pos)| (pos[0] - cast.origin[0]).hypot(pos[2] - cast.origin[2]) <= src.radius_hd).count();
+            let count = near.clamp(min_a, max_a);
             let base_delay = cast.release.time.max(0.0);
             let step_s = 3.0 / HZ;
             let mut launched = 0;
-            for i in 0..count {
-                let aim = if targets.is_empty() { cast.target } else { targets[i % targets.len()].1 };
+            for (i, aim) in volley::volley_aims(cast.origin, cast.target, src.radius_hd, &monsters, count).into_iter().enumerate() {
                 let dir = floor_dir(cast.origin, aim).unwrap_or(cast.facing);
                 let life_s = wall_life(cast, row.as_ref(), dir, *range as f32 / HZ);
                 let delay = base_delay + i as f32 * step_s;
@@ -1305,7 +1285,7 @@ impl CastSkill for Strafe {
             }
             println!(
                 "906 amazon: Strafe level {level}: {count} {missile} arrows (cltdofunc 20, {} targets in {:.0} HD, min {min_a} max {max_a}), {speed:.1} world/s, release {base_delay:.3} s; {launched} launched",
-                targets.len(), src.radius_hd
+                near, src.radius_hd
             );
             Ok(Vec::new())
         })())

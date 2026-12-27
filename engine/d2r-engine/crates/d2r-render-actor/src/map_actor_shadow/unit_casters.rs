@@ -391,8 +391,8 @@ impl Kind {
         use wgpu::util::DeviceExt;
         let palette_inputs: Vec<(&[u8], &[u32])> = casters
             .iter()
-            .map(|m| (m.raw28.as_slice(), m.palette.as_slice()))
-            .chain(hair.iter().map(|m| (m.raw28.as_slice(), m.palette.as_slice())))
+            .map(|m| (&m.raw28[..], m.palette.as_slice()))
+            .chain(hair.iter().map(|m| (&m.raw28[..], m.palette.as_slice())))
             .collect();
         let pack_ok = crate::palette_pack::on()
             && crate::palette_pack::ALIGN % device.limits().min_uniform_buffer_offset_alignment as usize == 0;

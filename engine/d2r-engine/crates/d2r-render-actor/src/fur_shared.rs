@@ -64,8 +64,8 @@ impl Inputs {
             .map(|m| HairMesh {
                 sets: None,
                 name: "realm shared hair inputs".into(),
-                raw28: vec![],
-                indices: vec![],
+                raw28: [].into(),
+                indices: [].into(),
                 palette: vec![],
                 groups: vec![HairGroup { source_group: 0, first_index: 0, index_count: 0, maps: Default::default(), material: m.clone() }],
                 raw_facts: serde_json::Value::Null,

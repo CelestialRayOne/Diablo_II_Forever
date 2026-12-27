@@ -52,7 +52,7 @@
 //!   listener vector). No reverb, occlusion or Steam attenuation. 32 points at once; a voice beyond them,
 //!   centred voices and music keep the mixer's path. `D2R_AUDIO_STEAM=0`, a missing DLL or a failed start = the mixer's pan matrix, with one
 //!   console line.
-//! - Not reproduced: the other channel DSP nodes (lowpass, eq, reverb, ...), FMOD resampler
+//! - Not reproduced: the other channel DSP nodes (lowpass, eq, ...), FMOD resampler
 //!   (linear, AUTHORED), occlusion, the HD voice pool's distance term.
 use d2r_audio::mix::{Capture, Clip, CompressorParams, Mixer, OfflineClock, Shared, Source, Steer, Stream, TapBlock, VoiceScope, VoiceSpec, CAPTURE_RATE, COUNTER_HZ};
 use d2r_audio::tables::{self as t, AmbientSchedule, AreaAmbience, Bank, Phase, Selector, SkillSounds, Tsv};
@@ -75,11 +75,11 @@ mod footstep;
 // Level music (selection, cross-fade, options volume / pause) on this Audio.
 #[path = "music.rs"]
 mod music;
-// The Audio page option "Disable Reverb" (state + report; this mixer has no reverb DSP to mute).
+// The Audio page option "Disable Reverb" and the reverb of the area's sound environment.
 #[path = "audio/reverb.rs"]
 mod reverb;
 #[allow(unused_imports)] // the setter and getters are for ui's glue
-pub use reverb::{reverb_disabled, reverb_reproduced, set_reverb_disabled};
+pub use reverb::{reverb_disabled, set_reverb_disabled};
 
 const SOUNDSETTINGS_HD: &str = "data/hd/global/excel/soundsettings.json";
 /// Sorceress base step, sounds.txt `*Index` 2720 (`light_walk_dirt_1`).
@@ -992,6 +992,8 @@ struct Audio {
     spatial: bool,
     /// gains: Advanced audio slider values the mixer has (255: not applied yet).
     categories: [u8; 8],
+    /// The sound environment whose rooms the mixer has, and whether Disable Reverb was on then.
+    room: Option<(i64, bool)>,
     /// emitters: map emitter states by key, the generation of the published list they follow, the
     /// deadline draw state, and per audioId the rejection distance in px (None: no usable sounds.txt row).
     emitters: HashMap<String, Emitter>,
@@ -1342,6 +1344,7 @@ impl Audio {
             listener: [0.0; 3],
             spatial,
             categories: [255; 8],
+            room: None,
             emitters: HashMap::new(),
             emitters_gen: 0,
             oloops: HashMap::new(),
@@ -1409,7 +1412,7 @@ impl Audio {
                                 if self.compressor { "" } else { " OFF (Sound Compressor / D2R_AUDIO_COMPRESSOR; bypassed, live)" }
                             ));
                             comps.push(p); // live: always built; `Mixer::bypass_compressors` follows the switch
-                        } else {
+                        } else if n.kind != "reverb" {
                             lines.push(format!("906 sound channel {id} DSP node {} {:?} NOT reproduced (UNRESOLVED)", n.kind, n.params));
                         }
                     }
@@ -1889,9 +1892,10 @@ impl Audio {
                 m.set_duration(v, row.duration);
             }
         }
-        if let Some(v) = id.filter(|_| row.solo) {
+        if let Some(v) = id {
             if let Ok(mut m) = cost::lock(&self.mixer) {
-                m.set_solo(v, true);
+                m.set_solo(v, row.solo);
+                m.set_music_slider(v, row.music_vol);
             }
         }
         if let (Some(v), Some(mut p)) = (id, placed) {
@@ -2882,7 +2886,6 @@ impl Audio {
                     "906 sound level {} {:?} (levels.txt line {}) SoundEnv {} {}{ov_note} (soundenviron.txt line {}, Indoors={}): {:?} ambience {:?}, event {:?} every {} ticks +- 1/3",
                     p.level, p.level_name, p.levels_line, p.env, p.env_handle, p.soundenviron_line, usize::from(p.indoors), p.phase, p.ambience, p.event, p.event_delay
                 );
-                // The environment's reverb descriptors, reported as not applied (audio/reverb.rs).
                 println!("{}", reverb::describe(&self.envs, p.env));
             }
             let want = plan.as_ref().and_then(|p| p.ambience.clone());
@@ -4825,6 +4828,21 @@ impl Audio {
         }
     }
 
+    /// The reverb of the area. Between two areas the last one's stays, as in the game.
+    fn rooms(&mut self) {
+        let Some(env) = self.area.as_ref().map(|a| a.plan.env).or(self.room.map(|r| r.0)) else { return };
+        let now = Some((env, reverb_disabled()));
+        if self.room == now {
+            return;
+        }
+        self.room = now;
+        match (reverb::rooms(&self.envs, env, reverb_disabled()), cost::lock(&self.mixer)) {
+            (Ok(rooms), Ok(mut m)) => rooms.iter().for_each(|(channel, room)| m.set_room(channel, *room)),
+            (Err(e), _) => println!("906 sound verb SoundEnv {env}: {e}"),
+            _ => {}
+        }
+    }
+
     /// gains: apply the Advanced audio sliders that changed (channel multipliers value / 100).
     fn gains(&mut self) {
         let Ok(mut m) = cost::lock(&self.mixer) else { return };
@@ -5456,6 +5474,7 @@ impl Audio {
         let hosted = hosted(); // The host owns its mixer's options and the level music
         if !hosted {
             self.live();
+            self.rooms();
             self.gains();
         }
         mark = self.cost.add(c::S_OPTIONS, mark);

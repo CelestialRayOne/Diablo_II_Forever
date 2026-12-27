@@ -188,6 +188,22 @@ impl EffectMotion for MeteorFall {
     }
 }
 
+/// A flight that also comes down: from `height` to the floor in `seconds`, then along the floor.
+pub struct Sinking {
+    pub flight: Arc<dyn EffectMotion>,
+    pub height: f32,
+    pub seconds: f32,
+}
+impl EffectMotion for Sinking {
+    fn path(&self, t: f32) -> ([f32; 3], [f32; 3]) {
+        let ([x, y, z], dir) = self.flight.path(t);
+        ([x, y + self.height * (1.0 - t.max(0.0) / self.seconds).max(0.0), z], dir)
+    }
+    fn speed_at(&self, t: f32) -> f32 {
+        self.flight.speed_at(t)
+    }
+}
+
 /// meteorcenter's falling-meteor payload of the plan read ([`fall_payload`]).
 static FALL: std::sync::Mutex<Option<std::result::Result<([i64; 3], [i64; 3], u32), String>>> = std::sync::Mutex::new(None);
 
