@@ -407,6 +407,14 @@ impl PeerStream {
         false
     }
 
+    /// Whether QUIC carries the bytes, directly or under a stream that survives its connection.
+    pub fn over_quic(&self) -> bool {
+        match self {
+            Self::Resumable(stream) => stream.over_quic(),
+            other => other.is_quic(),
+        }
+    }
+
     /// The condition of a stream that survives its connection; `None` for the others.
     pub fn link_watch(&self) -> Option<resume::LinkWatch> {
         match self {

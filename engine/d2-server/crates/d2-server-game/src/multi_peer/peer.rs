@@ -273,6 +273,8 @@ pub(super) struct Line {
     returns: u64,
     /// The game protects the hero until the player is back.
     pub(super) sheltered: bool,
+    /// The login of the session, when it was proven.
+    login: Option<Arc<crate::realm_proof::Held>>,
 }
 
 impl Line {
@@ -283,6 +285,11 @@ impl Line {
 
     pub(super) fn dead(&self) -> bool {
         self.watch.state() != LinkState::Up || self.watch.quiet_for() >= DEAD_AFTER
+    }
+
+    /// The player did not find back to this session and proved the same login anew.
+    pub(super) fn given_up(&self) -> bool {
+        self.login.as_ref().is_some_and(|login| login.wanted()) && self.dead()
     }
 
     /// True once after each return.
@@ -360,9 +367,13 @@ pub(super) fn spawn<'scope, 'env: 'scope>(
     let is_quic = connection.is_quic();
     let shared_stash = connection.shared_stash;
     let mod_protocol = connection.mod_protocol;
-    let line = connection
-        .link_watch()
-        .map(|watch| Line { watch, address: connection.peer_ip(), returns: 0, sheltered: false });
+    let line = connection.link_watch().map(|watch| Line {
+        watch,
+        address: connection.peer_ip(),
+        returns: 0,
+        sheltered: false,
+        login: connection._session_guard.as_ref().map(crate::realm_proof::ActiveSessionGuard::held),
+    });
     let handler = thread::Builder::new()
         .name("d2r-multi-peer".into())
         .spawn_scoped(scope, move || {

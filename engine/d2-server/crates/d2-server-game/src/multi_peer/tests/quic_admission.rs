@@ -122,6 +122,16 @@ impl Realm {
         cap: Option<usize>,
         tickets: Option<Arc<dyn TicketAdmissionGate>>,
     ) -> Self {
+        Self::start_profile(entitlements, require_rotw, cap, tickets, profile())
+    }
+
+    fn start_profile(
+        entitlements: u32,
+        require_rotw: bool,
+        cap: Option<usize>,
+        tickets: Option<Arc<dyn TicketAdmissionGate>>,
+        profile: Profile,
+    ) -> Self {
         let verifier = Verifier::new(entitlements);
         let sessions = Arc::new(SessionRegistry::new());
         let bans = Arc::new(BanList::new());
@@ -152,7 +162,7 @@ impl Realm {
                         None,
                         8,
                         &stop,
-                        profile(),
+                        profile,
                         gate,
                         tickets,
                         &mut route,
@@ -163,7 +173,7 @@ impl Realm {
                         None,
                         8,
                         &stop,
-                        Some(profile()),
+                        Some(profile),
                         Some(gate),
                         &mut route,
                     ),
@@ -331,6 +341,7 @@ fn a_quic_only_gate_refuses_tcp_connections() {
             socket,
             profile(),
             &d2_gs::d2r::ModManifest::default(),
+            &d2_gs::resume::Sessions::default(),
             &stop,
             Instant::now() + Duration::from_secs(1),
         )
@@ -1034,6 +1045,42 @@ fn the_session_guard_outlives_admission_and_refuses_a_second_session_mid_game() 
     assert!(!realm.sessions.is_active(&user_hash(7)), "the first session ended");
     let (_third, _stream, outcome) = realm.dial_ticket(&client, &TicketSpec::valid(3, 7), 7);
     outcome.expect("the same user_hash is admitted once its first session ended");
+}
+
+/// A ticket serves once, so a player who returns has none; the secret of the session leads him past the ticket gate.
+#[test]
+fn a_returning_player_needs_no_ticket_and_nobody_else_gets_by_without_one() {
+    use d2_gs::{d2r::negotiate_client_proof_kept, resume::come_back};
+    use d2_transport::resume::DialError;
+
+    let wire = Profile::for_data_profile(95032, ALL_CAPABILITIES, d2_tables::DataProfile::D2rLoader).with_realm_proof();
+    let gate = MockGate::new(GAME);
+    let realm = Realm::start_profile(HD, false, None, Some(Arc::clone(&gate) as Arc<dyn TicketAdmissionGate>), wire);
+    let client = client();
+    let dial = |ticket: Option<TicketSpec>| {
+        let (conn, mut stream) = realm.connect(&client);
+        let preface = ticket.map_or_else(GsPreface::empty, |ticket| GsPreface::with_ticket(ticket.raw()));
+        preface.write_to(&mut stream).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        (conn, stream)
+    };
+    let (_conn, mut stream) = dial(Some(TicketSpec::valid(1, 7)));
+    let (_, secret) = negotiate_client_proof_kept(&mut stream, wire, &[], |_| Ok(presentation(7))).unwrap();
+    gate.expect(&[Event::StageA, MockGate::stage_b(7)]);
+
+    let (conn, mut stream) = dial(None);
+    let binding = conn.channel_binding().unwrap();
+    come_back(&mut stream, &secret, wire, &binding, 0).unwrap();
+    assert!(realm.sessions.is_active(&user_hash(7)));
+
+    // Without a ticket: neither a join, nor the right secret on another line.
+    let (conn, mut stream) = dial(None);
+    assert!(negotiate_client_proof_kept(&mut stream, wire, &[], |_| Ok(presentation(8))).is_err());
+    expect_rejected(&conn, &mut stream, TICKET_REJECTED_CODE);
+    let (_conn, mut stream) = dial(None);
+    assert!(matches!(come_back(&mut stream, &secret, wire, &binding, 0), Err(DialError::Gone | DialError::Retry(_))));
+    assert!(!realm.sessions.is_active(&user_hash(8)));
+    gate.expect(&[]);
 }
 
 // ---- the hosted game's claim of a taken seat ----

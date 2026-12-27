@@ -2109,7 +2109,7 @@ fn run_loop<'scope, 'env: 'scope>(
             catalogue.publish(sessions.len() + 1);
             let ready = admitted.ticket.readiness(application.game_flags(peer));
             let idle = admitted.ticket.idle_watchdog(elapsed_millis());
-            let join_deadline = Instant::now() + admission_timeout(connection.is_quic());
+            let join_deadline = Instant::now() + admission_timeout(connection.over_quic());
             match peer::spawn(
                 scope,
                 connection,
@@ -2426,6 +2426,9 @@ fn admit_stream(
     };
     #[cfg(feature = "quic")]
     let mut ticket = None;
+    let Ok(address) = socket.peer_addr().map(|address| address.ip().to_canonical()) else {
+        return reject(quic);
+    };
     let (socket, verified_login, session_guard, connection_slot) = if socket.is_quic() {
         let Some((socket, established)) =
             quic_admission::admit_quic(socket, quic, slot, profile, stop, deadline, catalogue)
@@ -2446,15 +2449,14 @@ fn admit_stream(
         let Ok(tcp) = socket.into_tcp() else {
             return reject(quic);
         };
-        let Ok((bridged, login, guard)) =
-            gate.authenticate_and_bridge(tcp, profile, &manifest, stop, deadline)
-        else {
-            return reject(quic);
-        };
-        (PeerStream::from(bridged), Some(login), Some(guard), None)
+        match gate.authenticate_and_bridge(tcp, profile, &manifest, &catalogue.returns, stop, deadline) {
+            Ok(Some((bridged, login, guard))) => (bridged, Some(login), Some(guard), None),
+            Ok(None) => return Admission::Closed,
+            Err(_) => return reject(quic),
+        }
     } else {
         if let Some(profile) = profile {
-            match negotiation::open(socket, profile, &catalogue.returns, stop, deadline) {
+            match negotiation::open(socket, profile, address, &catalogue.returns, stop, deadline) {
                 Ok(Some(negotiated)) => socket = negotiated,
                 // The connection now serves the session its player returned to.
                 Ok(None) => return Admission::Closed,
@@ -2472,6 +2474,7 @@ fn admit_stream(
     connection.verified_login = verified_login;
     connection._session_guard = session_guard;
     connection._connection_slot = connection_slot;
+    connection.player_address = Some(address);
     connection.shared_stash = profile.is_some_and(d2_gs::d2r::Profile::shared_stash);
     connection.difficulty_scaling =
         profile.is_some_and(|p| p.supports(d2_gs::d2r::CAP_DIFFICULTY_SCALING));
@@ -3983,6 +3986,9 @@ fn advance_frame_with(
         {
             session.idle.evict(now);
         }
+    }
+    for session in sessions.values_mut().filter(|session| session.io.line.as_ref().is_some_and(peer::Line::given_up)) {
+        session.idle.evict(now);
     }
     let mut watchdog_expiries = Vec::new();
     if !stop.is_requested() {

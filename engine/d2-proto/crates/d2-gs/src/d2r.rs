@@ -275,6 +275,11 @@ impl Profile {
         self.block(SELECT_KEPT, 0)
     }
 
+    /// Whether the player can return to a session of this profile after its connection died.
+    pub fn keepable(self) -> bool {
+        self.data_profile() == DataProfile::D2rLoader
+    }
+
     pub(crate) fn come_back(self, hello: &[u8]) -> io::Result<[u8; PROFILE_LEN]> {
         self.require(hello, HELLO)?;
         self.block(RETURN, 0)
@@ -353,16 +358,76 @@ pub fn negotiate_server_opening<S: Read + Write>(
     profile: Profile,
     manifest: &ModManifest,
 ) -> io::Result<Opening> {
-    if profile.data_profile() != DataProfile::D2rLoader || profile.supports(CAP_REALM_PROOF) {
+    if !profile.keepable() || profile.supports(CAP_REALM_PROOF) {
         return negotiate_server_with_mods(stream, profile, manifest).map(|_| Opening::Plain);
     }
+    let opening = match serve_choice(stream, profile)? {
+        Choice::Return => return Ok(Opening::Return),
+        Choice::Plain => Opening::Plain,
+        Choice::Kept => Opening::Kept(crate::resume::Secret::offer(stream)?),
+    };
+    if profile.supports(CAP_MOD_PROTOCOL) {
+        negotiate_server_mod_blocks(stream, profile, manifest, installed())?;
+    }
+    Ok(opening)
+}
+
+/// [`negotiate_server_with_proof_and_mods`] for a listener whose players may return. A return needs no proof of the
+/// login: its secret was agreed on after one, on a line that the proof was bound to.
+pub fn negotiate_server_opening_with_proof<S: Read + Write>(
+    stream: &mut S,
+    profile: Profile,
+    challenge: &ProofChallenge,
+    verify: impl FnOnce(&ProofPresentation) -> ProofResult,
+    manifest: &ModManifest,
+) -> io::Result<(Opening, ModHandshake)> {
+    if !profile.keepable() {
+        let (_, handshake) = negotiate_server_with_proof_and_mods(stream, profile, challenge, verify, manifest)?;
+        return Ok((Opening::Plain, handshake));
+    }
+    if !profile.supports(CAP_REALM_PROOF) {
+        return Err(Error::new(ErrorKind::InvalidInput, "the realm proof requires CAP_REALM_PROOF"));
+    }
+    if profile.supports(CAP_MOD_PROTOCOL) {
+        manifest.validate()?;
+    }
+    challenge.validate()?;
+    let choice = serve_choice(stream, profile)?;
+    if let Choice::Return = choice {
+        return Ok((Opening::Return, ModHandshake::default()));
+    }
+    negotiate_server_proof_blocks(stream, challenge, verify)?;
+    let opening = if let Choice::Kept = choice { Opening::Kept(crate::resume::Secret::offer(stream)?) } else { Opening::Plain };
+    let handshake = if profile.supports(CAP_MOD_PROTOCOL) {
+        negotiate_server_mod_blocks(stream, profile, manifest, installed())?
+    } else {
+        ModHandshake::default()
+    };
+    Ok((opening, handshake))
+}
+
+/// Serves only a returning player, on a line that brought nothing else that would admit anybody.
+pub fn negotiate_server_return<S: Read + Write>(stream: &mut S, profile: Profile) -> io::Result<()> {
+    match serve_choice(stream, profile)? {
+        Choice::Return => Ok(()),
+        _ => Err(Error::new(ErrorKind::PermissionDenied, "only a returning player is admitted")),
+    }
+}
+
+enum Choice {
+    Plain,
+    Kept,
+    Return,
+}
+
+fn serve_choice<S: Read + Write>(stream: &mut S, profile: Profile) -> io::Result<Choice> {
     stream.write_all(&profile.hello()?)?;
     stream.flush()?;
     let selection = receive(stream)?;
     let kind = selection[4];
     if kind == RETURN {
         profile.require(&selection, RETURN)?;
-        return Ok(Opening::Return);
+        return Ok(Choice::Return);
     }
     let kept = kind == SELECT_KEPT;
     let (result, accepted) = profile.answer_to(&selection, if kept { SELECT_KEPT } else { SELECT })?;
@@ -371,11 +436,7 @@ pub fn negotiate_server_opening<S: Read + Write>(
     if !accepted {
         return Err(invalid("client selected a different D2R profile"));
     }
-    let opening = if kept { Opening::Kept(crate::resume::Secret::offer(stream)?) } else { Opening::Plain };
-    if profile.supports(CAP_MOD_PROTOCOL) {
-        negotiate_server_mod_blocks(stream, profile, manifest, installed())?;
-    }
-    Ok(opening)
+    Ok(if kept { Choice::Kept } else { Choice::Plain })
 }
 
 /// [`negotiate_client_with_mods`] for a session the player can return to.
@@ -384,16 +445,20 @@ pub fn negotiate_client_kept<S: Read + Write>(
     profile: Profile,
     installed_mods: &[ClientModEntry],
 ) -> Result<(ModManifest, crate::resume::Secret), ModNegotiationError> {
-    let selection = profile.select_kept(&receive(stream)?)?;
-    stream.write_all(&selection)?;
-    stream.flush()?;
-    profile.accepted(&receive(stream)?)?;
+    choose_kept(stream, profile)?;
     let secret = crate::resume::Secret::accept(stream)?;
     if !profile.supports(CAP_MOD_PROTOCOL) {
         return Ok((ModManifest::default(), secret));
     }
     let manifest = exchange_mod_blocks(stream, profile, |manifest| installed_of(manifest, installed_mods))?;
     Ok((manifest, secret))
+}
+
+fn choose_kept<S: Read + Write>(stream: &mut S, profile: Profile) -> io::Result<()> {
+    let selection = profile.select_kept(&receive(stream)?)?;
+    stream.write_all(&selection)?;
+    stream.flush()?;
+    profile.accepted(&receive(stream)?)
 }
 
 /// The server's mods this client has.
@@ -765,6 +830,27 @@ pub fn negotiate_client_proof_and_mods<S: Read + Write>(
     installed_mods: &[ClientModEntry],
     build_presentation: impl FnOnce(&ProofChallenge) -> Result<ProofPresentation, ProofNegotiationError>,
 ) -> Result<ProofOutcome, ProofAndModsError> {
+    prove_and_exchange_mods(stream, profile, installed_mods, build_presentation, false).map(|(outcome, _)| outcome)
+}
+
+/// [`negotiate_client_proof_and_mods`] for a session the player can return to; its profile is [`Profile::keepable`].
+pub fn negotiate_client_proof_kept<S: Read + Write>(
+    stream: &mut S,
+    profile: Profile,
+    installed_mods: &[ClientModEntry],
+    build_presentation: impl FnOnce(&ProofChallenge) -> Result<ProofPresentation, ProofNegotiationError>,
+) -> Result<(ProofOutcome, crate::resume::Secret), ProofAndModsError> {
+    let (outcome, secret) = prove_and_exchange_mods(stream, profile, installed_mods, build_presentation, true)?;
+    Ok((outcome, secret.expect("agreed on")))
+}
+
+fn prove_and_exchange_mods<S: Read + Write>(
+    stream: &mut S,
+    profile: Profile,
+    installed_mods: &[ClientModEntry],
+    build_presentation: impl FnOnce(&ProofChallenge) -> Result<ProofPresentation, ProofNegotiationError>,
+    kept: bool,
+) -> Result<(ProofOutcome, Option<crate::resume::Secret>), ProofAndModsError> {
     if !profile.supports(CAP_REALM_PROOF) {
         return Err(ProofNegotiationError::Io(Error::new(
             ErrorKind::InvalidInput,
@@ -772,15 +858,20 @@ pub fn negotiate_client_proof_and_mods<S: Read + Write>(
         ))
         .into());
     }
-    negotiate_client_profile_blocks(stream, profile).map_err(ProofNegotiationError::Io)?;
+    if kept {
+        choose_kept(stream, profile).map_err(ProofNegotiationError::Io)?;
+    } else {
+        negotiate_client_profile_blocks(stream, profile).map_err(ProofNegotiationError::Io)?;
+    }
     let (challenge, presentation) = negotiate_client_proof_blocks(stream, build_presentation)?;
+    let secret = kept.then(|| crate::resume::Secret::accept(stream)).transpose().map_err(ProofNegotiationError::Io)?;
     let manifest_accepted = if profile.supports(CAP_MOD_PROTOCOL) {
         Some(exchange_mod_blocks(stream, profile, |manifest| installed_of(manifest, installed_mods))?)
     } else {
         None
     };
     let base_profile = Profile { capabilities: profile.capabilities & !CAP_REALM_PROOF, ..profile };
-    Ok(ProofOutcome { base_profile, manifest_accepted, challenge, presentation })
+    Ok((ProofOutcome { base_profile, manifest_accepted, challenge, presentation }, secret))
 }
 
 #[cfg(test)]

@@ -348,6 +348,11 @@ brought and got during the game. Who brings an older one continues with the newe
 shared stash both files together, also when the line broke before that state was sent. A save the host
 has not seen is accepted as before. Neither the name nor the address of a player matters for this.
 
+With the D2RLoader data profile a player whose connection dies returns to the running session, over TCP,
+TLS and QUIC alike. Only a secret that both ends agreed on at the join leads back; it never crosses the
+line again, and over TLS and QUIC its proof holds for that one connection alone. A return needs no new
+login proof and no join ticket. A new login of the same account replaces a session only when its line is dead.
+
 ## Native Warlock
 
 The server handles demon summons and commands, Blood Oath damage sharing, Levitation Mastery
