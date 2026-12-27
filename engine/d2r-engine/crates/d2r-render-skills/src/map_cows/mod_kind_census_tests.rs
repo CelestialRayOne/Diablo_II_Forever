@@ -19,6 +19,7 @@ struct Row {
     custom_shift_entries: usize,
     object_effects: usize,
     vfx_defs: usize,
+    moved: usize,
 }
 
 fn components<'a>(def: &'a Value) -> impl Iterator<Item = &'a Value> {
@@ -87,10 +88,88 @@ fn census_row(read: &dyn Fn(&str) -> ReadResult, ms: &str, ms2: &str, id: &str, 
     }
     row.custom_shift_entries = row.variant_table.as_deref().and_then(|p| read(p).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map_or(0, |t| t["customColorShiftEntries"].as_array().map_or(0, Vec::len));
     row.status = match KindActors::load_tier_body_at(read, kind, 0, true, entity_path) {
-        Ok(_) => "Ok".into(),
+        Ok((actors, _)) => {
+            row.moved = actors.set.skeleton().moved.len();
+            check_moved_parts(id, &actors.set);
+            "Ok".into()
+        }
         Err(why) => format!("WITHHELD: {}", why.into_reason().chars().take(160).collect::<String>()),
     };
     row
+}
+
+/// The bones of every monster are posed as without moved parts, and a moved part is the bone's skin matrix times its own.
+fn check_moved_parts(id: &str, set: &ActorSet) {
+    let s = set.skeleton();
+    let (clip, animation) = &set.clips()[0];
+    let pose = set.pose_matrices(clip, animation.duration * 0.5).unwrap();
+    let parents: Vec<i32> = s.bones.iter().map(|b| b.parent).collect();
+    let inverse: Vec<_> = s.bones.iter().map(|b| b.inverse).collect();
+    let plain = d2r_animation::build_pose(&parents, &inverse, &pose.local).unwrap();
+    assert!(pose.world == plain.world && pose.skin[..s.bones.len()] == plain.skin[..], "{id}: bones");
+    assert_eq!(pose.skin.len(), s.bones.len() + s.moved.len(), "{id}");
+    for (moved, skin) in s.moved.iter().zip(&pose.skin[s.bones.len()..]) {
+        let want = moved.bone.map_or(moved.part, |bone| d2r_animation::multiply(&plain.skin[bone as usize], &moved.part));
+        assert_eq!(*skin, want, "{id}");
+    }
+}
+
+/// The parts of ESR's monsters take the size and place their entity gives them, with their shadows.
+#[test]
+#[ignore = "installed game files (D2R_GAME_FILES) and a mod overlay (D2R_MOD_DIR)"]
+fn mod_parts_with_a_transform_are_moved() {
+    let read = overlay_read(PathBuf::from(std::env::var_os("D2R_MOD_DIR").expect("D2R_MOD_DIR")));
+    let load = |token: &str, read: &dyn Fn(&str) -> ReadResult| {
+        let (actors, _) = KindActors::load_tier_body(read, UnitKind::blank(token, token), 0, true).unwrap_or_else(|e| panic!("{token}: {e}"));
+        let clip = actors.set.clips()[0].0.clone();
+        let receipt = actors.set.pose(&clip, 0.).unwrap().receipt;
+        let height = |m: &Value| m["posed_bounds"].clone();
+        let drawn: Vec<_> = receipt["meshes"].as_array().unwrap().iter().filter(|m| m["drawn"] == true).map(|m| (m["model"].as_str().unwrap().to_owned(), height(m))).collect();
+        (actors, drawn)
+    };
+    // The same monsters without the transforms of their models.
+    let still = |rel: &str| {
+        let bytes = read(rel)?;
+        if !rel.starts_with("data/hd/character/enemy/") || !rel.ends_with(".json") { return Ok(bytes) }
+        let Ok(mut def) = serde_json::from_slice::<Value>(&bytes) else { return Ok(bytes) };
+        for entity in def["entities"].as_array_mut().into_iter().flatten() {
+            let Some(components) = entity["components"].as_array_mut() else { continue };
+            if components.iter().any(|c| c["type"] == "ModelDefinitionComponent") {
+                components.retain(|c| c["type"] != "TransformDefinitionComponent");
+            }
+        }
+        Ok(serde_json::to_vec(&def).unwrap())
+    };
+    let size = |bounds: &Value| {
+        let at = |i: usize, axis: usize| bounds[i][axis].as_f64().unwrap() as f32;
+        [0, 1, 2].map(|axis| (at(0, axis), at(1, axis)))
+    };
+    // The place and size of the models of one file, then of all others.
+    for (token, file, one, others) in [
+        ("treasuregoblin", "special_chest_100", ([-0.5, 2., -0.4], [0.5; 3]), ([0.; 3], [1.15; 3])),
+        ("electrocuter", "death_meshes", ([0.; 3], [1.; 3]), ([0.; 3], [1.8; 3])),
+        ("spiderling", "-", ([0.; 3], [1.; 3]), ([0.; 3], [0.35; 3])),
+        ("quillbear1", "-", ([0.; 3], [1.; 3]), ([0.; 3], [2.2, 2.1, 2.1])),
+        // Its models take only its position: the root's 0.8 is taken back out.
+        ("doomsdayangel", "-", ([0.; 3], [1.; 3]), ([0.; 3], [1.; 3])),
+    ] {
+        let (moved, with) = load(token, &read);
+        let (unmoved, without) = load(token, &still);
+        assert_eq!(with.len(), without.len(), "{token}");
+        assert_eq!(moved.set.do_not_inherit_rotation, token == "doomsdayangel", "{token}");
+        // Masked fur has no shadow, moved or not.
+        assert!(!moved.set.casters.is_empty() && moved.set.caster_withheld.is_empty(), "{token}: {:?}", moved.set.caster_withheld);
+        assert_eq!(moved.set.casters.len(), unmoved.set.casters.len(), "{token}: shadows");
+        assert!(file == "-" || with.iter().any(|(model, _)| model.contains(file)), "{token}: {file} is drawn");
+        for ((model, a), (_, b)) in with.iter().zip(&without) {
+            let (at, scale) = if model.contains(file) { one } else { others };
+            println!("{token} {model}: {a} was {b}");
+            for (axis, ((lo, hi), (lo0, hi0))) in size(a).into_iter().zip(size(b)).enumerate() {
+                let near = |v: f32, v0: f32| (v - (v0 * scale[axis] + at[axis])).abs() < 0.01 * (1. + v.abs());
+                assert!(near(lo, lo0) && near(hi, hi0), "{token} {model} axis {axis}");
+            }
+        }
+    }
 }
 
 fn row_json(r: &Row) -> Value {
@@ -99,7 +178,7 @@ fn row_json(r: &Row) -> Value {
         "stateMachine": r.state_machine, "bindings": r.bindings, "bindingsDifferingFromModeName": r.bindings_differing,
         "variantTable": r.variant_table, "variantEntry": r.variant_entry, "variantIdentity": r.variant_identity,
         "customColorShiftEntries": r.custom_shift_entries,
-        "objectEffectComponents": r.object_effects, "vfxDefinitionComponents": r.vfx_defs,
+        "movedBones": r.moved, "objectEffectComponents": r.object_effects, "vfxDefinitionComponents": r.vfx_defs,
     })
 }
 

@@ -42,6 +42,37 @@ pub struct Mesh {
     /// Exact declared source rows; positions here have NOT had vertex_scale applied.
     pub raw_vertices: RawVertexStream,
 }
+impl Mesh {
+    /// This rigid mesh as a skinned one whose every vertex hangs on the one bone `name`, so it is posed, drawn and shaded
+    /// like the rest of an actor. The bone has to bring `vertex_scale`. Its rows get the weights and joints that skinned rows have between position and normal.
+    pub fn hung_on(&self, name: &str) -> Result<Mesh> {
+        let raw = &self.raw_vertices;
+        let whole = raw.stride() == 20 && raw.fields().iter().all(|f| !(f.offset < 8 && f.offset + f.byte_size > 8));
+        require(!self.skinned && whole, "Unsupported rigid actor mesh")?;
+        let mut rows = Vec::with_capacity(self.vertices.len() * 28);
+        for i in 0..self.vertices.len() as u32 {
+            let row = raw.row(i)?;
+            rows.extend_from_slice(&row[..8]);
+            rows.extend_from_slice(&[255, 0, 0, 0, 0, 0, 0, 0]);
+            rows.extend_from_slice(&row[8..]);
+        }
+        let mut fields: Vec<_> = raw.fields().to_vec();
+        for field in fields.iter_mut().filter(|f| f.offset >= 8) {
+            field.offset += 8;
+        }
+        for (name, offset, kind) in [("BoneWeights", 8, 14), ("BoneIndices", 12, 12)] {
+            fields.push(crate::vertex::RawVertexField { name: name.into(), original_kind: kind, array_len: 4, offset, byte_size: 4 });
+        }
+        let mut out = self.clone();
+        out.raw_vertices = RawVertexStream::new(rows.into(), self.vertices.len() as u32, 28, fields)?;
+        out.vertices.iter_mut().for_each(|v| v.position = v.position.map(|p| p / self.vertex_scale));
+        out.vertex_scale = 1.;
+        out.skinned = true;
+        out.rigid_bone = None;
+        out.bone_names = vec![name.to_owned()];
+        Ok(out)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Model {
     pub meshes: Vec<Mesh>,

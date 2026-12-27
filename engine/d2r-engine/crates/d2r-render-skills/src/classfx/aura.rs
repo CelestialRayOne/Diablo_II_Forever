@@ -258,4 +258,57 @@ mod tests {
         let err = AuraPlan::read(&read, 2, "Empty Aura", &bad_skill, &states, &overlays).err().unwrap();
         assert!(err.contains("no program") && err.contains("missing2.json missing"), "{err}");
     }
+
+    /// Every aura row of the mod reaches a drawing: a Paladin aura of the installed game by its own plan, every other one
+    /// by the overlays of its state. A state that a skill of the installed game also sets must have rows of its own
+    /// ([`HOLDS`]), because the state route leaves such a state to that skill.
+    #[test]
+    #[ignore = "live: needs D2R_MOD_DIR, D2R_GAME and D2R_GAME_FILES"]
+    fn every_aura_of_the_mod_is_drawn() {
+        use crate::skill_identity::{look, retail};
+        use crate::world_frame::unit_overlay::{HOLDS, mod_overlay};
+        let game = crate::map_particles::generic::census_tests::mount();
+        let read = |rel: &str| game.read(rel).map_err(|e| e.0);
+        let rows = |file: &str| crate::map_particles::cast::tsv_rows(&read(&format!("data/global/excel/{file}.txt")).unwrap());
+        let (skills, states, overlays) = (rows("skills"), rows("states"), rows("overlay"));
+        let cell = |row: &BTreeMap<String, String>, column: &str| row.get(column).map_or("", |v| v.trim()).to_ascii_lowercase();
+        let number = |row: &BTreeMap<String, String>| look(int(row, "*Id").unwrap() as u32);
+        let of_the_game: std::collections::BTreeSet<_> = skills.iter().filter(|r| retail(number(r))).map(|r| cell(r, "aurastate")).collect();
+        let (mut own, mut by_state, mut silent, mut gaps) = (0, 0, Vec::new(), std::collections::BTreeSet::new());
+        for row in skills.iter().filter(|r| int(r, "aura") == Some(1)) {
+            let (id, name) = (number(row), cell(row, "skill"));
+            if retail(id) && cell(row, "charclass") == "pal" && is_aura_row(row) {
+                match AuraPlan::read(&read, id, &name, row, &states, &overlays) {
+                    Ok(plan) if plan.missing.is_empty() => own += 1,
+                    Ok(plan) => { gaps.insert(format!("{name}: {}", plan.missing.join("; "))); }
+                    Err(e) => { gaps.insert(format!("{name}: {e}")); }
+                }
+                continue;
+            }
+            for state in ["aurastate", "auratargetstate"].map(|c| cell(row, c)).into_iter().filter(|s| !s.is_empty()) {
+                let Some(of_state) = states.iter().find(|r| cell(r, "state") == state) else {
+                    gaps.insert(format!("{name}: no state {state}"));
+                    continue;
+                };
+                let named: Vec<_> = ["overlay1", "overlay2", "castoverlay"].map(|c| (cell(of_state, c), c != "castoverlay")).into_iter()
+                    .filter(|(o, _)| !o.is_empty() && cell(of_state, "nooverlays") != "1").collect();
+                if named.is_empty() {
+                    silent.push(state);
+                    continue;
+                }
+                for (overlay, held) in named {
+                    let row = held && HOLDS.iter().any(|a| a.name.eq_ignore_ascii_case(&overlay));
+                    if row || (!of_the_game.contains(&state) && mod_overlay(&overlay, held).is_some()) {
+                        by_state += 1;
+                    } else {
+                        gaps.insert(format!("{name}: state {state}, overlay {overlay}, set by a skill of the game: {}", of_the_game.contains(&state)));
+                    }
+                }
+            }
+        }
+        silent.sort();
+        silent.dedup();
+        println!("{own} auras with their own plan, {by_state} overlays by state, {} states without overlays: {silent:?}", silent.len());
+        assert!(own > 0 && by_state > 0 && gaps.is_empty(), "auras without a drawing:\n{}", gaps.into_iter().collect::<Vec<_>>().join("\n"));
+    }
 }

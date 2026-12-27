@@ -1351,6 +1351,7 @@ mod tests {
 
         let skel = Skeleton {
             name: "wasm_client_test_humanoid".to_owned(),
+            moved: vec![],
             bones: vec![
                 mk_bone("root", -1, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
                 mk_bone("pelvis", 0, [0.0, 1.8, 0.0], [0.0, 1.8, 0.0]),

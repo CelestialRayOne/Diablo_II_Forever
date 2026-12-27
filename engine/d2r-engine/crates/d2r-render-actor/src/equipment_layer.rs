@@ -195,9 +195,7 @@ pub fn layer_pose(skeleton: &d2r_assets::skeleton::Skeleton, clips: &[(String, d
         }
         local.push(d2r_animation::multiply(&d2r_animation::compose(&d).map_err(|e| e.to_string())?, m));
     }
-    let parents: Vec<i32> = skeleton.bones.iter().map(|b| b.parent).collect();
-    let inverse: Vec<d2r_animation::Matrix> = skeleton.bones.iter().map(|b| b.inverse).collect();
-    d2r_animation::build_pose(&parents, &inverse, &local).map_err(|e| e.to_string())
+    d2r_animation::Pose::from_locals(skeleton, local).map_err(|e| e.to_string())
 }
 
 /// One equipment layer instance of the drawn actor: weight, target, rate, its own clock and the active event.

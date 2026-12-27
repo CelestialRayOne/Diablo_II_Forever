@@ -77,7 +77,7 @@ fn helm_layer_change_default_and_class_override() {
     assert_eq!(attach_layers(&b, 1).unwrap(), Some((32, 128)));
     assert_eq!(attach_layers(&b, 7).unwrap(), Some((32, 0)));
     assert_eq!(attach_layers(br#"{"entities": []}"#, 1).unwrap(), None);
-    let m = |e: &str, l: u32| d2r_assets::actor::ModelDefinition { entity: e.into(), name: e.into(), part: e.into(), variant: "lit".into(), logical_filename: String::new(), visible_layers: l, admitted_layers: 0 };
+    let m = |e: &str, l: u32| d2r_assets::actor::ModelDefinition { entity: e.into(), name: e.into(), part: e.into(), variant: "lit".into(), logical_filename: String::new(), visible_layers: l, admitted_layers: 0, placement: None };
     let mut def = d2r_assets::actor::ActorDefinition { skeleton: String::new(), state_machine: String::new(), models: vec![m("head", 33), m("torso", 1)] };
     assert_eq!(apply_layers(&mut def, (32, 128)), vec![("head".to_string(), 33, 129)]);
     assert_eq!(def.models[1].visible_layers, 1);

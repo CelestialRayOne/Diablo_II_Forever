@@ -11,6 +11,33 @@ pub struct ModelDefinition {
     pub visible_layers: u32,
     /// Layers loaded besides `visible_layers` (shown later by timeline events); 0 when read.
     pub admitted_layers: u32,
+    /// The transform of the model's entity under the unit's root; `None` when it moves nothing.
+    pub placement: Option<Placement>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    /// `inheritOnlyPosition`: the unit's turning and root scale do not reach the model.
+    pub only_position: bool,
+}
+impl Placement {
+    /// The `TransformDefinitionComponent` of an entity's components, if it moves anything.
+    pub fn of(components: &[Value]) -> Option<Self> {
+        let transform = components.iter().find(|c| c["type"] == "TransformDefinitionComponent")?;
+        let value = |group: &str, axis: &str, default: f32| transform[group][axis].as_f64().map_or(default, |v| v as f32);
+        let axes = |group, default| ["x", "y", "z"].map(|axis| value(group, axis, default));
+        let [x, y, z] = axes("orientation", 0.);
+        let out = Self {
+            position: axes("position", 0.),
+            rotation: [x, y, z, value("orientation", "w", 1.)],
+            scale: axes("scale", 1.),
+            only_position: transform["inheritOnlyPosition"].as_bool().unwrap_or(false),
+        };
+        let still = Self { position: [0.; 3], rotation: [0., 0., 0., 1.], scale: [1.; 3], only_position: false };
+        (out != still).then_some(out)
+    }
 }
 #[derive(Clone, Debug)]
 pub struct ActorDefinition {
@@ -191,6 +218,7 @@ fn walk(
                                 logical_filename: required_text(c, "filename")?,
                                 visible_layers: mask as u32,
                                 admitted_layers: 0,
+                                placement: Placement::of(components),
                             });
                         }
                     }
@@ -260,6 +288,16 @@ mod part_selection_tests {
         assert_eq!(skeleton_parent_dir("data/hd/character/enemy/foo/foo.skeleton"), Some("data/hd/character/enemy/foo"));
         assert_eq!(skeleton_parent_dir("data/hd/a/b/skeleton/c/skeleton/d.skeleton"), Some("data/hd/a/b/skeleton/c"));
         assert_eq!(skeleton_parent_dir("foo.skeleton"), None);
+    }
+
+    #[test]
+    fn a_model_takes_the_transform_of_its_own_entity() {
+        let of = |json: &str| Placement::of(serde_json::from_str::<Value>(json).unwrap().as_array().unwrap());
+        assert_eq!(of(r#"[{"type":"ModelDefinitionComponent"}]"#), None);
+        assert_eq!(of(r#"[{"type":"TransformDefinitionComponent","position":{"x":0,"y":0,"z":0},"scale":{"x":1,"y":1,"z":1}}]"#), None);
+        let chest = of(r#"[{"type":"TransformDefinitionComponent","position":{"x":-0.5,"y":2,"z":-0.4},"scale":{"x":0.5,"y":0.5,"z":0.5}}]"#).unwrap();
+        assert_eq!((chest.position, chest.rotation, chest.scale, chest.only_position), ([-0.5, 2., -0.4], [0., 0., 0., 1.], [0.5; 3], false));
+        assert!(of(r#"[{"type":"TransformDefinitionComponent","inheritOnlyPosition":true}]"#).unwrap().only_position);
     }
 
     #[test]

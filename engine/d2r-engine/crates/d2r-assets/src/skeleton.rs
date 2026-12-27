@@ -21,6 +21,27 @@ pub struct Bone {
 pub struct Skeleton {
     pub name: String,
     pub bones: Vec<Bone>,
+    /// The skin matrices of the parts with a transform of their own, behind those of the bones in a pose.
+    pub moved: Vec<MovedBone>,
+}
+/// A bone as a part of the unit with its own transform sees it: the part moves after the bones have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MovedBone {
+    /// `None`: a mesh that hangs on no bone.
+    pub bone: Option<u32>,
+    /// The part's row-vector matrix in the space of the unit.
+    pub part: [f32; 16],
+}
+impl Skeleton {
+    /// The place in a pose's skin matrices of `bone` moved by `part`.
+    pub fn moved_slot(&mut self, bone: Option<u32>, part: [f32; 16]) -> u32 {
+        let moved = MovedBone { bone, part };
+        let slot = self.moved.iter().position(|m| *m == moved).unwrap_or_else(|| {
+            self.moved.push(moved);
+            self.moved.len() - 1
+        });
+        (self.bones.len() + slot) as u32
+    }
 }
 pub fn read_transform(r: &mut Reader, f: Field) -> Result<Transform> {
     require(f.member.kind == 9, "Expected original GR2 transform")?;
@@ -65,6 +86,7 @@ pub(crate) fn read_skeleton_node(r: &mut Reader, node: crate::gr2::Node) -> Resu
     let mut out = Skeleton {
         name,
         bones: vec![],
+        moved: vec![],
     };
     let mut names = std::collections::BTreeSet::new();
     for node in nodes {

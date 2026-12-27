@@ -566,17 +566,16 @@ pub type RagdollWorld = PhysicsWorld;
 
 /// Builds the bind/rest [`Pose`] for `skeleton` directly from its bone local transforms.
 pub fn build_rest_pose(skeleton: &Skeleton) -> Pose {
-    let parents: Vec<i32> = skeleton.bones.iter().map(|b| b.parent).collect();
-    let inverses: Vec<Matrix> = skeleton.bones.iter().map(|b| b.inverse).collect();
     let locals: Vec<Matrix> = skeleton
         .bones
         .iter()
         .map(|b| d2r_animation::compose(&b.local).unwrap_or_else(|_| d2r_animation::identity()))
         .collect();
-    d2r_animation::build_pose(&parents, &inverses, &locals).unwrap_or_else(|_| Pose {
-        local: locals.clone(),
-        world: locals,
-        skin: vec![d2r_animation::identity(); skeleton.bones.len()],
+    Pose::from_locals(skeleton, locals.clone()).unwrap_or_else(|_| {
+        let skin = vec![d2r_animation::identity(); skeleton.bones.len()];
+        let mut pose = Pose { local: locals.clone(), world: locals, skin };
+        pose.move_parts(skeleton);
+        pose
     })
 }
 
@@ -2527,11 +2526,13 @@ impl SkeletonRagdoll {
             skin_mats.push(skin);
         }
 
-        Pose {
+        let mut pose = Pose {
             local: world_mats.clone(),
             world: world_mats,
             skin: skin_mats,
-        }
+        };
+        pose.move_parts(skeleton);
+        pose
     }
 }
 
@@ -3035,11 +3036,13 @@ pub fn apply_hit_recoil(
         skin.push(bone_skin);
     }
 
-    Pose {
+    let mut pose = Pose {
         local: base_pose.local.clone(),
         world,
         skin,
-    }
+    };
+    pose.move_parts(skeleton);
+    pose
 }
 
 // ---------------------------------------------------------------------------
@@ -4903,6 +4906,7 @@ mod tests {
         let skel = Skeleton {
             name: "test_humanoid".to_owned(),
             bones,
+            moved: vec![],
         };
         (skel, pose)
     }
@@ -4923,6 +4927,7 @@ mod tests {
         let skel = Skeleton {
             name: "test_construct".to_owned(),
             bones,
+            moved: vec![],
         };
         (skel, pose)
     }
@@ -4953,6 +4958,29 @@ mod tests {
         let actual = row_from_mat4(mat4_from_row(&b) * mat4_from_row(&a));
         for (e, g) in expected.iter().zip(actual.iter()) {
             assert!((e - g).abs() < 1e-5, "matrix mismatch: expected {e}, got {g}");
+        }
+    }
+
+    #[test]
+    fn a_corpse_and_a_hit_monster_keep_their_moved_parts_on_the_bones() {
+        let (mut skel, rest_pose) = make_humanoid_skeleton();
+        let bones = skel.bones.len();
+        let actor_world = translated_world([10.0, 0.0, 10.0]);
+        let launch = |skel: &Skeleton| {
+            let mut r = SkeletonRagdoll::from_death_pose(skel, &rest_pose.world, &actor_world, Vec3::X, 16.0, 7.0, 6.0, 0.0);
+            let terrain = ClosureTerrain { height_fn: |_x, _z| 0.0, walkable_fn: |_x, _z| true };
+            (0..20).for_each(|_| r.step(1.0 / 60.0, &terrain, &[], None, &PhysicsConfig::default()));
+            r.build_pose(skel, &actor_world)
+        };
+        let recoil = HitRecoilState { lean_axis: Vec3::X, hit_dir: Vec3::Z, angle: 0.3, ang_vel: 0.0, push_offset: 0.2, push_vel: 0.0 };
+        let plain = [launch(&skel), apply_hit_recoil(&skel, &rest_pose, &actor_world, &recoil), build_rest_pose(&skel)];
+        let part = [1.15, 0., 0., 0., 0., 1.15, 0., 0., 0., 0., 1.15, 0., 0., 0., 0., 1.];
+        assert_eq!(skel.moved_slot(Some(2), part) as usize, bones);
+        let moved = [launch(&skel), apply_hit_recoil(&skel, &rest_pose, &actor_world, &recoil), build_rest_pose(&skel)];
+        for (plain, moved) in plain.iter().zip(&moved) {
+            assert_eq!(plain.world, moved.world);
+            assert_eq!(plain.skin[..], moved.skin[..bones]);
+            assert_eq!(moved.skin[bones..], [multiply(&plain.skin[2], &part)]);
         }
     }
 
@@ -5324,6 +5352,7 @@ mod tests {
         let skel = Skeleton {
             name: "test_articulated_rogue".to_owned(),
             bones,
+            moved: vec![],
         };
         (skel, pose)
     }
