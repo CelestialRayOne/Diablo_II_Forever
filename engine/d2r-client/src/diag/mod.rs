@@ -1,5 +1,6 @@
 pub mod breadcrumbs;
 pub mod crash;
+pub mod fatal;
 pub mod net_log;
 pub mod os_crash;
 pub mod perf_log;

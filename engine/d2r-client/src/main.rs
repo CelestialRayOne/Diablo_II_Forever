@@ -76,11 +76,20 @@ mod switch_env;
 fn main() {
     // SAFETY: this is the first operation, before any worker, option export or relaunch.
     unsafe { switch_env::initialize() };
+    let args: Vec<String> = env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if diag::fatal::shown(&args) {
+        return;
+    }
+    if opens_a_window(&args) {
+        diag::fatal::attended();
+    }
     let prompt_on_exit = match run() {
         Ok(prompt_on_exit) => prompt_on_exit,
         Err(error) => {
             mods::shutdown("client error");
             eprintln!("d2r-client: {error}");
+            let report = diag::write_crash_report(Some("stopped"), &error.to_string(), None, false);
+            diag::fatal::tell(&error.to_string(), report.as_deref());
             exit::raise_for_exit(); // The process end is not starved (`exit` note)
             std::process::exit(1);
         }
@@ -96,6 +105,12 @@ fn main() {
     if prompt_on_exit {
         star_prompt::after_client_exit();
     }
+}
+
+/// The starts that show the game to a player, not to a script.
+fn opens_a_window(args: &[String]) -> bool {
+    let has = |wanted: &str| args.iter().any(|arg| arg == wanted);
+    (has("realm") || has("play")) && !has("--help") && star_prompt::allowed_by_env(has("--test-drivers"), |name| env::var_os(name).is_some())
 }
 
 /// Classic game tickets carry a byte, but 1.14d only defines classes 0 through 6.
@@ -409,6 +424,10 @@ fn install_panic_hook() {
         let headline = format!("thread '{thread_name}' panicked at {location}: {payload}");
         let written = diag::write_crash_report(None, &headline, None, true);
         prev(info);
+        // The end of this thread is the end of the program.
+        if thread_name == "main" {
+            diag::fatal::tell(&payload, written.as_deref());
+        }
         if let Some(path) = written {
             let _ = writeln!(
                 io::stderr(),

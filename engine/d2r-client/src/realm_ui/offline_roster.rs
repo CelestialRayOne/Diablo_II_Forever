@@ -2,7 +2,7 @@
 
 pub(super) mod create_scan;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(d2r_world_host)]
 use std::fs::File;
 use std::fs::read_dir;
@@ -10,6 +10,54 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use d2r_ui::frontend::CharacterRow;
+
+/// Files that hold no hero this game can read: those the player was told of, and those a screen still has to show.
+#[derive(Default)]
+struct Unreadable {
+    told: BTreeSet<(PathBuf, String)>,
+    to_show: Vec<(PathBuf, String)>,
+}
+
+fn with_unreadable<T>(work: impl FnOnce(&mut Unreadable) -> T) -> T {
+    #[cfg(not(test))]
+    static FILES: std::sync::Mutex<Unreadable> = std::sync::Mutex::new(Unreadable { told: BTreeSet::new(), to_show: Vec::new() });
+    #[cfg(not(test))]
+    return work(&mut FILES.lock().unwrap_or_else(|e| e.into_inner()));
+    // The broken files of one test are not the business of another.
+    #[cfg(test)]
+    {
+        thread_local!(static FILES: std::cell::RefCell<Unreadable> = std::cell::RefCell::default());
+        FILES.with_borrow_mut(work)
+    }
+}
+
+/// Nothing here writes or moves the file. The list is read again and again, the player hears of a file once.
+fn unreadable(path: PathBuf, why: String) {
+    if with_unreadable(|files| files.told.insert((path.clone(), why.clone()))) {
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        crate::notices::tell(crate::notices::Level::Error, format!("{name} could not be read: {why} The file was left as it is."));
+        with_unreadable(|files| files.to_show.push((path, why)));
+    }
+}
+
+/// The text for a screen about the files found since the last one.
+pub(super) fn unreadable_message() -> Option<String> {
+    let files = with_unreadable(|files| std::mem::take(&mut files.to_show));
+    (!files.is_empty()).then(|| message(&files))
+}
+
+fn message(files: &[(PathBuf, String)]) -> String {
+    /// More would not fit the window.
+    const NAMED: usize = 4;
+    let mut lines: Vec<_> = files.iter().take(NAMED).map(|(path, why)| format!("{}\n{why}", path.display())).collect();
+    if files.len() > NAMED {
+        lines.push(format!("and {} more, see the notices", files.len() - NAMED));
+    }
+    format!(
+        "These heroes are missing from the list, because their files cannot be read:\n\n{}\n\nThe files were left as they are. New heroes can be made once they are moved out of the folder.",
+        lines.join("\n")
+    )
+}
 
 /// tcpip-ui: a local character with its save file and its progression (the title byte after the status).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,7 +154,7 @@ pub(super) fn duplicate_paths_in(directories: impl IntoIterator<Item = PathBuf>,
             if !seen_files.insert(canonical_path_key(&path)) {
                 continue;
             }
-            if let Some(c) = roster.read(path, &mut |_, _, _| {})
+            if let Ok(c) = roster.read(path, &mut |_, _, _| {})
                 && c.row.name.to_lowercase() == folded
             {
                 out.push(c.path);
@@ -291,7 +339,15 @@ impl Roster {
                     continue;
                 }
                 // Only an eligible save can claim a name, even across folders.
-                if let Some(c) = self.read(path, &mut observe) {
+                let c = match self.read(path.clone(), &mut observe) {
+                    Ok(c) => Some(c),
+                    Err(Some(why)) => {
+                        unreadable(path, why);
+                        None
+                    }
+                    Err(None) => None,
+                };
+                if let Some(c) = c {
                     // Keep the display winner. A second eligible native file
                     // makes the name unsafe for Play and Join until refreshed.
                     rows.entry(c.row.name.to_lowercase())
@@ -307,56 +363,69 @@ impl Roster {
         rows.into_values().collect()
     }
 
+    /// The hero of a file, or why the file has none. `None`: not a hero's file, or another program holds it just now.
     fn read(
         self,
         path: PathBuf,
         observe: &mut impl FnMut(&Path, &str, &[u8]),
-    ) -> Option<LocalCharacter> {
-        let mut file = create_scan::open_file(&path).ok()?;
-        let size = file.metadata().ok()?.len();
+    ) -> Result<LocalCharacter, Option<String>> {
+        let failed = |error: std::io::Error| {
+            let passing = error.kind() == std::io::ErrorKind::NotFound || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33));
+            (!passing).then(|| format!("The system says: {error}."))
+        };
+        let file = create_scan::open_file(&path).map_err(failed)?;
+        let size = file.metadata().map_err(failed)?.len();
         match self {
-            Self::Classic => {
-                // Keep the lightweight v96 preview. The server validates the body.
-                use d2_save::layout::head::{Header, Params, Reader};
-                if size < 765 {
-                    return None;
-                }
-                let mut bytes = [0; d2_save::save_header::HEADER_LEN];
-                file.read_exact(&mut bytes).ok()?;
-                let h = Header::read(&mut Reader::new(&bytes), &Params::default()).ok()?;
-                if h.version != d2_save::save_header::VERSION || u64::from(h.size) != size || h.class > 6 {
-                    return None;
-                }
-                let name = h.name.split(|&b| b == 0).next()?;
-                let (row, progression) = row(
-                    name,
-                    h.class,
-                    h.level,
-                    d2_tables::DataProfile::Legacy114d.max_character_level(),
-                    h.status,
-                    h.progression,
-                    h.status & 0x20 != 0,
-                    false,
-                )?;
-                observe(&path, &row.name, &bytes);
-                Some(LocalCharacter { row, path, progression, native_edition: None, native_birth: None, baal: [false; 3] })
-            }
+            Self::Classic => classic(path, file, size, observe).ok_or(None),
             Self::Native(validate) => {
                 let limit = u64::from(d2_gs::open_game::D2R_UPLOAD_LIMIT);
                 if size >= limit {
-                    return None;
+                    return Err(Some(format!("It has {size} bytes, more than a hero can have.")));
                 }
                 let mut bytes = Vec::with_capacity(size as usize);
-                file.take(limit).read_to_end(&mut bytes).ok()?;
+                file.take(limit).read_to_end(&mut bytes).map_err(failed)?;
                 if bytes.len() as u64 != size {
-                    return None;
+                    return Err(None);
                 }
-                let c = LocalCharacter::native(path, &bytes)?;
-                validate(&bytes, &c.row.name, c.row.class, c.native_edition).ok()?;
-                Some(c)
+                let c = match create_scan::foreign_save(&bytes, crate::native_profile::data_profile()) {
+                    Some(create_scan::ForeignSave::SharedStash) => return Err(None),
+                    Some(create_scan::ForeignSave::Version(version)) => {
+                        return Err(Some(format!("It was made by another version of the game (save version {version}).")));
+                    }
+                    None => LocalCharacter::native(path, &bytes).ok_or_else(|| Some("Its first part is damaged.".to_owned()))?,
+                };
+                validate(&bytes, &c.row.name, c.row.class, c.native_edition).map_err(|why| Some(format!("It is damaged or needs other mods: {why}.")))?;
+                Ok(c)
             }
         }
     }
+}
+
+/// Keep the lightweight v96 preview. The server validates the body.
+fn classic(path: PathBuf, mut file: std::fs::File, size: u64, observe: &mut impl FnMut(&Path, &str, &[u8])) -> Option<LocalCharacter> {
+    use d2_save::layout::head::{Header, Params, Reader};
+    if size < 765 {
+        return None;
+    }
+    let mut bytes = [0; d2_save::save_header::HEADER_LEN];
+    file.read_exact(&mut bytes).ok()?;
+    let h = Header::read(&mut Reader::new(&bytes), &Params::default()).ok()?;
+    if h.version != d2_save::save_header::VERSION || u64::from(h.size) != size || h.class > 6 {
+        return None;
+    }
+    let name = h.name.split(|&b| b == 0).next()?;
+    let (row, progression) = row(
+        name,
+        h.class,
+        h.level,
+        d2_tables::DataProfile::Legacy114d.max_character_level(),
+        h.status,
+        h.progression,
+        h.status & 0x20 != 0,
+        false,
+    )?;
+    observe(&path, &row.name, &bytes);
+    Some(LocalCharacter { row, path, progression, native_edition: None, native_birth: None, baal: [false; 3] })
 }
 
 // The ordinary scan determines membership and the first winner. The title
@@ -739,6 +808,27 @@ mod tests {
         fs::remove_file(peer).unwrap();
         assert_eq!(NATIVE.scan(dirs), before);
         assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_file_without_a_readable_hero_is_named_once_and_left_alone() {
+        let root = Scratch::new("unreadable");
+        let whole = native(b"Scout", 7, WARLOCK);
+        let mut damaged = whole.clone();
+        damaged.truncate(200);
+        let mut later = whole.clone();
+        later[4] = 200;
+        for (name, bytes) in [("whole.d2s", &whole), ("damaged.d2s", &damaged), ("later.d2s", &later)] {
+            fs::write(root.0.join(name), bytes).unwrap();
+        }
+        assert_eq!(NATIVE.scan([root.0.clone()]).len(), 1);
+        let text = unreadable_message().expect("two files hold no hero");
+        assert!(text.contains("damaged.d2s") && text.contains("later.d2s") && !text.contains("whole.d2s"), "{text}");
+        assert!(text.contains("another version") && text.contains("left as they are"), "{text}");
+        assert_eq!(fs::read(root.0.join("damaged.d2s")).unwrap(), damaged);
+        // The list is read again before each game.
+        NATIVE.scan([root.0.clone()]);
+        assert_eq!(unreadable_message(), None);
     }
 
     #[test]
