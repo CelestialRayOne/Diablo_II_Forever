@@ -292,7 +292,8 @@ impl Area {
     pub(crate) fn herald_trial(&mut self, player: UnitId, tier: usize) -> Result<(), String> {
         let unit = &self.st.units[player as usize];
         let (pos, room) = (unit.pos, unit.room.ok_or("the player is in no room")?);
-        let live = self.st.ai.rooms.get(&room).filter(|r| r.populated && !r.town && r.level > 0).ok_or("no Herald comes to a town")?;
+        // A kill calls none to a room at an entrance, but the player asked for one here.
+        let live = self.st.ai.rooms.get(&room).filter(|r| !r.town && r.level > 0).ok_or("no Herald comes to a town")?;
         let level = live.level;
         let tiers = self.st.terror_zone.as_ref().map_or(0, |(zone, _)| zone.herald_tiers_at(level as u32).len());
         if !(1..=tiers).contains(&tier) {

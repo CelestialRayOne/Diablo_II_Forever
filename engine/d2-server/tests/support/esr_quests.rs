@@ -424,7 +424,7 @@ impl Player {
 }
 
 /// A level 99 Sorceress in `difficulty` whose first `words` quests of it are done.
-fn hero(difficulty: &str, words: usize) -> Player {
+pub(super) fn hero(difficulty: &str, words: usize) -> Player {
     let at = ["normal", "nightmare", "hell"].iter().position(|name| *name == difficulty).unwrap();
     // The first kill sets the level that the experience allows.
     let table = super::play::read_table("experience.txt");

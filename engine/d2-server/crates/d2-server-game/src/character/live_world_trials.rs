@@ -147,7 +147,7 @@ impl LiveWorld {
 
     /// Makes the level a terror zone until the next one is due.
     fn terrorize(&mut self, index: usize, level: i32) -> Result<(), String> {
-        const NONE: &str = "no terror zone has this level at this difficulty";
+        const NONE: &str = "no Herald comes to this level at this difficulty";
         let reference = i32::from(self.game.clients[index].level);
         let (difficulty, ladder) = (self.area.st.rules.difficulty, self.area.st.ladder);
         let rotation = self.terror.as_mut().ok_or(NONE)?;

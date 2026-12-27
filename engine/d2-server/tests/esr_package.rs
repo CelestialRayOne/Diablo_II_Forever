@@ -2126,7 +2126,7 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
         carried
     };
     let mut carried = 0;
-    for _ in 0..2 {
+    for first_game in [true, false] {
         let (_control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
         let mut wire = Wire::connect_with(address, d2r::STASH_CAPABILITIES);
         let owner = wire.join_with("Hoarder", 1, upload_frames(&hero, &stash, 0).unwrap(), true);
@@ -2149,7 +2149,7 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
             assert_eq!(check(&snapshot), carried);
             generation = snapshot.generation;
         }
-        let (chest, bag) = (Slot { tab: Tab::Shared(0), x: 0, y: 0 }, Slot { tab: Tab::Backpack, x: 5, y: 2 });
+        let (chest, bag) = (Slot { tab: Tab::Shared(0), x: 5, y: 2 }, Slot { tab: Tab::Backpack, x: 0, y: 0 });
         for (nonce, from, to) in [(3, chest, bag), (4, bag, chest)] {
             let asked = Instant::now();
             wire.raw(&Request { nonce, generation, action: Action::Move { from, to, count: 0 } }.encode().unwrap());
@@ -2158,6 +2158,14 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
             assert_eq!(accepted, Some(true));
             assert_eq!(check(&snapshot), carried);
             generation = snapshot.generation;
+        }
+        wire.command("/cheats on");
+        assert!(wire.command(if first_game { "/chronicle find unique 5" } else { "/chronicle forget unique 5" }).contains("Chronicle"));
+        // The discovery is a change of its own.
+        for update in stash_updates(&mut wire, &mut inbox).0 {
+            if let Update::Snapshot(snapshot) = update {
+                generation = snapshot.generation;
+            }
         }
         wire.raw(&Request { nonce: 5, generation, action: Action::Gold { tab: Tab::Shared(0), amount: -100 } }.encode().unwrap());
         wire.leave_until_closed();
@@ -2171,6 +2179,8 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
             }
         }
         let last = last.filter(|last| last.final_save).expect("the save of the departure comes last");
+        let found = Stash::parse_native(&last.stash, t).unwrap().chronicle_entries().unwrap();
+        assert_eq!(found.iter().any(|entry| entry.id == 5), first_game, "{found:?}");
         (hero, stash) = (last.character, last.stash);
     }
     assert!(carried >= 400);
@@ -2181,7 +2191,8 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
 #[test]
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_console_commands_do_what_they_say() {
-    let (_control, mut wire, _) = sorceress_in(&required("D2_SERVER_ESR_MODS_DIR"), "Trials", |_| {});
+    // Heralds come only in Hell.
+    let play::Player { control: _control, mut wire, .. } = quests::hero("hell", 0);
     let right = |wire: &Wire| {
         wire.seen.iter().rev().find_map(|m| match m {
             Msg::Raw(frame) if frame[0] == d2r::CHEAT_RIGHT => Some(frame[1] == 1),
@@ -2201,7 +2212,7 @@ fn esr_console_commands_do_what_they_say() {
     done(&mut wire, "/seed", "This map has the number");
     done(&mut wire, "/recipe 1", "Recipe 1 takes");
     done(&mut wire, "/recipe 999999", "Not done");
-    done(&mut wire, "/chronicle find unique 5", "Chronicle");
+    done(&mut wire, "/chronicle find unique 5", "brought no Chronicle");
     done(&mut wire, "/hireling 40", "Not done");
     done(&mut wire, "/warp 2", "Now in level 2.");
     done(&mut wire, "/drops 156 50", "50 kills of 156 drop");
