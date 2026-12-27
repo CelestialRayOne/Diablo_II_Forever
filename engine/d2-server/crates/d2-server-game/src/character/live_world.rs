@@ -5026,8 +5026,8 @@ impl LiveWorld {
     /// [`Self::arrival_state`] for the host, which asks before the hero's first frame and only once.
     pub fn baseline_state(&mut self, peer: Peer) -> LiveSave {
         let save = self.arrival_state(peer);
-        if let Some(slot) = self.index(peer).and_then(|index| self.slots[index].as_mut()) {
-            slot.arrived_with = None;
+        if let Some(items) = self.index(peer).and_then(|index| self.slots[index].as_mut()?.arrived_with.take()) {
+            crate::later::free(items);
         }
         save
     }
