@@ -1838,17 +1838,23 @@ mod tests {
         use d2r_assets::{model::{Mesh, Vertex}, vertex::RawVertexField};
         let field = |name: &str, original_kind, array_len, offset, byte_size| RawVertexField { name: name.into(), original_kind, array_len, offset, byte_size };
         let fields = vec![field("Position", 17, 4, 0, 8), field("Normal", 13, 4, 8, 4), field("Tangent", 13, 4, 12, 4), field("TextureCoordinates0", 21, 2, 16, 4)];
-        let rows: Vec<u8> = (0..60).collect();
+        let mut rows: Vec<u8> = (0..60).collect();
+        // The rows bring a scale of 2 themselves.
+        rows.chunks_mut(20).for_each(|row| row[6..8].copy_from_slice(&2521i16.to_le_bytes()));
         let vertex = Vertex { position: [2., 4., 6.], normal: [0., 1., 0.], uv: [0.; 2], joints: [0; 4], weights: [1., 0., 0., 0.] };
         let mesh = Mesh {
-            name: "chest".into(), vertices: vec![vertex; 3], indices: vec![0, 1, 2], vertex_scale: 2., skinned: false, bone_names: vec![],
+            name: "chest".into(), vertices: vec![vertex; 3], indices: vec![0, 1, 2], vertex_scale: 4., skinned: false, bone_names: vec![],
             rigid_bone: Some("chest_jnt".into()), groups: vec![], render_layer: 1,
             raw_vertices: RawVertexStream::new(rows.clone().into(), 3, 20, fields).unwrap(),
         };
         assert!(check_raw28(&mesh.raw_vertices, &mesh).is_err());
         let hung = mesh.hung_on("part").unwrap();
         check_raw28(&hung.raw_vertices, &hung).unwrap();
-        assert_eq!((hung.skinned, hung.bone_names.as_slice(), hung.vertex_scale, hung.vertices[0].position), (true, &["part".to_owned()][..], 1., [1., 2., 3.]));
+        assert_eq!((hung.skinned, hung.bone_names.as_slice(), hung.vertex_scale), (true, &["part".to_owned()][..], 1.));
+        // The bone brings only the scale that the rows do not.
+        assert!((mesh.scale_not_in_rows().unwrap() - 2.).abs() < 1e-3);
+        assert_eq!(Mesh { vertex_scale: 2., ..mesh.clone() }.scale_not_in_rows().unwrap(), 1.);
+        assert!(hung.vertices[0].position.iter().zip([1., 2., 3.]).all(|(p, v)| (p - v).abs() < 1e-3));
         let row = hung.raw_vertices.row(1).unwrap();
         assert_eq!((&row[..8], &row[8..16], &row[16..]), (&rows[20..28], &[255, 0, 0, 0, 0, 0, 0, 0][..], &rows[28..40]));
     }

@@ -155,6 +155,7 @@ fn mod_parts_with_a_transform_are_moved() {
         let (moved, with) = load(token, &read);
         let (unmoved, without) = load(token, &still);
         assert_eq!(with.len(), without.len(), "{token}");
+        assert!(moved.set.raw_decode_error() < 0.01, "{token}: a mesh is scaled twice, {}", moved.set.raw_decode_error());
         assert_eq!(moved.set.do_not_inherit_rotation, token == "doomsdayangel", "{token}");
         // Masked fur has no shadow, moved or not.
         assert!(!moved.set.casters.is_empty() && moved.set.caster_withheld.is_empty(), "{token}: {:?}", moved.set.caster_withheld);

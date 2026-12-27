@@ -995,8 +995,7 @@ fn embedded_preview_bone(
 }
 
 /// The bone of a rigid mesh: it hangs on no bone of the unit, only on its part (0x140edb450).
-fn rigid_bone(vertex_scale: f32) -> d2r_animation::Bone {
-    let s = vertex_scale;
+fn rigid_bone(s: f32) -> d2r_animation::Bone {
     d2r_animation::Bone {
         name: format!("(rigid mesh {s})"),
         parent: -1,
@@ -1406,8 +1405,9 @@ impl ActorSet {
                 }
                 let hung;
                 let (m, rigid) = if m.skinned { (m, None) } else {
-                    hung = m.hung_on(&rigid_bone(m.vertex_scale).name)?;
-                    (&hung, Some(m.vertex_scale))
+                    let scale = m.scale_not_in_rows()?;
+                    hung = m.hung_on(&rigid_bone(scale).name)?;
+                    (&hung, Some(scale))
                 };
                 let embedded_bones_on = std::env::var_os("D2R_ACTOR_EMBEDDED_BONE").map_or(true, |v| v != "0");
                 let palette = match bone_palette(m, &skeleton) {
@@ -1944,6 +1944,10 @@ impl ActorSet {
     }
     pub fn bone_names(&self) -> Vec<&str> {
         self.skeleton.bones.iter().map(|b| b.name.as_str()).collect()
+    }
+    /// How far a vertex the shader decodes from its row lies from the same vertex of the model.
+    pub fn raw_decode_error(&self) -> f32 {
+        self.decode_err
     }
     pub fn embedded_rigid_bones(&self) -> impl Iterator<Item = &str> {
         self.mesh_receipts.iter().filter_map(|r| r["embedded_rigid_bone"].as_str())
