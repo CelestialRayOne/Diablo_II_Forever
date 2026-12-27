@@ -64,3 +64,19 @@ fn mod_cast_overlays_resolve() {
     println!("{drawn} cast overlays");
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
+
+#[test]
+#[ignore = "live: needs D2R_MOD_DIR, D2R_GAME and D2R_GAME_FILES"]
+fn mod_heralds_spawner_is_drawn_from_the_installed_files() {
+    let game = mount();
+    let read = |rel: &str| game.read(rel).map_err(|e| e.0);
+    let tables = Tables::read(&read).unwrap();
+    let id = tables.missile("heraldspawner").ok().and_then(|row| int(row, "*ID")).unwrap();
+    let at = [101.0, 0.0, 101.0];
+    let units = event::bolt(&read, &tables, id, 0, 2).unwrap().spawn(&CastInput::at_once(at, at)).unwrap();
+    let of = |name: &str| units.iter().filter(|u| u.missile.as_deref() == Some(name)).count();
+    assert_eq!((of("heraldmist"), of("heraldbolt"), of("heraldorb")), (125, 6, 1));
+    for unit in &units {
+        assert!(!unit.program.is_empty() && read(&unit.program).is_ok(), "{:?}: {}", unit.missile, unit.program);
+    }
+}
