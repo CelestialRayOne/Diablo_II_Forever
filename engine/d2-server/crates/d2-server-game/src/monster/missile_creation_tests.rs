@@ -71,6 +71,32 @@ fn spectral_hit_consumes_the_element_roll_even_when_unique_mods_are_disabled() {
     }
 }
 
+/// The exe's 0x1404a0b00: the damage of `hireling.txt` goes on the missiles of a class whose aip4 is set, if they do
+/// physical damage.
+#[test]
+fn missiles_carry_the_damage_of_a_hireling_whose_row_says_so() {
+    use super::super::umod::ustat;
+    const ROGUE: i32 = 271;
+    for (aip4, damage, expected) in [(1, (600, 900), (600 + (5 << 8), 900 + (9 << 8))), (0, (600, 900), (600, 900)), (1, (0, 0), (0, 0))] {
+        let (mut area, _) = field();
+        area.st.combat.summon.umods.insert(1, vec![19]);
+        area.st.combat.rules.as_mut().unwrap().damage_shares = Some(Default::default());
+        let hireling = &mut area.st.units[1];
+        hireling.class_id = ROGUE;
+        hireling.set(ustat::HIRELING_MINDAMAGE, 5);
+        hireling.set(ustat::HIRELING_MAXDAMAGE, 9);
+        hireling.ai.as_mut().unwrap().stats.aip[3] = [aip4; 3];
+        let args = skill_sor::missile_args(0, 0, 1, None, (100, 100));
+        let guid = area.with_ctx(|ctx| ctx.creating_missile_with(1, &args, |ctx, guid| {
+            let flight = ctx.st.combat.flights.get_mut(&guid).unwrap();
+            flight.stats.insert(cstat::MINDAMAGE.into(), damage.0);
+            flight.stats.insert(cstat::MAXDAMAGE.into(), damage.1);
+        })).unwrap();
+        let flight = &area.st.combat.flights[&guid];
+        assert_eq!((flight.stat(cstat::MINDAMAGE), flight.stat(cstat::MAXDAMAGE)), expected, "aip4 {aip4}");
+    }
+}
+
 #[test]
 fn readmission_does_not_restore_the_departed_owner() {
     let (mut area, mut game) = field();
