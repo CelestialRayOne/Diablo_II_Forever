@@ -65,6 +65,7 @@ pub(super) struct Player {
     pub(super) wire: Wire,
     pub(super) name: &'static str,
     pub(super) owner: u32,
+    pub(super) address: SocketAddr,
     /// The items in the hands.
     worn: BTreeMap<u32, u32>,
     /// The states that began and did not end, by their ids.
@@ -137,7 +138,7 @@ impl Player {
     }
 
     /// Holds the right button on `target` for a while, as a player does.
-    fn cast(&mut self, skill: u16, target: CastTarget, held: u64) {
+    pub(super) fn cast(&mut self, skill: u16, target: CastTarget, held: u64) {
         self.wire.send(ClientMessage::SelectSkill(c2s::SelectSkill { skill, hand: 0, source: NOT_IN_A_HAND }));
         self.wait(120);
         self.wire.send(ClientMessage::Cast(CastCommand { hand: CastHand::Right, repeat: CastRepeat::Press, stand: false, target }));
@@ -162,9 +163,15 @@ fn veteran(class: usize, difficulty: &str) -> Player {
 
 /// The same with changes to its save.
 pub(super) fn veteran_with(class: usize, difficulty: &str, edit: impl FnOnce(&mut D2rSave)) -> Player {
+    let (control, address) = Control::spawn_game(&required("D2_SERVER_TEST_DATA_D2R"), &required("D2_SERVER_ESR_MODS_DIR"), difficulty);
     let name = CLASSES[class];
+    let (wire, owner) = join_veteran(address, name, class, edit);
+    Player { control, wire, name, owner, address, worn: BTreeMap::new(), states: BTreeSet::new() }
+}
+
+/// Such a character joins the game at `address`.
+pub(super) fn join_veteran(address: SocketAddr, name: &str, class: usize, edit: impl FnOnce(&mut D2rSave)) -> (Wire, u32) {
     let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
-    let (control, address) = Control::spawn_game(&game, &mods, difficulty);
     let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
     let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     let tables = NativeTables::read(&mut source).unwrap();
@@ -186,7 +193,7 @@ pub(super) fn veteran_with(class: usize, difficulty: &str, edit: impl FnOnce(&mu
     let mut wire = Wire::connect(address);
     let owner = wire.join(name, class as u8, &save.encode_extended(tables.save_tables()).unwrap(), false);
     wire.settle(Duration::from_millis(500));
-    Player { control, wire, name, owner, worn: BTreeMap::new(), states: BTreeSet::new() }
+    (wire, owner)
 }
 
 /// Uses every active skill of `class` and writes what happened below `D2_ESR_PLAY_OUT`.

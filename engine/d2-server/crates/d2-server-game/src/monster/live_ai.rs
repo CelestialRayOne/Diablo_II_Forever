@@ -2393,6 +2393,7 @@ impl AiHost for AiView<'_, '_> {
         let Some(r) = self.skill_txt_row(skill) else { return 0 };
         match field {
             SkillField::Flags0 => (r.flags & 0xFF) as i32,
+            SkillField::Flags3 => (r.flags >> 24 & 0xFF) as i32,
             SkillField::CharClass => r.charclass,
             SkillField::SrvMissile0 => r.srvmissile[0],
             SkillField::AuraStat0 => r.aurastat0,
@@ -2666,6 +2667,9 @@ impl AiHost for AiView<'_, '_> {
     }
     fn pets(&self, owner: UnitId) -> Vec<UnitId> {
         self.live(owner).map_or_else(Vec::new, |o| AiHost::pets(&*self.ctx, o).into_iter().map(ai_id).collect())
+    }
+    fn party(&self, player: UnitId) -> Vec<UnitId> {
+        self.live(player).map_or_else(Vec::new, |p| AiHost::party(&*self.ctx, p).into_iter().map(ai_id).collect())
     }
     fn player_pet_type(&self, owner: UnitId, guid: u32) -> Option<i32> {
         self.live(owner).and_then(|o| AiHost::player_pet_type(&*self.ctx, o, guid))

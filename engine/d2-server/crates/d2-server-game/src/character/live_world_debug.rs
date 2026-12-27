@@ -410,6 +410,7 @@ impl LiveWorld {
             ("level", number(monster.stat(stat::LEVEL))),
             ("life", number(monster.stat(stat::HITPOINTS))),
             ("max_life", number(monster.stat(stat::MAXHP))),
+            ("herald", number(i64::from(monster.is_herald()))),
         ])
     }
 }

@@ -1003,6 +1003,19 @@ impl LiveWorld {
         }
     }
 
+    /// Tell everybody in the game that a Herald comes for them, and where (exe event 0x19).
+    pub(super) fn announce_heralds(&mut self) {
+        for level in self.area.take_called_heralds() {
+            let event = d2_gs::d2gs_send::EventMessage {
+                message_type: d2_gs::d2gs_events::HERALD_COMES, arg: level, ..Default::default()
+            };
+            let Ok(packet) = crate::egress::writers::system_message(&event) else { continue };
+            for client in self.game.clients.iter_mut().filter(|c| c.connection_state == crate::egress::frame::STATE_IN_GAME) {
+                client.queue_packet(&packet);
+            }
+        }
+    }
+
     /// Enable the level's waypoint for this difficulty. Return false for levels without a waypoint.
     pub(super) fn enable_level_waypoint(&mut self, client: usize, level: i32) -> bool {
         let Some(id) = self.acts.iter().find_map(|slot| slot.as_ref()?.world.waypoint_id(level)) else {

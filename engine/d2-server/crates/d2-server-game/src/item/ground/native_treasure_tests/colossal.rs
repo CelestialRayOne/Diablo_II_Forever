@@ -105,7 +105,7 @@ fn check_pickup(loot: &mut Loot, map: &mut CollisionMap, tables: &TxtSaveTables)
         let decoded = decode_item(&world.bits, ItemForm::Client, tables).unwrap();
         assert_eq!(decoded.flags & flag::IDENTIFIED, 0);
         let rest = decoded.complete.unwrap().rest.unwrap();
-        assert_eq!((rest.ilvl, rest.quality), (110, quality::UNIQUE as u8));
+        assert_eq!((rest.ilvl, rest.quality), (99, quality::UNIQUE as u8));
         assert!(rest.stats.is_none());
     };
     check_hidden(loot.init_packets(0, &[1]), action::ADD_TO_GROUND);
@@ -118,7 +118,7 @@ fn check_pickup(loot: &mut Loot, map: &mut CollisionMap, tables: &TxtSaveTables)
     let saved = snapshot(&data.tables, carried).unwrap();
     assert_eq!(saved.item.ext, ground.item.ext);
     let ext = saved.item.ext.as_ref().unwrap();
-    assert_eq!((ext.ilvl, &ext.quality), (110, &Quality::Unique(index as u32)));
+    assert_eq!((carried.item_level, ext.ilvl, &ext.quality), (110, 99, &Quality::Unique(index as u32)));
     let record = d2r_from_item(&saved.item, &saved.d2r, saved.pad_bits, 105, tables).unwrap();
     let bytes = record.encode(tables).unwrap();
     let decoded = D2rItem::decode(&bytes, &Params { version: 105 }, tables).unwrap();
@@ -133,14 +133,14 @@ fn check_pickup(loot: &mut Loot, map: &mut CollisionMap, tables: &TxtSaveTables)
     rest.realm = None;
     assert_eq!(revealed.complete, Some(expected));
 
-    // Seven bits hold no more than 127, and a higher item still has to reach the client and the save.
-    for level in [127, 128, 130] {
+    // The game writes no level above 99, and such an item still reaches the client and the save.
+    for level in [99, 100, 127, 130] {
         let mut boundary = carried.clone();
         boundary.item_level = level;
         let bits = serialize::serialize_item(&data.tables, &boundary, 0).unwrap();
         let decoded = decode_item(&bits, ItemForm::Client, tables).unwrap();
-        assert_eq!(decoded.complete.unwrap().rest.unwrap().ilvl, 127);
-        assert_eq!(snapshot(&data.tables, &boundary).unwrap().item.ext.unwrap().ilvl, 127);
+        assert_eq!(decoded.complete.unwrap().rest.unwrap().ilvl, 99);
+        assert_eq!(snapshot(&data.tables, &boundary).unwrap().item.ext.unwrap().ilvl, 99);
     }
 }
 

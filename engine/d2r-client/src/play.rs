@@ -132,6 +132,8 @@ pub(crate) use d2r_client_core::play::mod_packets_bridge;
 use crate::movement_gate::MovementGate as _; // crates/client-split: gate-roof 1210 probes (bin side)
 mod bash_approach;
 mod area_voice;
+#[cfg(feature = "world")]
+mod terror_news;
 mod melee_approach; // A melee skill at a monster out of reach walks to it first
 mod remote_move_targets;
 #[cfg(d2r_world_host)]
@@ -1585,6 +1587,9 @@ struct Network {
     waypoint_press: crate::stash_pick::WaypointPress,
     /// The original destination table (`load_waypoint_levels`).
     waypoint_levels: Option<WaypointLevels>,
+    /// The names of levels and level groups, read with the first terror zone.
+    #[cfg(feature = "world")]
+    terror_names: Option<Option<d2r_map::generation::automap::TerrorNames>>,
     /// The open merchant store and its confirmed stock (`d2_gs::merchant`); read-only, no prices.
     merchant: MerchantStock,
     vendor_trade_owner: Option<(crate::monster_view::ActorKey, u32)>,
@@ -8916,8 +8921,28 @@ impl Network {
         }
     }
 
+    #[cfg(feature = "world")]
+    fn announce_terror_zones(&mut self, now: u64) {
+        for news in std::mem::take(&mut self.wire.terror_news) {
+            let names = self.terror_names.get_or_insert_with(terror_news::load_names);
+            let Some(names) = names else { continue };
+            let strings = crate::wire::strings::ClassicStrings::installed();
+            let text = |key: &str| strings.key(key).unwrap_or(key).to_owned();
+            let (lines, sound) = terror_news::tell(&news, names, &text, |of| now as usize % of);
+            for line in lines {
+                self.wire.log.push_local_notice(line, 0, now);
+                self.wire.bump_for_notice();
+            }
+            if let Some(sound) = sound {
+                self.sounds.play_resolved(sound);
+            }
+        }
+    }
+
     fn finish_revive_observe(&mut self, now: u64) {
         self.announce_waypoints(now);
+        #[cfg(feature = "world")]
+        self.announce_terror_zones(now);
         if let Some(code) = self.npc_revive.take_refused() {
             eprintln!("npc menu: Resurrect refused with 0x2A result {code}");
             self.revive_requests.rearm();
@@ -10154,6 +10179,8 @@ impl PlayNetwork {
                 waypoint_guard: WaypointGuard::new(),
                 waypoint_press: Default::default(),
                 waypoint_levels,
+                #[cfg(feature = "world")]
+                terror_names: None,
                 merchant: MerchantStock::new(),
                 vendor_trade_owner: None,
                 merchant_views: MerchantViews::default(),
@@ -11959,6 +11986,8 @@ mod melee_hold_tests {
                 waypoint_guard: WaypointGuard::new(),
                 waypoint_press: Default::default(),
                 waypoint_levels: None,
+                #[cfg(feature = "world")]
+                terror_names: None,
                 merchant: MerchantStock::new(),
                 vendor_trade_owner: None,
                 merchant_views: Default::default(),

@@ -347,6 +347,9 @@ impl Wire {
                             return effects;
                         }
                         show(Some(&zone));
+                        let levels = |zone: &TerrorZone| active_levels(zone).into_iter().map(|(level, _)| level).collect();
+                        let before = self.native.terror_zone.as_ref().map(levels).unwrap_or_default();
+                        self.terror_news.push(super::TerrorNews::Zones { before, now: levels(&zone) });
                         self.native.terror_zone = Some(zone);
                         true
                     }

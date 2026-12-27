@@ -815,6 +815,8 @@ fn starter_network(session: Session, world: ClientWorld) -> Box<Network> {
     ui.set_expansion(party_game.expansion);
     Box::new(Network {
         fury_observer: None,
+        #[cfg(feature = "world")]
+        terror_names: None,
         whirlwind: whirlwind_intake::Intake::new(),
         session,
         world,
