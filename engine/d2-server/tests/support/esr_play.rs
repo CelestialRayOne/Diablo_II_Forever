@@ -260,7 +260,9 @@ fn use_every_skill(class: usize) {
         }
         // Only the units of this skill are near.
         let mut enemies = Vec::new();
-        for (dx, dy) in [(4, 0), (6, 1), (5, -2)] {
+        // Charge on somebody within reach is a plain attack, so its enemies stand off.
+        let charges = skill.text("srvdofunc") == "67";
+        for (dx, dy) in if charges { [(10, 0), (12, 3), (11, -3)] } else { [(4, 0), (6, 1), (5, -2)] } {
             enemies.push(player.enemy(dx, dy).expect("no room for an enemy"));
         }
         // Some skills hit only a ring around the player.
