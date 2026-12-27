@@ -116,23 +116,38 @@ fn out_path() -> PathBuf {
 #[ignore = "installed game files (D2R_GAME_FILES) and a mod overlay (D2R_MOD_DIR)"]
 fn mod_kind_census() {
     let mod_dir = PathBuf::from(std::env::var_os("D2R_MOD_DIR").expect("D2R_MOD_DIR"));
-    let read = overlay_read(mod_dir);
+    let read = overlay_read(mod_dir.clone());
     let ms = String::from_utf8_lossy(&read("data/global/excel/monstats.txt").unwrap()).into_owned();
     let ms2 = String::from_utf8_lossy(&read("data/global/excel/monstats2.txt").unwrap()).into_owned();
     let tokens = token_map(&read);
     let mut lines = ms.lines();
     let id_col = lines.next().unwrap().split('\t').position(|h| h == "Id").expect("Id column");
-    let mut rows = Vec::new();
+    let mut wanted = Vec::new();
     for line in lines {
         let id = line.split('\t').nth(id_col).unwrap_or("").trim();
         if id.is_empty() || id == "Expansion" {
             continue;
         }
-        let Some(token) = tokens.get(&id.to_ascii_lowercase()) else { continue };
-        if read(&entity_path(token)).is_ok() {
-            rows.push(census_row(&read, &ms, &ms2, id, token));
+        // Without an entry the game takes the Id as it is.
+        let token = tokens.get(&id.to_ascii_lowercase()).cloned().unwrap_or_else(|| id.to_ascii_lowercase());
+        if read(&entity_path(&token)).is_ok() {
+            wanted.push((id.to_owned(), token));
         }
     }
+    const WORKERS: usize = 4;
+    let mut rows: Vec<Row> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|n| {
+                let (wanted, ms, ms2, mod_dir) = (&wanted, &ms, &ms2, mod_dir.clone());
+                s.spawn(move || {
+                    let read = overlay_read(mod_dir);
+                    wanted.iter().skip(n).step_by(WORKERS).map(|(id, token)| census_row(&read, ms, ms2, id, token)).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+    });
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
     let ok = rows.iter().filter(|r| r.status == "Ok").count();
     let identity = rows.iter().filter(|r| r.variant_identity == Some(true)).count();
     let non_identity = rows.iter().filter(|r| r.variant_identity == Some(false)).count();

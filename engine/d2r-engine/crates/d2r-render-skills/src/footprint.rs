@@ -639,7 +639,8 @@ pub fn units_with_chronicle(
     let dirs = ready(dirs).and_then(|r| r.ok());
     let ext: Vec<(u64, String, [f32; 3], f32, crate::map_units::UnitMode, f32)> = crate::map_external_units::render_units(|u, id, f| (id, u.monstats.clone(), u.pos, f, u.mode, u.clip_t));
     for (id, monstats, at, facing, mode, clip_t) in ext {
-        let Some(dir) = dirs.as_ref().and_then(|d| d.get(&monstats.to_ascii_lowercase()).cloned()) else { continue };
+        // A monster without an entry has the folder of its own Id.
+        let Some(dir) = dirs.as_ref().map(|d| { let id = monstats.to_ascii_lowercase(); d.get(&id).cloned().unwrap_or(id) }) else { continue };
         keep.insert((MONSTER, id));
         let tl = format!("data/hd/character/enemy/{dir}/animation/combined.timelines");
         let clip = mode.clip().to_owned();
