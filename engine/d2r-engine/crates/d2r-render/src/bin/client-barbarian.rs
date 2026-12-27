@@ -49,7 +49,7 @@ mod imp {
     /// The simulated confirmed state starts this long after the cast call (about the cast marker).
     const SIM_STATE_AT_MS: u64 = 350;
     /// Installed states.txt *ID (host 3.3.93847) of each state skill drawn from confirmed server states.
-    fn sim_state(skill: u32) -> Option<u8> {
+    fn sim_state(skill: u32) -> Option<u16> {
         if std::env::var("D2R_BARB_SIM_STATES").is_ok_and(|v| v.trim() == "0") {
             return None;
         }
