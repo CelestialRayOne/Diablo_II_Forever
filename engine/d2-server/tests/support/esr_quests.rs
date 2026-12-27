@@ -897,7 +897,7 @@ fn destroy_baal(player: &mut Player) {
     // The next difficulty.
     let (control, address) = Control::spawn_game(&required("D2_SERVER_TEST_DATA_D2R"), &mods, "nightmare");
     let mut wire = Wire::connect(address);
-    let owner = wire.join(player.name, SORCERESS as u8, &saved, true);
+    let owner = wire.join(player.name, SORCERESS as u8, &saved, false);
     (player.control, player.wire, player.owner) = (control, wire, owner);
     player.wait(500);
     assert_eq!((player.level(), player.quest(1)), (1, 0), "Nightmare begins in the first town");
