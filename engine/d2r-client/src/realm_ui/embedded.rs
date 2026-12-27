@@ -180,6 +180,12 @@ pub(super) fn finished_notice(cx: &FinishedContext, outcome: AttachedNetworkOutc
         {
             unprompted.then(|| super::refusals::GAME_SERVER_ENDED_NOTICE.to_owned())
         }
+        AttachedNetworkOutcome::Failed { phase: AttachedNetworkPhase::Session, error }
+            if error.kind() == std::io::ErrorKind::ConnectionAborted =>
+        {
+            let notice = if cx.tcpip { super::refusals::LOST_OPEN_GAME_NOTICE } else { super::refusals::LOST_GAME_NOTICE };
+            unprompted.then(|| notice.to_owned())
+        }
         AttachedNetworkOutcome::Failed { error, .. } => Some(error.to_string()),
         AttachedNetworkOutcome::Ended { sent_leave: false } if realm_quic && unprompted => {
             Some(super::refusals::GAME_SERVER_ENDED_NOTICE.to_owned())
@@ -1077,7 +1083,7 @@ fn draw_loading(app: &mut App, game: WitnessGame) {
 mod finished_notice_tests {
     use super::*;
     use crate::realm_proof::TicketJoinError;
-    use super::super::refusals::{GAME_SERVER_ENDED_NOTICE, TICKET_REFUSED_NOTICE};
+    use super::super::refusals::{GAME_SERVER_ENDED_NOTICE, LOST_GAME_NOTICE, LOST_OPEN_GAME_NOTICE, TICKET_REFUSED_NOTICE};
     use std::io::{Error, ErrorKind};
 
     fn cx(tcpip: bool, quic: bool) -> FinishedContext {
@@ -1185,6 +1191,14 @@ mod finished_notice_tests {
         // a protocol fault keeps its own text
         let fault = failed(AttachedNetworkPhase::Session, Error::new(ErrorKind::InvalidData, "bad frame"));
         assert_eq!(finished_notice(&cx(false, true), fault).as_deref(), Some("bad frame"));
+    }
+
+    #[test]
+    fn a_player_who_could_not_return_is_told_where_the_character_is() {
+        let gone = || failed(AttachedNetworkPhase::Session, Error::new(ErrorKind::ConnectionAborted, "gone"));
+        assert_eq!(finished_notice(&cx(false, false), gone()).as_deref(), Some(LOST_GAME_NOTICE));
+        assert_eq!(finished_notice(&cx(true, false), gone()).as_deref(), Some(LOST_OPEN_GAME_NOTICE));
+        assert_eq!(finished_notice(&FinishedContext { requested_in_play: true, ..cx(false, false) }, gone()), None);
     }
 
     #[test]

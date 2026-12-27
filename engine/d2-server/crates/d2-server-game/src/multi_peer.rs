@@ -439,6 +439,15 @@ pub trait MultiPeerApplication {
         None
     }
 
+    /// Characters somebody asks to join with although they are in the game. The host lets go of those whose line
+    /// is dead: their players start anew.
+    fn take_newcomers(&mut self) -> Vec<Peer> {
+        Vec::new()
+    }
+
+    /// Protects the hero of a player whose line is dead, or ends that.
+    fn shelter(&mut self, _peer: Peer, _on: bool) {}
+
     /// The clients the last frame's commands disconnect, each with the message type of the
     /// event the other players get. The host broadcasts the event, removes the client with its
     /// save, sends it 0xB0 and closes the connection; its later commands are not run.
@@ -1072,6 +1081,7 @@ fn route_logons(
         let mut pending: Vec<Pending<'_>> = Vec::new();
         let mut next_id = 1_u64;
         loop {
+            catalogue.returns.sweep();
             for completed in pending.extract_if(.., |pending| pending.handler.is_finished()) {
                 match completed.handler.join() {
                     Ok(Admission::Realm(request, connection)) => {
@@ -1378,6 +1388,10 @@ struct Catalogue<'a> {
     /// Multi-node realms only: every QUIC peer must carry a ticket this gate claims.
     #[cfg(feature = "quic")]
     ticket_gate: Option<Arc<dyn TicketAdmissionGate>>,
+    /// The sessions whose players may return over a new connection.
+    returns: d2_gs::resume::Sessions,
+    /// Never stopped: serves the last returns after the host's own stop.
+    returns_only: StopHandle,
     ticket: Option<&'a JoinTicket>,
     realm_catalogue: Option<Arc<RealmCatalogue>>,
     occupied: AtomicU16,
@@ -1575,6 +1589,8 @@ impl Drain {
     }
 }
 
+/// How long an ended game's listener waits for players whose line is dead to fetch their last save.
+const LAST_RETURN: Duration = Duration::from_secs(15);
 /// The host loop gap reported on standard error.
 const STALL_REPORT_MILLIS: u64 = 1_000;
 
@@ -1807,14 +1823,17 @@ fn run_loop<'scope, 'env: 'scope>(
     // An open game ended with the departure of its creator: the host admits nobody and
     // returns once the remaining clients are gone.
     let mut game_over = false;
+    let mut closing: Option<Instant> = None;
     let mut last_pass = Instant::now();
     let mut pass_work = 0_u64;
+    let mut last_frame = None;
     let mut pass_cpu = None;
     let mut pass_sleep = None;
     let mut process_at_pass = crate::frame_pacing::process_cpu_millis();
     let poll_sleep = crate::tick::scaled_poll_sleep(SOCKET_POLL, crate::tick::time_scale());
 
     loop {
+        catalogue.returns.sweep();
         // A pass normally takes milliseconds. A long gap with a short pass means the process
         // itself was not running (descheduled or paging), not that a frame was skipped by the
         // gate; a long pass is work on the loop that held every client.
@@ -1963,6 +1982,24 @@ fn run_loop<'scope, 'env: 'scope>(
                             (Approved::Realm(authorized), connection)
                         }
                         Ok(OpenClaim::Refused(error_code)) => {
+                            // The same player, started anew, need not wait until the old hero is given up. Open games
+                            // have no accounts, so only the address can tell.
+                            let address = connection.peer_ip();
+                            let newcomers = application.take_newcomers();
+                            let own = |line: &peer::Line| line.dead() && line.address == address;
+                            if address.is_some() && let Some(session) = sessions.values_mut().find(|session| {
+                                newcomers.contains(&session.peer) && session.io.line.as_ref().is_some_and(own)
+                            }) {
+                                // The new player's time starts when the old session is told to end.
+                                let first = !session.idle.disconnect_requested();
+                                session.idle.evict(elapsed_millis());
+                                let deadline = if first { Instant::now() + crate::session::ADMISSION_TIMEOUT } else { deadline };
+                                if first {
+                                    eprintln!("peer {:?}: its player joins anew, the old session ends", session.peer.connection);
+                                }
+                                deferred.push(Handoff { id, deadline, admission: Admission::Open(logon, connection) });
+                                continue;
+                            }
                             let refusal = ServerMessage::SystemError(s2c::SystemError { error_code });
                             let _ = connection.send_before(&refusal, deadline);
                             continue;
@@ -2165,7 +2202,23 @@ fn run_loop<'scope, 'env: 'scope>(
             && pending.is_empty()
             && deferred.is_empty()
         {
-            break;
+            // The last save of a player without a line: the listener stays a little for the return.
+            let until = *closing.get_or_insert_with(|| Instant::now() + LAST_RETURN);
+            if !matches!(intake, Intake::Listener(_)) || !catalogue.returns.has_rests() || Instant::now() >= until {
+                break;
+            }
+        } else {
+            closing = None;
+        }
+        if let (Some(_), Intake::Listener(listener)) = (closing, intake)
+            && pending.len() < pending_limit
+        {
+            // Only returning players: the game itself admits nobody any more.
+            match accept_pending(scope, listener, compression, policy, &catalogue.returns_only, &mut next_id, catalogue) {
+                Ok(Some(peer)) => pending.push(peer),
+                Ok(None) => {}
+                Err(error) => drain.fail(error, stop),
+            }
         }
         if !stop.is_requested() {
             if !accept_limit_reached && pending.len() + deferred.len() < pending_limit {
@@ -2213,6 +2266,7 @@ fn run_loop<'scope, 'env: 'scope>(
                     lockstep.ran(Instant::now());
                 }
                 let _frame = crate::stall_profile::span("frame");
+                let started = Instant::now();
                 let result = (|| {
                     if let Some(hosted) = &mut game {
                         hosted.tick(application, active)?;
@@ -2258,6 +2312,11 @@ fn run_loop<'scope, 'env: 'scope>(
                 })();
                 if let Err(error) = result {
                     drain.fail(error, stop);
+                }
+                if active {
+                    crate::frame_times::record(started, &mut last_frame);
+                } else {
+                    last_frame = None;
                 }
             }
         }
@@ -2394,10 +2453,13 @@ fn admit_stream(
         };
         (PeerStream::from(bridged), Some(login), Some(guard), None)
     } else {
-        if let Some(profile) = profile
-            && negotiation::negotiate(&mut socket, profile, stop, deadline).is_err()
-        {
-            return reject(quic);
+        if let Some(profile) = profile {
+            match negotiation::open(socket, profile, &catalogue.returns, stop, deadline) {
+                Ok(Some(negotiated)) => socket = negotiated,
+                // The connection now serves the session its player returned to.
+                Ok(None) => return Admission::Closed,
+                Err(_) => return reject(quic),
+            }
         }
         (socket, None, None, None)
     };
@@ -2775,6 +2837,23 @@ impl Session<'_> {
                 Frame::Packet(exit_successful()),
             ],
         );
+    }
+
+    /// Why an idle player leaves the game. One whose line died is waited for instead, and nothing hurts the hero from
+    /// the moment the game would have let it go.
+    fn idle_end(&mut self, now: u64, application: &mut dyn MultiPeerApplication) -> Option<SessionEnd> {
+        let returned = self.io.line.as_mut().is_some_and(peer::Line::returned);
+        if returned {
+            self.idle.refresh(now);
+        }
+        let end = self.idle.termination(now);
+        let Some(line) = self.io.line.as_mut().filter(|_| self.loaded) else { return end };
+        let waits = matches!(end, Some(SessionEnd::TimedOut)) && !self.idle.disconnect_requested() && line.awaited();
+        if line.sheltered != waits && (waits || returned || end.is_none()) {
+            line.sheltered = waits;
+            application.shelter(self.peer, waits);
+        }
+        end.filter(|_| !waits)
     }
 
     fn check_joining_watchdog(&mut self, now: u64) -> bool {
@@ -3898,6 +3977,13 @@ fn advance_frame_with(
         disconnects.entry(peer.connection).or_insert((peer, reason));
     }
     let now = elapsed_millis();
+    for peer in application.take_newcomers() {
+        if let Some(session) = sessions.get_mut(&peer.connection).filter(|session| session.peer == peer)
+            && session.io.line.as_ref().is_some_and(peer::Line::dead)
+        {
+            session.idle.evict(now);
+        }
+    }
     let mut watchdog_expiries = Vec::new();
     if !stop.is_requested() {
         watchdog_expiries.extend(
@@ -3984,8 +4070,19 @@ fn advance_frame_with(
         }
         if matches!(departure, Some(Departure::Rejected)) || saturated.contains(&id) {
             session.close(false);
-        } else if let Some(end) = session.idle.termination(now) {
+        } else if let Some(end) = session.idle_end(now, application) {
             let checkpoint_survivors = session.loaded && departure.is_none();
+            // A player who can still return gets the last save with the end, as after a leave.
+            if checkpoint_survivors
+                && session.io.line.is_some()
+                && session.egress_member()
+                && let Some((game, _)) = egress.as_mut()
+            {
+                addressed.remove(&id);
+                let reason = LiveDeparture::Disconnected(DISCONNECT_TIMED_OUT);
+                session.leave_egress(game, application, reason, Vec::new())?;
+                continue;
+            }
             // Preserve the existing terminal path when a FIN or a client request
             // coincides with expiry. Only the host-owned idle selection adds a cause.
             let cause = if matches!(end, SessionEnd::TimedOut)

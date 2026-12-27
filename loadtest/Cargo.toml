@@ -6,7 +6,8 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [dependencies]
-d2-bnet = { path = "../src/d2-proto/crates/d2-bnet" }
-d2-gs = { path = "../src/d2-proto/crates/d2-gs" }
+d2-bnet = { path = "../engine/d2-proto/crates/d2-bnet" }
+d2-gs = { path = "../engine/d2-proto/crates/d2-gs" }
+d2-tables = { path = "../engine/d2-proto/crates/d2-tables" }
 
 [workspace]

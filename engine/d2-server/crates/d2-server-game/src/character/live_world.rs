@@ -2150,6 +2150,12 @@ impl LiveData {
         live_world_act::read_world_tables(data_root, expansion, difficulty)
     }
 
+    /// Loaded once for all games of a root that shares its reads.
+    fn shared(data_root: &DataRoot, expansion: bool, difficulty: u8) -> io::Result<Self> {
+        let mut archives = data_root.open(expansion).map_err(io::Error::other)?;
+        archives.derived(b"live data", |_| Self::load(data_root, expansion, difficulty)).map(|data| (*data).clone())
+    }
+
     pub fn load(data_root: &DataRoot, expansion: bool, _difficulty: u8) -> io::Result<Self> {
         let mut archives = data_root.open(expansion).map_err(io::Error::other)?;
         let calendar = live_world_terror::load(data_root, &mut archives)?;
@@ -2272,6 +2278,7 @@ pub struct LiveWorld {
     death_saves: Vec<Peer>,
     /// The clients a command disconnected since the last drain, with their event's type.
     disconnects: Vec<(Peer, u8)>,
+    sheltered: Vec<Peer>,
     /// The last save state of each departed seat, for its leave save.
     departed: BTreeMap<Peer, LiveSave>,
     /// The game's difficulty (the save's quest bank).
@@ -2362,7 +2369,7 @@ impl LiveWorld {
             {
                 data
             }
-            _ => LiveData::load(data_root, expansion, difficulty)?,
+            _ => LiveData::shared(data_root, expansion, difficulty)?,
         };
         let LiveData { data_root: loaded_root, calendar, tohit_factors, loot, hirelings, anim, arena, npc_tables, superuniques, .. } = data;
         // The preloaded bank is profile-agnostic: a game with another profile runs its own copy of the tables.
@@ -2471,6 +2478,7 @@ impl LiveWorld {
             tohit_factors,
             death_saves: Vec::new(),
             disconnects: Vec::new(),
+            sheltered: Vec::new(),
             departed: BTreeMap::new(),
             difficulty,
             terror: live_world_terror::Rotation::new(
@@ -3581,6 +3589,7 @@ impl LiveWorld {
     /// Server disconnects announce the account before cleanup. Dropped connections send event 0
     /// without an account before cleanup. Voluntary leaves announce the account afterward.
     pub fn depart(&mut self, peer: Peer, departure: LiveDeparture) {
+        self.sheltered.retain(|&held| held != peer);
         let Some(index) = self.index(peer) else { return };
         let client = &self.game.clients[index];
         let event = |message_type, account: &[u8]| EventMessage {
@@ -5290,6 +5299,8 @@ mod live_world_social_cmds;
 mod live_world_ascendancies;
 #[path = "live_world_specializations.rs"]
 mod live_world_specializations;
+#[path = "live_world_shelter.rs"]
+mod live_world_shelter;
 #[path = "live_world_trace.rs"]
 mod live_world_trace;
 #[path = "live_world_services.rs"]

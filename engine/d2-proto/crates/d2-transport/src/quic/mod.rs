@@ -2308,7 +2308,8 @@ mod tests {
             ..ClientEndpointConfig::default()
         })
         .unwrap();
-        let server_addr = crate::udp::canonical_addr(server.local_addr().unwrap());
+        // The new socket listens on the wildcard address, which Windows does not send to.
+        let server_addr = SocketAddr::from(([127, 0, 0, 1], server.local_addr().unwrap().port()));
         let att = client.probe_reach_echo(server_addr, Duration::from_secs(2)).unwrap();
         assert_eq!(att.observed_addr, crate::udp::canonical_addr(client.local_addr().unwrap()));
         assert!(verify_echo_attestation(

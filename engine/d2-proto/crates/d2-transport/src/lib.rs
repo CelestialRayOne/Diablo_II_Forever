@@ -12,6 +12,7 @@ pub mod limits;
 pub mod preface;
 #[cfg(feature = "quic")]
 pub mod quic;
+pub mod resume;
 pub mod udp;
 
 /// Which transports the realm endpoints may use. Single player and LAN ignore it.
@@ -215,10 +216,11 @@ pub trait PeerSocket: Read + Write {
     fn uncork(&self);
 }
 
-/// A connected peer: a TCP stream or one QUIC bidirectional stream.
+/// A connected peer: a TCP stream, one that survives its connection, or one QUIC bidirectional stream.
 #[derive(Debug)]
 pub enum PeerStream {
     Tcp(TcpStream),
+    Resumable(resume::ResumableStream),
     #[cfg(feature = "quic")]
     Quic(quic::QuicStream),
 }
@@ -248,6 +250,7 @@ impl PeerStream {
     pub fn try_clone(&self) -> io::Result<PeerStream> {
         match self {
             Self::Tcp(stream) => stream.try_clone().map(Self::Tcp),
+            Self::Resumable(stream) => Ok(Self::Resumable(stream.clone())),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.try_clone().map(Self::Quic),
         }
@@ -256,6 +259,7 @@ impl PeerStream {
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         match self {
             Self::Tcp(stream) => stream.local_addr(),
+            Self::Resumable(stream) => Ok(stream.local_addr()),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.local_addr(),
         }
@@ -264,6 +268,7 @@ impl PeerStream {
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         match self {
             Self::Tcp(stream) => stream.peer_addr(),
+            Self::Resumable(stream) => Ok(stream.peer_addr()),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.peer_addr(),
         }
@@ -272,6 +277,7 @@ impl PeerStream {
     pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
         match self {
             Self::Tcp(stream) => stream.read_timeout(),
+            Self::Resumable(stream) => Ok(stream.read_timeout()),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.read_timeout(),
         }
@@ -280,6 +286,7 @@ impl PeerStream {
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.set_read_timeout(timeout),
+            Self::Resumable(stream) => Ok(stream.set_read_timeout(timeout)),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.set_read_timeout(timeout),
         }
@@ -288,6 +295,7 @@ impl PeerStream {
     pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.set_write_timeout(timeout),
+            Self::Resumable(stream) => Ok(stream.set_write_timeout(timeout)),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.set_write_timeout(timeout),
         }
@@ -296,6 +304,7 @@ impl PeerStream {
     pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.set_nonblocking(nonblocking),
+            Self::Resumable(stream) => Ok(stream.set_nonblocking(nonblocking)),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.set_nonblocking(nonblocking),
         }
@@ -304,6 +313,8 @@ impl PeerStream {
     pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.set_nodelay(nodelay),
+            // Always without delay: a frame is written whole.
+            Self::Resumable(_) => Ok(()),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.set_nodelay(nodelay),
         }
@@ -312,6 +323,13 @@ impl PeerStream {
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.shutdown(how),
+            // The reading side needs no closing: what still arrives is only acknowledged.
+            Self::Resumable(stream) => {
+                if how != Shutdown::Read {
+                    stream.shutdown_write();
+                }
+                Ok(())
+            }
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.shutdown(how),
         }
@@ -325,6 +343,14 @@ impl PeerStream {
     pub fn finish_and_drain(&mut self, deadline: Duration) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => tcp_finish_and_drain(stream, deadline),
+            Self::Resumable(stream) => {
+                stream.shutdown_write();
+                stream.set_nonblocking(false);
+                let previous = stream.read_timeout();
+                let drained = drain_until(stream, Instant::now() + deadline, |stream, left| Ok(stream.set_read_timeout(left)));
+                stream.set_read_timeout(previous);
+                drained
+            }
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.finish_and_drain(deadline),
         }
@@ -352,7 +378,7 @@ impl PeerStream {
 
     pub fn conn_id(&self) -> Option<ConnId> {
         match self {
-            Self::Tcp(_) => None,
+            Self::Tcp(_) | Self::Resumable(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(stream) => Some(stream.conn_id()),
         }
@@ -360,7 +386,7 @@ impl PeerStream {
 
     pub fn channel_binding(&self) -> Option<[u8; 32]> {
         match self {
-            Self::Tcp(_) => None,
+            Self::Tcp(_) | Self::Resumable(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.channel_binding(),
         }
@@ -368,30 +394,39 @@ impl PeerStream {
 
     pub fn peer_fingerprint(&self) -> Option<[u8; 32]> {
         match self {
-            Self::Tcp(_) => None,
+            Self::Tcp(_) | Self::Resumable(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.peer_fingerprint(),
         }
     }
 
     pub fn is_quic(&self) -> bool {
-        !matches!(self, Self::Tcp(_))
+        #[cfg(feature = "quic")]
+        return matches!(self, Self::Quic(_));
+        #[cfg(not(feature = "quic"))]
+        false
+    }
+
+    /// The condition of a stream that survives its connection; `None` for the others.
+    pub fn link_watch(&self) -> Option<resume::LinkWatch> {
+        match self {
+            Self::Resumable(stream) => Some(stream.watch()),
+            _ => None,
+        }
     }
 
     pub fn as_tcp(&self) -> Option<&TcpStream> {
         match self {
             Self::Tcp(stream) => Some(stream),
-            #[cfg(feature = "quic")]
-            Self::Quic(_) => None,
+            _ => None,
         }
     }
 
-    /// The TCP stream, or the stream back unchanged when it is QUIC.
+    /// The TCP stream, or the stream back unchanged when it is another kind.
     pub fn into_tcp(self) -> Result<TcpStream, PeerStream> {
         match self {
             Self::Tcp(stream) => Ok(stream),
-            #[cfg(feature = "quic")]
-            other @ Self::Quic(_) => Err(other),
+            other => Err(other),
         }
     }
 
@@ -399,7 +434,7 @@ impl PeerStream {
     pub fn as_quic(&self) -> Option<&quic::QuicStream> {
         match self {
             Self::Quic(stream) => Some(stream),
-            Self::Tcp(_) => None,
+            Self::Tcp(_) | Self::Resumable(_) => None,
         }
     }
 }
@@ -412,19 +447,23 @@ fn tcp_finish_and_drain(stream: &mut TcpStream, deadline: Duration) -> io::Resul
     }
     stream.set_nonblocking(false)?;
     let previous = stream.read_timeout()?;
-    let drained = drain_until(stream, end);
+    let drained = drain_until(stream, end, |stream, left| stream.set_read_timeout(left));
     let restored = stream.set_read_timeout(previous);
     drained.and(restored)
 }
 
-fn drain_until(stream: &mut TcpStream, end: Instant) -> io::Result<()> {
+fn drain_until<S: Read>(
+    stream: &mut S,
+    end: Instant,
+    set_timeout: impl Fn(&S, Option<Duration>) -> io::Result<()>,
+) -> io::Result<()> {
     let mut buf = [0; 4096];
     loop {
         let remaining = end.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Ok(());
         }
-        stream.set_read_timeout(Some(remaining))?;
+        set_timeout(stream, Some(remaining))?;
         match stream.read(&mut buf) {
             Ok(0) => return Ok(()),
             Ok(_) => {}
@@ -438,10 +477,25 @@ fn drain_until(stream: &mut TcpStream, end: Instant) -> io::Result<()> {
     }
 }
 
+/// Reads what has come, waiting as long as the socket's read timeout says. On Windows now and then such a wait ends
+/// with "I/O is in progress" and leaves open what became of the bytes, so the wait is a look that takes none.
+pub fn read_waiting(mut stream: &TcpStream, buf: &mut [u8]) -> io::Result<usize> {
+    if cfg!(windows) {
+        waited(stream.peek(&mut [0]))?;
+    }
+    stream.read(buf)
+}
+
+fn waited(looked: io::Result<usize>) -> io::Result<usize> {
+    const WSA_IO_PENDING: i32 = 997;
+    looked.map_err(|error| if error.raw_os_error() == Some(WSA_IO_PENDING) { io::ErrorKind::TimedOut.into() } else { error })
+}
+
 impl Read for PeerStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            Self::Tcp(stream) => stream.read(buf),
+            Self::Tcp(stream) => read_waiting(stream, buf),
+            Self::Resumable(stream) => stream.read(buf),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.read(buf),
         }
@@ -452,6 +506,7 @@ impl Write for PeerStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Self::Tcp(stream) => stream.write(buf),
+            Self::Resumable(stream) => stream.write(buf),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.write(buf),
         }
@@ -460,6 +515,7 @@ impl Write for PeerStream {
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.flush(),
+            Self::Resumable(stream) => stream.flush(),
             #[cfg(feature = "quic")]
             Self::Quic(stream) => stream.flush(),
         }
@@ -625,6 +681,19 @@ impl PeerListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_that_windows_leaves_open_is_a_quiet_line() {
+        assert_eq!(waited(Err(io::Error::from_raw_os_error(997))).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let (mut near, mut far) = PeerStream::test_pair().unwrap();
+        near.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let mut got = [0; 8];
+        let error = near.read(&mut got).unwrap_err();
+        assert!(matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{error:?}");
+        far.write_all(b"abc").unwrap();
+        assert_eq!(near.read(&mut got).unwrap(), 3);
+        assert_eq!(&got[..3], b"abc");
+    }
 
     #[test]
     fn policy_round_trips() {
