@@ -8000,6 +8000,9 @@ impl AiHost for Ctx<'_> {
         let Some(lists) = self.st.combat.summon.pets.get(&owner) else { return Vec::new() };
         lists.iter().flat_map(|l| l.pets.iter()).filter_map(|&g| AiHost::find_unit(self, UNIT_MONSTER, g)).collect()
     }
+    fn party(&self, player: UnitId) -> Vec<UnitId> {
+        self.st.combat.party_lists.values().find(|members| members.contains(&player)).cloned().unwrap_or_default()
+    }
     fn player_pet_type(&self, owner: UnitId, guid: u32) -> Option<i32> {
         // Loaded hireling ID or zero for summons without a hireling record.
         let lists = self.st.combat.summon.pets.get(&owner)?;

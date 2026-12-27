@@ -78,18 +78,21 @@ impl Player {
     }
 
     pub(super) fn fight_unit(&mut self, boss: Unit) -> Deeds {
-        let mut foes = Vec::new();
-        self.stand_near(boss, &mut foes);
+        let mut foes = [(boss, Deeds::default())];
+        self.steps();
+        self.stand_near(0, &mut foes);
         self.kill(0, &mut foes);
-        foes.pop().unwrap().1
+        let [(_, deeds)] = foes;
+        deeds
     }
 
     /// Fights bosses that stand near each other: first all of them do what they can, then they die one by one.
     fn fight_together(&mut self, classes: &[u32]) -> Vec<(Unit, Deeds)> {
-        let mut foes = Vec::new();
-        for &class in classes {
-            let boss = self.find(MONSTER, class);
-            self.stand_near(boss, &mut foes);
+        // They act from the start, so all are watched while the player stands near the first.
+        let mut foes: Vec<_> = classes.iter().map(|&class| (self.find(MONSTER, class), Deeds::default())).collect();
+        self.steps();
+        for index in 0..foes.len() {
+            self.stand_near(index, &mut foes);
         }
         for index in 0..foes.len() {
             self.kill(index, &mut foes);
@@ -111,16 +114,16 @@ impl Player {
         }
     }
 
-    /// Stands in the reach of `boss`, near and far, until it has used all its skills: it rolls dice for them. It joins
-    /// the `foes` that are watched.
-    fn stand_near(&mut self, boss: Unit, foes: &mut Vec<(Unit, Deeds)>) {
+    /// Stands in the reach of `boss`, near and far, until it has used all its skills: it rolls dice for them. It is
+    /// one of the `foes`, which are all watched.
+    fn stand_near(&mut self, index: usize, foes: &mut [(Unit, Deeds)]) {
+        let boss = &foes[index].0;
         eprintln!("ESR DATA boss {}: {}", boss.class, self.monster(boss.guid).unwrap());
-        self.watch(foes);
         let guid = boss.guid;
         let wanted = boss.class.parse().map_or(&[][..], wanted_skills);
-        foes.push((boss, Deeds::default()));
+        self.watch(foes);
         for (step, (dx, dy)) in [(2, 1), (9, 0), (2, 1), (0, 16), (3, 0), (12, 12), (1, 2), (0, 8)].repeat(10).into_iter().enumerate() {
-            let skills = &foes.last().unwrap().1.skills;
+            let skills = &foes[index].1.skills;
             if step >= 16 && wanted.iter().all(|id| skills.contains_key(id)) {
                 break;
             }
@@ -261,8 +264,8 @@ fn esr_uber_diablo_fears_meteor() {
     player.wire.send(ClientMessage::SelectSkill(c2s::SelectSkill { skill: meteor, hand: 0, source: u32::MAX }));
     player.debug(json!({"op": "spawn-monster", "class": 705, "dx": 6, "dy": 0}));
     let boss = player.find(MONSTER, 705);
-    let mut foes = Vec::new();
-    player.stand_near(boss, &mut foes);
+    let mut foes = [(boss, Deeds::default())];
+    player.stand_near(0, &mut foes);
     assert!(foes[0].1.skills.contains_key(&PRIME_FIREWALL), "{:?}", foes[0].1.skills);
     eprintln!("ESR PASS Uber Diablo fears Meteor");
 }

@@ -50,10 +50,10 @@ fn fields<'a>(parts: impl Iterator<Item = &'a str>) -> Fields {
         .collect()
 }
 
-fn parse() -> Vec<Vector> {
+fn parse(text: &str) -> Vec<Vector> {
     let mut out = Vec::new();
     let mut cur = Vector::default();
-    for line in VECTORS.lines() {
+    for line in text.lines() {
         if line.starts_with('#') || line.is_empty() {
             continue;
         }
@@ -324,6 +324,9 @@ impl Host<'_> {
 impl AiHost for Host<'_> {
     fn frame(&self) -> u32 {
         self.v.keys.get("frame").map_or(1000, |f| f.parse().unwrap())
+    }
+    fn uses_d2r34_rules(&self) -> bool {
+        self.v.keys.contains_key("d2r")
     }
     fn difficulty(&self) -> u8 {
         self.v.keys.get("difficulty").map_or(0, |f| f.parse().unwrap())
@@ -743,6 +746,7 @@ impl AiHost for Host<'_> {
     fn skill_txt(&self, skill: i32, field: SkillField) -> i32 {
         let name = match field {
             SkillField::Flags0 => "flags0",
+            SkillField::Flags3 => "flags3",
             SkillField::CharClass => "charclass",
             SkillField::SrvMissile0 => "srvmissile0",
             SkillField::AuraStat0 => "aurastat0",
@@ -812,48 +816,100 @@ impl AiHost for Host<'_> {
 /// decisions.
 const EXTENDED: &[&str] = &["ThinkUberMephisto", "ThinkUberDiablo", "ThinkUberBaal"];
 
+/// The host and the monster of a vector before it thinks.
+fn setting(v: &Vector) -> (Host<'_>, AiMonster) {
+    let cls: i32 = v.keys.get("cls").map_or(5, |c| c.parse().unwrap());
+    let me_fields = v.unit(1).cloned().unwrap_or_default();
+    let host = Host {
+        v,
+        log: Vec::new(),
+        rpos: HashMap::new(),
+        seeds: v.units.iter().filter(|(t, _)| *t != 1).map(|(t, f)| (*t, seed_of(f, *t))).collect(),
+        ais: v
+            .units
+            .iter()
+            .filter(|(t, f)| *t != 1 && get(f, "type", 1) == 1)
+            .map(|(t, f)| (*t, ai_of(f)))
+            .collect(),
+        me: 1,
+        me_ai: ai_of(&me_fields),
+        behavior: None,
+        flag_over: HashMap::new(),
+        flagex_over: HashMap::new(),
+        cmds: cmd_rings(v),
+        cmd_counter: v.keys.get("cmd_counter").map_or(0, |c| c.parse().unwrap()),
+    };
+    let m = AiMonster {
+        id: 1,
+        class_id: cls,
+        mode: get(&me_fields, "mode", 1) as u32,
+        act: get(&me_fields, "act", 0) as u8,
+        seed: seed_of(&me_fields, 1),
+        ai: ai_of(&me_fields),
+        stats: stats(v, cls).expect("monster class row"),
+        vision: me_fields.get("vision").map(|v| {
+            let entry = super::ai::SpawnVision::default();
+            entry.set_active(v[0] != 0);
+            entry
+        }),
+        flags: get(&me_fields, "flags", 0) as u32,
+    };
+    (host, m)
+}
+
+/// Resurrected reads the way a mercenary fights from its row (the exe's 0x1405beac0 to 0x1405bf6e0). Read from the code,
+/// not recorded.
+#[test]
+fn mercenaries_of_resurrected_fight_as_their_rows_say() {
+    // Its mode and target, or nothing when it waits.
+    let act = |class: i32, aip: &str, default_chance: i32, skill: &str, more: &str| {
+        let text = format!(
+            "v {class}\nk fn ThinkHireable\nk d2r 1\nk cls {class}\nk states_count 200\n\
+             k class {class} ai=61 mon_flags=3,0,0,2 minion=-1,-1 missiles=-1,-1,-1,-1,-1,-1,-1,-1 aidel=10,10,10 aidist=0,0,0 level=1,30,60 \
+             aip={aip},0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 skills=60,-1,-1,-1,-1,-1,-1,-1 skmode=4,0,0,0,0,0,0,0 skseq=0,0,0,0,0,0,0,0 sklvl=0,0,0,0,0,0,0,0\n\
+             k hire 1 level=20 defaultchance={default_chance} skills=70,0,0,0,0,0 chance=100000,0,0,0,0,0 perlvl=0,0,0,0,0,0 modes=9,0,0,0,0,0\n\
+             k skill 70 {skill}\nk room 0 clients= dead=\n\
+             q AiGetSwitchAiParam1:1 1\nq AiGetSwitchAiParam2:1 4\nq StatsGetCurrentStat:1:12:0 20\nq GetSkillLevel 3\n{more}\n\
+             u 1 pos=5000,6000 room=0 owner_ex=2 owner_ex_type=0\nu 2 type=0 pos=5004,6003 room=0 mode=1 pet_type=1\n\
+             u 4 type=0 pos=5012,6001 room=0 table=0\ne"
+        );
+        let vectors = parse(&text);
+        let mut moves = std::collections::BTreeSet::new();
+        for seed in 1..60 {
+            let (mut host, mut m) = setting(&vectors[0]);
+            m.seed = Seed::from_words(seed * 7919, 666);
+            assert!(run_think(&mut host, &mut m, &AiParam { target: None, distance: 0, engaged: false }, "ThinkHireable"));
+            moves.extend(host.log.iter().filter(|(name, _)| name == "MonsterAiExecuteLifecycleTransition").map(|(_, words)| (words[0], words[1])));
+        }
+        moves
+    };
+    let (always, never) = (1 << 30, 1);
+    let reach = "q IsInMeleeRange 1";
+    let (rogue, wolf, barbarian) = ("1,1,1,1,1,1,0,0,0", "3,3,3,0,0,0,4,4,4", "2,2,2,0,0,0,5,5,5");
+    const RUN: i32 = 15;
+    assert_eq!(act(271, rogue, always, "aitype=0", ""), [(4, 4)].into(), "she shoots from where she stands");
+    assert_eq!(act(359, wolf, always, "aitype=0", ""), [].into(), "far away it only casts");
+    assert_eq!(act(359, wolf, never, "aitype=0", ""), [(9, 4)].into());
+    assert_eq!(act(359, wolf, always, "aitype=0", reach), [(4, 4)].into());
+    assert_eq!(act(561, barbarian, always, "aitype=0", ""), [(RUN, 4)].into());
+    // At this distance it runs on, whatever it reaches.
+    let near = |text: &str| format!("{reach}\n{text}\nu 4 type=0 pos=5002,6001 room=0 table=0");
+    assert_eq!(act(561, barbarian, always, "aitype=0", &near("")), [(5, 4)].into(), "aip3 is its attack");
+    // A war cry goes to whoever lacks its state, a curse not to a cursed monster.
+    let cry = "aitype=1 aurastate=26 flags3=4";
+    assert_eq!(act(561, barbarian, never, cry, &near("")), [(9, 2)].into());
+    assert_eq!(act(561, barbarian, never, cry, &near("q UnitGetUnitState:2:26 1")), [(9, 1)].into());
+    assert_eq!(act(561, barbarian, never, cry, &near("q UnitGetUnitState:2:26 1\nq UnitGetUnitState:1:26 1")), [(5, 4)].into());
+    assert_eq!(act(561, barbarian, never, "aitype=2 auratargetstate=60", &near("q UnitGetUnitState:4:60 1")), [(5, 4)].into());
+}
+
 #[test]
 fn think_functions_match_recorded_vectors() {
-    let vectors = parse();
+    let vectors = parse(VECTORS);
     assert!(!vectors.is_empty());
     let mut failures = Vec::new();
     for v in &vectors {
-        let cls: i32 = v.keys.get("cls").map_or(5, |c| c.parse().unwrap());
-        let me_fields = v.unit(1).cloned().unwrap_or_default();
-        let mut host = Host {
-            v,
-            log: Vec::new(),
-            rpos: HashMap::new(),
-            seeds: v.units.iter().filter(|(t, _)| *t != 1).map(|(t, f)| (*t, seed_of(f, *t))).collect(),
-            ais: v
-                .units
-                .iter()
-                .filter(|(t, f)| *t != 1 && get(f, "type", 1) == 1)
-                .map(|(t, f)| (*t, ai_of(f)))
-                .collect(),
-            me: 1,
-            me_ai: ai_of(&me_fields),
-            behavior: None,
-            flag_over: HashMap::new(),
-            flagex_over: HashMap::new(),
-            cmds: cmd_rings(v),
-            cmd_counter: v.keys.get("cmd_counter").map_or(0, |c| c.parse().unwrap()),
-        };
-        let mut m = AiMonster {
-            id: 1,
-            class_id: cls,
-            mode: get(&me_fields, "mode", 1) as u32,
-            act: get(&me_fields, "act", 0) as u8,
-            seed: seed_of(&me_fields, 1),
-            ai: ai_of(&me_fields),
-            stats: stats(v, cls).expect("monster class row"),
-            vision: me_fields.get("vision").map(|v| {
-                let entry = super::ai::SpawnVision::default();
-                entry.set_active(v[0] != 0);
-                entry
-            }),
-            flags: get(&me_fields, "flags", 0) as u32,
-        };
+        let (mut host, mut m) = setting(v);
         m.ai.function = v.keys.get("fp").map(|f| table_name(f));
         let mut param = AiParam {
             target: v.keys.get("target").map(|t| t.parse().unwrap()).filter(|&t: &u32| t != 0),

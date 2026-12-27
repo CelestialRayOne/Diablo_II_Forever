@@ -50,7 +50,7 @@ fn esr_a_mercenary_fights_learns_falls_and_returns() {
         assert_eq!(player.holds(code), None, "the mercenary takes the {code}");
     }
 
-    // It kills by itself: the player only stands there.
+    // It kills by itself. The player makes one step: until then an arrival is protected, and its pets do not fight.
     player.warp(2);
     player.steps();
     let merc = player.mercenary().expect("it follows");
@@ -58,6 +58,8 @@ fn esr_a_mercenary_fights_learns_falls_and_returns() {
     for (dx, dy) in [(4, 0), (5, 2), (3, -3)] {
         victims.push(player.guid(json!({"op": "spawn-monster", "class": 5, "dx": dx, "dy": dy, "life": 40 << 8})));
     }
+    let (x, y) = player.at();
+    player.wire.send(ClientMessage::Move(MoveCommand::Walk(Position { x: x + 1, y })));
     let mut steps = Vec::new();
     for _ in 0..30 {
         player.wait(1000);
@@ -67,11 +69,6 @@ fn esr_a_mercenary_fights_learns_falls_and_returns() {
         }
     }
     let own = format!("1:{merc}");
-    for guid in &victims {
-        let who = format!("1:{guid}");
-        let about: Vec<_> = steps.iter().filter(|step| step.split(' ').skip(2).take(2).any(|word| word == who)).take(12).collect();
-        eprintln!("ESR DATA victim {:?}: {about:?}", player.control.debug_quietly(json!({"op": "monster", "name": player.name, "guid": guid})));
-    }
     let hits = steps.iter().filter(|step| step.split(' ').nth(1) == Some("hit") && step.split(' ').nth(2) == Some(&own)).count();
     let dead = victims.iter().filter(|guid| steps.iter().any(|step| step.ends_with(&format!(" mode 1:{guid} 0")))).count();
     eprintln!("ESR DATA the mercenary lands {hits} hits and kills {dead}");
@@ -115,9 +112,11 @@ fn esr_a_mercenary_fights_learns_falls_and_returns() {
     assert!(save.head.header.merc.experience > experience, "the kills are its experience");
     let worn = save.items.tail.as_ref().unwrap().mercenary.items.as_ref().unwrap().items.len();
     assert_eq!(worn, 2, "the sword and the cap");
-    let mut wire = Wire::connect(player.address);
+    // The game ends with its last player, and its host with it.
+    let (control, address) = Control::spawn_game(&required("D2_SERVER_TEST_DATA_D2R"), &mods, "hell");
+    let mut wire = Wire::connect(address);
     let owner = wire.join(player.name, SORCERESS as u8, &saved, false);
-    (player.wire, player.owner) = (wire, owner);
+    (player.control, player.wire, player.owner, player.address) = (control, wire, owner, address);
     player.wait(1500);
     assert!(player.mercenary().is_some(), "it comes along again");
     eprintln!("ESR PASS the life of a mercenary");
