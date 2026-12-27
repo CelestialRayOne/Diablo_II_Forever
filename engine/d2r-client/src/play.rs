@@ -11861,7 +11861,6 @@ mod melee_hold_tests {
             let logon = GameLogon { game_hash: 0, game_token: 0, character_class: 3, locale: 0, character_name: "Pal".into() };
             let session = Session::connect(addr, &logon, timeout).unwrap();
             let peer = server.join().unwrap();
-            peer.set_nonblocking(true).unwrap();
 
             let mut world = ClientWorld::new("Pal");
             world.monsters = crate::monsters::MonsterRegistry::new(Some(monster_catalog()));
@@ -12060,14 +12059,17 @@ mod melee_hold_tests {
         }
 
         fn drain_opcodes(&mut self) -> Vec<u8> {
+            // A walk to nowhere marks the end: everything written before it has arrived when it is read.
+            const END: [u8; 5] = [0x01, 0xfe, 0xff, 0xfe, 0xff];
+            self.net.session.send_move(&d2_gs::movement::MoveCommand::Walk(Position { x: 0xfffe, y: 0xfffe })).unwrap();
             let mut buf = [0u8; 512];
             let mut raw = Vec::new();
-            while let Ok(n) = self.peer.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
+            while !raw.ends_with(&END) {
+                let n = self.peer.read(&mut buf).expect("the end mark arrives");
+                assert_ne!(n, 0, "the connection ended");
                 raw.extend_from_slice(&buf[..n]);
             }
+            raw.truncate(raw.len() - END.len());
             let mut ops = Vec::new();
             let mut i = 0;
             while i < raw.len() {

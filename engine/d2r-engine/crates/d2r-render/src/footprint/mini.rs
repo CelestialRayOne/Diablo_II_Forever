@@ -240,7 +240,7 @@ impl Mini {
             let dirs: serde_json::Value = read("data/hd/character/monsters.json").and_then(|b| serde_json::from_slice(b.strip_prefix(&[0xef, 0xbb, 0xbf][..]).unwrap_or(&b)).map_err(|e| e.to_string()))?;
             let mut rows = Vec::new();
             for m in &o.monster {
-                let dir = dirs.as_object().and_then(|d| d.iter().find(|(k, _)| k.eq_ignore_ascii_case(m))).and_then(|(_, d)| d.as_str()).ok_or_else(|| format!("{m}: not in monsters.json"))?;
+                let dir = dirs.as_object().and_then(|d| d.iter().find(|(k, _)| k.eq_ignore_ascii_case(m))).and_then(|(_, d)| d.as_str()).unwrap_or(m);
                 rows.push(UnitKind::blank(m, dir));
             }
             let (c, loaded) = crate::map_cows::Cows::load_kinds_selectable(&read, rows, 4);

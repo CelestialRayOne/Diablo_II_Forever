@@ -623,7 +623,7 @@ pub fn parse_critter_specs_with_sounds(
         if !is_critter && !is_ambient_bird_or_bat {
             continue;
         }
-        let Some(token) = tokens.get(&id) else { continue };
+        let token = tokens.get(&id).unwrap_or(&id);
         let enemy_path = format!("data/hd/character/enemy/{token}.json");
         let npc_path = format!("data/hd/character/npc/{token}.json");
         let entity_path = if exists(&enemy_path) {

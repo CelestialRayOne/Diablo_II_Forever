@@ -82,8 +82,8 @@ impl SkillIdentity {
         // (game number, installed number) of every skill that still looks the same
         let mut taken = HashSet::new();
         let kept: Vec<(u32, u32)> = active.iter().filter_map(|&(id, i)| {
-            let &b = base_by_name.get(&skills.cell(i, "skill").to_ascii_lowercase())?;
-            let same = SKILL_COLUMNS.iter().all(|c| skills.cell(i, c).eq_ignore_ascii_case(base.cell(b, c)))
+            let &b = base_by_name.get(installed_name(&skills.cell(i, "skill").to_ascii_lowercase()))?;
+            let same = SKILL_COLUMNS[1..].iter().all(|c| skills.cell(i, c).eq_ignore_ascii_case(base.cell(b, c)))
                 && MISSILE_NAME_COLUMNS.iter().map(|c| skills.cell(i, c)).filter(|n| !n.is_empty()).all(|name| {
                     let key = name.to_ascii_lowercase();
                     match (active_missile_rows.get(&key), base_missile_rows.get(&key)) {
@@ -267,6 +267,16 @@ impl Table {
     }
 }
 
+/// The installed name (lower case) of a skill that a mod spells differently.
+fn installed_name(name: &str) -> &str {
+    match name {
+        "werewolf" => "wearwolf",
+        "werebear" => "wearbear",
+        "townportal oskill" => "townportal o skill",
+        name => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +285,14 @@ mod tests {
     fn a_row_a_mod_gave_to_another_state_is_no_installed_state() {
         let moved = moved_rows(b"State\t*ID\nshout\t0\nothertaunt\t1\nextra\t2\n", b"State\t*ID\nShout\t0\ntaunt\t1\n", "state");
         assert_eq!(moved, HashSet::from([1]));
+    }
+
+    #[test]
+    fn a_skill_with_corrected_spelling_keeps_its_look() {
+        let skills = |name: &str, id: u32| format!("skill\t*Id\n{name}\t{id}\n").into_bytes();
+        let missiles = b"Missile\t*ID\n";
+        let identity = SkillIdentity::from_tables(&skills("Werewolf", 595), &skills("Wearwolf", 223), missiles, missiles);
+        assert_eq!(identity.look(595), 223);
     }
 
     #[test]

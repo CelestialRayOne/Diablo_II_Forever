@@ -21,6 +21,8 @@ mod cube_tests;
 #[cfg(test)]
 pub(crate) mod esr_data_tests;
 #[cfg(test)]
+mod esr_recipes_tests;
+#[cfg(test)]
 mod cube_vectors;
 pub(crate) mod drop;
 pub(crate) mod esr_crafting;
