@@ -8,6 +8,39 @@ const LINE: usize = 0x200;
 /// One of these sounds with a group whose levelgroups.txt `Effect` is 1, the Moo Moo Farm (exe `1400d93d0`).
 const EFFECT_SOUNDS: [&str; 3] = ["moo_attack_1", "moo_hit_1", "moo_death_1"];
 
+/// The hints that a zone ends soon: seconds before its end and the tier of the text, from desecratedzones.json.
+#[derive(Default)]
+pub struct Warnings {
+    rows: Vec<(u64, u64)>,
+    /// The end of the zone and the time when it was last looked at.
+    seen: Option<(u64, u64)>,
+}
+
+impl Warnings {
+    pub fn load() -> Self {
+        let rows = d2r_assets::gamefiles::active()
+            .and_then(|files| files.read("data/hd/global/excel/desecratedzones.json").ok())
+            .map_or_else(Vec::new, |bytes| Self::rows(&bytes));
+        Self { rows, seen: None }
+    }
+
+    fn rows(bytes: &[u8]) -> Vec<(u64, u64)> {
+        let json: serde_json::Value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).unwrap_or_default();
+        json["desecrated_zones"][0]["warnings"].as_array().into_iter().flatten()
+            .filter_map(|row| Some((row["announce_time_minutes"].as_u64()? * 60, row["tier"].as_u64()?)))
+            .collect()
+    }
+
+    /// The text due at `now` (exe `140093a00`, `1413b2940`). One who comes later than a hint does not get it.
+    pub fn due(&mut self, zone_ends: u64, now: u64) -> Option<String> {
+        let (_, before) = self.seen.replace((zone_ends, now)).filter(|seen| seen.0 == zone_ends)?;
+        let at = |row: &&(u64, u64)| zone_ends.saturating_sub(row.0);
+        let (_, tier) = self.rows.iter().filter(|row| at(row) > before && at(row) <= now).max_by_key(at)?;
+        // The other text, for a break between zones, has no use: a zone follows at once.
+        (1..=3).contains(tier).then(|| format!("DesecratedWarningDeactivatingTier{tier}"))
+    }
+}
+
 pub fn load_names() -> Option<TerrorNames> {
     let files = d2r_assets::gamefiles::active()?;
     let read = |path: &str| files.read(path).map_err(|e| e.to_string());
@@ -118,6 +151,21 @@ mod tests {
     }
 
     #[test]
+    fn a_zone_warns_three_times_before_it_ends() {
+        let json = br#"{"desecrated_zones": [{"warnings": [{"announce_time_minutes": 10, "tier": 1}, {"announce_time_minutes": 5, "tier": 2},
+            {"announce_time_minutes": 1, "tier": 3}, {"announce_time_minutes": 0, "tier": 0}]}]}"#;
+        let told = |from: u64, step: usize| {
+            let mut warnings = Warnings { rows: Warnings::rows(json), seen: None };
+            (from..=3700).step_by(step).filter_map(|now| Some((now, warnings.due(3600, now)?.pop()?))).collect::<Vec<_>>()
+        };
+        assert_eq!(told(0, 1), [(3000, '1'), (3300, '2'), (3540, '3')]);
+        assert_eq!(told(3100, 1), [(3300, '2'), (3540, '3')], "one who comes later");
+        assert_eq!(told(2900, 650), [(3550, '3')], "only the last one after a pause");
+        let mut warnings = Warnings { rows: Warnings::rows(json), seen: None };
+        assert_eq!((warnings.due(3600, 2999), warnings.due(7200, 6700)), (None, None), "the next zone starts anew");
+    }
+
+    #[test]
     fn only_a_group_with_an_effect_sounds() {
         let sound = |now: &[u32]| tell(&TerrorNews::Zones { before: vec![], now: now.to_vec() }, &names(), &text, |of| of - 1).1;
         assert_eq!(sound(&[1, 4]), Some("moo_death_1"));
@@ -136,6 +184,9 @@ mod tests {
         // ESR's name for the cow level.
         assert!(lines[1].contains("a non-existent level"), "{lines:?}");
         assert!(tell(&TerrorNews::Herald(2), &names, &text, |_| 0).0[0].contains("Blood Moor"));
+        let mut warnings = Warnings::load();
+        let hints: Vec<_> = (0..=3600).filter_map(|now| warnings.due(3600, now)).map(|key| text(&key)).collect();
+        assert_eq!(hints.len(), 3, "{hints:?}");
         let sounds = d2r_assets::gamefiles::active().unwrap().read("data/global/excel/sounds.txt").unwrap();
         let sounds = String::from_utf8_lossy(&sounds).into_owned();
         assert!(EFFECT_SOUNDS.iter().all(|name| sounds.lines().any(|row| row.split('\t').next() == Some(name))));

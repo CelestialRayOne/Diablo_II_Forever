@@ -274,6 +274,11 @@ impl Wire {
         Self::default()
     }
 
+    /// When the active terror zone ends, in seconds since 1970.
+    pub fn terror_zone_ends(&self) -> Option<u64> {
+        self.native.terror_zone.as_ref().filter(|zone| zone.enabled).map(|zone| zone.expires_at)
+    }
+
     /// Tests keep every routed frame; the session keeps a counter only.
     #[cfg(test)]
     pub fn keeping_routes() -> Self {
