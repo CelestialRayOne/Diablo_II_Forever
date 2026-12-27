@@ -584,3 +584,83 @@ fn each_use_of_a_skill_has_its_own_hit_delay() {
         assert!(!blocked(ctx, &twin));
     });
 }
+
+const VANILLA: d2_tables::DataProfile = d2_tables::DataProfile::D2r34Vanilla;
+const ESR: d2_tables::DataProfile = d2_tables::DataProfile::D2rLoader;
+
+/// ESR's tables under the rules of `profile`.
+fn area_of(profile: d2_tables::DataProfile) -> Area {
+    let mut area = esr_area();
+    area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(profile);
+    area
+}
+
+/// The Ancients wear normal items and no ring in ESR.
+#[test]
+#[ignore = "requires ESR's package"]
+fn the_ancients_wear_normal_items() {
+    for (profile, worn) in [(VANILLA, vec![4; 4]), (ESR, vec![2; 3])] {
+        let mut area = area_of(profile);
+        area.with_ctx(|ctx| {
+            // The last one is the one with a ring.
+            let ancient = ctx.spawn_monster_at_room_pos(OWNER, 0, (104, 100), 542, mode::NEUTRAL, 0, 0).unwrap();
+            ctx.st.combat.summon.items.remove(&ancient);
+            ctx.equip_from_class_table(ancient);
+            let items: Vec<_> = ctx.st.combat.summon.items.get(&ancient).into_iter().flatten().map(|item| item.quality).collect();
+            assert_eq!(items, worn, "{profile}");
+        });
+    }
+}
+
+/// A sentry stands ready on the next frame instead of playing its set-up animation.
+#[test]
+#[ignore = "requires ESR's package"]
+fn a_sentry_acts_on_the_next_frame() {
+    const LIGHTNING_SENTRY: i32 = 650;
+    for (profile, ready) in [(VANILLA, false), (ESR, true)] {
+        let mut area = area_of(profile);
+        let trap = area.with_ctx(|ctx| {
+            ctx.st.combat.set_player_skill(OWNER, LIGHTNING_SENTRY, 5);
+            ctx.st.combat.sorc.cursor.insert(OWNER, (104, 100));
+            assert!(ctx.dispatch_srvdofunc(OWNER, LIGHTNING_SENTRY, 5, 45));
+            ctx.st.units.last().unwrap().id
+        });
+        let next = area.with_ctx(|ctx| ctx.now() as i32 + 1);
+        let think = area.timers.pending_frame(crate::unit_timers::TimerFamily::Monster, &trap, summon::EVENT_AI_THINK);
+        let mode = area.st.units[trap as usize].mode;
+        assert_eq!((mode == mode::NEUTRAL, think == next), (ready, ready), "{profile}: mode {mode}, think {think}, next {next}");
+    }
+}
+
+/// A Shadow Master in a crowd stays and fights in ESR.
+#[test]
+#[ignore = "requires ESR's package"]
+fn a_shadow_master_does_not_flee() {
+    use crate::monster::{ai::AiParam, ai_shadow, live::ai_view::{AiView, ai_id}};
+    const SHADOW_MASTER: i32 = 418;
+    for (profile, flees) in [(VANILLA, true), (ESR, false)] {
+        let mut area = area_of(profile);
+        for room in area.st.ai.rooms.values_mut() {
+            room.town = false;
+        }
+        let ran = area.with_ctx(|ctx| {
+            let shadow = ctx.spawn_monster_at_room_pos(OWNER, 0, (104, 100), SHADOW_MASTER, mode::NEUTRAL, 0, 0).unwrap();
+            ctx.st.combat.summon.stored_owner.insert(shadow, OWNER);
+            let crowd = [(106, 100), (104, 102), (106, 102), (104, 98), (106, 98), (108, 100)]
+                .map(|at| ctx.spawn_monster_at_room_pos(OWNER, 0, at, 5, mode::NEUTRAL, 0, 0).unwrap());
+            (0..30).any(|seed| {
+                ctx.um(shadow).mode = mode::NEUTRAL;
+                let mut m = ctx.u(shadow).ai.as_ref().unwrap().clone();
+                m.id = ai_id(shadow);
+                m.mode = mode::NEUTRAL;
+                m.seed = crate::seed::Seed::from_words(seed, 666);
+                m.ai.owner_ex_type = crate::monster::ai::UNIT_PLAYER;
+                m.ai.owner_ex_guid = ctx.u(OWNER).guid;
+                let param = AiParam { target: Some(ai_id(crowd[0])), distance: 2, engaged: true };
+                ai_shadow::think("ThinkShadowMaster").unwrap()(&mut AiView { ctx: &mut *ctx, unit: shadow }, &mut m, &param);
+                ctx.u(shadow).mode == mode::RUN
+            })
+        });
+        assert_eq!(ran, flees, "{profile}");
+    }
+}

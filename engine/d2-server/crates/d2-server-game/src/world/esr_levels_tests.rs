@@ -91,3 +91,35 @@ fn wrong_ways(data: &mut DataSource, seed: u32) -> Vec<String> {
     }
     wrong
 }
+
+/// Unique monsters come from the same slots of the level on every difficulty: the Normal monster of the slot in
+/// Normal, and never the goblin that only `nmon` lists in Nightmare.
+#[test]
+#[ignore = "needs D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_unique_monsters_of_the_blood_moor() {
+    const MOOR: i32 = 2;
+    // Zombie, Fallen, quill rat and skeleton of each difficulty.
+    for (difficulty, expected) in [(0, [5, 19, 63, 0]), (1, [7, 21, 65, 2])] {
+        let mut found = std::collections::BTreeSet::new();
+        for seed in 1..=6 {
+            let mut data = source();
+            let (source, stage) = WorldSource::generate_for_difficulty(&mut data, seed, difficulty).unwrap();
+            let game = LiveGame { difficulty, expansion: true, multiplayer: true };
+            let mut world = World::new(&source, stage, start(), game).unwrap();
+            let mut map = world.map.take().unwrap();
+            for room in 0..world.rooms.len() {
+                if world.rooms[room].level == MOOR {
+                    world.init_room_ex(&mut map, room).unwrap();
+                }
+            }
+            world.init_new_rooms(&mut map).unwrap();
+            found.extend(world.population.units.iter().filter_map(|unit| {
+                let monster = unit.monster.as_ref()?;
+                // Champions and random uniques, not their minions.
+                (monster.monster_type & (4 | 8) != 0 && monster.monster_type & 0x10 == 0 && monster.super_unique < 0).then_some(unit.class)
+            }));
+        }
+        assert!(found.len() > 1, "{difficulty}: {found:?}");
+        assert!(found.iter().all(|class| expected.contains(class)), "{difficulty}: {found:?}");
+    }
+}
