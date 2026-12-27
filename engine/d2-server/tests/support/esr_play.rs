@@ -199,7 +199,7 @@ fn use_every_skill(class: usize) {
         .into_iter()
         .filter_map(|row| Some(Skill { id: row.get("*Id")?.parse().ok()?, row }))
         .collect();
-    let mut player = veteran_with(class, "normal", |_| {});
+    let mut player = veteran(class, "normal");
     player.debug(json!({"op": "warp", "level": 2}));
     player.wait(600);
     let mut held = ["", ""];
@@ -513,7 +513,7 @@ fn fight_through_levels(class: usize) {
     let (difficulty, prefix) = [("normal", "mon"), ("nightmare", "nmon"), ("hell", "nmon")][class % 3];
     let classes: BTreeMap<String, usize> =
         read_table("monstats.txt").into_iter().filter(|row| row["Id"] != "Expansion").enumerate().map(|(at, row)| (row["Id"].to_lowercase(), at)).collect();
-    let mut player = veteran_with(class, difficulty, |_| {});
+    let mut player = veteran(class, difficulty);
     let mut broken = Vec::new();
     for row in read_table("levels.txt") {
         let Some(level) = row.get("Id").and_then(|id| id.parse::<usize>().ok()).filter(|&level| level != 0) else { continue };
