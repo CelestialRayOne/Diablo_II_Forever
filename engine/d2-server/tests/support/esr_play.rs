@@ -65,6 +65,8 @@ pub(super) struct Player {
     pub(super) wire: Wire,
     pub(super) name: &'static str,
     pub(super) owner: u32,
+    /// 0 to 2, for Normal to Hell.
+    pub(super) difficulty: usize,
     /// The items in the hands.
     worn: BTreeMap<u32, u32>,
     /// The states that began and did not end, by their ids.
@@ -186,7 +188,7 @@ pub(super) fn veteran_with(class: usize, difficulty: &str, edit: impl FnOnce(&mu
     let mut wire = Wire::connect(address);
     let owner = wire.join(name, class as u8, &save.encode_extended(tables.save_tables()).unwrap(), false);
     wire.settle(Duration::from_millis(500));
-    Player { control, wire, name, owner, worn: BTreeMap::new(), states: BTreeSet::new() }
+    Player { control, wire, name, owner, difficulty: 0, worn: BTreeMap::new(), states: BTreeSet::new() }
 }
 
 /// Uses every active skill of `class` and writes what happened below `D2_ESR_PLAY_OUT`.
