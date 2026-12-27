@@ -58,9 +58,36 @@ fn choose(mode: &str, kept: Kept, difficulty: u8, new: u32) -> u32 {
     .unwrap_or(new)
 }
 
+/// The map the player asked for in the next own game (`seed` in the console).
+#[cfg(not(test))]
+static ASKED: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+// Tests run beside each other.
+#[cfg(test)]
+thread_local!(static ASKED_HERE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) });
+
+fn swap_asked(map: Option<u32>) -> Option<u32> {
+    #[cfg(not(test))]
+    return std::mem::replace(&mut ASKED.lock().unwrap_or_else(|e| e.into_inner()), map);
+    #[cfg(test)]
+    ASKED_HERE.replace(map)
+}
+
+/// False: no map has this number.
+pub fn ask(seed: u32) -> bool {
+    let known = usable(seed);
+    if known {
+        swap_asked(Some(seed));
+    }
+    known
+}
+
 /// The map of the hero's next own game in `difficulty`. None: the server picks a new one.
 pub fn of_next_game(save: &Path, bytes: &[u8], difficulty: u8) -> Option<u32> {
     let mode = extras::word(extras::ids::MAPS);
+    if let Some(map) = swap_asked(None) {
+        // A player who gets a new map each time does not keep this one either.
+        return Some(if mode == "new" { map } else { keep(save, bytes, difficulty, |_| map) });
+    }
     if mode == "new" {
         return None;
     }
@@ -69,10 +96,14 @@ pub fn of_next_game(save: &Path, bytes: &[u8], difficulty: u8) -> Option<u32> {
 
 fn next(mode: &str, save: &Path, bytes: &[u8], difficulty: u8) -> u32 {
     let new = d2_bnet::session::random_u32();
+    keep(save, bytes, difficulty, |kept| choose(mode, kept, difficulty, if usable(new) { new } else { 1 }))
+}
+
+fn keep(save: &Path, bytes: &[u8], difficulty: u8, map: impl FnOnce(Kept) -> u32) -> u32 {
     let file = Kept::file(save);
     let written = std::fs::read_to_string(&file).ok().and_then(|text| Kept::parse(&text));
     let mut kept = written.or_else(|| Kept::of_header(bytes)).unwrap_or_default();
-    let map = choose(mode, kept, difficulty, if usable(new) { new } else { 1 });
+    let map = map(kept);
     kept.maps[usize::from(difficulty.min(2))] = Some(map);
     kept.last = Some(difficulty.min(2));
     if written != Some(kept) && let Err(e) = std::fs::write(&file, kept.text()) {
@@ -105,6 +136,10 @@ mod tests {
         // With one map each, both stay.
         let normal = play("each", 0);
         assert_eq!((play("each", 2), play("each", 0), play("each", 2)), (hell, normal, hell));
+        // A map the player asks for is the next one, and only the next with new maps each time.
+        assert!(!ask(0) && !ask(u32::MAX) && ask(77));
+        assert_eq!(of_next_game(&save, b"no save", 0), Some(77));
+        assert_eq!(swap_asked(None), None);
         forget(&save);
         assert_ne!(play("each", 0), normal);
         std::fs::remove_dir_all(&dir).unwrap();

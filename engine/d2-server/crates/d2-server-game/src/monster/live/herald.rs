@@ -89,25 +89,30 @@ impl State {
         (complete / total * 100.0).clamp(0.0, 100.0)
     }
 
+    fn may_be_herald(&self, class: &MonClass) -> bool {
+        class.align == 0 && !class.cannot_desecrate && !class.cannot_herald
+            && class.flag(flag::KILLABLE) && !class.flag(flag::NEVER_COUNT)
+            && !class.flag(flag::NPC) && !class.flag(flag::BOSS) && !class.flag(flag::PRIME_EVIL)
+            && !ai_view::monster_interacts(self, class.id)
+    }
+
+    fn herald_kind(&self, id: i32) -> bool {
+        let row = &pick_rules(&self.rules, &self.classes, id).class;
+        row.id == id && self.may_be_herald(row)
+    }
+
     fn herald_class(&self, victim: UnitId, level: i32) -> Option<i32> {
-        let eligible = |class: &MonClass| {
-            class.align == 0 && !class.cannot_desecrate && !class.cannot_herald
-                && class.flag(flag::KILLABLE) && !class.flag(flag::NEVER_COUNT)
-                && !class.flag(flag::NPC) && !class.flag(flag::BOSS) && !class.flag(flag::PRIME_EVIL)
-                && !ai_view::monster_interacts(self, class.id)
-        };
         let class = &self.class_rules(victim).class;
         let special = self.combat.summon.mon_type.get(&victim).copied().unwrap_or(0) & montype::SUPERUNIQUE != 0
             || self.combat.monskill.boss_no.contains_key(&victim);
-        if !special && eligible(class) {
+        if !special && self.may_be_herald(class) {
             return Some(class.id);
         }
         // A quest actor can contribute a kill. Substitute an ordinary loaded
         // class from this level's random roster without copying any quest data.
         self.level_regions.get(&level)?.fields.iter().find_map(|field| {
             let id = i32::from(field.class_id);
-            let row = &pick_rules(&self.rules, &self.classes, id).class;
-            (field.rarity > 0 && id != class.id && row.id == id && eligible(row)).then_some(id)
+            (field.rarity > 0 && id != class.id && self.herald_kind(id)).then_some(id)
         })
     }
 }
@@ -266,6 +271,45 @@ impl Ctx<'_> {
 }
 
 impl Area {
+    /// Whether the active zone sends Heralds to this level.
+    pub(crate) fn heralds_come_to(&self, level: i32) -> bool {
+        self.st.terror_zone.as_ref().is_some_and(|(zone, _)| !zone.herald_tiers_at(level as u32).is_empty())
+    }
+
+    /// Where the next Herald stands, for a test command.
+    pub(crate) fn herald_report(&self, player: UnitId) -> Result<String, String> {
+        let level = self.st.units[player as usize].room.and_then(|room| room_level(&self.st, room)).ok_or("the player is in no level")?;
+        let none = "no Herald comes to this level";
+        let (zone, _) = self.st.terror_zone.as_ref().ok_or(none)?;
+        let group = zone.herald_level(level as u32).filter(|_| self.heralds_come_to(level)).ok_or(none)?;
+        let tier = self.st.heralds.next_tier();
+        let done = self.st.group_completion(zone, &group.zone_data_id);
+        let chance = zone.herald_chance_at(level as u32, tier, done).unwrap_or(0.0) * 100.0;
+        Ok(format!("The next Herald has tier {tier} of {MAX_TIER}. {done:.1}% of the zone is cleared, so a kill calls it with {chance:.3}%."))
+    }
+
+    /// Puts a Herald beside the player. The count of the tiers stays as it is.
+    pub(crate) fn herald_trial(&mut self, player: UnitId, tier: usize) -> Result<(), String> {
+        let unit = &self.st.units[player as usize];
+        let (pos, room) = (unit.pos, unit.room.ok_or("the player is in no room")?);
+        let live = self.st.ai.rooms.get(&room).filter(|r| r.populated && !r.town && r.level > 0).ok_or("no Herald comes to a town")?;
+        let level = live.level;
+        let tiers = self.st.terror_zone.as_ref().map_or(0, |(zone, _)| zone.herald_tiers_at(level as u32).len());
+        if !(1..=tiers).contains(&tier) {
+            return Err(format!("the tiers here are 1 to {tiers}"));
+        }
+        let fields = self.st.level_regions.get(&level).ok_or("the level has no monsters")?.fields.clone();
+        let class = fields.iter().map(|field| i32::from(field.class_id)).find(|&id| {
+            self.with_ctx(|ctx| ctx.ensure_class(id)) && self.st.herald_kind(id)
+        });
+        let class = class.ok_or("no monster of this level can be a Herald")?;
+        let pending = Pending { start: 0, room, level: level as u32, pos, class, killer: player };
+        let previous = self.st.map.active_act.replace(self.st.map.room_act(room as usize));
+        let made = self.with_ctx(|ctx| ctx.spawn_herald(pending, tier));
+        self.st.map.active_act = previous;
+        made.map(|_| ()).ok_or_else(|| "it found no place here".to_owned())
+    }
+
     pub(super) fn deliver_herald(&mut self) {
         let Some(pending) = self.st.heralds.pending else { return };
         if self.st.frame.wrapping_sub(pending.start) < DELAY {

@@ -1,6 +1,10 @@
 //! Stage both sides of a transfer before publishing any inventory or account changes.
 use crate::stat_key::StatKey;
-use std::{collections::BTreeSet, io, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io,
+    sync::Arc,
+};
 
 use d2_gs::stash::{Action, Slot, Tab};
 use d2_mod::BridgeError;
@@ -20,7 +24,6 @@ use crate::{
         pickup::{Inventory, UPDATE_PUT_IN_CONTAINER},
         tables::ItemTables,
     },
-    later::MANY_ITEMS,
     monster::live::stat,
     world::shrines::distance_to_xy,
 };
@@ -889,14 +892,31 @@ fn within_reach(item: &Item) -> bool {
     item.mode != mode::CONTAINER || matches!(item.page, 0 | 3 | 4)
 }
 
-/// The inventory of a player with a copy of all its items, or of those the stash can move.
-fn staged(loot: &mut Loot, index: usize, all: bool) -> Inventory {
+/// A copy of a player's inventory with the items the stash can move. The game waits for this, and extra pages hold up
+/// to 64,000 others.
+fn staged(loot: &mut Loot, index: usize) -> Inventory {
     let inventory = loot.inventory(index);
     let items = std::mem::take(&mut inventory.items);
     let mut copy = inventory.clone();
-    copy.items = if all { crate::later::copy(&items) } else { items.iter().filter(|item| within_reach(item)).cloned().collect() };
+    copy.items = items.iter().filter(|item| within_reach(item)).cloned().collect();
     inventory.items = items;
     copy
+}
+
+/// The items of `before` out of the stash's reach, each in its place among those of `changed`. New items come last.
+fn rejoin(before: Vec<Item>, changed: Vec<Item>) -> Vec<Item> {
+    let place: HashMap<u32, usize> = before.iter().enumerate().filter(|(_, item)| within_reach(item)).map(|(at, item)| (item.guid, at)).collect();
+    let mut all = Vec::with_capacity(before.len() + changed.len());
+    let mut others = before.into_iter().enumerate().filter(|(_, item)| !within_reach(item)).peekable();
+    for item in changed {
+        let at = place.get(&item.guid).copied().unwrap_or(usize::MAX);
+        while let Some((_, other)) = others.next_if(|(other, _)| *other < at) {
+            all.push(other);
+        }
+        all.push(item);
+    }
+    all.extend(others.map(|(_, item)| item));
+    all
 }
 
 fn local_items(inv: &Inventory, tables: &ItemTables, save: &TxtSaveTables) -> io::Result<Vec<(u32, Record)>> {
@@ -991,20 +1011,8 @@ impl LiveWorld {
         Some(ready)
     }
 
-    /// Checks that the hero can be saved with `inventory`. Of a hero with very many items only those that the stash can
-    /// move are looked at, because the game waits for this.
-    fn stash_checkpoint(&mut self, index: usize, peer: Peer, inventory: &mut Inventory, bank: i32) -> io::Result<()> {
-        if inventory.items.len() < MANY_ITEMS {
-            return self.can_be_saved(index, peer, inventory, bank);
-        }
-        let few = inventory.items.iter().filter(|item| within_reach(item)).cloned().collect();
-        let all = std::mem::replace(&mut inventory.items, few);
-        let result = self.can_be_saved(index, peer, inventory, bank);
-        inventory.items = all;
-        result
-    }
-
-    fn can_be_saved(&mut self, index: usize, peer: Peer, inventory: &Inventory, bank: i32) -> io::Result<()> {
+    /// Checks that the hero can be saved with the staged `inventory`.
+    fn stash_checkpoint(&mut self, index: usize, peer: Peer, inventory: &Inventory, bank: i32) -> io::Result<()> {
         let mut live = self.save_state_with_inventory(peer, Some(inventory), None);
         for (id, value) in &mut live.stats {
             if *id == STAT_GOLDBANK {
@@ -1038,8 +1046,13 @@ impl LiveWorld {
         let Some(index) = self.index(peer) else { return Ok(false) };
         let Some(loot) = self.area.st.loot.as_mut() else { return Ok(false) };
         let mut changed = false;
-        for (_, entry) in loot.discoveries.extract_if(.., |(client, _)| *client == index) {
-            changed |= stash.record_discovery(entry)?;
+        let forgotten: Vec<_> = loot.forgotten.extract_if(.., |(client, _)| *client == index).collect();
+        for (_, which) in forgotten {
+            changed |= stash.forget_discoveries(which)?;
+        }
+        let found: Vec<_> = loot.discoveries.extract_if(.., |(client, _)| *client == index).map(|(_, entry)| entry).collect();
+        if !found.is_empty() {
+            changed |= stash.record_discoveries(&found)?;
         }
         Ok(changed)
     }
@@ -1100,9 +1113,9 @@ impl LiveWorld {
             let Some((gold, stored)) = balances(inv.gold, bank, amount, limits.carried(level), store) else {
                 return Ok(false);
             };
-            let mut staged = staged(self.area.st.loot.as_mut().expect("checked stash inventory"), index, false);
+            let mut staged = staged(self.area.st.loot.as_mut().expect("checked stash inventory"), index);
             staged.gold = gold;
-            self.stash_checkpoint(index, peer, &mut staged, if page.is_some() { personal } else { stored })?;
+            self.stash_checkpoint(index, peer, &staged, if page.is_some() { personal } else { stored })?;
             if let Some(page) = page.take() {
                 page.gold = stored as u32;
             } else {
@@ -1133,7 +1146,7 @@ impl LiveWorld {
         Grid::load(tables, &draft.personal, Tab::Personal, personal_bounds)?;
         // Reuse normal creation, removal, placement, socket, skill and packet paths on a detached inventory.
         let owner = self.game.clients[index].guid;
-        let copy = staged(self.area.st.loot.as_mut().expect("checked stash inventory"), index, true);
+        let copy = staged(self.area.st.loot.as_mut().expect("checked stash inventory"), index);
         let (_, inv, save) = self.stash_owner(peer)?;
         let loot = self.area.st.loot.as_ref().expect("checked stash inventory");
         let tables = &loot.data.tables;
@@ -1173,7 +1186,7 @@ impl LiveWorld {
             if stash.excerpt(&pages) == draft.stash {
                 return Ok(false);
             }
-            self.stash_checkpoint(index, peer, &mut staged, personal)?;
+            self.stash_checkpoint(index, peer, &staged, personal)?;
             self.shared_guids.set(UnitType::Item, probe.rng.guid_counter(UnitType::Item));
             keep_draws(&mut self.area.st.loot.as_mut().expect("checked stash inventory").rng, probe.rng);
             stash.adopt(draft.stash, &pages);
@@ -1213,7 +1226,7 @@ impl LiveWorld {
             return Err(invalid("unsupported native stash update"));
         }
         let mut inventory = probe.inventories.pop().expect("staged inventory");
-        self.stash_checkpoint(index, peer, &mut inventory, personal)?;
+        self.stash_checkpoint(index, peer, &inventory, personal)?;
         let direct = std::mem::take(&mut inventory.direct);
         let loot = self.area.st.loot.as_mut().expect("checked stash inventory");
         let removed_items: Vec<_> = {
@@ -1230,7 +1243,9 @@ impl LiveWorld {
         self.shared_guids.set(UnitType::Item, probe.rng.guid_counter(UnitType::Item));
         keep_draws(&mut loot.rng, probe.rng);
         let before = std::mem::replace(loot.inventory(index), inventory);
-        crate::later::discard(before.items);
+        let live = loot.inventory(index);
+        let changed = std::mem::take(&mut live.items);
+        live.items = rejoin(before.items, changed);
         self.game.clients[index].refresh_inventory = true;
         stash.adopt(draft.stash, &pages);
         for packet in direct {
@@ -1315,6 +1330,17 @@ mod tests {
         assert!(!draft.to_cube(&tables, shelf, 2, 1).unwrap(), "it is full");
     }
     use crate::item::tables::{ITEMS_STRIDE, ItemRow};
+
+    #[test]
+    fn items_out_of_reach_keep_their_places_around_a_transfer() {
+        let tables = fixtures();
+        let item = |guid, page| crate::item::item_save_replenish_tests::make_item(&tables, guid, b"cap ", mode::CONTAINER, page, 0);
+        let before = [(1, 9), (2, 0), (3, 9), (4, 4), (5, 0), (6, 9)].map(|(guid, page)| item(guid, page)).to_vec();
+        // The stash took 4, turned 5 and 2 around, and 7 is new.
+        let changed = [5, 2, 7].map(|guid| item(guid, 0)).to_vec();
+        let guids: Vec<_> = rejoin(before, changed).iter().map(|item| item.guid).collect();
+        assert_eq!(guids, [1, 3, 5, 2, 6, 7]);
+    }
 
     #[test]
     fn stash_gold_transfers_are_whole_and_checked() {

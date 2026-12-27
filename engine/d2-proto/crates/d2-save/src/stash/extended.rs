@@ -279,7 +279,7 @@ impl ExtendedStash {
                 }
             }
         };
-        chronicle::record_discovery_bytes(raw, entry)
+        chronicle::record_discoveries_bytes(raw, &[entry])
     }
 }
 

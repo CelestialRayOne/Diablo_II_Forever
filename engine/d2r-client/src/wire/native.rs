@@ -7,6 +7,7 @@ use std::time::Instant;
 use d2_gs::d2gs::{Position, WorldEvent};
 use d2_gs::d2r::{
     CAP_D2RLOADER, CAP_DIFFICULTY_SCALING, CAP_HIRELING_SPEEDS, CAP_MOD_PROTOCOL, CAP_MONSTER_STATUS,
+    CHEAT_RIGHT, DEBUG_LINES, DebugLines,
     CAP_TERROR_ZONES, CAP_WARLOCK, DIFFICULTY_SCALING, Event, HIRELING_SPEEDS, MOD_MESSAGE, MONSTER_DETAILS, MONSTER_STATUS,
     MonsterDetails, NEW_GAME, SHEET_HANDS, SheetHands, TerrorZone, WarlockState,
 };
@@ -28,7 +29,7 @@ pub(super) fn event_capability(op: u8) -> Option<u32> {
         TERROR_ZONE => Some(CAP_TERROR_ZONES),
         WARLOCK_STATE | WARLOCK_SUCCESS => Some(CAP_WARLOCK),
         MONSTER_STATUS => Some(CAP_MONSTER_STATUS),
-        MONSTER_DETAILS | NEW_GAME | SHEET_HANDS => Some(CAP_D2RLOADER),
+        MONSTER_DETAILS | NEW_GAME | CHEAT_RIGHT | DEBUG_LINES | SHEET_HANDS => Some(CAP_D2RLOADER),
         HIRELING_SPEEDS => Some(CAP_HIRELING_SPEEDS),
         DIFFICULTY_SCALING => Some(CAP_DIFFICULTY_SCALING),
         MOD_MESSAGE => Some(CAP_MOD_PROTOCOL),
@@ -143,6 +144,10 @@ pub struct NativeView {
     pub sheet_hands: Option<SheetHands>,
     /// The host starts another game with these players: whether that is this player.
     pub new_game: Option<bool>,
+    /// The server lets this player cheat now, so debug views may show what the game hides.
+    pub may_cheat: bool,
+    /// The debug drawings of the server by kind (`/draw`).
+    pub debug_lines: BTreeMap<u8, DebugLines>,
     /// Current assigned hireling base+gear speeds by server GUID, scoped to this observer.
     pub hireling_speeds: BTreeMap<u32, HirelingSpeeds>,
     /// Last authoritative monster difficulty scaling state from native S2C `0xE8`.
@@ -377,6 +382,19 @@ impl Wire {
                         self.native.monster_details.insert(entry.1.unit_id, entry.clone()).as_ref() != Some(&entry)
                     }
                     Ok(Event::NewGame { yours }) if *op == NEW_GAME => self.native.new_game.replace(yours) != Some(yours),
+                    Ok(Event::CheatRight { allowed }) if *op == CHEAT_RIGHT => {
+                        if !allowed {
+                            self.native.debug_lines.clear();
+                        }
+                        std::mem::replace(&mut self.native.may_cheat, allowed) != allowed
+                    }
+                    Ok(Event::DebugLines(lines)) if *op == DEBUG_LINES => {
+                        // Drawings that are still under way when the right ends are not kept.
+                        if !self.native.may_cheat {
+                            return effects;
+                        }
+                        self.native.debug_lines.insert(lines.kind, lines.clone()).as_ref() != Some(&lines)
+                    }
                     Ok(Event::SheetHands(hands)) if *op == SHEET_HANDS => self.native.sheet_hands.replace(hands) != Some(hands),
                     Ok(Event::HirelingSpeeds {
                         unit_id,

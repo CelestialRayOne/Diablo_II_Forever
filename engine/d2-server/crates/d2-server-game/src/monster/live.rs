@@ -50,6 +50,7 @@ pub(crate) mod combat;
 #[path = "live_ai.rs"]
 pub(crate) mod ai_view;
 
+mod debug_lines;
 mod herald;
 mod mod_bridge;
 mod mod_services;
@@ -3861,6 +3862,30 @@ impl Area {
     }
 }
 
+/// What decides one drop.
+struct DropRoll<'a> {
+    game: &'a crate::item::ground::DropGame,
+    victim: &'a crate::item::ground::Victim,
+    killer: Option<&'a crate::item::ground::Killer>,
+    seed: &'a mut Seed,
+    conditions: crate::item::drop::DropConditions<'a>,
+}
+
+impl DropRoll<'_> {
+    fn again(&mut self) -> DropRoll<'_> {
+        DropRoll { game: self.game, victim: self.victim, killer: self.killer, seed: self.seed, conditions: self.conditions }
+    }
+}
+
+/// `treasure`: one item of that treasure class instead of the monster's own treasure.
+fn drop_with(loot: &mut crate::item::ground::Loot, map: &mut CollisionMap, drop: DropRoll<'_>, treasure: Option<usize>) {
+    let DropRoll { game, victim, killer, seed, conditions } = drop;
+    match treasure {
+        Some(treasure) => loot.drop_one_of(map, game, victim, killer, seed, conditions, treasure),
+        None => loot.decide_drops_with(map, game, victim, killer, seed, conditions),
+    };
+}
+
 impl Ctx<'_> {
     /// A step can change the audience before the next timer or the walk's completion AI.
     fn reveal_movement(&mut self, unit: UnitId) {
@@ -7500,6 +7525,36 @@ impl Ctx<'_> {
         if (!item_find || native) && self.st.combat.summon.has_flag(unit, combat::summon::uflag::NOTC) {
             return;
         }
+        self.with_drop(unit, item_find, one_of.is_some(), |loot, map, drop| drop_with(loot, map, drop, one_of));
+    }
+
+    /// What a monster of a class drops when the player kills it so many times: item code and quality with the count.
+    /// Nothing falls, and the game's own rolls do not move on.
+    pub(crate) fn drop_trial(&mut self, player: UnitId, class: i32, count: u32) -> Option<BTreeMap<(u32, i32), u32>> {
+        let (room, pos) = (self.u(player).room?, self.u(player).pos);
+        // Flag 8 keeps it out of quest spawn and kill counts.
+        let monster = self.spawn_monster_at_room_pos(player, room, pos, class, mode::NEUTRAL, 3, 8)?;
+        self.um(monster).target = Some(player);
+        let mut trial = crate::item::ground::Loot::new(Arc::clone(&self.st.loot.as_ref()?.data), u32::MAX);
+        let mut found = BTreeMap::new();
+        self.with_drop(monster, false, false, |_, map, mut drop| {
+            let mut map = map.clone();
+            for _ in 0..count {
+                drop_with(&mut trial, &mut map, drop.again(), None);
+                for ground in trial.clear_ground(&mut map) {
+                    *found.entry((ground.item.code, ground.item.quality)).or_insert(0) += 1;
+                }
+            }
+        });
+        self.alloc_drlg_delete(monster);
+        self.free_unit_nodes(monster);
+        self.free_server_unit(monster);
+        Some(found)
+    }
+
+    /// Calls `roll` with everything that decides a drop of this monster.
+    fn with_drop(&mut self, unit: UnitId, item_find: bool, one_item: bool, roll: impl FnOnce(&mut crate::item::ground::Loot, &mut CollisionMap, DropRoll<'_>)) {
+        let native = self.st.loot.as_ref().is_some_and(|loot| loot.data.tcs.native_monsters.is_some());
         let Some(mut loot) = self.st.loot.take() else { return };
         let attacker = self.u(unit).target;
         let party_in_level = attacker.and_then(|k| self.drop_party_in_level(k));
@@ -7547,7 +7602,7 @@ impl Ctx<'_> {
             perks: 0,
             gold_found: 0,
             item_find,
-            extra_items: if one_of.is_some() || rules.class.flag(flag::PRIME_EVIL) { 0 } else { attacker.map_or(0, |k| self.esr_extra_items(k)) },
+            extra_items: if one_item || rules.class.flag(flag::PRIME_EVIL) { 0 } else { attacker.map_or(0, |k| self.esr_extra_items(k)) },
             boss_row,
             desecrated: native && u.desecrated(),
             herald: native && u.terror.and_then(|terror| terror.herald).is_some_and(|h| !h.follower),
@@ -7576,10 +7631,7 @@ impl Ctx<'_> {
         } else {
             None
         };
-        match one_of {
-            Some(treasure) => loot.drop_one_of(&mut self.st.map, &game, &victim, killer.as_ref(), &mut seed, conditions, treasure),
-            None => loot.decide_drops_with(&mut self.st.map, &game, &victim, killer.as_ref(), &mut seed, conditions),
-        };
+        roll(&mut loot, &mut self.st.map, DropRoll { game: &game, victim: &victim, killer: killer.as_ref(), seed: &mut seed, conditions });
         if loot.audit_enabled {
             loot.audit_drop_client = prev_audit_client;
         }

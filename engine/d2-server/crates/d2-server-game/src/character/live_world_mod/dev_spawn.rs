@@ -361,6 +361,12 @@ impl LiveWorld {
         Ok(placed)
     }
 
+    /// Puts a finished item into the backpack, or beside the player when it is full.
+    pub(crate) fn dev_give_item(&mut self, index: usize, item: Item) -> Result<(), String> {
+        let landing = self.dev_landing(index)?;
+        self.dev_place_item(index, &landing, item).map(|_| ())
+    }
+
     fn dev_tables(&self) -> Result<Arc<crate::item::ground::LootData>, String> {
         self.area.st.loot.as_ref().map(|loot| Arc::clone(&loot.data)).ok_or_else(|| "the world has no item tables".to_owned())
     }

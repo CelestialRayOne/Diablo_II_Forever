@@ -153,6 +153,9 @@ fn synthetic_world() -> LiveWorld {
         slots.push(Some(Slot {
             peer,
             pending_sale: None,
+            may_cheat: false,
+            told_may_cheat: None,
+            drawn: 0,
             terminal_save_taken: false,
             walker: Walker {
                 path,
@@ -257,6 +260,7 @@ fn synthetic_world() -> LiveWorld {
         packet_injections: Vec::new(),
         peer_injected_packets: BTreeMap::new(),
         dev_chat_enabled: None,
+        held: Default::default(),
     };
     world.bind_host_seat(HOST_GUID);
     world.bind_host_seat(GUEST_GUID);
@@ -321,19 +325,19 @@ fn dev_chat_commands_require_enabled_gate_and_host_seat() {
     assert!(!world.player_god_mode(GUEST_PEER));
     assert_eq!(
         system_chats(&drain_packets(&mut world, GUEST_PEER)),
-        vec!["Only the session host may use dev commands."]
+        vec!["Only the host, or a player the host allows, can do this."]
     );
     assert!(drain_packets(&mut world, HOST_PEER).is_empty());
 
     world.apply(HOST_PEER, &chat_packet("/devhelp"));
     assert_eq!(
         system_chats(&drain_packets(&mut world, HOST_PEER)),
-        vec!["Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall", super::live_world_console::HELP]
+        vec!["Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall", super::live_world_console::HELP, super::live_world_console::HELP_TRIALS, super::live_world_console::HELP_VIEW]
     );
     world.apply(HOST_PEER, &chat_packet("/debug"));
     assert_eq!(
         system_chats(&drain_packets(&mut world, HOST_PEER)),
-        vec!["Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall", super::live_world_console::HELP]
+        vec!["Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall", super::live_world_console::HELP, super::live_world_console::HELP_TRIALS, super::live_world_console::HELP_VIEW]
     );
 }
 
@@ -636,7 +640,7 @@ fn dev_chat_gate_enforces_player_owned_session_policy_and_dev_menu_config() {
     assert!(!lan.player_god_mode(GUEST_PEER));
     assert_eq!(
         system_chats(&drain_packets(&mut lan, GUEST_PEER)),
-        vec!["Only the session host may use dev commands."]
+        vec!["Only the host, or a player the host allows, can do this."]
     );
     lan.apply(HOST_PEER, &chat_packet("/god"));
     assert!(lan.player_god_mode(HOST_PEER));
@@ -750,6 +754,105 @@ fn a_mods_console_changes_the_world_only_after_cheats_on() {
     assert_eq!(said(&mut world, HOST_PEER, "/stat zero"), ["Usage: /stat <id> [value]"]);
     assert_eq!(said(&mut world, HOST_PEER, "/cheats off"), ["Cheats are off."]);
     assert_eq!(said(&mut world, HOST_PEER, "/stat 0 1"), ["Dev commands are disabled."]);
+}
+
+#[test]
+fn the_host_lets_one_player_cheat() {
+    let mut world = synthetic_world();
+    let said = |world: &mut LiveWorld, peer, line: &str| {
+        world.apply(peer, &chat_packet(line));
+        system_chats(&drain_packets(world, peer))
+    };
+    crate::rules::use_esr_settings();
+    world.area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(crate::DataProfile::D2rLoader);
+    assert_eq!(said(&mut world, HOST_PEER, "/op GuestHero"), ["Dev commands are disabled."]);
+    said(&mut world, HOST_PEER, "/cheats on");
+    let refused = ["Only the host, or a player the host allows, can do this."];
+    assert_eq!(said(&mut world, GUEST_PEER, "/stat 0 77"), refused);
+    // Nobody gives this right to himself.
+    assert_eq!(said(&mut world, GUEST_PEER, "/op GuestHero"), refused);
+    assert_eq!(said(&mut world, HOST_PEER, "/op Nobody"), ["There is no player Nobody here."]);
+    assert_eq!(said(&mut world, HOST_PEER, "/op guesthero"), ["GuestHero may cheat until one of you leaves."]);
+    assert_eq!(said(&mut world, GUEST_PEER, "/stat 0 77"), ["The host lets you cheat in this game.", "Stat 0 is 77."]);
+    assert_eq!(said(&mut world, GUEST_PEER, "/op GuestHero"), ["Only the host gives or takes this right."]);
+    assert_eq!(said(&mut world, HOST_PEER, "/op"), ["GuestHero"]);
+    assert_eq!(said(&mut world, HOST_PEER, "/deop HostHero"), ["The host can always do this."]);
+    // The game's own switch counts for everybody.
+    said(&mut world, HOST_PEER, "/cheats off");
+    assert_eq!(said(&mut world, GUEST_PEER, "/stat 0 1"), ["Dev commands are disabled."]);
+    said(&mut world, HOST_PEER, "/cheats on");
+    assert_eq!(said(&mut world, HOST_PEER, "/deop GuestHero"), ["GuestHero may no longer cheat."]);
+    assert_eq!(said(&mut world, GUEST_PEER, "/stat 0 1"), ["The host no longer lets you cheat.", refused[0]]);
+    // The right ends with the host's visit.
+    said(&mut world, HOST_PEER, "/op GuestHero");
+    world.slots[0] = None;
+    assert!(!world.may_cheat(1));
+}
+
+#[test]
+fn clients_learn_who_may_cheat() {
+    use d2_gs::d2r::{CHEAT_RIGHT, Event};
+    let mut world = synthetic_world();
+    crate::rules::use_esr_settings();
+    world.area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(crate::DataProfile::D2rLoader);
+    world.slots.iter_mut().flatten().for_each(|slot| slot.native_items = true);
+    let told = |world: &mut LiveWorld| {
+        world.tell_cheat_rights();
+        [0, 1].map(|index| {
+            let packets = world.flush([HOST_PEER, GUEST_PEER][index], false).concat();
+            let at = packets.iter().position(|&byte| byte == CHEAT_RIGHT);
+            at.map(|at| Event::decode(&packets[at..at + 2]).unwrap() == Event::CheatRight { allowed: true })
+        })
+    };
+    assert_eq!(told(&mut world), [Some(true), Some(false)]);
+    assert_eq!(told(&mut world), [None, None]);
+    world.slots[1].as_mut().unwrap().may_cheat = true;
+    assert_eq!(told(&mut world), [None, Some(true)]);
+}
+
+#[test]
+fn the_time_stops_for_a_lone_player_and_passes_frame_by_frame() {
+    use super::live_world_console::Frames;
+    let mut world = synthetic_world();
+    assert!(world.hold_frames(Frames::Stop).is_err(), "the other player would wait");
+    world.slots[1] = None;
+    assert_eq!(world.pass_frame(10), Some(10));
+    world.hold_frames(Frames::Stop).unwrap();
+    assert_eq!([11, 12].map(|frame| world.pass_frame(frame)), [None, None]);
+    world.hold_frames(Frames::Pass(2)).unwrap();
+    assert_eq!([13, 14, 15].map(|frame| world.pass_frame(frame)), [Some(11), Some(12), None]);
+    world.hold_frames(Frames::Go).unwrap();
+    assert_eq!(world.pass_frame(16), Some(13));
+}
+
+#[test]
+fn debug_lines_go_only_to_those_who_asked_and_may_cheat() {
+    use d2_gs::d2r::{DEBUG_LINES, DebugLines, Event};
+    let mut world = synthetic_world();
+    crate::rules::use_esr_settings();
+    world.set_dev_chat_enabled(true);
+    let drawn = |world: &mut LiveWorld| {
+        world.send_debug_lines(5);
+        [HOST_PEER, GUEST_PEER].map(|peer| world.flush(peer, false).concat().contains(&DEBUG_LINES))
+    };
+    assert_eq!(drawn(&mut world), [false, false]);
+    world.slots.iter_mut().flatten().for_each(|slot| slot.drawn = 1 << 4);
+    assert_eq!(drawn(&mut world), [true, false], "the guest may not cheat");
+    world.slots[1].as_mut().unwrap().may_cheat = true;
+    assert_eq!(drawn(&mut world), [true, true]);
+    let unit = world.player_unit_id(0).unwrap();
+    let units = world.area.debug_lines(unit, 4).unwrap();
+    assert!(units.lines.len() >= 4 && Event::DebugLines(units.clone()).encode().is_ok());
+    assert_eq!(world.area.debug_lines(unit, DebugLines::KINDS.len() as u8), None);
+    // Turned off, an empty drawing takes its place.
+    assert_eq!(world.draw(0, Some(4)).unwrap(), "Nothing is drawn.");
+    let nothing = Event::DebugLines(DebugLines { kind: 4, ..Default::default() }).encode().unwrap();
+    assert!(world.flush(HOST_PEER, false).concat().windows(nothing.len()).any(|bytes| bytes == nothing));
+    // Cheats off: the same for everybody, and the time runs again.
+    world.flush(GUEST_PEER, false);
+    world.end_views();
+    assert!(world.flush(GUEST_PEER, false).concat().windows(nothing.len()).any(|bytes| bytes == nothing));
+    assert_eq!(world.slots.iter().flatten().map(|slot| slot.drawn).collect::<Vec<_>>(), [0, 0]);
 }
 
 #[test]

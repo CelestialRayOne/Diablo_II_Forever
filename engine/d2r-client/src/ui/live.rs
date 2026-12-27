@@ -641,7 +641,8 @@ pub fn camera_zoom_scale() -> f32 {
     #[cfg(feature = "world")]
     {
         if enabled() && zoom_polish_on() {
-            return d2r_render::camera::zoom::viewer::zoom().max(1.0);
+            use d2r_render::camera::zoom::viewer;
+            return viewer::held().unwrap_or_else(|| viewer::zoom().max(1.0));
         }
     }
     1.0

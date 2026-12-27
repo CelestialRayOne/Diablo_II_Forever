@@ -291,6 +291,8 @@ pub(crate) struct Loot {
     pub(crate) casts_scroll: bool,
     /// Set items, uniques and runewords that players came to know, by client, until the account stash takes them.
     pub(crate) discoveries: Vec<(usize, d2_save::stash::ChronicleEntry)>,
+    /// What a player takes out of the Chronicle again: one entry, or all.
+    pub(crate) forgotten: Vec<(usize, Option<(d2_save::stash::ChronicleKind, u32)>)>,
     /// Current game frame mirrored from the area for arming item timers.
     pub(crate) current_frame: u32,
     /// Ground items saved when idle rooms unload, keyed by room index.
@@ -425,6 +427,7 @@ impl Loot {
             replenish_timers: std::collections::BTreeMap::new(),
             keep_used: false,
             discoveries: Vec::new(),
+            forgotten: Vec::new(),
             casts_scroll: false,
             maker: Default::default(),
             wide_drops: false,
@@ -576,6 +579,31 @@ impl Loot {
         // The room scan visits newest items first, opposite to storage order.
         self.deleted[start..].reverse();
         self.free_unused_inactive_items(frame);
+    }
+
+    /// Takes every item off the ground, and lets each unique drop again.
+    pub(crate) fn clear_ground(&mut self, map: &mut CollisionMap) -> Vec<GroundItem> {
+        self.unique_spawn.fill(0);
+        self.replenish_timers.clear();
+        self.unported.clear();
+        for ground in &self.items {
+            drop_spot::unblock_item(map, ground.room.map(|r| r as usize), ground.item.pos);
+        }
+        std::mem::take(&mut self.items)
+    }
+
+    /// Removes the items that lie in these rooms.
+    pub(crate) fn remove_ground_items(&mut self, map: &mut CollisionMap, rooms: &[u32]) -> usize {
+        let before = self.items.len();
+        self.items.retain(|ground| {
+            let Some(room) = ground.room.filter(|room| rooms.contains(room) && ground.item.mode == generate::mode::GROUND) else { return true };
+            drop_spot::unblock_item(map, Some(room as usize), ground.item.pos);
+            self.deleted.push((Some(room), super::pickup::UNIT_ITEM, ground.item.guid));
+            ground.cancel_replenishment(&mut self.replenish_timers);
+            self.settled.remove(&ground.item.guid);
+            false
+        });
+        before - self.items.len()
     }
 
     /// Roll monster treasure and return the new ground item indices.

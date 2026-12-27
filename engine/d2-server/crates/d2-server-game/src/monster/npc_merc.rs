@@ -249,15 +249,39 @@ impl Ctx<'_> {
             reached += 1;
         }
         if reached > level {
-            if let Some(client) = self.u(owner).client {
-                self.st.combat.direct.push((client, crate::quest::npc_info(1, guid, &[(3, LEVEL_MESSAGE)])));
-            }
-            let skills_count = self.combat_rules().map_or(0, |rules| rules.skills.len() as i32);
-            self.apply_merc_level(merc, pet.kind, reached, new as i32, skills_count);
-            self.send_merc_packets(merc);
-            self.st.ai.sounds.insert(merc, (0x5B, Some(owner)));
-            self.dispatch_sorc_events(0xC, merc, skill_sor::Other::None, None);
+            self.reach_merc_level(owner, merc, pet.kind, reached, new as i32);
         }
+    }
+
+    fn reach_merc_level(&mut self, owner: UnitId, merc: UnitId, kind: i32, level: i32, experience: i32) {
+        if let Some(client) = self.u(owner).client {
+            self.st.combat.direct.push((client, crate::quest::npc_info(1, self.u(merc).guid, &[(3, LEVEL_MESSAGE)])));
+        }
+        let skills_count = self.combat_rules().map_or(0, |rules| rules.skills.len() as i32);
+        self.apply_merc_level(merc, kind, level, experience, skills_count);
+        self.send_merc_packets(merc);
+        self.st.ai.sounds.insert(merc, (0x5B, Some(owner)));
+        self.dispatch_sorc_events(0xC, merc, skill_sor::Other::None, None);
+    }
+
+    /// Gives the player's hireling this level with the experience it starts at.
+    pub(crate) fn set_hireling_level(&mut self, owner: UnitId, level: i32) -> Result<(), String> {
+        let merc = self.hireling_of(owner, false).ok_or("the player has no living hireling")?;
+        let highest = self.u(owner).stat(stat::LEVEL).min(self.st.rules.experience.max_level(0) - 1);
+        if !(1..=highest).contains(&level) {
+            return Err(format!("the hireling can have level 1 to {highest}"));
+        }
+        let guid = self.u(merc).guid;
+        let kind = self.st.combat.merc.pet_data.get(&(owner, guid)).ok_or("the hireling has no record")?.kind;
+        let row = self.st.combat.merc.tables.as_ref().and_then(|tables| tables.text(self.st.rules.expansion, kind, level));
+        let experience = base_experience(level, row.ok_or("the hireling has no row for this level")?.exp_per_lvl);
+        let old = self.u(merc).stat(stat::EXPERIENCE) as u32;
+        self.um(merc).set(stat::EXPERIENCE, experience);
+        if let Some(client) = self.u(owner).client {
+            self.st.combat.direct.push((client, merc_experience_packet(guid, old, experience as u32)));
+        }
+        self.reach_merc_level(owner, merc, kind, level, experience);
+        Ok(())
     }
 
     fn apply_merc_level(&mut self, unit: UnitId, kind: i32, level: i32, experience: i32, skills_count: i32) {
@@ -1004,6 +1028,18 @@ mod tests {
             experience: saved.experience, dead: saved.dead,
         };
         assert_eq!(area.plan_hireling(&reload, 0).unwrap().level, Some(2));
+    }
+
+    #[test]
+    fn a_given_hireling_level_brings_its_experience_and_its_attributes() {
+        let (mut area, merc) = award_area(7500);
+        assert!(area.with_ctx(|ctx| ctx.set_hireling_level(OWNER, 3)).is_err(), "not above its owner");
+        assert!(area.with_ctx(|ctx| ctx.set_hireling_level(OWNER, 0)).is_err());
+        area.with_ctx(|ctx| ctx.set_hireling_level(OWNER, 2)).unwrap();
+        let unit = &area.st.units[merc as usize];
+        assert_eq!((unit.stat(stat::LEVEL), unit.stat(stat::EXPERIENCE), unit.stat(stat::HITPOINTS)), (2, 7680, 57 << 8));
+        assert_eq!(area.merc_save_data(0).unwrap().experience, 7680);
+        assert_eq!(area.st.combat.direct[0], (0, merc_experience_packet(MERC_GUID, 7500, 7680)));
     }
 
     #[test]
