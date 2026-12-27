@@ -1273,6 +1273,7 @@ pub fn host_commands(commands: Vec<UnitCommand>) -> Vec<d2r_render::world_frame:
             ),
             parts: a.parts.shared(),
             color_shift: a.color_shift,
+            own_colours: a.own_colours,
             frozen: a.frozen,
             shattered: a.shattered,
         })

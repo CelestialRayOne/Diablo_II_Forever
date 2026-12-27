@@ -3491,7 +3491,7 @@ mod bench_unit_clock {
         let unit = WorldUnit {
             server_id: 200, generation: 1, monstats: "fallen1".into(), entity_path: "data/hd/character/enemy/fallen1.json".into(),
             ground_xz: [100., 200.], destination_xz: None, speed_xz: None, facing: Some(0.), monmode: 1, corpse_hidden: false,
-            mode_token: 0, skill: None, life: 1., hit_class: None, ghostly_mode: None, parts: None, color_shift: None,
+            mode_token: 0, skill: None, life: 1., hit_class: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None,
             frozen: false, shattered: false,
         };
         let key = unit.key().unwrap();
@@ -3572,7 +3572,7 @@ mod floorless_ground_tests {
             hit_class: None,
             ghostly_mode: None,
             parts: None,
-            color_shift: None,
+            color_shift: None, own_colours: None,
             frozen: false,
             shattered: false,
         }

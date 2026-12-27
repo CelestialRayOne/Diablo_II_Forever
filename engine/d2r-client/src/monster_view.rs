@@ -165,6 +165,7 @@ pub struct ActorInput {
     pub corpse_presentation: crate::monsters::CorpsePresentation,
     /// Server-confirmed body colour shift (108 freeze/cold/holywindcold, 104 poison, 73 revive).
     pub color_shift: Option<u32>,
+    pub own_colours: Option<u8>,
     /// Server-confirmed `freeze` (state 1).
     pub frozen: bool,
     /// Server-confirmed `shatter` (state 107).
@@ -283,6 +284,7 @@ impl ActorInput {
             mode: u.mode,
             corpse_presentation: u.corpse_presentation,
             color_shift: u.color_shift,
+            own_colours: u.own_colours,
             frozen: u.frozen,
             shattered: u.shattered,
             state_flags: u.state_flags,

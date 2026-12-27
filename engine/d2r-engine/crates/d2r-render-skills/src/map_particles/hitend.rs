@@ -1206,7 +1206,7 @@ mod tests {
         ] {
             assert!(store.set(server_key(9, id).unwrap(), ExternalUnit {
                 monstats: kind.into(), pos: [x, 0., 11.], facing: Some(0.), mode, clip_t: 0., life,
-                rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None,
+                rh: None, sh: None, ghostly_mode: None, parts: None, color_shift: None, own_colours: None,
             }));
         }
         let run = |observe: bool| {

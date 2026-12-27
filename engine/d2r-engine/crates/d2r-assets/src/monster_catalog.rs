@@ -246,6 +246,10 @@ pub struct MonsterEntry {
     /// Installed `monstats.txt` base resistances per difficulty (`[Normal, Nightmare, Hell]`)
     /// in `[Fire, Cold, Lightning, Poison, Physical, Magic]` order matching `ui.json` `strScaryMonDesc1..=6`.
     pub resists: [[i16; 6]; 3],
+    /// Monstats2 `Utrans` per difficulty: the fixed colours of the class (0 none).
+    pub utrans: [u8; 3],
+    /// Monstats2 `noUniqueShift`: uniques of the class keep its own colours.
+    pub no_unique_shift: bool,
 }
 
 /// Compute 6-bit monster immunity mask (bit 0 Fire, 1 Cold, 2 Lightning, 3 Poison,
@@ -326,6 +330,8 @@ pub struct SuperUniqueEntry {
     pub class_id: String,
     /// The class whose `Id` is `class_id` (case-insensitive); `None` when no monstats row has it.
     pub class: Option<MonsterClassId>,
+    /// `Utrans` per difficulty (0 none).
+    pub utrans: [u8; 3],
 }
 
 /// File access the catalog needs: read a storage file, and whether the storage index holds a path.
@@ -425,6 +431,8 @@ impl MonsterCatalog {
             .collect();
         let hc_col = if monstats.has("*hcIdx") { "*hcIdx" } else { "hcIdx" };
 
+        let utrans = |t: &Tsv, r| ["Utrans", "Utrans(N)", "Utrans(H)"].map(|c| t.get(r, c).trim().parse().unwrap_or(0));
+
         let mut entries = Vec::new();
         let mut by_class = HashMap::new();
         let mut by_id = HashMap::new();
@@ -501,6 +509,8 @@ impl MonsterCatalog {
                 prime_evil: get("primeevil").trim() == "1",
                 description: lookup(&strings, &get("DescStr")).1.filter(|text| !text.trim().is_empty()),
                 resists,
+                utrans: monstats2_row.map_or([0; 3], |i| utrans(&monstats2, &monstats2.rows[i])),
+                no_unique_shift: monstats2_row.is_some_and(|i| monstats2.get(&monstats2.rows[i], "noUniqueShift").trim() == "1"),
                 id,
             };
             by_class.insert(class, entries.len());
@@ -527,7 +537,7 @@ impl MonsterCatalog {
             let class_id = get("Class");
             let class = by_id.get(&class_id.to_ascii_lowercase()).map(|&i: &usize| entries[i].class);
             by_superunique.insert(id, superuniques.len());
-            superuniques.push(SuperUniqueEntry { id, row, key: get("Superunique"), name_key, name, name_file, class_id, class });
+            superuniques.push(SuperUniqueEntry { id, row, key: get("Superunique"), name_key, name, name_file, class_id, class, utrans: utrans(&superunique_table, cells) });
         }
         let atoi = |v: &str| v.trim().parse::<i64>().unwrap_or(0);
         let assign_stats = stat_table
@@ -566,6 +576,24 @@ impl MonsterCatalog {
         Some(parts::PartSelection::resolve(e.component_codes.as_ref()?, choices, &e.base_id, act))
     }
 
+    /// The colours of one monster when they are not those of its class (0x140099353): below 8 an entry of its own
+    /// variant table, from 8 on entry `selector - 8` of `randtransforms.json`. A unique without fixed colours rolls
+    /// them from its id and name (0x1400f9190). 255 follows the owner of a summon, which is not read here.
+    pub fn own_colours(&self, class: MonsterClassId, superunique: Option<u16>, unique: bool, difficulty: usize, id: u32, name_seed: u16) -> Option<u8> {
+        const PLAIN: u8 = 2;
+        let entry = self.resolve(class).ok()?;
+        let named = superunique.and_then(|id| self.superunique(id)).map_or(0, |row| row.utrans[difficulty.min(2)]);
+        let selector = match (named, entry.utrans[difficulty.min(2)]) {
+            (0, 0) if unique && !entry.no_unique_shift => {
+                let roll = id.wrapping_add(name_seed.into()).wrapping_mul(0x6ac6_90c5).wrapping_add(666);
+                (roll % 30) as u8 + 9
+            }
+            (0, 0 | 255) => return None,
+            (0, fixed) => fixed,
+            (named, _) => named,
+        };
+        Some(if selector < 30 { selector } else { PLAIN })
+    }
     /// superuniques.txt row of a superunique id (the `hcIdx` cell); `None` for an id no row has.
     pub fn superunique(&self, id: u16) -> Option<&SuperUniqueEntry> {
         self.by_superunique.get(&id).map(|&i| &self.superuniques[i])
@@ -796,6 +824,31 @@ mod tests {
         assert_eq!(c.resolve_wire(9).unwrap().row, 10);
         assert_eq!(c.resolve_wire(10), Err(Unresolved::NoSuchClass(MonsterClassId(10))));
         assert_eq!(c.resolve_wire(u32::MAX), Err(Unresolved::NoSuchClass(MonsterClassId(u32::MAX))));
+    }
+
+    #[test]
+    fn uniques_take_their_own_colours() {
+        let mut f = fake();
+        let table = "Id\tUtrans\tUtrans(N)\tUtrans(H)\tnoUniqueShift\r\n\
+            skeleton1\t\t\t\t\r\n\
+            skeleton2\t255\t255\t\t1\r\n\
+            hellbovine\t2\t5\t40\t\r\n";
+        f.files.insert(MONSTATS2, table.as_bytes().to_vec());
+        let named = "Superunique\tName\tClass\thcIdx\tUtrans\tUtrans(N)\tUtrans(H)\r\n\
+            Bonebreak\tBonebreak\tskeleton1\t0\t9\t9\t\r\n";
+        f.files.insert(SUPERUNIQUES, named.as_bytes().to_vec());
+        let c = MonsterCatalog::load(&f, DEFAULT_LANGUAGE);
+        let class = |id: &str| c.by_id(id).unwrap().class;
+        let own = |id: &str, su, unique, difficulty| c.own_colours(class(id), su, unique, difficulty, 1, 7);
+        let rolled = (8u32.wrapping_mul(0x6ac6_90c5).wrapping_add(666) % 30) as u8 + 9;
+        let rolled = if rolled < 30 { rolled } else { 2 };
+        assert_eq!(own("skeleton1", None, false, 0), None, "an ordinary monster has its class's");
+        assert_eq!(own("skeleton1", None, true, 0), Some(rolled));
+        assert_eq!([0, 1, 2].map(|d| own("skeleton1", Some(0), true, d)), [Some(9), Some(9), Some(rolled)]);
+        assert_eq!([0, 1, 2].map(|d| own("hellbovine", None, false, d)), [Some(2), Some(5), Some(2)], "fixed, whatever the rank");
+        assert_eq!([0, 2].map(|d| own("skeleton2", None, true, d)), [None, None], "a summon's colours, and noUniqueShift");
+        let faces: std::collections::BTreeSet<_> = (0..2000).filter_map(|id| c.own_colours(class("skeleton1"), None, true, 0, id, 0)).collect();
+        assert_eq!(faces, std::iter::once(2).chain(9..30).collect());
     }
 
     #[test]

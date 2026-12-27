@@ -240,7 +240,7 @@ fn mod_m3d_stills() -> Result<(), String> {
             hit_class: None,
             ghostly_mode: None,
             parts: None,
-            color_shift: None,
+            color_shift: None, own_colours: None,
             frozen: false,
             shattered: false,
         };

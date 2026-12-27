@@ -204,7 +204,27 @@ pub(crate) fn variant_rows(table: &Value, trans_lvl: i32, enabled: bool) -> Resu
     if !enabled {
         return Ok(None);
     }
-    let index = variant_entry(trans_lvl);
+    entry_rows(table, variant_entry(trans_lvl))
+}
+
+/// The colours a single monster can have instead of its class's, by selector
+/// (`MonsterCatalog::own_colours`): its own table below 8, then `randtransforms.json` with one block for all channels.
+/// An entry that changes nothing is left out.
+pub(crate) fn own_rows(table: &Value, random: &Value) -> Result<std::collections::BTreeMap<u8, VariantRows>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for selector in 0..8 {
+        if let Some(rows) = entry_rows(table, usize::from(selector))? {
+            out.insert(selector, rows);
+        }
+    }
+    for (selector, transform) in (8..30).zip(random["transforms"].as_array().into_iter().flatten()) {
+        let rows = pack_channels(&[transform.clone(), transform.clone(), transform.clone()]).map_err(|e| format!("randtransforms {selector}: {e}"))?;
+        out.insert(selector, rows);
+    }
+    Ok(out)
+}
+
+fn entry_rows(table: &Value, index: usize) -> Result<Option<VariantRows>, String> {
     let Some(entry) = table["entries"].get(index) else { return Ok(None) };
     let list = entry["transforms"].as_array().ok_or_else(|| format!("entry {index}: missing transforms"))?;
     let rows = pack_channels(list).map_err(|e| format!("entry {index}: {e}"))?;
@@ -857,6 +877,25 @@ mod gpu {
 mod tests {
     use super::*;
     const STATES: &str = "state\tid\tgroup\tcolorpri\tcolorshift\tlight-r\nfreeze\t1\t\t100\t108\t150\npoison\t2\t\t95\t104\t128\ncold\t11\t\t100\t108\t150\nshatter\t12\t\t\t\t\n";
+
+    /// A unit's selector takes the monster's own table below 8 and the shared one, on every channel, from 8 on.
+    #[test]
+    fn a_unit_can_have_its_own_colours() {
+        let block = |v: f32| {
+            let mut row = serde_json::Map::new();
+            for (i, name) in TRANSFORM_FIELDS.iter().enumerate() {
+                row.insert((*name).into(), serde_json::json!({"x": if i == 0 { v } else { 0.0 }, "y": 0.0, "z": 0.0, "w": if i == 0 { 1.0 } else { 0.0 }}));
+            }
+            Value::Object(row)
+        };
+        let table = serde_json::json!({"entries": [{"transforms": [block(0.0), block(0.0), block(0.0)]}, {"transforms": [block(1.0), block(2.0), block(3.0)]}]});
+        let random = serde_json::json!({"transforms": (0..30).map(|i| block(10.0 + i as f32)).collect::<Vec<_>>()});
+        let rows = own_rows(&table, &random).unwrap();
+        let first = |selector: u8| [0, 1, 2].map(|c| f32::from_le_bytes(rows[&selector][c * BLOCK_BYTES..][..4].try_into().unwrap()));
+        assert_eq!(first(1), [1.0, 2.0, 3.0]);
+        assert_eq!((first(8), first(29)), ([10.0; 3], [31.0; 3]));
+        assert_eq!(rows.keys().copied().collect::<Vec<_>>(), std::iter::once(1).chain(8..30).collect::<Vec<u8>>(), "an entry without change is left out");
+    }
 
     /// order3: the highest colorpri among the active colour states wins; poison and cold go at death, freeze stays.
     #[test]
