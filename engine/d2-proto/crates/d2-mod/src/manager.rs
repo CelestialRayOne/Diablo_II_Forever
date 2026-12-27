@@ -206,7 +206,7 @@ impl ModManager {
             let mut manifest = ModManifest::load_from_file(&manifest_path)?;
             manifest.enabled = chosen.enabled.get(&manifest.id).copied().unwrap_or(manifest.enabled);
             manifest.load_order = chosen.load_order.get(&manifest.id).copied().unwrap_or(manifest.load_order);
-            if self.should_skip_client_only(&manifest) {
+            if self.should_skip_client_only(&manifest, &dir) {
                 self.logger.log(
                     &manifest.id,
                     LogLevel::Info,
@@ -220,11 +220,13 @@ impl ModManager {
         Ok(discovered)
     }
 
-    fn should_skip_client_only(&self, manifest: &ModManifest) -> bool {
+    fn should_skip_client_only(&self, manifest: &ModManifest, dir: &Path) -> bool {
         if !self.server_mode {
             return false;
         }
-        if !manifest.has_server_content() {
+        // Settings change the rules, so a mod may consist of them alone.
+        let settings = !manifest.is_client_only() && d2_tables::settings::config_dir(dir).is_dir();
+        if !manifest.has_server_content() && !settings {
             return true;
         }
         // If a manifest only declares an unregistered built-in plugin (for example a client-side
@@ -927,15 +929,15 @@ mod tests {
             std::fs::write(root.join(id).join("mod.toml"), format!("id = '{id}'\nname = '{id}'\n{more}")).unwrap();
         };
         write("big", "dependencies = ['part']\n");
-        write("part", "");
-        write("other", "");
+        write("part", "side = 'server'\n");
+        write("other", "side = 'server'\n");
         let enabled = |m: &mut ModManager| {
             m.discover_dir(&root).unwrap();
             let mut on: Vec<_> = m.enable_all().unwrap().iter().map(|id| id.as_str().to_owned()).collect();
             on.sort();
             on
         };
-        assert_eq!(enabled(&mut manager(true)).len(), 3);
+        assert_eq!(enabled(&mut manager(true)), ["other", "part"], "the third has nothing for the server");
         let config = d2_tables::settings::config_dir(&root.join("big"));
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join("d2rloader.toml"), "[d2rloader.advanced]\nsuppress_global_extensions = true\n").unwrap();
