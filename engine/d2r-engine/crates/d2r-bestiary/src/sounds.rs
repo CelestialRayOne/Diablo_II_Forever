@@ -145,7 +145,7 @@ pub fn index_links(t: &mut Tables) {
     // skills.txt / missiles.txt cells that name a sounds.txt row (cast, travel, hit sounds): linked by a table
     for tsv in [&t.skills, &t.missiles] {
         for row in &tsv.rows {
-            for v in row.iter().filter(|v| !v.is_empty() && t.sound_index.contains_key(v.as_str())) {
+            for v in row.iter().filter(|v| !v.is_empty() && t.sound_index.contains_key(*v)) {
                 linked.insert(v.to_ascii_lowercase());
                 for e in variants(t, v) {
                     linked.insert(e.play.to_ascii_lowercase());

@@ -803,7 +803,7 @@ impl ItemRig {
 
     fn from_graph(src: &mut dyn AssetSource, model: &str, skeleton: Arc<d2r_assets::skeleton::Skeleton>, meshes: Arc<[RigMesh]>, class: WeaponClass, state_machine: &str) -> std::result::Result<Self, String> {
         let mut bundles = BTreeMap::new();
-        let sm: Value = serde_json::from_slice(src.read(state_machine).map_err(|e| e.to_string())?.bytes()).map_err(|x| format!("{state_machine}: {x}"))?;
+        let sm: Value = serde_json::from_slice(src.read(state_machine).map_err(|e| e.to_string())?.bytes()).map(crate::skill_identity::drawn_states).map_err(|x| format!("{state_machine}: {x}"))?;
         let mut by_state = BTreeMap::new();
         let mut state_names = BTreeMap::new();
         let mut clips = BTreeMap::new();

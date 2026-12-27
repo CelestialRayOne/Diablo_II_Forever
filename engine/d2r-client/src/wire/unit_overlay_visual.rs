@@ -272,7 +272,7 @@ pub fn state_commands(
                     // shares `convictionfront` (120) with caster state 28 and needs its own draw.
                     let owned_by_confirmed_aura = *state != 29
                         && super::state_cues::confirmed_auras::installed()
-                            .map_or(true, |t| t.skill(*state).is_some());
+                            .map_or(true, |t| t.drawn(*state).is_some());
                     if owned_by_confirmed_aura && super::state_cues::confirmed_auras::on() {
                         return matches!(owner, OverlayRecipient::Local { .. } | OverlayRecipient::Monster { .. });
                     }
@@ -282,7 +282,7 @@ pub fn state_commands(
                 }
                 // Meditation (state 48, `114 meditationfront`): `meditation` owns `Local` and the local
                 // player's current hireling; `HOLDS` draws it on `OtherPlayer` and on non-hireling summons.
-                if id == 114 {
+                if id == 114 && *state == 48 {
                     return match owner {
                         OverlayRecipient::Local { .. } => true,
                         OverlayRecipient::Monster { id: monster_id, .. } => is_local_hireling(monster_id),
@@ -312,7 +312,7 @@ pub fn state_commands(
                 }
                 // The local Druid plays `wolf_into` (198) and `bear_into` (200) via `druid::Morph`
                 // on cast; remote Druids and non-Druid Beast/Wolfhowl users use `OVERLAY_ASSETS` here.
-                world.hud.class == Some(5) && matches!(id, 198 | 200) && std::env::var("D2R_MORPH").map_or(true, |v| v.trim() != "0")
+                world.hud.class == Some(5) && matches!(*state, 139 | 140) && matches!(id, 198 | 200) && std::env::var("D2R_MORPH").map_or(true, |v| v.trim() != "0")
             };
             let mut out = Vec::new();
             if let Some(asset) = cast_asset.filter(|asset| !owned_elsewhere(asset.id)) {

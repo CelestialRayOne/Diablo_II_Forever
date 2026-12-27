@@ -1655,7 +1655,7 @@ impl Ctx<'_> {
     }
 
     /// Fire at the stored or next target with the Strafe damage bonus. If arrows remain, advance
-    /// by GUID and restart the animation at `param[4]` percent.
+    /// by GUID and restart the animation at the percentage of the fifth parameter, in Resurrected of the sixth.
     fn strafe_continue(&mut self, player: UnitId, skill_id: i32, level: i32) {
         let row = self.skill_row(skill_id);
         let radius = self.skill_calc_value(player, row.aurarangecalc, skill_id, level);
@@ -1694,7 +1694,7 @@ impl Ctx<'_> {
         if let Some(next) = self.find_next_unit_in_area(player, (0, 0), radius, after).0 {
             let (kind, guid) = (self.u(next).kind as i32, self.u(next).guid as i32);
             self.set_skill_params(player, [left, kind, guid]);
-            self.setup_anim_events_from_percent(player, row.param[4]);
+            self.setup_anim_events_from_percent(player, row.param[4 + usize::from(self.uses_d2r34_skill(&row))]);
         }
     }
 

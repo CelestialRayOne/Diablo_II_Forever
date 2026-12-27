@@ -1,11 +1,12 @@
 //! pCltDoFunc 1, 19, 5, 8, 20, 50, 6, 9, 4, 11, 52: the client missile do functions that fly, scatter or trail child missiles.
 use super::{missile_layers, straight_units, Bound, Ctx, GenericPlan, Launch, Layer, MissDo, PlanGuard, Registry, Row};
-use crate::map_particles::cast::{aim_q12, hd_missile, int, q16_world, step_q16, stored_vel, MissilePlan, OrbTick, SPIRAL_FIRST_INDEX};
+use crate::map_particles::cast::{aim_q12, int, q16_world, step_q16, stored_vel, MissilePlan, OrbTick, SPIRAL_FIRST_INDEX};
 use crate::map_particles::castapi::chargedbolt::{world_cell, Seed, PATH_HIGH_SEED};
 use crate::map_particles::castapi::druid::cell_children;
 use crate::map_particles::castapi::meteor::MeteorFall;
 use crate::map_particles::castapi::{CastInput, EffectMotion, EffectUnit, Fixed};
 use crate::map_particles::diablo::{ring_dir, CLASSIC_HZ, RING_X, RING_Y};
+use crate::classfx::blessed_hammer::spiral_track;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -68,11 +69,7 @@ pub(super) fn resolved(cx: &Ctx, row: &Row) -> Result<Row, String> {
 /// The program of a sub-missile row: a flight when it has a velocity, else a standing unit; `None` for dead-end null or unmapped rows.
 fn child_plan(cx: &Ctx, name: &str) -> Result<Option<MissilePlan>, String> {
     let row = cx.tables.missile(name)?;
-    match super::create::child_row_plan(cx, row, None) {
-        Ok(plan) => Ok(plan),
-        Err(e) if hd_missile(&cx.tables.map, name).is_none() && e.contains(" has no entry for ") => Ok(None),
-        Err(e) => Err(e),
-    }
+    super::create::child_row_plan(cx, row, None)
 }
 
 /// skills.txt fallbacks of the pCltDoFunc 50 interval (`calc4`) and aura range (`aurarangecalc`), each at least 1.
@@ -169,7 +166,7 @@ fn place_at(own: &MissilePlan, cast: &CastInput, anchor: [f32; 3], dir: [f32; 3]
         if own.accel != 0 {
             return own.table_units(anchor, dir, Vec::new(), cast.release.time.max(0.0) + delay_s, own.range_s(), None);
         }
-        return straight_units(own, cast, &Launch { index: 0, anchor, dir, delay_s });
+        return straight_units(own, cast, &Launch { index: 0, anchor, dir, delay_s, spiral: false });
     }
     let mut unit = EffectUnit::ground(own, cast, anchor, delay_s, own.range_s());
     unit.motion = Arc::new(Fixed { dir });
@@ -177,7 +174,23 @@ fn place_at(own: &MissilePlan, cast: &CastInput, anchor: [f32; 3], dir: [f32; 3]
 }
 
 fn place(own: &MissilePlan, cast: &CastInput, launch: &Launch) -> Vec<EffectUnit> {
+    if launch.spiral && own.vel > 0 {
+        return spiral_units(own, cast, launch);
+    }
     place_at(own, cast, launch.anchor, launch.dir, launch.delay_s)
+}
+
+/// The flight of `own` out along the spiral of Blessed Hammer, to its end when the Range is longer.
+pub(super) fn spiral_units(own: &MissilePlan, cast: &CastInput, launch: &Launch) -> Vec<EffectUnit> {
+    let track = spiral_track(start_q16(launch.anchor), stored_vel(own.vel), own.accel as i64, (own.vel as i64) << 8, own.range_frames as i32);
+    let first = track.get(1).map_or(dir_q12(launch.dir), |next| [0, 1].map(|axis| next[axis] - track[0][axis]));
+    let ticks: Vec<OrbTick> = track.windows(2).map(|w| {
+        let step = [0, 1].map(|axis| (w[1][axis] - w[0][axis]) as f64);
+        let length = step[0].hypot(step[1]).max(1.0);
+        OrbTick { before: w[0], after: w[1], initial: first, direction: step.map(|v| (v / length * 4096.0) as i64) }
+    }).collect();
+    let life_s = ticks.len() as f32 / CLASSIC_HZ;
+    own.table_units(launch.anchor, launch.dir, ticks, cast.release.time.max(0.0) + launch.delay_s, life_s, None)
 }
 
 fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -249,7 +262,7 @@ impl Frame<'_> {
 
     /// Children created on frame `frame` at `anchor` heading `dir`.
     fn child_at(&self, name: &str, frame: usize, anchor: [f32; 3], dir: [f32; 3]) -> Result<Vec<EffectUnit>, String> {
-        self.child(name, &Launch { index: frame, anchor, dir, delay_s: self.launch.delay_s + frame as f32 / CLASSIC_HZ })
+        self.child(name, &Launch { index: frame, anchor, dir, delay_s: self.launch.delay_s + frame as f32 / CLASSIC_HZ, spiral: false })
     }
 
     fn frames(&self) -> usize {
@@ -278,7 +291,9 @@ impl Frame<'_> {
         let mut out = place(self.own, self.cast, self.launch);
         let interval = self.p.clt[0].max(1) as usize;
         let mut index = SPIRAL_FIRST_INDEX;
-        for frame in (0..self.frames()).filter(|f| f % interval == 0) {
+        // A spiral can end before the Range does.
+        let frames = out.first().map_or(self.frames(), |u| self.frames().min((u.life_s * CLASSIC_HZ).round() as usize));
+        for frame in (0..frames).filter(|f| f % interval == 0) {
             let moved = out.first().map_or([0.0; 3], |u| u.motion.path(frame as f32 / CLASSIC_HZ).0);
             out.extend(self.child_at(sub, frame, add(self.launch.anchor, moved), ring_dir(index))?);
             index = (index as i32 + self.p.clt[1]).rem_euclid(RING_X.len() as i32) as usize;
@@ -880,6 +895,6 @@ mod tests {
         assert!(wall_units.iter().all(EffectUnit::is_visible));
         assert!(wall_units.iter().any(|u| u.program == "fx/spark"));
 
-        assert_eq!(super::super::plan(&read, 944, 1).unwrap_err(), "data/hd/missiles/death_sentry.json: no program");
+        assert_eq!(super::super::plan(&read, 944, 1).unwrap_err(), "data/hd/missiles/null.json: no program");
     }
 }

@@ -153,10 +153,16 @@ pub struct WeaponRows {
     fillers: HashMap<String, FillerKind>,
     /// misc.txt code -> use description
     spell_descs: HashMap<String, SpellDesc>,
+    /// The `levelreq` of the misc items that have one.
+    misc_levels: HashMap<String, i64>,
     /// lower-case charstats class -> (HealthPotionPercent, ManaPotionPercent)
     potion_percent: HashMap<String, (i64, i64)>,
     strings: HashMap<String, String>,
     anim: Option<AnimData>,
+    /// Items whose level the tables keep to themselves (`ShowLevel` 0 beside rows that show it).
+    no_level: HashSet<String>,
+    /// Items whose unique has no base type line (`SkipName`).
+    skip_name: HashSet<String>,
 }
 
 /// itemtypes code -> every code it is (itself, `Equiv1`, `Equiv2`, recursively).
@@ -278,11 +284,43 @@ impl WeaponRows {
                 (!c.is_empty()).then_some((c, kind))
             })
             .collect();
+        let shown = Self::flagged([&w, &a, &m], "ShowLevel", true);
+        let no_level = if shown.is_empty() { shown } else { Self::flagged([&w, &a, &m], "ShowLevel", false) };
+        let skip_name = Self::flagged([&w, &a, &m], "SkipName", true);
         let mut spell_descs = Self::parse_spell_descs(&m).unwrap_or_default();
         for table in [weapons_txt, armor] {
             spell_descs.extend(Self::parse_spell_descs(&Tsv::parse(table)).unwrap_or_default());
         }
-        Some(Self { weapons, kicks, fillers, spell_descs, potion_percent: HashMap::new(), strings: HashMap::new(), anim: None })
+        let misc_levels = Self::parse_misc_levels(&m).unwrap_or_default();
+        Some(Self { weapons, kicks, fillers, spell_descs, misc_levels, potion_percent: HashMap::new(), strings: HashMap::new(), anim: None, no_level, skip_name })
+    }
+
+    /// The codes of the rows whose `column` is set, or is not.
+    fn flagged(tables: [&Tsv; 3], column: &str, set: bool) -> HashSet<String> {
+        let codes = |t: &Tsv| {
+            let (code, at) = (t.col("code")?, t.col(column)?);
+            let cell = |row: &Vec<String>, i: usize| row.get(i).map_or("", |s| s.trim()).to_owned();
+            Some(t.rows.iter().filter(|row| !matches!(cell(row, at).as_str(), "" | "0") == set).map(|row| cell(row, code)).filter(|code| !code.is_empty()).collect::<Vec<_>>())
+        };
+        tables.into_iter().filter_map(codes).flatten().collect()
+    }
+
+    pub fn hides_level(&self, hover: &ItemHover) -> bool {
+        [&hover.base_code, &hover.armor_base_code].into_iter().flatten().any(|code| self.no_level.contains(code.as_str()))
+    }
+
+    pub fn skips_base_name(&self, hover: &ItemHover) -> bool {
+        [&hover.base_code, &hover.armor_base_code].into_iter().flatten().any(|code| self.skip_name.contains(code.as_str()))
+    }
+
+    fn parse_misc_levels(m: &Tsv) -> Option<HashMap<String, i64>> {
+        let (code, level) = (m.col("code")?, m.col("levelreq")?);
+        Some(m.rows.iter().filter_map(|row| Some((row.get(code)?.trim().to_owned(), row.get(level)?.trim().parse().ok().filter(|&level| level > 0)?))).collect())
+    }
+
+    /// The level a misc item asks for by its table row alone.
+    pub fn misc_level(&self, code: &str) -> Option<i64> {
+        self.misc_levels.get(code.trim()).copied()
     }
 
     pub fn is_crossbow(&self, code: &str) -> bool {
@@ -527,5 +565,22 @@ mod tests {
         assert_eq!(line("xb1").as_deref(), Some("ÿc4Reload Time: 2.88, 100%"));
         assert_eq!(line("xb2").as_deref(), Some("Right Click to Open 288"));
         assert_eq!(line("xb3"), None);
+    }
+
+    #[test]
+    fn misc_items_ask_for_the_level_of_their_row() {
+        let levels = WeaponRows::parse_misc_levels(&Tsv::parse(b"code\tlevelreq\nr01\t11\nkey\t0\nbox\t\n")).unwrap();
+        assert_eq!(levels, HashMap::from([("r01".to_owned(), 11)]));
+    }
+
+    #[test]
+    fn the_tables_name_the_items_without_a_level_or_a_base_line() {
+        let types = b"ItemType\tCode\tEquiv1\tEquiv2\nMisc\tmisc\t\t\n";
+        let rows = |misc: &[u8]| WeaponRows::parse(b"name\ttype\ttype2\tcode\tspeed\twclass\n", b"code\ttype\ttype2\tmindam\tmaxdam\n", misc, types).unwrap();
+        let item = |code: &str| ItemHover { base_code: Some(code.into()), ..Default::default() };
+        let some = rows(b"code\ttype\ttype2\tShowLevel\tSkipName\nast\t\t\t0\t1\nhp1\t\t\t2\t\n");
+        assert_eq!(["ast", "hp1"].map(|code| (some.hides_level(&item(code)), some.skips_base_name(&item(code)))), [(true, true), (false, false)]);
+        let retail = rows(b"code\ttype\ttype2\tShowLevel\nast\t\t\t0\nhp1\t\t\t0\n");
+        assert!(!retail.hides_level(&item("ast")), "tables that show no level at all leave it to the option");
     }
 }

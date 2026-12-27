@@ -30,7 +30,7 @@ pub const CLIENT: Host = Host {
 #[cfg_attr(not(test), allow(dead_code))] // Used by the coverage test.
 pub const OPTION_IDS: &[&str] = &[
     // Audio page
-    "audio.sound", "audio.music", "audio.npc_speech", "audio.advanced_preset",
+    "audio.sound", "audio.music", "audio.npc_speech", "audio.verb_disable", "audio.advanced_preset",
     // the Advanced sliders, three per category (one per preset)
     "audio.advanced_vo_1", "audio.advanced_vo_2", "audio.advanced_vo_3", "audio.advanced_sfx_1",
     "audio.advanced_sfx_2", "audio.advanced_sfx_3", "audio.advanced_ui_1", "audio.advanced_ui_2",
@@ -129,7 +129,7 @@ pub fn option(id: &str) -> Support {
     match id {
         id if (id.starts_with("audio.") && id != "audio.npc_speech" || id == "viewer.audio" || id == "viewer.audio_compressor")
             && !super::switch_on(super::SOUND_ENV) => NotYet("switched off (D2R_CLIENT_SOUND=0)"),
-        "audio.sound" | "audio.music" | "audio.npc_speech" | "audio.advanced_preset" => Applies,
+        "audio.sound" | "audio.music" | "audio.npc_speech" | "audio.verb_disable" | "audio.advanced_preset" => Applies,
         id if id.starts_with("audio.advanced_") => Applies,
         "viewer.audio" | "viewer.audio_compressor" => Applies,
         id if WORLD_LIVE.contains(&id) || id == "video:vram" => live_row(true),

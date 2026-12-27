@@ -271,6 +271,8 @@ pub struct DirectSession {
     legacy: PathBuf,
     uber: Mutex<Option<Arc<Uber>>>,
     uber_init: Mutex<()>,
+    /// When a bind last asked for the shaders.
+    uber_used: Mutex<std::time::Instant>,
     files: Mutex<HashMap<String, Arc<[u8]>>>,
     models: Mutex<HashMap<String, Arc<Vec<mesh::Part>>>>,
     tangents: Mutex<HashMap<String, Arc<Vec<Vec<u8>>>>>,
@@ -324,6 +326,7 @@ impl DirectSession {
             legacy: legacy.to_path_buf(),
             uber: Mutex::new(Some(uber)),
             uber_init: Mutex::new(()),
+            uber_used: Mutex::new(std::time::Instant::now()),
             files: Mutex::new(HashMap::new()),
             models: Mutex::new(HashMap::new()),
             tangents: Mutex::new(HashMap::new()),
@@ -332,6 +335,7 @@ impl DirectSession {
     }
 
     fn uber(&self) -> Result<Arc<Uber>> {
+        *lock(&self.uber_used) = std::time::Instant::now();
         get_or_init_single_flight(&self.uber, &self.uber_init, || Self::load_uber(&self.legacy))
     }
 
@@ -360,6 +364,18 @@ impl DirectSession {
             t.shrink_to_fit();
         }
         freed
+    }
+
+    /// [`Self::release_idle`] once no bind asked for the shaders for `idle`. The release after the start happens
+    /// once, and an effect bound later loaded all of them again for the rest of the session.
+    pub fn release_unused(&self, idle: std::time::Duration) -> usize {
+        if lock(&self.uber).is_none() || lock(&self.uber_used).elapsed() < idle { 0 } else { self.release_idle() }
+    }
+
+    /// [`Self::release_unused`] of the process-wide shared session, if there is one.
+    pub fn release_shared_unused(idle: std::time::Duration) -> usize {
+        let session = lock(&SHARED_SESSION).as_ref().map(|(_, _, s)| Arc::clone(s));
+        session.map_or(0, |s| s.release_unused(idle))
     }
 
     /// Release idle caches on the process-wide shared `DirectSession`, if initialized.
@@ -1598,6 +1614,25 @@ pub fn parse_particle_texture(bytes: &[u8], mode: DirectTexMode) -> Result<Parse
 mod tests {
     use super::*;
 
+    #[test]
+    fn shaders_leave_once_no_bind_asks_for_them() {
+        let session = DirectSession {
+            legacy: PathBuf::new(),
+            uber: Mutex::new(Some(Arc::default())),
+            uber_init: Mutex::new(()),
+            uber_used: Mutex::new(std::time::Instant::now()),
+            files: Mutex::new(HashMap::new()),
+            models: Mutex::new(HashMap::new()),
+            tangents: Mutex::new(HashMap::new()),
+            tex_meta: Mutex::new(HashMap::new()),
+        };
+        session.uber().unwrap();
+        assert_eq!(session.release_unused(std::time::Duration::from_secs(60)), 0, "just used");
+        assert!(lock(&session.uber).is_some());
+        assert!(session.release_unused(std::time::Duration::ZERO) > 0 && lock(&session.uber).is_none());
+        assert_eq!(session.release_unused(std::time::Duration::ZERO), 0, "nothing left");
+    }
+
     fn synthetic_texture(tag: u16, width: u32, height: u32, mips: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&0x2845443cu32.to_le_bytes());
@@ -1766,6 +1801,7 @@ mod tests {
             legacy: PathBuf::new(),
             uber: Mutex::new(None),
             uber_init: Mutex::new(()),
+            uber_used: Mutex::new(std::time::Instant::now()),
             files: Mutex::new(HashMap::new()),
             models: Mutex::new(HashMap::new()),
             tangents: Mutex::new(HashMap::new()),

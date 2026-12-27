@@ -36,9 +36,9 @@ use structured_zstd::encoding::{CompressionLevel, compress_slice_to_vec};
 pub const BUNDLE_ENV: &str = "D2R_TRANSLATED_BUNDLE";
 /// Kill-switch: `D2R_SHADER_MEM_CACHE=0` disables the in-memory decoded shader cache.
 pub const MEM_CACHE_ENV: &str = "D2R_SHADER_MEM_CACHE";
-/// Byte budget in MiB for the in-memory decoded shader cache (default 256; 0 disables).
+/// Byte budget in MiB for the in-memory decoded shader cache (default 32: the source is a local file, a miss costs one unpack; 0 disables).
 pub const MEM_CACHE_MB_ENV: &str = "D2R_SHADER_MEM_CACHE_MB";
-const DEFAULT_MEM_CACHE_MB: usize = 256;
+const DEFAULT_MEM_CACHE_MB: usize = 32;
 
 pub const DATA_FILE: &str = "bundle.bin";
 pub const INDEX_FILE: &str = "bundle.idx";
@@ -941,13 +941,13 @@ mod tests {
 
     #[test]
     fn mem_cache_opt_out_and_env_parsing() {
-        assert_eq!(parse_mem_cache_budget_bytes(None, None), 256 * 1024 * 1024);
-        assert_eq!(parse_mem_cache_budget_bytes(Some(OsStr::new("1")), None), 256 * 1024 * 1024);
+        assert_eq!(parse_mem_cache_budget_bytes(None, None), 32 * 1024 * 1024);
+        assert_eq!(parse_mem_cache_budget_bytes(Some(OsStr::new("1")), None), 32 * 1024 * 1024);
         assert_eq!(parse_mem_cache_budget_bytes(Some(OsStr::new("0")), None), 0);
         assert_eq!(parse_mem_cache_budget_bytes(Some(OsStr::new(" 0 ")), Some(OsStr::new("512"))), 0);
         assert_eq!(parse_mem_cache_budget_bytes(None, Some(OsStr::new("0"))), 0);
         assert_eq!(parse_mem_cache_budget_bytes(None, Some(OsStr::new("64"))), 64 * 1024 * 1024);
-        assert_eq!(parse_mem_cache_budget_bytes(None, Some(OsStr::new("invalid"))), 256 * 1024 * 1024);
+        assert_eq!(parse_mem_cache_budget_bytes(None, Some(OsStr::new("invalid"))), 32 * 1024 * 1024);
 
         let dir = scratch("mem-opt-out");
         let k = key_hex(4242);

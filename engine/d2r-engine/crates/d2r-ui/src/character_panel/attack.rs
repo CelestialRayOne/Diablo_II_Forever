@@ -13,7 +13,7 @@
 //! - The skill block always draws the skill's `str alt` name (falling back to `str name`), upper-cased:
 //!   [`AttackDesc::title_key`] returns the key, the
 //!   sheet upper-cases the text (`character_panel::sheet_caption`).
-//! - Damage row: drawn only when the `descdam` handler exists (classic table: 1..=24) and produces a value. With the
+//! - Damage row: drawn only when the `descdam` handler exists (1..=28) and produces a value. With the
 //!   row, the "Damage" label (`strchrskm`) follows the name. Buff, aura and curse skills (`descdam` 0) draw no row.
 //!   A handler that produces nothing (both outputs 0) also draws no row: Throw / Left Hand Throw / Left Hand Swing
 //!   without the item they use, Smite without a shield. That case is the publisher's: it sets the row to
@@ -24,13 +24,12 @@
 //! - Two-line damage readout ([`DamageLines`]): one range per weapon for dual wield (`descdam` 1, 13, 19, 20), or the
 //!   weapon hit and the skill's attached elemental damage (`descdam` 6, 17, 22, 23). The elemental part is on top for
 //!   `descdam` 17 (Charged Strike, Lightning Strike) and below for 6, 22 and 23.
-//! - Dual wield shows two attack ratings except for the skills in [`SINGLE_RATING_DUAL_WIELD`].
+//! - Dual wield shows two attack ratings for `descatt` 2 alone.
 //!
 //! D2R differences found in the installed table (host 3.3.93847):
 //! - `descdam` reaches 28. Holy Fire / Holy Freeze / Holy Shock / Sanctuary use 25, Leap Attack 26 (classic 5 and
 //!   7), and new skills use 27 / 28 (Abyss, Flame Wave, Miasma Bolt / Chains, Echoing Strike).
-//! - Those handlers are not in the classic table, so whether they draw a damage row is UNRESOLVED: [`damage_row`]
-//!   returns `None` and the sheet shows the blank value.
+//! - The game has a handler for every value to 28, so all of them draw a damage row.
 //! - `descatt` stays within 0..=5.
 //!
 //! UNRESOLVED: value colours (classic: blue / red for a boosted value, `damblue` / `damred` / `attblue` / `attred`
@@ -43,16 +42,12 @@ use super::Measured;
 pub const SKILLS: &str = "data/global/excel/skills.txt";
 pub const SKILLDESC: &str = "data/global/excel/skilldesc.txt";
 
-/// Dual-wield skills that show one attack rating (skills.txt `*Id`: 151 Whirlwind, 233 Maul; legacy code
-/// reconstruction `usesDualArBox`).
-pub const SINGLE_RATING_DUAL_WIELD: [u16; 2] = [151, 233];
-
-/// Whether the damage row draws for a `descdam` value: `Some(false)` for 0 (no handler), `Some(true)` for the classic
-/// handlers 1..=24 (the handler may still produce nothing; module note), `None` for values outside the classic table.
+/// Whether the damage row draws for a `descdam` value: `Some(false)` for 0 (no handler), `Some(true)` for the
+/// handlers 1..=28 (the handler may still produce nothing; module note), `None` for other values.
 pub fn damage_row(descdam: u8) -> Option<bool> {
     match descdam {
         0 => Some(false),
-        1..=24 => Some(true),
+        1..=28 => Some(true),
         _ => None,
     }
 }
@@ -226,7 +221,7 @@ mod tests {
         assert_eq!(rows(0), Some((Some(true), Some(true))), "Attack");
         assert_eq!(rows(1), Some((Some(true), Some(false))), "Kick: damage, no attack rating");
         assert_eq!(rows(5), Some((Some(false), Some(false))), "Left Hand Swing: empty cells read as 0");
-        assert_eq!(rows(102), Some((None, Some(false))), "Holy Fire: D2R descdam 25 is outside the classic table");
+        assert_eq!(rows(102), Some((Some(true), Some(false))), "Holy Fire: descdam 25");
         assert_eq!(rows(2), Some((Some(true), Some(true))));
         assert_eq!(rows(151), Some((Some(true), Some(true))));
 
@@ -235,6 +230,5 @@ mod tests {
         assert_eq!(t.get(27).unwrap().damage_lines().unwrap().order(weapon, elemental), Measured::Two(weapon, elemental), "Exploding Arrow: weapon on top");
         assert_eq!(t.get(0).unwrap().damage_lines(), Some(DamageLines::DualWield));
         assert_eq!(t.get(106).unwrap().damage_lines(), None, "Zeal: one line");
-        assert!(SINGLE_RATING_DUAL_WIELD.contains(&151));
     }
 }

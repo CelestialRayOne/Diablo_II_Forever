@@ -306,7 +306,7 @@ pub fn classic_item_icon_path(path: &str) -> Option<String> {
 }
 
 /// One decoded `SpA1` strip or shelf-packed DC6 atlas (RGBA8 straight alpha).
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sheet {
     pub name: String,
     pub frame_w: u32,
@@ -386,6 +386,61 @@ impl Sheet {
             frame_rects: Vec::new(),
         }
     }
+}
+
+/// A sheet read ahead of its first draw. Most panels stay closed for the whole session, and their plain pixels took
+/// 300 MB; unpacking takes 1 to 4 ms.
+struct PackedSheet {
+    /// The sheet without its pixels.
+    sheet: Sheet,
+    pixels: Vec<u8>,
+}
+
+impl PackedSheet {
+    fn of(mut sheet: Sheet) -> Self {
+        let mut pixels = lz4_flex::compress_prepend_size(&std::mem::take(&mut sheet.rgba));
+        pixels.shrink_to_fit();
+        Self { sheet, pixels }
+    }
+
+    fn unpack(&self) -> Sheet {
+        Sheet { rgba: lz4_flex::decompress_size_prepended(&self.pixels).expect("pixels packed in this process"), ..self.sheet.clone() }
+    }
+}
+
+/// The frames of one sheet as sheets of their own, and the one drawn last.
+struct SingleFrames {
+    frames: Vec<PackedSheet>,
+    drawn: Option<(u32, SheetRef)>,
+}
+
+impl SingleFrames {
+    fn of(sheet: &Sheet) -> Self {
+        let frames = (0..sheet.frames.max(1)).map(|f| {
+            let [x, y, w, h] = sheet.frame_rect(f);
+            let row = |r: u32| {
+                let at = (((y + r) * sheet.strip_w + x) * 4) as usize;
+                &sheet.rgba[at..at + w as usize * 4]
+            };
+            let rgba = (0..h).flat_map(row).copied().collect();
+            PackedSheet::of(Sheet::from_rgba_atlas(format!("{}#{f}", sheet.name), w, h, rgba))
+        }).collect();
+        Self { frames, drawn: None }
+    }
+}
+
+/// The copy of `sheet` another [`Assets`] of the process holds, else `sheet`. The character screen and the game window each
+/// have their own, and the loading panel alone is 66 MB of pixels and as much again on the graphics card.
+fn shared(sheet: Sheet) -> SheetRef {
+    static HELD: Mutex<Vec<std::sync::Weak<Sheet>>> = Mutex::new(Vec::new());
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|s| s.strong_count() > 0);
+    if let Some(same) = held.iter().filter_map(std::sync::Weak::upgrade).find(|s| **s == sheet) {
+        return same;
+    }
+    let sheet = Arc::new(sheet);
+    held.push(Arc::downgrade(&sheet));
+    sheet
 }
 
 /// Embedded options overlays. Use [`Assets::layout`] to resolve the selected fields
@@ -473,7 +528,13 @@ pub struct Assets {
     /// Cached resolved lower HUD layout + sheets (`D2R_UI_HUD_CACHE=0` off).
     pub(crate) lower_hud: RefCell<Option<Arc<crate::playtest_hud::LowerHudCache>>>,
     /// Sheets read and decoded by the prefetch helper, moved into `sheets` at their first use.
-    prefetched: Arc<Mutex<HashMap<String, Arc<Sheet>>>>,
+    prefetched: Arc<Mutex<HashMap<String, PackedSheet>>>,
+    /// The panels to read ahead once the world shows ([`Assets::prefetch_after_loading`]).
+    after_loading: RefCell<Vec<String>>,
+    /// Sheets drawn one frame at a time ([`Assets::frame_sheet`]).
+    single: RefCell<HashMap<String, SingleFrames>>,
+    /// Frames of them that are no longer drawn.
+    single_done: RefCell<Vec<SheetRef>>,
     pub strings: HashMap<String, String>,
     /// One parsed font per [`Face`] (`FontArc` shares its bytes: every [`crate::text::Fonts`] clones the handle).
     fonts: Vec<FontArc>,
@@ -712,6 +773,9 @@ impl Assets {
             raw_sheets: RefCell::new(HashMap::new()),
             lower_hud: RefCell::new(None),
             prefetched: Default::default(),
+            after_loading: Default::default(),
+            single: Default::default(),
+            single_done: Default::default(),
             strings,
             fonts,
             font_names,
@@ -885,6 +949,7 @@ impl Assets {
             return s.clone();
         }
         if let Some(s) = self.prefetched.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
+            let s = shared(s.unpack());
             self.sheets.borrow_mut().insert(key, Some(s.clone()));
             if fast {
                 self.raw_sheets.borrow_mut().insert(name.to_string(), Some(s.clone()));
@@ -892,7 +957,7 @@ impl Assets {
             return Some(s);
         }
         let s = match self.files.read(&key).and_then(|b| Sheet::decode(&key, &b)) {
-            Ok(s) => Some(Arc::new(s)),
+            Ok(s) => Some(shared(s)),
             Err(e) => {
                 self.missing.borrow_mut().push(format!("sprite {name}: {e}"));
                 None
@@ -905,12 +970,44 @@ impl Assets {
         s
     }
 
+    /// Frame `frame` of the layout sprite `name` as a sheet of one frame. The loading panel shows one of its ten pictures
+    /// at a time, while the world, the largest load of all, needs the other 60 MB here and on the graphics card.
+    pub fn frame_sheet(&self, name: &str, frame: u32) -> Option<SheetRef> {
+        let key = sprite_path(name);
+        let mut single = self.single.borrow_mut();
+        if !single.contains_key(&key) {
+            let sheet = self.files.read(&key).and_then(|b| Sheet::decode(&key, &b))
+                .map_err(|e| self.missing.borrow_mut().push(format!("sprite {name}: {e}"))).ok()?;
+            single.insert(key.clone(), SingleFrames::of(&sheet));
+        }
+        let held = single.get_mut(&key)?;
+        let frame = frame.min(held.frames.len() as u32 - 1);
+        if held.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != frame) {
+            let sheet = Arc::new(held.frames[frame as usize].unpack());
+            self.single_done.borrow_mut().extend(held.drawn.replace((frame, sheet)).map(|(_, old)| old));
+        }
+        held.drawn.as_ref().map(|(_, sheet)| sheet.clone())
+    }
+
+    /// The number of frames of a sheet [`Assets::frame_sheet`] holds.
+    pub fn frame_count(&self, name: &str) -> u32 {
+        self.single.borrow().get(&sprite_path(name)).map_or(0, |s| s.frames.len() as u32)
+    }
+
+    /// The single frames drawn before the current ones, for the renderer to forget.
+    pub fn take_done_frames(&self) -> Vec<SheetRef> {
+        std::mem::take(&mut self.single_done.borrow_mut())
+    }
+
     /// Takes the decoded sheet of the layout sprite `name` out of the cache, so
     /// its pixels are freed once the renderer drops its texture too (`gpu::Renderer::forget_sheet`). A later
     /// [`Assets::sheet`] reads it again.
     pub fn forget_sheet(&self, name: &str) -> Option<SheetRef> {
         self.raw_sheets.borrow_mut().clear();
         *self.lower_hud.borrow_mut() = None;
+        if let Some(SingleFrames { drawn: Some((_, sheet)), .. }) = self.single.borrow_mut().remove(&sprite_path(name)) {
+            return Some(sheet);
+        }
         self.sheets.borrow_mut().remove(&sprite_path(name)).flatten()
     }
 
@@ -927,10 +1024,23 @@ impl Assets {
         std::thread::Builder::new().name("ui sheet prefetch".into()).spawn(move || {
             for key in keys {
                 if let Ok(sheet) = games.read(&key).map_err(|e| e.0).and_then(|bytes| Sheet::decode(&key, &bytes)) {
-                    into.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Arc::new(sheet));
+                    into.lock().unwrap_or_else(|e| e.into_inner()).insert(key, PackedSheet::of(sheet));
                 }
             }
         }).ok()
+    }
+
+    /// [`Assets::prefetch_sheets`] of `names` at the next [`Assets::loading_ended`]. Nobody opens a panel before.
+    pub fn prefetch_after_loading(&self, names: Vec<String>) {
+        *self.after_loading.borrow_mut() = names;
+    }
+
+    /// The world shows.
+    pub fn loading_ended(&self) {
+        let names = std::mem::take(&mut *self.after_loading.borrow_mut());
+        if !names.is_empty() {
+            self.prefetch_sheets(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        }
     }
 
     /// Inserts a sheet directly (tests).
@@ -1044,6 +1154,9 @@ impl Assets {
             raw_sheets: RefCell::new(HashMap::new()),
             lower_hud: RefCell::new(None),
             prefetched: Default::default(),
+            after_loading: Default::default(),
+            single: Default::default(),
+            single_done: Default::default(),
             strings,
             fonts: if fonts.is_empty() {
                 Vec::new()
@@ -1149,6 +1262,49 @@ mod tests {
         fn namespaced_strings(&self) -> Vec<String> {
             d2r_assets::item_catalog::namespaced_string_files(self.0.keys().copied())
         }
+    }
+
+    #[test]
+    #[ignore = "requires the installed D2R UI assets"]
+    fn a_single_frame_holds_the_pixels_of_that_frame_only() {
+        let mut strip = Sheet::solid("panel", 2, 2, 3, [0; 4]);
+        for (i, px) in strip.rgba.chunks_exact_mut(4).enumerate() {
+            px.fill((i % 6 / 2) as u8);
+        }
+        let assets = installed();
+        assets.single.borrow_mut().insert(sprite_path("panel"), SingleFrames::of(&strip));
+        assert_eq!(assets.frame_count("panel"), 3);
+        let first = assets.frame_sheet("panel", 0).unwrap();
+        assert!(Arc::ptr_eq(&first, &assets.frame_sheet("panel", 0).unwrap()) && assets.take_done_frames().is_empty());
+        let last = assets.frame_sheet("panel", 9).unwrap();
+        assert_eq!((last.frame_w, last.h, last.frames, &last.rgba), (2, 2, 1, &vec![2; 16]));
+        assert!(Arc::ptr_eq(&first, &assets.take_done_frames()[0]), "the renderer drops the frame before");
+        assert!(Arc::ptr_eq(&last, &assets.forget_sheet("panel").unwrap()) && assets.frame_count("panel") == 0);
+    }
+
+    #[test]
+    fn two_overlays_share_equal_sheets_only() {
+        let sheet = |v: u8| Sheet::solid("shared test", 8, 8, 1, [v; 4]);
+        let first = shared(sheet(1));
+        assert!(Arc::ptr_eq(&first, &shared(sheet(1))));
+        assert!(!Arc::ptr_eq(&first, &shared(sheet(2))), "a changed file is another sheet");
+    }
+
+    #[test]
+    #[ignore = "requires the installed D2R UI assets"]
+    fn a_prefetched_sheet_is_packed_until_its_first_draw() {
+        let assets = installed();
+        let plain = Sheet::solid("panel", 64, 32, 2, [1, 2, 3, 255]);
+        let packed = PackedSheet::of(plain.clone());
+        assert!(packed.sheet.rgba.is_empty() && packed.pixels.capacity() * 20 < plain.rgba.len());
+        assets.prefetched.lock().unwrap().insert(sprite_path("panel/test"), packed);
+        assert_eq!(*assets.sheet("panel/test").expect("the prefetched sheet"), plain);
+        assert!(assets.prefetched.lock().unwrap().is_empty());
+    }
+
+    /// The faces and the profile come from the game; the sheets of the tests are their own.
+    fn installed() -> Assets {
+        Assets::load(Box::new(GameReader::new().unwrap())).unwrap()
     }
 
     fn table(rows: &[(&str, &str)]) -> Vec<u8> {

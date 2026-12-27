@@ -387,6 +387,21 @@ fn loose_gems_runes_jewels_and_charms_describe_their_use() {
     assert!(rows("hp1").is_empty());
 }
 
+/// A stash tab's rune: name, how many, what it does in a socket, and the level it asks for, red when it is too high.
+#[test]
+fn a_stash_tab_slot_shows_the_whole_item_tooltip() {
+    let w = Witness::get();
+    let lookup = |key: &str| Some(installed_string(w, key));
+    let rows = |count, level| super::bank_slot_lines("El Rune".into(), "r01", count, &w.tables, None, level, &Default::default(), &lookup);
+    let lines = rows(3, Some(10));
+    let texts: Vec<_> = lines.iter().map(|line| line.text.as_ref()).collect();
+    assert_eq!(texts[..2], ["El Rune", "Quantity: 3"], "{texts:?}");
+    assert!(texts.contains(&"+1 to Light Radius"), "{texts:?}");
+    assert!(texts.last().unwrap().contains("11") && lines.last().unwrap().tint == d2r_ui::item_tooltip::Tint::Red, "{texts:?}");
+    assert_ne!(rows(0, Some(11)).last().unwrap().tint, d2r_ui::item_tooltip::Tint::Red);
+    assert!(!rows(0, Some(11))[1].text.contains("Quantity"));
+}
+
 #[test]
 fn retained_insight_shows_every_header_row_in_retail_order() {
     let w = Witness::get();

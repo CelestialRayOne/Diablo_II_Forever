@@ -530,7 +530,7 @@ impl Audio {
             is_2d: row.is_2d,
             bus,
         };
-        let id = self.mixer.lock().ok().and_then(|mut m| m.start(Source::Stream(Box::new(s)), spec));
+        let id = self.mixer.lock().ok().and_then(|mut m| m.start(Source::Stream(Box::new(s)), spec).inspect(|&v| m.set_music_slider(v, row.music_vol)));
         self.music_started(stinger, id, row.blocks);
         println!(
             "906 music {} frame {} t {:.3}s {} file {hd} ({rate} Hz {channels} ch, {how}{}) at frame {offset} (Block {:?}) sounds.txt line {} channel {} ({}) vol {} gain {gain:.4} loop {} fade in {} / out {} ticks = {:.1} / {:.1} s voice {id:?}",

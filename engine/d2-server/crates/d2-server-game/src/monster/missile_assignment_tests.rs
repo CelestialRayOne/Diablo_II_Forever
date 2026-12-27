@@ -232,3 +232,43 @@ fn flight_transfer_requires_a_reachable_endpoint() {
         assert!(game.clients.iter().all(|c| c.queue.chain().is_empty()));
     }
 }
+
+/// Every client that sees the room of a Lightning Fury bolt is told of it, the thrower too, and not of the javelin.
+#[test]
+fn a_fury_bolt_is_shown_to_every_client_in_sight() {
+    crate::rules::use_esr_settings();
+    let (mut area, mut game, guid) = crossing_with_target(50, 104);
+    game.clients[0].adjacent_rooms = vec![0];
+    game.clients[3].adjacent_rooms = vec![1, 0];
+    area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+    area.st.units[0].pos = (106, 101);
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    // One bolt of a skill with the caster bit goes to the caster, so no monster is needed.
+    rules.skills = std::sync::Arc::new(vec![SkillRow { aurafilter: 0x4000_0000, ..Default::default() }]);
+    let mut fury = MissileRow { srv_hit_func: 20, hit_par1: 10, hit_par2: 1, ..rules.missiles[0].clone() };
+    fury.hit_sub_missile[0] = 1;
+    fury.flags = 0;
+    rules.missiles[0] = fury.clone();
+    rules.missiles.push(MissileRow { srv_hit_func: 0, range: 30, ..fury });
+    area.st.combat.flights.get_mut(&guid).unwrap().remaining = 1;
+    for _ in 0..3 {
+        step(&mut area, &mut game);
+    }
+    let ended = area.st.combat.events.iter().find_map(|event| match event {
+        MissileEvent::Retire { guid: ended, cell, .. } if *ended == guid => Some(*cell),
+        _ => None,
+    }).unwrap();
+    let shown = |bytes: Vec<u8>| {
+        assert_eq!(bytes.len(), 32, "one packet");
+        let ServerMessage::Missile(packet) = ServerMessage::decode(&bytes).unwrap() else { panic!("missile") };
+        packet
+    };
+    for client in 0..4 {
+        let bolt = shown(take(&mut game, client));
+        assert_eq!((bolt.zero_01, bolt.missile, bolt.level), (1, 1, 7), "client {client}");
+        assert_eq!((bolt.first_x, bolt.first_y), (106, 101));
+        assert_eq!((bolt.x, bolt.y), ended, "from where the javelin ended");
+        assert_eq!(bolt.current_frame, 30);
+    }
+    assert!(take(&mut game, 4).is_empty(), "out of sight");
+}

@@ -61,6 +61,7 @@ fn resurrected_reads_every_damage_share_from_the_difficulty_table() {
         prime_merc: 8,
         prime_pet: 9,
         pet_player: 10,
+        pet_prime: 11,
         react_player: 0,
         react_monster: 0,
     };
@@ -81,7 +82,9 @@ fn resurrected_reads_every_damage_share_from_the_difficulty_table() {
         (prime, REVIVE, 9),
         (prime, MONSTER, 100),
         (REVIVE, PLAYER, 10),
-        (REVIVE, prime, 100),
+        (REVIVE, prime, 11),
+        (REVIVE, BOSS, 100),
+        (REVIVE, MONSTER, 100),
         (MONSTER, PLAYER, 100),
     ] {
         assert_eq!(shares.of(attacker, defender), want, "{attacker:?} against {defender:?}");

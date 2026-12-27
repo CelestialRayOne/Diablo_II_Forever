@@ -526,7 +526,7 @@ pub fn release_idle_caches() -> usize {
         .values()
         .cloned()
         .collect();
-    let mut freed = crate::terrain_packet::release_direct_packet_cache();
+    let mut freed = crate::terrain_packet::release_direct_packet_cache() + ExpansionCache::release_unused();
     for t in &tables {
         freed += t.terrain_base.release_idle();
         freed += t.terrain_bases.release_idle();

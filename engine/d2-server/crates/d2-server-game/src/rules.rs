@@ -213,7 +213,7 @@ pub(crate) fn use_esr_settings() {
             ),
             file(
                 "lf-caster-priority",
-                "[lf-caster-priority]\nenabled = true\naurafilter_bit = 0x40000000\nbolt_count = 1\nrequire_caster_in_range = true\n[lf-calc6]\ncalc6_srvhitfunc = 61\n",
+                "[lf-caster-priority]\nenabled = true\naurafilter_bit = 0x40000000\nbolt_count = 1\nrequire_caster_in_range = true\n[lf-calc6]\ncalc6_srvhitfunc = 61\n[lf-bolt-sync]\nsync_bolts = true\n",
             ),
             file("dodge-avoid-evade-cap", "[dodge_avoid_evade_cap]\ncap_percent = 75\n"),
             file("magic-find-soft-tail", "[magic_find_soft_tail]\ntail_percent = 10\n"),

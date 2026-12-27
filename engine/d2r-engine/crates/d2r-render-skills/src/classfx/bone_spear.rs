@@ -73,8 +73,14 @@ pub(super) fn plan(read: Read) -> Result<MissilePlan, String> {
     Ok(plan)
 }
 
+/// Where the start function 19 creates its missile: two subtiles from the caster toward the target.
+pub(crate) fn in_front(origin: [f32; 3], dir: [f32; 3]) -> [f32; 3] {
+    let length = dir[0].hypot(dir[2]).max(1e-4);
+    [origin[0] + dir[0] / length * 4.0, origin[1], origin[2] + dir[2] / length * 4.0]
+}
+
 /// Build the stationary `bonecast` (`cltstfunc 19`, `cltmissilec = bonecast`) cast-start unit
-/// from the planned `SubRole::Unit` entry at the caster's origin facing `dir`.
+/// from the planned `SubRole::Unit` entry in front of the caster facing `dir`.
 pub(crate) fn cast_unit(plan: &MissilePlan, origin: [f32; 3], dir: [f32; 3]) -> Option<EffectUnit> {
     let sub = plan
         .subs
@@ -89,7 +95,7 @@ pub(crate) fn cast_unit(plan: &MissilePlan, origin: [f32; 3], dir: [f32; 3]) -> 
     Some(EffectUnit {
         missile: None,
         program: sub.program.clone(),
-        anchor: origin,
+        anchor: in_front(origin, facing),
         delay_s: 0.,
         life_s: sub.range_s(),
         offset: sub.offset,
@@ -322,7 +328,7 @@ mod tests {
         let unit = cast_unit(&plan, [10., 0., 20.], [1., 0., 0.]).expect("bonecast start unit");
         assert_eq!(unit.program, CAST_PROGRAM);
         assert_eq!(unit.label, CAST_MISSILE);
-        assert_eq!(unit.anchor, [10., 0., 20.]);
+        assert_eq!(unit.anchor, [14., 0., 20.], "two subtiles toward the target");
         assert_eq!(unit.offset, [0., 3.6, 0.3]);
         assert_eq!(unit.delay_s, 0.);
         assert!((unit.life_s - 0.8).abs() < 1e-6);

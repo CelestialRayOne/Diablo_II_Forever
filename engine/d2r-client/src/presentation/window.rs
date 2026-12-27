@@ -1027,15 +1027,14 @@ fn hold_target_live(
 ) -> bool {
     match kind {
         crate::casts::PointerHoldKind::LeftGeneric { skill, target: Some(key), stand: false } => {
-            // A held spin follows the cursor, not the monster.
-            crate::casts::steered_spin(skill) || pointer.is_none_or(|snapshot| monster_attackable(snapshot, key))
+            crate::casts::follows_cursor(skill) || pointer.is_none_or(|snapshot| monster_attackable(snapshot, key))
         }
         _ => true,
     }
 }
 
 fn repeat_hold_shift(shift: bool, kind: crate::casts::PointerHoldKind, quick_vk: Option<u16>) -> bool {
-    shift || kind.hand() == d2_gs::skill_casts::CastHand::Left && (quick_vk.is_some() || crate::casts::steered_spin(kind.skill()))
+    shift || kind.hand() == d2_gs::skill_casts::CastHand::Left && (quick_vk.is_some() || crate::casts::follows_cursor(kind.skill()))
 }
 
 fn repeat_hold_target(
@@ -1905,8 +1904,7 @@ impl UiState {
             self.quest_layout.as_ref(),
             self.stash_layout.as_ref(),
         );
-        let refs: Vec<&str> = prefetch.iter().map(String::as_str).collect();
-        let _ = self.overlay.assets.prefetch_sheets(&refs);
+        prefetch_ui_sheets(&self.overlay.assets, prefetch);
         self.gold_layout = GoldDropLayout::load(&self.overlay.assets).ok();
         self.hireling.reload_layouts(&self.overlay.assets);
         self.ui.pets.reload_layout();
@@ -3762,6 +3760,15 @@ fn collect_ui_prefetch_sheets(
     merge_prefetch_sheet_lists(all)
 }
 
+/// Reads the HUD and the belt now, for the first frame of the world, and the panels once it shows.
+fn prefetch_ui_sheets(assets: &d2r_ui::assets::Assets, mut sheets: Vec<String>) {
+    let first = [d2r_ui::playtest_hud::Panel::sheet_files(assets), d2r_ui::belt_panel::sheet_files(assets)];
+    let first = merge_prefetch_sheet_lists(first.iter().map(|list| list.iter().map(String::as_str)));
+    let panels = sheets.split_off(first.len().min(sheets.len()));
+    let _ = assets.prefetch_sheets(&sheets.iter().map(String::as_str).collect::<Vec<_>>());
+    assets.prefetch_after_loading(panels);
+}
+
 #[cfg(all(windows, feature = "world"))]
 pub(crate) fn fit_initial_window(window: &Window) {
     initial_placement::fit_window(window);
@@ -4658,8 +4665,7 @@ impl App {
             quest_layout.as_ref(),
             stash_layout.as_ref(),
         );
-        let refs: Vec<&str> = prefetch.iter().map(String::as_str).collect();
-        let _ = overlay.assets.prefetch_sheets(&refs);
+        prefetch_ui_sheets(&overlay.assets, prefetch);
         crate::play::spawn_bin_table_prewarm();
         let gold_layout = GoldDropLayout::load(&overlay.assets)
             .map_err(|e| eprintln!("d2r-client presentation: drop gold layout not read: {e}"))
@@ -7580,7 +7586,7 @@ impl App {
                         }
                     },
                 ));
-            // A hovered pet shows its name box, not the monster bar.
+            // A hovered hireling shows its name box, not the monster bar.
             // An hovered waypoint/object takes precedence over overlapping corpses/pets.
             let object_priority = has_object_title && crate::world_pointer::object_pick_fix_on();
             let pet_hover = !town_hover && !object_priority && label_hover.as_ref()
@@ -8259,10 +8265,8 @@ impl App {
                 && let Some(label) = super::panels::bank_slot_label(code, u.assets)
             {
                 let count = stash.tabs.slot_count(code);
-                let mut lines = vec![item_tooltip::Line::new(label, Tint::Default)];
-                if count > 0 {
-                    lines.push(item_tooltip::Line::new(format!("Quantity: {count}"), Tint::Default));
-                }
+                let level = ui.snapshot.hud.attributes.get(&u16::from(model::stat::LEVEL)).copied();
+                let lines = bank_slot_lines(label, code, count.into(), tables, viewer_class, level, &u.assets.strings, &item_lookup);
                 let look = item_tooltip::Look::from_assets(u.assets);
                 let hints = material_upgrades::rules().filter(|_| count > 0).map_or_else(Vec::new, |rules| {
                     let size = super::panels::bank_item_size(code);
@@ -18888,6 +18892,35 @@ fn hover_facts_inner<'a>(
     }
 }
 
+/// The tooltip of a slot in the stash's gem, material and rune tabs. The game writes it with the ordinary item tooltip
+/// (0x1402ce716) but leaves out what using the item does; ESR shows that too.
+#[allow(clippy::too_many_arguments)]
+fn bank_slot_lines(
+    label: String, code: &str, count: u64, tables: &Tables, viewer_class: Option<&str>, viewer_level: Option<u32>,
+    ui_strings: &std::collections::HashMap<String, String>, item_lookup: &dyn Fn(&str) -> Option<String>,
+) -> Vec<item_tooltip::Line<'static>> {
+    let code = code.trim();
+    let hover = super::ItemHover { base_code: Some(code.to_owned()), ..Default::default() };
+    let lookup = |key: &str| {
+        item_lookup(key).or_else(|| ui_strings.get(key).cloned()).or_else(|| tables.weapon_rows.string(key))
+    };
+    let formula = |text: &str| tables.skill_desc.item_formula(tables.reader.as_deref()?.desc_inputs.as_ref()?, text);
+    let mut lines = vec![item_tooltip::Line::new(label, Tint::Default)];
+    if crate::native_profile::data_profile().is_d2rloader() {
+        lines.extend(tables.weapon_rows.spell_desc_line(&hover, viewer_class, &lookup, &formula).map(|text| item_tooltip::Line::new(text, Tint::Default)));
+    }
+    if count > 0 {
+        lines.push(item_tooltip::Line::new(format!("Quantity: {count}"), Tint::Default));
+    }
+    lines.extend(filler_desc_lines(&hover, tables, &lookup));
+    let facts = ItemFacts {
+        required_level: tables.weapon_rows.misc_level(code).map(|value| item_tooltip::Requirement { value, met: viewer_level.map(|level| i64::from(level) >= value) }),
+        ..Default::default()
+    };
+    lines.extend(facts.lines(item_lookup).into_iter().map(|line| item_tooltip::Line::new(line.text.into_owned(), line.tint)));
+    lines
+}
+
 fn set_roster_lines(
     set: &crate::set_membership::SetMembership,
     strings: &std::collections::HashMap<String, String>,
@@ -18982,6 +19015,9 @@ fn build_item_tooltip_lines_with_viewer<'a>(
         hover_facts_with_viewer(item, tables, title_difficulty, viewer)
     };
     if !is_gamble_store_item {
+        if item.hover.quality == Some(super::HoverQuality::Unique) && tables.weapon_rows.skips_base_name(&item.hover) {
+            facts.base_name = None;
+        }
         if let Some(line) = item.hover.armor_base_code.as_deref()
             .and_then(|code| tables.belt_bonus_slots(code))
             .and_then(|extra| crate::ui::belt_tip::storage_line(extra, ui_strings))
@@ -19020,7 +19056,9 @@ fn build_item_tooltip_lines_with_viewer<'a>(
         facts.lines(item_lookup)
     };
     // A simple item has no level, which ESR players need not be told.
-    if show_item_level && (item.hover.item_level.is_some() || !crate::native_profile::data_profile().is_d2rloader()) {
+    if show_item_level && (item.hover.item_level.is_some() || !crate::native_profile::data_profile().is_d2rloader())
+        && !tables.weapon_rows.hides_level(&item.hover)
+    {
         let value = item.hover.item_level.map(|level| level.to_string()).unwrap_or_else(|| {
             ui_strings.get("Unknown").cloned().unwrap_or_else(|| "Unknown".to_owned())
         });

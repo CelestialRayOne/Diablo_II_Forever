@@ -636,7 +636,7 @@ impl Source {
                 }
             }
         }
-        let cap = self.generated.as_ref().map_or(usize::MAX, |g| g.catalogue_cap);
+        let cap = self.generated.as_ref().map_or(usize::MAX, |g| g.row_cap());
         // Production gate full with demand pending: make room by retiring windows the camera
         // no longer wants (not prepared, desired or classified) outside the production demand
         // area, behind the camera first (908-int3: farthest-first retired the windows produced
@@ -716,6 +716,9 @@ impl Source {
     /// their way to the binder and the bind-rate bound (`generated::bind_gate`). The bind count is
     /// `payload_drops` (bank_template P3: every domain of the window bound, CPU payload dropped).
     fn bind_gate(&mut self, frame: u64) {
+        if let Some(g) = &self.generated {
+            g.set_small(crate::world_limits::small_card_windows());
+        }
         // ramp: productions in flight bounded until the near set is bound (lifted at most
         // RAMP_LIFT_SECS after the first frame; start-set windows exempt while priming).
         if let (Some(n), Some(g)) = (super::generated::ramp_producers(), self.generated.as_ref()) {
@@ -1033,7 +1036,7 @@ impl Source {
         // entries kept every row of a full catalogue from retiring (see `retire_inside`).
         let mut seats = self.generated.as_ref().filter(|_| super::generated::hybrid_runtime().is_some() || catalogue_seats()).map_or(0, |g| {
             let incoming = g.new_catalogue_admissions(&|key| self.rows.contains_key(key));
-            let shortfall = catalogue_vacancies_needed(self.rows.len(), g.catalogue_cap, incoming, 0);
+            let shortfall = catalogue_vacancies_needed(self.rows.len(), g.row_cap(), incoming, 0);
             if shortfall == 0 {
                 return 0;
             }
@@ -1043,7 +1046,7 @@ impl Source {
                 !self.prepared.contains_key(*k) && !wanted.contains(k.as_str()) && !self.anchored(k) && !protect(k)
                     && !g.hybrid_handoff_wants_name(k)
             }).count();
-            catalogue_vacancies_needed(self.rows.len(), g.catalogue_cap, incoming, retireable)
+            catalogue_vacancies_needed(self.rows.len(), g.row_cap(), incoming, retireable)
         });
         while total > self.cache_budget || seats != 0 {
             let victim = self.prepared.iter().filter_map(|(k, c)| {

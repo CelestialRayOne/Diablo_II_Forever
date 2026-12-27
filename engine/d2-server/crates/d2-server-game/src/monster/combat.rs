@@ -3897,6 +3897,32 @@ impl Ctx<'_> {
         }
     }
 
+    /// Tells the clients that see the missile's room of a bolt flying to `aim`. The skill marks it as one that they draw whole.
+    pub(super) fn show_bolt(&mut self, guid: u32, aim: (i32, i32)) {
+        let Some(flight) = self.st.combat.flights.get(&guid) else { return };
+        let (Some(room), Some(owner)) = (flight.room, missile_owner(self.st, flight.owner)) else { return };
+        let (x, y) = cell(flight.fixed);
+        let packet = s2c::Missile {
+            zero_01: flight.skill as i32 + 1,
+            missile: flight.missile as u16,
+            x,
+            y,
+            first_x: aim.0,
+            first_y: aim.1,
+            current_frame: flight.remaining.clamp(1, 0x7fff) as i16,
+            unit_type: owner.kind as u8,
+            unit_id: owner.guid as i32,
+            level: flight.level.clamp(1, 255) as u8,
+            pierce: 0,
+        };
+        let Some(game) = self.game.as_deref_mut() else { return };
+        flush_direct(self.st, game);
+        let bytes = d2_gs::d2gs_messages::ServerMessage::Missile(packet).encode();
+        for client in game.clients.iter_mut().filter(|client| client.room == Some(room as u32) || client.adjacent_rooms.contains(&(room as u32))) {
+            client.queue_packet(&bytes);
+        }
+    }
+
     /// Town permission applies to the missile alone. A registered player's retreat
     /// ends the flight, and SrcTown extends that check to nonplayer owners.
     fn town_blocks_missile(&self, flight: &Flight, row: &MissileRow) -> bool {

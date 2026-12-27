@@ -4,7 +4,7 @@ meta:
   endian: le
 doc: |
   Server event for sessions with CAP_D2RLOADER: what the character panel shows of the player's two active skills
-  and of the weapon in use. Sent on joining and whenever a value changes.
+  and of the weapons in use. Sent on joining and whenever a value changes.
 seq:
   - id: opcode
     contents: [0xee]
@@ -17,6 +17,11 @@ seq:
     doc: Sum of the elemental damage of a hit, without poison.
   - id: max_element
     type: u4
+  - id: left_other
+    type: hand
+    doc: The same two skills with the weapon in the other hand. All zero without two weapons.
+  - id: right_other
+    type: hand
 types:
   hand:
     seq:

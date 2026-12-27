@@ -24,6 +24,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// One table row: header -> trimmed cell.
 pub type Row = BTreeMap<String, String>;
+/// The cells of a row that hold something, for rows that are kept: most of the hundreds of columns are blank.
+pub(crate) fn filled(row: &Row) -> Row {
+    row.iter().filter(|(_, cell)| !cell.is_empty()).map(|(column, cell)| (column.clone(), cell.clone())).collect()
+}
 /// The parsed rows of one table, shared. Reads go through `Deref` to `[Row]`; `for r in &rows` borrows; an owned
 /// `into_iter()` moves the rows out when this is the only holder, else clones them (callers that keep a few rows
 /// should borrow and clone those rows only).
@@ -106,9 +110,11 @@ impl Drop for Load {
     }
 }
 
+/// The length and a hash of 64 places: a hit compares all bytes anyway, and one build asks for the same megabytes
+/// thousands of times.
 fn key(bytes: &[u8]) -> (usize, u64) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut h);
+    bytes.chunks((bytes.len() / 64).max(64)).for_each(|c| c[..c.len().min(64)].hash(&mut h));
     (bytes.len(), h.finish())
 }
 

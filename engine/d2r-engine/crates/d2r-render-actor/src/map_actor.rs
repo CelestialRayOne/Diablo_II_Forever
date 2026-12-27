@@ -121,7 +121,7 @@ pub struct ActorGroup {
 pub struct ActorMesh {
     pub name: String,
     pub raw20: Vec<u8>,
-    pub indices: Vec<u32>,
+    pub indices: std::sync::Arc<[u32]>,
     pub groups: Vec<ActorGroup>,
 }
 pub struct ActorPose {
@@ -785,11 +785,12 @@ struct SourceMesh {
     name: String,
     render_layer: u32,
     vertices: Vec<SourceVertex>,
-    indices: Vec<u32>,
+    /// One copy, shared by the hair, skin and shadow meshes made from this source mesh; the same for `raw28`.
+    indices: std::sync::Arc<[u32]>,
     groups: Vec<ActorGroup>,
     /// The mesh's unchanged raw28 rows (None: not the raw28
     /// declaration) and its original mesh palette, for the original key-4 GPU skin.
-    raw28: Option<Vec<u8>>,
+    raw28: Option<std::sync::Arc<[u8]>>,
     palette: Vec<u32>,
     /// The authored `visibleLayers` of the mesh's model.
     base_layers: u32,
@@ -1390,6 +1391,7 @@ impl ActorSet {
                     Ok(f.offset)
                 };
                 let (po, no, to, uo) = (field("Position", 17, 4)?, field("Normal", 13, 4)?, field("Tangent", 13, 4)?, field("TextureCoordinates0", 21, 2)?);
+                let indices: std::sync::Arc<[u32]> = m.indices.as_slice().into();
                 let mut vertices = Vec::with_capacity(m.vertices.len());
                 for (i, v) in m.vertices.iter().enumerate() {
                     let row = raw.row(i as u32)?;
@@ -1585,11 +1587,11 @@ impl ActorSet {
                     let sets = if preview_hair_sets {
                         crate::map_hair::preview_sets::MaterialSets::read(&mut reader, mesh_index, m.groups.len())?
                     } else { None };
-                    hair.push(crate::map_hair::HairMesh { sets, name: m.name.clone(), raw28: raw.bytes().to_vec(), indices: m.indices.clone(), palette: palette.clone(), groups: hair_groups, raw_facts });
+                    hair.push(crate::map_hair::HairMesh { sets, name: m.name.clone(), raw28: raw.shared_bytes(), indices: indices.clone(), palette: palette.clone(), groups: hair_groups, raw_facts });
                     sources.hair.push((component.part.clone(), component.variant.clone()));
                 }
                 for (cutoff, group) in cutouts {
-                    let mesh = crate::map_skin::SkinMesh::new(raw, m, &palette, vec![group], meshes.len())?;
+                    let mesh = crate::map_skin::SkinMesh::new(raw, m, &indices, &palette, vec![group], meshes.len())?;
                     if let Some((_, meshes)) = zombie_cutouts.iter_mut().find(|(value, _)| *value == cutoff) {
                         meshes.push(mesh);
                     } else {
@@ -1598,7 +1600,7 @@ impl ActorSet {
                 }
                 if !skin_groups.is_empty() {
                     // The skin groups are also Standard groups, so this mesh is pushed to `meshes` at meshes.len().
-                    match crate::map_skin::SkinMesh::new(raw, m, &palette, skin_groups, meshes.len()) {
+                    match crate::map_skin::SkinMesh::new(raw, m, &indices, &palette, skin_groups, meshes.len()) {
                         Ok(mut s) => {
                             s.is_rarm = component.part == "rarm";
                             skin.push(s);
@@ -1609,18 +1611,18 @@ impl ActorSet {
                 if !caster_groups.is_empty() {
                     match crate::map_hair::check_raw28(raw, m) {
                         Ok(_) => {
-                            casters.push(crate::map_actor_shadow::CasterMesh { name: m.name.clone(), render_layer: m.render_layer, raw28: raw.bytes().to_vec(), indices: m.indices.clone(), palette: palette.clone(), groups: caster_groups });
+                            casters.push(crate::map_actor_shadow::CasterMesh { name: m.name.clone(), render_layer: m.render_layer, raw28: raw.shared_bytes(), indices: indices.clone(), palette: palette.clone(), groups: caster_groups });
                             sources.casters.push((component.part.clone(), component.variant.clone()));
                         }
                         Err(e) => caster_withheld.push(json!({"mesh": m.name, "status": format!("unresolved: no raw28/palette caster input ({e})")})),
                     }
                 }
                 if !groups.is_empty() {
-                    let raw28 = crate::map_hair::check_raw28(raw, m).ok().map(|_| raw.bytes().to_vec());
+                    let raw28 = crate::map_hair::check_raw28(raw, m).ok().map(|_| raw.shared_bytes());
                     if connected_ghost_materials && raw28.is_none() {
                         for group in &groups { ghost_materials.remove(&(meshes.len(), group.first_index)); }
                     }
-                    meshes.push(SourceMesh { name: m.name.clone(), render_layer: m.render_layer, vertices, indices: m.indices.clone(), groups, raw28, palette: palette.clone(), base_layers: component.visible_layers });
+                    meshes.push(SourceMesh { name: m.name.clone(), render_layer: m.render_layer, vertices, indices: indices.clone(), groups, raw28, palette: palette.clone(), base_layers: component.visible_layers });
                     sources.meshes.push((component.part.clone(), component.variant.clone()));
                 }
             }
@@ -1757,7 +1759,7 @@ impl ActorSet {
     }
     /// The source triangle list of body mesh `index`, in the vertex order of [`Self::skin`].
     pub fn mesh_indices(&self, index: usize) -> Option<&[u32]> {
-        self.meshes.get(index).map(|mesh| mesh.indices.as_slice())
+        self.meshes.get(index).map(|mesh| &mesh.indices[..])
     }
 
     pub fn ghost_meshes(&self) -> Result<std::collections::BTreeMap<crate::map_ghostly::Material, Vec<crate::map_skin::SkinMesh>>> {
@@ -3226,7 +3228,7 @@ impl ModelInstances {
                     };
                     groups.push(ActorGroup { first_index: g.first_index, index_count: g.index_count, material_name: g.material_name.clone(), maps: g.texture_maps.clone(), block, threshold: threshold_spec });
                 }
-                meshes.push(ActorMesh { name: m.name.clone(), raw20, indices: m.indices.clone(), groups });
+                meshes.push(ActorMesh { name: m.name.clone(), raw20, indices: m.indices.as_slice().into(), groups });
                 mesh_layers.push(m.render_layer);
             }
             need(!meshes.is_empty() || !glass.meshes.is_empty(), &format!("{path}: drawable meshes"))?; // Or glass
@@ -3287,7 +3289,7 @@ impl ModelInstances {
                 }
                 groups.push(ActorGroup { first_index: g.first_index, index_count: g.index_count, material_name: g.material_name.clone(), maps: g.texture_maps.clone(), block: [0; 4], threshold: None });
             }
-            meshes.push(ActorMesh { name: m.name.clone(), raw20, indices: m.indices.clone(), groups });
+            meshes.push(ActorMesh { name: m.name.clone(), raw20, indices: m.indices.as_slice().into(), groups });
             mesh_layers.push(m.render_layer);
         }
         need(!meshes.is_empty() || !glass.meshes.is_empty(), &format!("{path}: drawable meshes"))?; // Or glass
@@ -7162,6 +7164,23 @@ mod tests {
         println!("estimate short at w {w}, max |xyz| {m:e}");
         assert!(exponent_scale(position_exponent(m)) >= m);
     }
+    /// The hair, skin and shadow meshes of an actor use the rows and indices of its drawn meshes, not copies.
+    #[test]
+    #[ignore = "requires the installed game"]
+    fn an_actor_keeps_one_copy_of_its_rows_and_indices() {
+        let mut src = d2r_assets::casc::CascSource::locate().unwrap();
+        let set = ActorSet::load(&mut src, SORCERESS_ENTITY, "lit", &["hth_neutral"], 0).unwrap();
+        assert!(!set.skin.is_empty() && !set.casters.is_empty());
+        for skin in &set.skin {
+            let mesh = &set.meshes[skin.body_mesh];
+            assert!(std::sync::Arc::ptr_eq(&mesh.indices, &skin.indices), "{}", mesh.name);
+            assert!(std::sync::Arc::ptr_eq(mesh.raw28.as_ref().unwrap(), &skin.raw28), "{}", mesh.name);
+        }
+        for caster in &set.casters {
+            assert!(set.meshes.iter().any(|mesh| std::sync::Arc::ptr_eq(&mesh.indices, &caster.indices)
+                && mesh.raw28.as_ref().is_some_and(|raw| std::sync::Arc::ptr_eq(raw, &caster.raw28))), "{}", caster.name);
+        }
+    }
     /// Installed-data probe: `D2R_EXTRACTED=<.local/extracted> cargo test -- --ignored sorceress`.
     #[test]
     #[ignore]
@@ -7363,7 +7382,7 @@ mod tests {
             name: "test".into(),
             render_layer: 1,
             vertices,
-            indices: vec![],
+            indices: [].into(),
             groups: vec![],
             raw28: None,
             palette: vec![],

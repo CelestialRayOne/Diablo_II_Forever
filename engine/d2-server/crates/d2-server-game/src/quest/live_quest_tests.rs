@@ -635,6 +635,27 @@ mod lethal_quest_dispatch {
     }
 
     #[test]
+    fn the_first_unique_of_act_three_carries_the_jade_figurine() {
+        for (kind, level, flying, carries) in [
+            (montype::UNIQUE, 76, false, true),
+            (montype::MINION, 76, false, false),
+            (montype::UNIQUE, 76, true, false),
+            (montype::UNIQUE, 8, false, false),
+        ] {
+            let mut area = boss_area(int::TOWER);
+            area.quests_mut().unwrap().attached.clear();
+            area.st.combat.summon.mon_type.insert(BOSS, kind);
+            if flying {
+                area.st.rules.class.flags[1] |= 0x40;
+            }
+            let spawn = SpawnSpec { guid: GUID, x: 50, y: 51, seed: (7, 8), room: 1, class: None, creation_level: None };
+            area.attach_level_quests(&[spawn], |_| Some(level));
+            let bird = area.quests().unwrap().quest(int::GOLDEN_BIRD);
+            assert_eq!(bird.sp.a3q4.boss_kill_tracking && bird.has(ev::MONSTER_KILLED), carries, "{kind} in level {level}, flying {flying}");
+        }
+    }
+
+    #[test]
     fn countess_death_respects_attachment_activity_and_revive_guards() {
         for (attached, active, revived) in [(false, true, false), (true, false, false), (true, true, true)] {
             for credited in [false, true] {

@@ -65,7 +65,7 @@ pub fn all_caster_fcr_cadence_on() -> bool {
     *ON.get_or_init(|| std::env::var("D2R_ALL_CASTER_FCR_CADENCE").map_or(true, |v| v.trim() != "0"))
 }
 
-/// Continuous held RMB for ALL non-passive/non-aura/non-repeat right-hand skills
+/// Continuous held RMB for ALL non-passive/non-aura right-hand skills
 /// plus generic cast/attack animation cycle lock on rapid presses. `D2R_ALL_SKILLS_HOLD=0`: off.
 pub fn all_skills_hold_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -371,6 +371,8 @@ pub struct CostRow {
     pub passive: bool,
     /// skills.txt `repeat` = 1: a held skill whose held commands refresh one channel (Inferno 41).
     pub repeat: bool,
+    /// skills.txt `ClearSelectedOnHold` or `ContinueCastUnselected`: a hold is not tied to the monster it began at.
+    pub free_hold: bool,
     /// skills.txt `InTown` = 1: usable in a town level ([`town_level`]). A missing column reads 0.
     pub intown: bool,
     /// Installed TargetCorpse flag. The game server applies the skill-specific SelectProc check.
@@ -811,6 +813,8 @@ pub struct SkillCosts {
     /// The `globaldelay` cells that are not empty.
     global_delays: HashMap<u16, String>,
     walks: Walks,
+    /// The pet type a skill with `requirespettype` cannot be used without.
+    needed_pets: HashMap<u16, u8>,
 }
 
 /// ESR's skills whose clicks never cast (left-click-auras, move-only-skill).
@@ -825,6 +829,26 @@ impl SkillCosts {
     fn with_walks(mut self, text: &str, auras: bool, name: Option<&str>) -> Self {
         let named = |row: &str| row.split('\t').next().is_some_and(|cell| name.is_some_and(|name| cell.trim().eq_ignore_ascii_case(name.trim())));
         self.walks = Walks { left_auras: auras, skill: text.lines().skip(1).position(named).and_then(|row| row.try_into().ok()) };
+        self
+    }
+
+    /// `requirespettype` with the `pettype` cell, as the number of its pettype.txt row.
+    fn with_needed_pets(mut self, skills: &str, pet_types: &str) -> Self {
+        let mut lines = skills.lines();
+        let header: Vec<&str> = lines.next().unwrap_or("").split('\t').map(str::trim).collect();
+        let column = |name: &str| header.iter().position(|h| h.eq_ignore_ascii_case(name));
+        let (Some(needs), Some(pet)) = (column("requirespettype"), column("pettype")) else { return self };
+        let names: Vec<&str> = pet_types.lines().skip(1).map(|row| row.split('\t').next().unwrap_or("").trim()).collect();
+        for (skill, row) in lines.filter(|l| !l.trim().is_empty()).enumerate() {
+            let cells: Vec<&str> = row.split('\t').map(str::trim).collect();
+            let name = cells.get(pet).copied().unwrap_or("");
+            // Type 0 is no pet: the game does not check it.
+            if let Some(kind) = names.iter().position(|n| n.eq_ignore_ascii_case(name)).filter(|&kind| kind > 0 && cells.get(needs) == Some(&"1"))
+                && let (Ok(skill), Ok(kind)) = (skill.try_into(), kind.try_into())
+            {
+                self.needed_pets.insert(skill, kind);
+            }
+        }
         self
     }
 
@@ -851,6 +875,7 @@ impl SkillCosts {
         let (id, mana, lvlmana, shift, minmana, left, passive) =
             (col("*Id")?, col("mana")?, col("lvlmana")?, col("manashift")?, col("minmana")?, col("leftskill")?, col("passive")?);
         let repeat = col("repeat")?;
+        let free_hold = ["ClearSelectedOnHold", "ContinueCastUnselected"].map(|name| col(name).ok());
         let startmana_col = col("startmana").ok();
         let intown = col("InTown").ok();
         let target_corpse = col("TargetCorpse").ok();
@@ -909,7 +934,7 @@ impl SkillCosts {
             let srvdofunc_val = srvdofunc.and_then(|c| cell(c).parse::<u16>().ok()).unwrap_or(0);
             let target_friendly = target_ally.and_then(|c| num(c).ok()) == Some(1)
                 || target_pet.and_then(|c| num(c).ok()) == Some(1);
-            table.rows.insert(skill, CostRow { mana: num(mana)?, lvlmana: num(lvlmana)?, manashift, minmana: num(minmana)?, startmana: startmana_col.and_then(|c| num(c).ok()).unwrap_or(0), leftskill: num(left)? == 1, passive: num(passive)? == 1, repeat: num(repeat)? == 1, intown: intown.map(num).transpose()?.is_some_and(|v| v == 1), target_corpse: target_corpse.map(num).transpose()?.is_some_and(|v| v == 1), target_item: target_item.map(num).transpose()?.is_some_and(|v| v == 1), targetable_only: targetable_only.and_then(|column| num(column).ok()) != Some(0), param1: param1.and_then(|c| num(c).ok()).unwrap_or(0), param2: param2.and_then(|c| num(c).ok()).unwrap_or(0), melee: range_cell == "h2h", range_both: range_cell == "both", srvdofunc: srvdofunc_val, target_friendly, scroll: scroll.and_then(|c| num(c).ok()) == Some(1), aura: aura.map(num).transpose()?.is_some_and(|v| v == 1), has_delay: non_zero_delay(delay) || non_zero_delay(localdelay), delay_ticks, weapon });
+            table.rows.insert(skill, CostRow { mana: num(mana)?, lvlmana: num(lvlmana)?, manashift, minmana: num(minmana)?, startmana: startmana_col.and_then(|c| num(c).ok()).unwrap_or(0), leftskill: num(left)? == 1, passive: num(passive)? == 1, repeat: num(repeat)? == 1, free_hold: free_hold.iter().flatten().any(|&c| num(c).ok() == Some(1)), intown: intown.map(num).transpose()?.is_some_and(|v| v == 1), target_corpse: target_corpse.map(num).transpose()?.is_some_and(|v| v == 1), target_item: target_item.map(num).transpose()?.is_some_and(|v| v == 1), targetable_only: targetable_only.and_then(|column| num(column).ok()) != Some(0), param1: param1.and_then(|c| num(c).ok()).unwrap_or(0), param2: param2.and_then(|c| num(c).ok()).unwrap_or(0), melee: range_cell == "h2h", range_both: range_cell == "both", srvdofunc: srvdofunc_val, target_friendly, scroll: scroll.and_then(|c| num(c).ok()) == Some(1), aura: aura.map(num).transpose()?.is_some_and(|v| v == 1), has_delay: non_zero_delay(delay) || non_zero_delay(localdelay), delay_ticks, weapon });
         }
         Ok(table)
     }
@@ -966,7 +991,8 @@ pub fn active_skill_costs() -> Option<&'static SkillCosts> {
                     let auras = settings.plugin("left-click-auras", "")
                         .is_some_and(|t| t.get("move_only_clicks").and_then(|v| v.as_bool()) != Some(false));
                     let name = settings.plugin("move-only-skill", "").and_then(|t| t.get("skill")?.as_str());
-                    costs.with_friendly_targets(&text).with_walks(&text, auras, name)
+                    let pets = read(crate::hireling_feed::PETTYPE_TXT).unwrap_or_default();
+                    costs.with_friendly_targets(&text).with_walks(&text, auras, name).with_needed_pets(&text, &String::from_utf8_lossy(&pets))
                 }
                 Err(_) => costs,
             })
@@ -1023,9 +1049,9 @@ pub enum PointerHoldKind {
     /// Continuous Charge (107) while RMB or LMB is held down.
     RightCharge,
     LeftCharge,
-    /// Continuous right-button hold for ANY non-passive, non-aura, non-repeat skill.
+    /// Continuous right-button hold for ANY non-passive, non-aura skill.
     RightGeneric { skill: u16 },
-    /// Continuous left-button hold for ANY non-passive, non-aura, non-repeat skill
+    /// Continuous left-button hold for ANY non-passive, non-aura skill
     /// or regular attack (holding LMB on a monster tracks that monster; holding Shift+LMB aims continuously at cursor).
     LeftGeneric { skill: u16, target: Option<crate::monster_view::ActorKey>, stand: bool },
 }
@@ -1041,6 +1067,11 @@ pub fn is_whirlwind(skill: u16) -> bool {
 /// Whether a held `skill` spins on and follows the cursor.
 pub fn steered_spin(skill: u16) -> bool {
     crate::native_profile::data_profile().is_d2rloader() && is_whirlwind(skill)
+}
+
+/// Whether a hold of `skill` goes where the cursor points instead of staying on the monster it began at.
+pub fn follows_cursor(skill: u16) -> bool {
+    steered_spin(skill) || active_skill_costs().and_then(|costs| costs.row(skill)).is_some_and(|row| row.free_hold)
 }
 
 /// The skills with a hold of their own.
@@ -1075,7 +1106,7 @@ impl PointerHoldKind {
             (CastHand::Left, Some(CHARGE)) => Some(Self::LeftCharge),
             (CastHand::Right, Some(skill)) if all_skills_hold => {
                 if let Some(row) = active_skill_costs().and_then(|c| c.row(skill)) {
-                    if row.passive || row.aura || row.repeat {
+                    if row.passive || row.aura {
                         return None;
                     }
                 }
@@ -1083,7 +1114,7 @@ impl PointerHoldKind {
             }
             (CastHand::Left, Some(skill)) if all_skills_hold && (cast.stand || cast.target.is_some()) => {
                 if let Some(row) = active_skill_costs().and_then(|c| c.row(skill)) {
-                    if row.passive || row.aura || row.repeat {
+                    if row.passive || row.aura {
                         return None;
                     }
                 }
@@ -1439,15 +1470,19 @@ pub enum CastRefusal {
     NoQuantity(u16),
     /// Skill delay (state 121) is active on the player for a delayed skill.
     SkillDelay(u16),
+    /// The player has no pet of the type the skill needs (`requirespettype`).
+    NoPet(u16),
 }
 
 impl CastRefusal {
-    /// Refusal sounds for town restrictions (0x18), insufficient mana (0x15) and empty books (0x13).
+    /// Refusal sounds for town restrictions (0x18), insufficient mana (0x15), empty books (0x13) and a missing
+    /// pet (0x14, "I can't use that yet": the game has no text for it).
     pub fn voice(&self) -> Option<u16> {
         match self {
             Self::InTown(_) => Some(0x18),
             Self::NoMana { .. } => Some(0x15),
             Self::NoQuantity(_) => Some(0x13),
+            Self::NoPet(_) => Some(0x14),
             _ => None,
         }
     }
@@ -1544,15 +1579,31 @@ pub fn leap_lift_ms() -> u64 {
     }
 }
 
+/// Whether a skill runs at its target by its row, as Charge does.
+pub fn charges(costs: Option<&SkillCosts>, skill: u16) -> bool {
+    costs.and_then(|c| c.row(skill)).map_or(crate::fixed_skills::base(skill) == CHARGE, |row| row.srvdofunc == 67)
+}
+
+/// The leap a skill does by its row: [`LEAP`] or [`LEAP_ATTACK`]. ESR gives its Leap the rules of Leap Attack, and more skills leap.
+pub fn leap_kind(costs: Option<&SkillCosts>, skill: u16) -> Option<u16> {
+    match costs.and_then(|c| c.row(skill)).map(|row| row.srvdofunc) {
+        Some(77) => Some(LEAP),
+        Some(78) => Some(LEAP_ATTACK),
+        Some(_) => None,
+        None => Some(crate::fixed_skills::base(skill)).filter(|base| matches!(*base, LEAP | LEAP_ATTACK)),
+    }
+}
+
 /// Predict the landing for presentation only. The server decides the final position. Leap clamps the aim
 /// to the diminishing `dm12` range (Param1 to Param2, 8..30 subtiles in the installed row) using level 1
 /// when unknown. Its free-cell adjustment is unresolved. Leap Attack uses [`leap_attack_landing`].
 pub fn leap_landing(costs: Option<&SkillCosts>, skill: u16, origin: Position, aim: [f32; 2], level: Option<u8>) -> Position {
     let aim = Position { x: aim[0].round().clamp(0., 65535.) as u16, y: aim[1].round().clamp(0., 65535.) as u16 };
-    if crate::fixed_skills::base(skill) == LEAP_ATTACK && leap_attack_landing_on() {
+    let kind = leap_kind(costs, skill);
+    if kind == Some(LEAP_ATTACK) && leap_attack_landing_on() {
         return leap_attack_landing(origin, aim);
     }
-    if crate::fixed_skills::base(skill) != LEAP {
+    if kind != Some(LEAP) {
         return aim;
     }
     let Some(row) = costs.and_then(|c| c.row(skill)).filter(|r| r.param2 > 0) else { return aim };
@@ -1708,6 +1759,14 @@ impl CastGuard {
 
     pub fn allows_left_ground_hold(&self, skill: u16) -> bool {
         self.costs.as_ref().is_some_and(|costs| costs.allows_left_ground_hold(skill))
+    }
+
+    /// Refuse a skill that needs a pet of a type (`requirespettype`) the player does not have.
+    pub fn check_pet(&self, skill: u16, has: impl FnOnce(u8) -> bool) -> Result<(), CastRefusal> {
+        match self.costs.as_ref().and_then(|costs| costs.needed_pets.get(&skill)) {
+            Some(&kind) if !has(kind) => Err(CastRefusal::NoPet(skill)),
+            _ => Ok(()),
+        }
     }
 
     pub fn plan(&self, f: &CastFacts<'_>, hand: CastHand, aim: CastAim, stand: bool) -> Result<PlannedCast, CastRefusal> {
@@ -2257,6 +2316,28 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_that_requires_a_pet_is_refused_without_one() {
+        let skills = "skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\tpettype\trequirespettype\n\
+            Summon\t0\t\t\t\t\t\t\t\tdemon\t\nBoil\t1\t\t\t\t\t\t\t\tdemon\t1\nOdd\t2\t\t\t\t\t\t\t\tnone\t1\n";
+        let costs = SkillCosts::parse(skills).unwrap().with_needed_pets(skills, "pet type\tx\nnone\t\ngolem\t\ndemon\t\n");
+        let guard = CastGuard::new(Some(costs));
+        let check = |skill, own: &[u8]| guard.check_pet(skill, |kind| own.contains(&kind));
+        assert_eq!(check(1, &[1]), Err(CastRefusal::NoPet(1)));
+        assert_eq!([check(1, &[2]), check(0, &[]), check(2, &[])], [Ok(()), Ok(()), Ok(())]);
+        assert_eq!(CastRefusal::NoPet(1).voice(), Some(0x14), "I can't use that yet");
+    }
+
+    #[test]
+    fn the_row_of_a_skill_makes_it_a_leap_or_a_charge() {
+        let row = |id: u16, func: &str| format!("s{id}\t{id}\t\t\t\t\t\t\t\t{func}\n");
+        let text = format!("skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\tsrvdofunc\n{}{}{}{}", row(0, "77"), row(1, "78"), row(2, "67"), row(3, "8"));
+        let costs = SkillCosts::parse(&text).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|skill| leap_kind(Some(&costs), skill)), [Some(LEAP), Some(LEAP_ATTACK), None, None]);
+        assert_eq!([0, 1, 2, 3].map(|skill| charges(Some(&costs), skill)), [false, false, true, false]);
+        assert_eq!((leap_kind(None, LEAP), leap_kind(None, 5), charges(None, CHARGE)), (Some(LEAP), None, true));
+    }
+
+    #[test]
     fn leap_attack_checks_like_the_server() {
         use std::collections::HashSet;
         // A 200 x 200 known open grid; a wall column at x = 50 (rows 0..=120, 0x0001 | 0x0004) and a door-bit
@@ -2464,6 +2545,10 @@ mod tests {
         assert_eq!(c.cost256(54, 30), Some(256), "never below minmana 1");
         assert!(c.row(36).unwrap().leftskill && !c.row(54).unwrap().leftskill && c.row(37).unwrap().passive);
         assert!(c.row(41).unwrap().repeat && !c.row(36).unwrap().repeat, "Inferno is the repeat skill");
+        let text = "skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\tClearSelectedOnHold\tContinueCastUnselected\n\
+            a\t0\t\t\t\t\t\t\t1\t1\t\nb\t1\t\t\t\t\t\t\t1\t\t1\nc\t2\t\t\t\t\t\t\t1\t\t\n";
+        let holds = SkillCosts::parse(text).unwrap();
+        assert_eq!([0, 1, 2].map(|skill| holds.row(skill).unwrap().free_hold), [true, true, false]);
         let text = "skill\t*Id\tleftskill\tminmana\tmanashift\tmana\tlvlmana\tpassive\trepeat\taura\nAttack\t0\t1\t\t\t\t\t\t\t\nMight\t1\t1\t\t\t\t\t\t\t1\nMove Only\t2\t1\t\t\t\t\t\t\t\n";
         let walks = |auras, name| {
             let costs = SkillCosts::parse(text).unwrap().with_walks(text, auras, name);

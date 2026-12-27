@@ -29,7 +29,7 @@ impl Skill {
     }
 }
 
-fn read_table(name: &str) -> Vec<BTreeMap<String, String>> {
+pub(super) fn read_table(name: &str) -> Vec<BTreeMap<String, String>> {
     let path = required("D2_SERVER_ESR_MODS_DIR").join("esr/data/global/excel").join(name);
     let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
     let mut lines = text.lines();
@@ -60,11 +60,11 @@ fn gear(class: usize, skill: &Skill) -> [&'static str; 2] {
     }
 }
 
-struct Player {
-    control: Control,
-    wire: Wire,
-    name: &'static str,
-    owner: u32,
+pub(super) struct Player {
+    pub(super) control: Control,
+    pub(super) wire: Wire,
+    pub(super) name: &'static str,
+    pub(super) owner: u32,
     /// The items in the hands.
     worn: BTreeMap<u32, u32>,
     /// The states that began and did not end, by their ids.
@@ -72,21 +72,21 @@ struct Player {
 }
 
 impl Player {
-    fn debug(&mut self, mut operation: Value) -> Value {
+    pub(super) fn debug(&mut self, mut operation: Value) -> Value {
         operation["name"] = json!(self.name);
         self.control.debug(operation)
     }
 
-    fn guid(&mut self, operation: Value) -> u32 {
+    pub(super) fn guid(&mut self, operation: Value) -> u32 {
         self.debug(operation)["guid"].as_u64().unwrap() as u32
     }
 
-    fn wait(&mut self, ms: u64) {
+    pub(super) fn wait(&mut self, ms: u64) {
         self.wire.settle(Duration::from_millis(ms));
     }
 
     /// The steps of all units since the last call.
-    fn steps(&mut self) -> Vec<String> {
+    pub(super) fn steps(&mut self) -> Vec<String> {
         let steps: Vec<_> = self.debug(json!({"op": "trace"}))["lines"].as_str().unwrap().lines().map(String::from).collect();
         let own = format!("0:{}", self.owner);
         for step in &steps {
@@ -99,7 +99,7 @@ impl Player {
         steps
     }
 
-    fn at(&mut self) -> (u16, u16) {
+    pub(super) fn at(&mut self) -> (u16, u16) {
         let at = self.debug(json!({"op": "player"}));
         (at["x"].as_u64().unwrap() as u16, at["y"].as_u64().unwrap() as u16)
     }
@@ -147,7 +147,7 @@ impl Player {
         }
     }
 
-    fn refill(&mut self) {
+    pub(super) fn refill(&mut self) {
         for stat in [6, 7, 8, 9] {
             self.debug(json!({"op": "stat", "stat": stat, "set": 30_000 << 8}));
         }
@@ -155,7 +155,13 @@ impl Player {
 }
 
 /// Joins an own server with a level 99 character that knows every skill of its class.
-fn veteran(class: usize, difficulty: &str, edit: impl FnOnce(&mut D2rSave)) -> Player {
+fn veteran(class: usize, difficulty: &str) -> Player {
+    // Hell is open to it.
+    veteran_with(class, difficulty, |save| save.head.header.progression = 10)
+}
+
+/// The same with changes to its save.
+pub(super) fn veteran_with(class: usize, difficulty: &str, edit: impl FnOnce(&mut D2rSave)) -> Player {
     let name = CLASSES[class];
     let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
     let (control, address) = Control::spawn_game(&game, &mods, difficulty);
@@ -168,8 +174,6 @@ fn veteran(class: usize, difficulty: &str, edit: impl FnOnce(&mut D2rSave)) -> P
     save.items.player.count = 0;
     save.skills.ranks.fill(20);
     save.head.header.level = 99;
-    // Hell is open to it.
-    save.head.header.progression = 10;
     for stat in &mut save.stats.stats {
         match stat.id {
             0..=3 => stat.value = Some(500),
@@ -195,7 +199,7 @@ fn use_every_skill(class: usize) {
         .into_iter()
         .filter_map(|row| Some(Skill { id: row.get("*Id")?.parse().ok()?, row }))
         .collect();
-    let mut player = veteran(class, "normal", |_| {});
+    let mut player = veteran(class, "normal");
     player.debug(json!({"op": "warp", "level": 2}));
     player.wait(600);
     let mut held = ["", ""];
@@ -271,6 +275,18 @@ fn use_every_skill(class: usize) {
             CastTarget::Unit { unit_type: 1, unit_id: enemies[0] }
         };
         player.wait(300);
+        if skill.text("range") == "h2h" {
+            // The client walks up to its target before it strikes.
+            for _ in 0..4 {
+                let (at, foe) = (player.at(), player.debug(json!({"op": "monster", "guid": enemies[0]})));
+                let foe = (foe["x"].as_i64().unwrap(), foe["y"].as_i64().unwrap());
+                if (foe.0 - at.0 as i64).abs().max((foe.1 - at.1 as i64).abs()) <= 3 {
+                    break;
+                }
+                player.wire.send(ClientMessage::Move(d2_gs::movement::MoveCommand::Walk(d2_gs::d2gs::Position { x: foe.0 as _, y: foe.1 as _ })));
+                player.wait(900);
+            }
+        }
         let (x, y) = player.at();
         player.steps();
         player.wire.seen.clear();
@@ -293,6 +309,14 @@ fn use_every_skill(class: usize) {
         player.cast(skill.id, again, 1200);
         player.wait(1300);
         steps.extend(player.steps());
+        if skill.text("srvdofunc") == "43" {
+            // The webs scatter by the target's x alone: one place may miss everybody, however often it is cast there.
+            for dx in [1, 2, 3, 5, 6] {
+                player.cast(skill.id, CastTarget::Point { x: x + dx, y }, 1200);
+                player.wait(1300);
+                steps.extend(player.steps());
+            }
+        }
         let of_enemies: Vec<_> = enemies.iter().map(|guid| format!("1:{guid}")).collect();
         // What the skill's row promises: a missile, a state or a unit of its own, else damage.
         let at = |names: &[String], column: &str| {
@@ -403,7 +427,7 @@ fn mercenaries_fight(act: usize) {
     for (wanted, row) in &kinds {
         let id: u16 = row["Id"].parse().unwrap();
         let rate: u32 = row["Exp/Lvl"].parse().unwrap();
-        let mut player = veteran(1, "normal", |save| {
+        let mut player = veteran_with(1, "normal", |save| {
             let merc = &mut save.head.header.merc;
             (merc.flags, merc.seed, merc.name, merc.hireling_id, merc.experience) = (0, 77, 0, id, rate * LEVEL * LEVEL * (LEVEL + 1));
             save.items.tail.as_mut().unwrap().mercenary.items = Some(Default::default());
@@ -428,10 +452,7 @@ fn mercenaries_fight(act: usize) {
         player.wire.raw(&[0x61, HANDS[0] as u8, 0]);
         player.wait(500);
         let mut steps = Vec::new();
-        for (dx, dy) in [(4, 0), (6, 1), (5, -2), (-4, 2)] {
-            let guid = player.guid(json!({"op": "spawn-monster", "class": ZOMBIE, "dx": dx, "dy": dy}));
-            player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
-        }
+        let mut zombies = Vec::new();
         let number = |rows: &[BTreeMap<String, String>], key: &str, name: &str| {
             rows.iter().position(|row| !name.is_empty() && row[key].eq_ignore_ascii_case(name)).map(|at| at.to_string())
         };
@@ -444,7 +465,21 @@ fn mercenaries_fight(act: usize) {
                 (name.clone(), skill["*Id"].clone(), shot.to_vec(), state.to_vec())
             })
             .collect();
-        for _ in 0..60 {
+        for round in 0..60 {
+            // A skill on the ground needs free ground (the exe's 0x140434e90): new monsters elsewhere, now and then.
+            if round % 10 == 0 {
+                for guid in zombies.drain(..) {
+                    let _ = player.control.debug_quietly(json!({"op": "kill", "name": player.name, "guid": guid}));
+                }
+                let turn = round / 10;
+                for (dx, dy) in [(4, 0), (6, 1), (5, -2), (-4, 2)] {
+                    let (dx, dy) = if turn % 2 == 0 { (dx, dy) } else { (-dy, dx) };
+                    let (dx, dy) = if turn % 4 < 2 { (dx, dy) } else { (-dx, -dy) };
+                    let guid = player.guid(json!({"op": "spawn-monster", "class": ZOMBIE, "dx": dx, "dy": dy}));
+                    player.debug(json!({"op": "monster", "guid": guid, "life": LIFE}));
+                    zombies.push(guid);
+                }
+            }
             player.wait(1500);
             player.refill();
             steps.extend(player.steps());
@@ -478,7 +513,7 @@ fn fight_through_levels(class: usize) {
     let (difficulty, prefix) = [("normal", "mon"), ("nightmare", "nmon"), ("hell", "nmon")][class % 3];
     let classes: BTreeMap<String, usize> =
         read_table("monstats.txt").into_iter().filter(|row| row["Id"] != "Expansion").enumerate().map(|(at, row)| (row["Id"].to_lowercase(), at)).collect();
-    let mut player = veteran(class, difficulty, |_| {});
+    let mut player = veteran(class, difficulty);
     let mut broken = Vec::new();
     for row in read_table("levels.txt") {
         let Some(level) = row.get("Id").and_then(|id| id.parse::<usize>().ok()).filter(|&level| level != 0) else { continue };

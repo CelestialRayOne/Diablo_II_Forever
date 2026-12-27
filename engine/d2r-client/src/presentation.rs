@@ -1050,7 +1050,8 @@ impl ItemHover {
 // The classic decoder restores one poison count per packed wire triplet. Fixed socket rows use
 // one qualified poison triplet. Count before flattening the lists for the formatter.
 fn poison_stat(stat: &HoverStat) -> bool {
-    matches!(stat.id, 57..=59 | 101 | 229 | 283 | 326)
+    // ESR's row 283 has nothing to do with poison.
+    matches!(stat.id, 57..=59 | 101 | 229 | 326) || stat.id == 283 && !crate::native_profile::data_profile().is_d2rloader()
 }
 
 /// The poison sources of one list: 0 without poison, 1 for one complete packed triplet, `None` otherwise.

@@ -214,6 +214,8 @@ pub struct MonsterProjectile {
     pub kind: MonsterProjectileKind,
     pub target: Option<u32>,
     pub aim_delta_xz: Option<[f32; 2]>,
+    /// The monster's body parts of its assignment (0xAC). Two skills take their missile from one.
+    pub components: [u8; 16],
 }
 
 /// Model missile flight queued by a connected monster ranged attack (e.g. `cr_arrow1`, `skbowarrow1`, `raven1`, `blowgun`).
@@ -234,8 +236,9 @@ static MONSTER_TABLES: Mutex<Option<Result<Arc<MonsterTables>, String>>> = Mutex
 static MONSTER_MISSILES_CACHE: Mutex<BTreeMap<(String, String), Option<MonsterMissileSpec>>> = Mutex::new(BTreeMap::new());
 static PLANS: Mutex<BTreeMap<(u32, u8), Result<Arc<TrapPlan>, String>>> = Mutex::new(BTreeMap::new());
 static LINES: Mutex<(u32, BTreeMap<u32, u32>)> = Mutex::new((0, BTreeMap::new()));
-/// The local player's hard (base) skill ranks by skill id (`blvl` in the skill calcs).
+/// The skills.txt columns [`blvl_term`] reads, of every row.
 static SKILL_ROWS: Mutex<Option<Arc<Vec<BTreeMap<String, String>>>>> = Mutex::new(None);
+/// The local player's hard (base) skill ranks by skill id (`blvl` in the skill calcs).
 static BLVL: Mutex<BTreeMap<u32, u8>> = Mutex::new(BTreeMap::new());
 
 /// The host's local player hard rank of `skill` (`None`: unknown). HOST POLICY: a trap is the local player's own
@@ -523,6 +526,7 @@ struct MonAttackRow {
 struct MonSkillRow {
     name: String,
     srvdofunc: i32,
+    cltstfunc: i32,
     srvmissile: Option<String>,
     srvmissilea: Option<String>,
     cltmissile: Option<String>,
@@ -589,6 +593,7 @@ impl MonsterTables {
                 MonSkillRow {
                     name: r.get("skill").cloned().unwrap_or_default(),
                     srvdofunc: int(r, "srvdofunc").unwrap_or(0),
+                    cltstfunc: int(r, "cltstfunc").unwrap_or(0),
                     srvmissile: opt("srvmissile"),
                     srvmissilea: opt("srvmissilea"),
                     cltmissile: opt("cltmissile"),
@@ -611,7 +616,7 @@ impl MonsterTables {
             if let Some(id) = int(r, "*ID") {
                 missiles_by_id.insert(id, lower.clone());
             }
-            missiles.insert(lower, r.clone());
+            missiles.insert(lower, crate::map_particles::shared_tsv::filled(r));
         }
         let missiles_json = json_of(read, MISSILES_JSON)?;
         let animdata = read(crate::map_avatar::diablo_timing::ANIMDATA).ok();
@@ -711,6 +716,39 @@ fn server_pose(id: u32) -> Option<([f32; 3], Option<f32>)> {
             .max_by_key(|(g, _)| *g)
             .map(|(_, p)| p)
     })
+}
+
+/// The start function of the catapults, and the direction in which the ball of each catapult of the chain flies.
+const CATAPULT_START: i32 = 47;
+const CATAPULT_SIDES: [[f32; 3]; 4] = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
+
+/// The fall of an imp's flame that starts `height` units up and lives `frames`: twice the height over its life in whole units a frame,
+/// so it comes down by the middle of its life.
+fn imp_fall(height: i32, frames: i32) -> Option<(f32, f32)> {
+    let step = 2 * height / frames.max(1);
+    let up = super::meteor::legacy3d_world([0, 0, i64::from(height) * 2048])[1];
+    (step > 0).then(|| (up, height as f32 / step as f32 / CLASSIC_HZ))
+}
+
+/// One flame of an imp (cltdofunc 71): either missile, up to 2 faster or slower than its row, with the life of the first.
+fn imp_flame(first: &MissilePlan, second: Option<&MonsterMissileSpec>, seed: &mut super::diablight::Seed) -> MissilePlan {
+    let mut flame = match second {
+        Some(MonsterMissileSpec::Particle(second)) if seed.roll() & 1 == 1 => MissilePlan { range_frames: first.range_frames, ..second.clone() },
+        _ => first.clone(),
+    };
+    let vel = flame.vel + (seed.roll() % 5) as i32 - 2;
+    flame.speed_world_per_s = classic_subtiles_per_frame(vel.max(1)) * 2.0 * CLASSIC_HZ;
+    flame
+}
+
+/// The body part whose variant a monster skill adds to its missile's number: the skull of an Oblivion Knight (148) and of a
+/// skeleton mage (149).
+fn body_part(srvdofunc: i32) -> Option<usize> {
+    match srvdofunc {
+        148 => Some(10),
+        149 => Some(11),
+        _ => None,
+    }
 }
 
 fn monster_straight_unit(plan: &MissilePlan, origin: [f32; 3], dir: [f32; 3], delay_s: f32, label: String) -> EffectUnit {
@@ -825,15 +863,24 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                 }
                 let Some(sk) = tables.skills.get(&skill) else { continue };
                 // A mod's own skill runs its row's client functions, as a player's cast of it does.
-                if !retail
-                    && let Some(cast) = super::generic_cast_at(skill, Some(u32::from(level)), false)
+                let row_cast = match sk.cltstfunc {
+                    CATAPULT_START if retail => super::item_cast(skill, read).map(|cast| cast.at_level(read, u32::from(level), None)),
+                    _ if retail => None,
+                    _ => super::generic_cast_at(skill, Some(u32::from(level)), false),
+                };
+                if let Some(cast) = row_cast
                     && cast.gaps().is_empty()
                 {
                     let mode = tables.monstats.get(&mon_lower).and_then(|m| m.skill_modes.get(&sk.name.to_ascii_lowercase()));
                     let ticks = mode.and_then(|mode| tables.action_ticks(&mon_lower, mode)).unwrap_or(0);
                     let release = super::super::cast::Release { time: ticks as f32 / CLASSIC_HZ, bone: String::new(), offset: [0.0; 3] };
-                    let input = super::CastInput { origin, target: aim, facing: dir, release, release_rel: None, clip: String::new(), clip_s: 0.0, caster: None, grid: super::collision() };
-                    match super::start_generic(s, root_path, &cast, &input) {
+                    let facing = if sk.cltstfunc == CATAPULT_START {
+                        CATAPULT_SIDES[tables.monstats.get(&mon_lower).map_or(0, |m| m.chain_offset).clamp(0, 3) as usize]
+                    } else {
+                        dir
+                    };
+                    let input = super::CastInput { origin, target: aim, facing, release, release_rel: None, clip: String::new(), clip_s: 0.0, caster: None, grid: super::collision() };
+                    match super::generic::with_body(c.components, || super::start_generic(s, root_path, &cast, &input)) {
                         Ok(n) => line(0x10000 + skill, || format!("monster {} ({}) skill {skill} {}: {n} units", c.monster, c.monstats, cast.name())),
                         Err(e) => line(0x10000 + skill, || format!("monster {} ({}) skill {skill} {} not drawn: {e}", c.monster, c.monstats, cast.name())),
                     }
@@ -847,12 +894,10 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                     if matches!(sk.srvdofunc, 85 | 132) {
                         return sk.srvmissilea.as_deref().map(|base| tables.chained_missile(base, chain_offset));
                     }
-                    // Oblivion Knight DoomKnightMissile (335, srvdofunc 148): cycle all 4 elemental skulls.
-                    if sk.srvdofunc == 148 {
-                        static DK_ELEM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                        const DK_SKULLS: [&str; 4] = ["undeadmissile1", "undeadmissile2", "undeadmissile3", "undeadmissile4"];
-                        let idx = DK_ELEM.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % DK_SKULLS.len();
-                        return Some(DK_SKULLS[idx].to_string());
+                    if let Some(part) = body_part(sk.srvdofunc) {
+                        let base = sk.srvmissilea.as_deref()?;
+                        let id = tables.missiles.get(base).and_then(|r| int(r, "*ID"))?;
+                        return tables.missiles_by_id.get(&(id + i32::from(c.components[part]))).cloned();
                     }
                     // DiabWall (197, CASC srvdofunc 102): prefer visible `diabwall` trail program.
                     if matches!(sk.srvdofunc, 102 | 153) {
@@ -1094,10 +1139,25 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                                 };
                                 (flames, release)
                             } else {
+                                if let Some(p2) = tables.missile_param2(&mname).filter(|_| sk.srvdofunc == 126) {
+                                    let longer = super::skill_formula(skill, u32::from(level.max(1)), "cltcalc2").unwrap_or(0);
+                                    flame_plan.range_frames = (p2 + longer).clamp(1, 255) as f32;
+                                }
                                 (8u32, 0.0)
                             };
+                            // An imp's flame is one of two missiles, each at its own speed.
+                            let second = sk.cltmissileb.as_deref().filter(|_| sk.srvdofunc == 126).and_then(|name| resolve_monster_missile(read, &tables, name, filter_name, 1.0));
+                            let first_flame = flame_plan.clone();
+                            let mut seed = super::diablight::Seed { low: c.monster.wrapping_mul(0x9e37_79b9) ^ (origin[0].to_bits()), high: 666 };
                             let cadence_s = cadence_ticks as f32 / CLASSIC_HZ;
+                            let fall = (sk.srvdofunc == 126)
+                                .then(|| super::skill_formula(skill, u32::from(level.max(1)), "cltcalc1"))
+                                .flatten()
+                                .and_then(|height| imp_fall(height, first_flame.range_frames as i32));
                             for i in 0..count {
+                                if sk.srvdofunc == 126 {
+                                    flame_plan = imp_flame(&first_flame, second.as_ref(), &mut seed);
+                                }
                                 units.push(monster_straight_unit(
                                     &flame_plan,
                                     origin,
@@ -1105,6 +1165,9 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                                     base_delay_s + (i as f32) * cadence_s,
                                     format!("mon {} {} {i}", c.monster, sk.name),
                                 ));
+                                if let (Some((height, seconds)), Some(unit)) = (fall, units.last_mut()) {
+                                    unit.motion = Arc::new(super::meteor::Sinking { flight: unit.motion.clone(), height, seconds });
+                                }
                             }
                         }
                         // DiabLight (193): Red Lightning Hose (`SKILLS_SrvSt53_MonInferno` + `SKILLS_SrvDo152_DiabLight`).
@@ -1514,13 +1577,13 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
                                 });
                             }
                         }
-                        // Imp Teleport (330, Nihlathak), Ancient Barbarian Shout (138), and
-                        // Act V Barbarian Hireling Battle Cry (146) stationary bursts at origin.
+                        // Imp Teleport (330) appears where the imp goes. Ancient Barbarian Shout (138) and
+                        // Act V Barbarian Hireling Battle Cry (146) are stationary bursts at origin.
                         _ if retail && matches!(skill, 138 | 146 | 330) => {
                             units.push(EffectUnit {
                                 missile: None,
                                 program: plan.program.clone(),
-                                anchor: origin,
+                                anchor: if skill == 330 { aim } else { origin },
                                 delay_s: 0.0,
                                 life_s: (plan.range_frames / CLASSIC_HZ).max(0.45),
                                 offset: plan.offset,
@@ -1614,6 +1677,11 @@ fn monster_projectiles_frame(s: &mut super::super::ParticleStreamer, root_path: 
     }
 }
 
+/// The columns [`blvl_term`] reads: the rows stay for the session, and skills.txt has 300 more columns.
+fn calc_columns(r: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    ["skill", "*Id", "Param6"].iter().filter_map(|c| Some((c.to_string(), r.get(*c)?.clone()))).collect()
+}
+
 fn skill_row<'a>(rows: &'a [BTreeMap<String, String>], skill: u32) -> Result<&'a BTreeMap<String, String>, String> {
     rows.iter().find(|r| int(r, "*Id") == Some(skill as i32)).ok_or(format!("skills.txt has no row {skill}"))
 }
@@ -1634,7 +1702,7 @@ pub fn trap_plan(read: Read, skill: u32, level: u8) -> Result<TrapPlan, String> 
     let skills = tsv_rows(&read(SKILLS_TXT)?);
     if let Ok(mut g) = SKILL_ROWS.lock() {
         if g.is_none() {
-            *g = Some(Arc::new(skills.iter().cloned().collect()));
+            *g = Some(Arc::new(skills.iter().map(calc_columns).collect()));
         }
     }
     let s = skill_row(&skills, skill)?;
@@ -2242,6 +2310,56 @@ mod tests {
     }
 
     #[test]
+    fn a_skull_and_an_imps_flame_vary_by_monster_and_flame() {
+        assert_eq!([148, 149, 150].map(body_part), [Some(10), Some(11), None]);
+
+        let plan = |name: &str, vel, range| {
+            let mut plan = super::super::diabclip::clip_plan(71, name, "", 1.0);
+            (plan.missile, plan.vel, plan.range_frames) = (name.to_owned(), vel, range);
+            plan
+        };
+        let (first, second) = (plan("one", 20, 30.0), MonsterMissileSpec::Particle(plan("two", 10, 90.0)));
+        let mut seed = super::super::diablight::Seed { low: 7, high: 666 };
+        let flames: Vec<_> = (0..64).map(|_| imp_flame(&first, Some(&second), &mut seed)).collect();
+        assert!(["one", "two"].iter().all(|name| flames.iter().any(|flame| flame.missile == *name)));
+        assert!(flames.iter().all(|flame| flame.range_frames == 30.0), "both live as long as the first");
+        let speed = |vel: i32| classic_subtiles_per_frame(vel) * 2.0 * CLASSIC_HZ;
+        for flame in &flames {
+            let vel = if flame.missile == "one" { 20 } else { 10 };
+            assert!((vel - 2..=vel + 2).any(|vel| flame.speed_world_per_s == speed(vel)), "{}", flame.speed_world_per_s);
+        }
+        assert!((0..64).all(|_| imp_flame(&first, None, &mut seed).missile == "one"));
+    }
+
+    #[test]
+    fn an_imps_flame_comes_down_to_the_floor() {
+        let (height, seconds) = imp_fall(8, 9).unwrap();
+        assert_eq!(seconds, 8.0 / CLASSIC_HZ, "one unit a frame");
+        assert_eq!(imp_fall(8, 17), None, "less than a unit a frame stays up");
+        let flight: Arc<dyn crate::map_particles::castapi::EffectMotion> = Arc::new(Straight { dir: [1.0, 0.0, 0.0], speed: 10.0, range_s: 1.0 });
+        let flame = super::super::meteor::Sinking { flight, height, seconds };
+        let y = |t| flame.path(t).0[1];
+        assert!(y(0.0) > 0.5 && (y(seconds / 2.0) - y(0.0) / 2.0).abs() < 1e-5 && y(seconds) == 0.0 && y(1.0) == 0.0);
+        assert_eq!(flame.path(0.5).0[0], 5.0, "and flies on");
+    }
+
+    #[test]
+    fn installed_catapult_skills_drop_their_ball_and_what_it_leaves() {
+        let read: Read = &|rel: &str| read_game(rel);
+        for (skill, left) in [(287, "catapultchargedballbolt"), (288, "fireexplode")] {
+            let cast = super::super::item_cast(skill, read).unwrap_or_else(|| panic!("skill {skill} is not drawn"));
+            assert!(cast.gaps().is_empty(), "{skill}: {:?}", cast.gaps());
+            let release = super::super::super::cast::Release { time: 0.4, bone: String::new(), offset: [0.0; 3] };
+            let input = super::super::CastInput { origin: [0.0; 3], target: [21.0, 0.0, 41.0], facing: CATAPULT_SIDES[0], release, release_rel: None, clip: String::new(), clip_s: 0.0, caster: None, grid: None };
+            let mut units = cast.spawn(&input).unwrap();
+            units.extend(cast.ground_hits(&input, &units).unwrap());
+            let fallen: Vec<_> = units.iter().filter(|u| u.missile.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(left))).collect();
+            assert!(!fallen.is_empty(), "{skill}: {:?}", units.iter().map(|u| (&u.missile, &u.label)).collect::<Vec<_>>());
+            assert!(fallen.iter().all(|u| (u.anchor[0] - 21.0).abs() < 2.0 && (u.anchor[2] - 41.0).abs() < 2.0 && u.anchor[1].abs() < 0.1), "{skill}: {:?}", fallen[0].anchor);
+        }
+    }
+
+    #[test]
     fn monster_pack_missiles_excludes_dummy_and_includes_bosses() {
         assert!(!MONSTER_PACK_MISSILES.contains(&"mummy1"), "mummy1 is a 0-layer dummy");
         for want in [
@@ -2268,6 +2386,14 @@ mod tests {
         assert_eq!(range_at("10 +  (lvl *  2)", 3), Some(16));
         assert_eq!(range_at("98", 7), Some(98));
         assert_eq!(range_at("lvl*2", 1), None);
+    }
+
+    #[test]
+    fn the_kept_skill_columns_answer_the_bolt_count() {
+        let row = |cells: &[(&str, &str)]| cells.iter().map(|(c, v)| (c.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+        let kept: Vec<_> = [row(&[("skill", "Shock Field"), ("*Id", "256"), ("Param6", "3"), ("anim", "TH")])].iter().map(calc_columns).collect();
+        assert_eq!(kept[0].len(), 3);
+        assert_eq!(blvl_term("ln12 + skill('Shock Field'.blvl)/skill('Shock Field'.par6)", &kept, |id| (id == 256).then_some(7)), Ok(2));
     }
 
     #[test]

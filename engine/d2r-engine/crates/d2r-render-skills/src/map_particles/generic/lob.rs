@@ -174,7 +174,7 @@ mod tests {
     fn lob_unit_lives_the_distance_frames_at_the_table_speed() {
         let p = lob_plan();
         let c = cast([0.0; 3], [0.0, 0.0, 120.0]);
-        let launch = Launch { index: 0, anchor: c.origin, dir: [0.0, 0.0, 1.0], delay_s: 0.0 };
+        let launch = Launch { index: 0, anchor: c.origin, dir: [0.0, 0.0, 1.0], delay_s: 0.0, spiral: false };
         let units = lob_units(&p, &c, &launch).unwrap();
         assert_eq!(units.len(), 1);
         let u = &units[0];

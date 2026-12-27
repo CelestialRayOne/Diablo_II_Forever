@@ -50,6 +50,8 @@ use serde_json::{Value, json};
 
 #[path = "support/esr_play.rs"]
 mod play;
+#[path = "support/esr_quests.rs"]
+mod quests;
 
 const PROFILE: DataProfile = DataProfile::D2rLoader;
 const BUILD: u32 = 95032;

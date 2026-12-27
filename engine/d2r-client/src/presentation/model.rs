@@ -35,6 +35,7 @@ use std::num::NonZeroU32;
 use d2r_ui::assets::UiMode;
 use d2r_ui::belt_panel::{BeltItem, BeltState, COLUMNS};
 use d2r_ui::bindings::game_keys::{GameCommand, GameKeys};
+use d2r_ui::character_panel::attack::DamageLines;
 use d2r_ui::character_panel::{Attribute, CharacterSheet, Measured, SkillStats};
 use d2r_ui::monster_target::MonsterTarget;
 use d2r_ui::inventory::cursor_item::CursorItem;
@@ -246,9 +247,15 @@ fn rating(value: Option<u32>) -> Measured<u32> {
     value.map_or(Measured::Missing, Measured::One)
 }
 
-/// One complete damage range (no dual wield yet), else blank.
-fn damage(value: Option<[u32; 2]>) -> Measured<[u32; 2]> {
-    value.map_or(Measured::Missing, Measured::One)
+/// The `descatt` that shows the rating of both weapons.
+const RATING_OF_BOTH: u8 = 2;
+
+/// The number of the first weapon, and below it that of the other.
+fn two<T>(first: T, other: Option<T>) -> Measured<T> {
+    match other {
+        Some(other) => Measured::Two(first, other),
+        None => Measured::One(first),
+    }
 }
 
 /// The confirmed unspent stat (stat 4) and skill points for the New Stats / New Skill buttons
@@ -540,11 +547,19 @@ pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &
     // A mod's spells follow its own tables.
     let spell = |side: usize, id: Option<u16>| {
         let inputs = snapshot.skills.as_deref()?.desc_inputs.as_ref()?;
-        let known = |hands: &d2_gs::d2r::SheetHands| tables.skill_desc.weapon_range(inputs, id?, &hands.sides[side], hands.elements);
+        let known = |hands: &d2_gs::d2r::SheetHands| {
+            let range = |sides: &[d2_gs::d2r::SheetHand; 2]| tables.skill_desc.weapon_range(inputs, id?, &sides[side], hands.elements);
+            let both = tables.attack(id?).is_some_and(|desc| desc.damage_lines() == Some(DamageLines::DualWield));
+            Some(two(range(&hands.sides)?, hands.other.as_ref().filter(|_| both).and_then(range)))
+        };
         let mods = crate::native_profile::data_profile().is_d2rloader();
-        mods.then(|| tables.skill_desc.spell_range(inputs, id?).or_else(|| known(snapshot.sheet_hands.as_ref()?))).flatten()
+        mods.then(|| tables.skill_desc.spell_range(inputs, id?).map(Measured::One).or_else(|| known(snapshot.sheet_hands.as_ref()?))).flatten()
     };
-    let hit = |side: usize| rating(snapshot.attack_ratings[side].or(snapshot.sheet_hands.map(|hands| hands.sides[side].rating)));
+    let hit = |side: usize, id: Option<u16>| {
+        let Some(hands) = snapshot.sheet_hands.filter(|_| snapshot.attack_ratings[side].is_none()) else { return rating(snapshot.attack_ratings[side]) };
+        let both = id.and_then(|id| tables.attack(id)).is_some_and(|desc| desc.descatt == RATING_OF_BOTH);
+        two(hands.sides[side].rating, hands.other.filter(|_| both).map(|other| other[side].rating))
+    };
     CharacterSheet {
         name: Some(hud.character_name.as_str()).filter(|n| !n.is_empty()),
         class_name: hud.class.and_then(|k| tables.class_name(k)),
@@ -573,13 +588,13 @@ pub fn character_sheet<'a>(snapshot: &'a Snapshot, tables: &'a Tables, skills: &
         respecs: plugin_stat(snapshot, "respec-counter", "respec_counter").max(0) as u32,
         fight: None,
         mod_buttons: Default::default(),
-        // The complete attack ratings and damage ranges (`Snapshot::attack_ratings` / `attack_damages`, one value: no
-        // dual wield); a blank value otherwise.
+        // The complete attack ratings and damage ranges (`Snapshot::attack_ratings` / `attack_damages`), else the
+        // server's, which has numbers for each of two weapons; a blank value otherwise.
         // The row gates: ui `SkillStats::gated` with the skill's skilldesc.txt `descdam` / `descatt` (a spell
         // hides the rating value); no row leaves them unknown.
-        left: SkillStats { skill: skills.0.as_deref(), damage: damage(snapshot.attack_damages[0].or_else(|| spell(0, hud.left_skill))), rating: hit(0), ..Default::default() }
+        left: SkillStats { skill: skills.0.as_deref(), damage: snapshot.attack_damages[0].map(Measured::One).or_else(|| spell(0, hud.left_skill)).unwrap_or(Measured::Missing), rating: hit(0, hud.left_skill), ..Default::default() }
             .gated(hud.left_skill.and_then(|id| tables.attack(id))),
-        right: SkillStats { skill: skills.1.as_deref(), damage: damage(snapshot.attack_damages[1].or_else(|| spell(1, hud.right_skill))), rating: hit(1), ..Default::default() }
+        right: SkillStats { skill: skills.1.as_deref(), damage: snapshot.attack_damages[1].map(Measured::One).or_else(|| spell(1, hud.right_skill)).unwrap_or(Measured::Missing), rating: hit(1, hud.right_skill), ..Default::default() }
             .gated(hud.right_skill.and_then(|id| tables.attack(id))),
     }
 }
@@ -1339,6 +1354,13 @@ mod tests {
         assert_eq!((c.left.skill, c.left.damage_row, c.left.rating_row, c.left.rating), (Some("Alt Attack"), Some(true), Some(true), Measured::One(120)));
         // Fire Bolt: descdam 5 draws a damage row, descatt 0 hides the rating value (the panel hides the box).
         assert_eq!((c.right.damage_row, c.right.rating_row), (Some(true), Some(false)), "spell: no rating row");
+        // The server's numbers for two weapons: Attack (descatt 2) shows both, a skill with descatt 1 the first one's.
+        let hand = |rating| d2_gs::d2r::SheetHand { rating, ..Default::default() };
+        s.attack_ratings = [None; 2];
+        s.sheet_hands = Some(d2_gs::d2r::SheetHands { sides: [hand(70), hand(71)], other: Some([hand(40), hand(41)]), ..Default::default() });
+        assert_eq!(character_sheet(&s, &t, &skills).left.rating, Measured::Two(70, 40));
+        let one = sample().with_attack(skills_txt, &skilldesc_txt.replace("attack\t1\t2", "attack\t1\t1"), &strings);
+        assert_eq!(character_sheet(&s, &one, &skills).left.rating, Measured::One(70));
         // Without the strings the caption falls back to the skill name; without a skilldesc row the gates stay unknown.
         let bare = sample().with_attack(skills_txt, skilldesc_txt, &std::collections::HashMap::new());
         assert_eq!(skill_labels(&s, &bare), (Some("Attack".to_owned()), Some("Fire Bolt".to_owned())));

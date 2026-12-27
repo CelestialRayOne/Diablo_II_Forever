@@ -81,8 +81,8 @@ impl SkillIdentity {
         // (game number, installed number) of every skill that still looks the same
         let mut taken = HashSet::new();
         let kept: Vec<(u32, u32)> = active.iter().filter_map(|&(id, i)| {
-            let &b = base_by_name.get(&skills.cell(i, "skill").to_ascii_lowercase())?;
-            let same = SKILL_COLUMNS.iter().all(|c| skills.cell(i, c).eq_ignore_ascii_case(base.cell(b, c)))
+            let &b = base_by_name.get(installed_name(&skills.cell(i, "skill").to_ascii_lowercase()))?;
+            let same = SKILL_COLUMNS[1..].iter().all(|c| skills.cell(i, c).eq_ignore_ascii_case(base.cell(b, c)))
                 && MISSILE_NAME_COLUMNS.iter().map(|c| skills.cell(i, c)).filter(|n| !n.is_empty()).all(|name| {
                     let key = name.to_ascii_lowercase();
                     match (active_missile_rows.get(&key), base_missile_rows.get(&key)) {
@@ -149,6 +149,16 @@ impl SkillIdentity {
         Cow::Owned(out)
     }
 
+    /// A unit's state machine with the skills of its states in the renderer's numbering.
+    pub fn drawn_states(&self, mut machine: serde_json::Value) -> serde_json::Value {
+        for state in machine["states"].as_array_mut().into_iter().flatten() {
+            if let Some(id) = state["skillIndex"].as_u64().and_then(|id| id.try_into().ok()) {
+                state["skillIndex"] = self.look(id).into();
+            }
+        }
+        machine
+    }
+
     /// Whether renderer number `id` holds the installed game's skill.
     pub fn is_retail(&self, id: u32) -> bool {
         match &self.retail {
@@ -187,6 +197,14 @@ pub fn look16(id: u16) -> u16 {
 /// `table` as the renderer reads it: a skills.txt in the renderer's numbering, any other table unchanged.
 pub fn drawn(table: &[u8]) -> Cow<'_, [u8]> {
     gamefiles::active().map_or(Cow::Borrowed(table), |gf| gf.skill_identity().drawn(table))
+}
+
+/// [`SkillIdentity::drawn_states`] of the active game files.
+pub fn drawn_states(machine: serde_json::Value) -> serde_json::Value {
+    match gamefiles::active() {
+        Some(gf) => gf.skill_identity().drawn_states(machine),
+        None => machine,
+    }
 }
 
 struct Table {
@@ -229,9 +247,36 @@ impl Table {
     }
 }
 
+/// The installed name (lower case) of a skill that a mod spells differently.
+fn installed_name(name: &str) -> &str {
+    match name {
+        "werewolf" => "wearwolf",
+        "werebear" => "wearbear",
+        "townportal oskill" => "townportal o skill",
+        name => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skill_with_corrected_spelling_keeps_its_look() {
+        let skills = |name: &str, id: u32| format!("skill\t*Id\n{name}\t{id}\n").into_bytes();
+        let missiles = b"Missile\t*ID\n";
+        let identity = SkillIdentity::from_tables(&skills("Werewolf", 595), &skills("Wearwolf", 223), missiles, missiles);
+        assert_eq!(identity.look(595), 223);
+    }
+
+    #[test]
+    fn a_state_machine_follows_the_renderers_numbers() {
+        let skills = |id: &str| format!("skill\t*Id\nWhirl\t{id}\nOther\t9\n").into_bytes();
+        let missiles = b"Missile\t*ID\n";
+        let identity = SkillIdentity::from_tables(&skills("590"), &skills("151"), missiles, missiles);
+        let machine = identity.drawn_states(serde_json::json!({"states": [{"skillIndex": 590}, {"skillIndex": -1}, {"skillIndex": 9}]}));
+        assert_eq!(machine, serde_json::json!({"states": [{"skillIndex": 151}, {"skillIndex": -1}, {"skillIndex": 9}]}));
+    }
 
     const SKILL_HEAD: &str = "skill\t*Id\tsrvdofunc\tcltdofunc\tsrvstfunc\tcltstfunc\tsrvmissile\tsrvmissilea\tsrvmissileb\tsrvmissilec\tcltmissile\tcltmissilea\tcltmissileb\tcltmissilec\tcltmissiled\tanim\tcalc1";
     const MISSILE_HEAD: &str = "Missile\t*Id\tpSrvDoFunc\tpCltDoFunc\tpSrvHitFunc\tpCltHitFunc\tVel";

@@ -195,6 +195,8 @@ pub(super) struct TextureFile {
     pub levels: Vec<(usize, usize)>,
     pub omitted_bc3_opaque: bool,
     pub(super) bc3_opaque: std::sync::OnceLock<bool>,
+    /// How a payload of this texture reads it again; without it the payload keeps the bytes.
+    pub(super) file: Option<Arc<dyn crate::snapshot::Reread>>,
 }
 
 impl TextureFile {
@@ -222,7 +224,7 @@ impl TextureFile {
             }
             levels.push((start, n));
         }
-        Ok(Self { bytes, tag, width, height, levels, omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new() })
+        Ok(Self { bytes, tag, width, height, levels, omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new(), file: None })
     }
     fn select_quality(mut self, key: &str, quality: d2r_assets::texture::TextureQuality, compact: bool) -> Result<Self> {
         let block = if matches!(self.tag, 57 | 58 | 61 | 62 | 63) { (4, 4) } else { (1, 1) };
@@ -623,6 +625,28 @@ fn field(p: &Value, key: &str, base: usize) -> Result<Field> {
     }
 }
 
+/// Where a texture came from: its payloads read it from here again.
+struct TextureSource {
+    caches: std::sync::Weak<SourceCaches>,
+    roots: Vec<PathBuf>,
+    key: String,
+}
+impl crate::snapshot::Reread for TextureSource {
+    /// Only an upload asks, once per texture: past [`srccache::KEEP`] the file leaves the cache with it.
+    fn reread(&self) -> Option<crate::snapshot::FileBytes> {
+        if let Some(t) = self.caches.upgrade().and_then(|c| c.for_upload(&self.key)) {
+            return Some(t);
+        }
+        match read_texture(&self.roots, &self.key, true) {
+            Ok(t) => Some(Arc::new(t)),
+            Err(e) => {
+                eprintln!("texture {} cannot be read again: {}", self.key, e.0);
+                None
+            }
+        }
+    }
+}
+
 /// The catalogue's lazy file caches (raw-vertex meshes, textures, imported models).
 /// They only speed up production: every product copies the bytes it needs, so dropping an entry
 /// never changes a byte; a later window that needs it reads and imports the file again.
@@ -643,6 +667,21 @@ struct SourceCaches {
 /// One cache map with the last use and the heap bytes of every entry.
 struct Lru<V> {
     map: Mutex<HashMap<String, (V, u64, i64)>>,
+}
+
+/// Whether a cached value has holders besides the cache.
+trait Shared {
+    fn shared(&self) -> bool;
+}
+impl<T> Shared for Arc<T> {
+    fn shared(&self) -> bool {
+        Arc::strong_count(self) > 1
+    }
+}
+impl<T, E> Shared for std::result::Result<Arc<T>, E> {
+    fn shared(&self) -> bool {
+        self.as_ref().is_ok_and(Shared::shared)
+    }
 }
 
 impl<V> Default for Lru<V> {
@@ -674,14 +713,29 @@ impl<V: Clone> Lru<V> {
         m.insert(key.to_owned(), (v.clone(), srccache::stamp(), bytes));
         v
     }
+    /// The cached value, its use not stamped; with `leave` it is taken out unless somebody else holds it.
+    fn peek(&self, key: &str, leave: bool) -> Option<(V, Option<i64>)>
+    where
+        V: Shared,
+    {
+        let mut m = self.lock();
+        if leave && !m.get(key)?.0.shared() {
+            return m.remove(key).map(|e| (e.0, Some(e.2)));
+        }
+        m.get(key).map(|e| (e.0.clone(), None))
+    }
     /// Every entry as (last use, kind, key, bytes).
     fn entries(&self, kind: usize, out: &mut Vec<(u64, usize, String, i64)>) {
         out.extend(self.lock().iter().map(|(k, e)| (e.1, kind, k.clone(), e.2)));
     }
-    /// Removes `key` when it was not used after `used`; returns its bytes.
-    fn evict(&self, key: &str, used: u64) -> Option<i64> {
+    /// Removes `key` when it was not used after `used` and nobody else holds its value; returns its bytes. A value a
+    /// window's packet still holds would stay in memory, and the next window would read a second copy beside it.
+    fn evict(&self, key: &str, used: u64) -> Option<i64>
+    where
+        V: Shared,
+    {
         let mut m = self.lock();
-        if m.get(key).is_some_and(|e| e.1 == used) { m.remove(key).map(|e| e.2) } else { None }
+        if m.get(key).is_some_and(|e| e.1 == used && !e.0.shared()) { m.remove(key).map(|e| e.2) } else { None }
     }
     /// Empties the map; returns its keys and bytes, and moves the map into `sink` (its values are
     /// freed where the sink is dropped).
@@ -706,6 +760,14 @@ impl SourceCaches {
         let c = Arc::new(Self::default());
         srccache::REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&c));
         c
+    }
+    /// The cached texture for its upload.
+    fn for_upload(&self, key: &str) -> Option<Arc<TextureFile>> {
+        let (t, left) = self.textures.peek(key, srccache::on() && srccache::crowded())?;
+        if let Some(bytes) = left {
+            srccache::evicted(srccache::TEXTURES, key, bytes);
+        }
+        Some(t)
     }
     /// Empties the caches; returns the released (bytes, entries) per kind [raw, textures, models].
     /// The emptied maps go into `sink`.
@@ -776,9 +838,11 @@ fn imported_bytes(i: &Imported) -> i64 {
 ///   parked while the world is static. While windows are still wanted they stay: one window
 ///   reads several hundred of these files and its neighbours share most of them (hold15: a
 ///   2 s release during the ramp re-read 2146 entries, about 9 ms each);
-/// - `D2R_SRCCACHE_CAP_MIB` (default 0 = none): optional byte cap while producing, least
-///   recently used first out. hold17: 384 MiB re-read 5198 entries and delayed the near set by
-///   49 % at 1080p, so it is off.
+/// - `D2R_SRCCACHE_CAP_MIB` (default 0 = none): optional byte cap while producing, least recently used
+///   first out, of the entries no prepared window holds. Two windows alone read more than 512 MiB, in
+///   several passes: with that cap 3065 entries were read again (18 s of loading). So it is off;
+/// - past `KEEP` bytes a texture leaves with its upload, and what no production used for the idle time leaves
+///   while other windows are still wanted. A walk otherwise kept every texture of the way (886 MiB after 16 windows).
 /// `D2R_SRCCACHE_RELEASE=0`: the caches stay for the session (former).
 mod srccache {
     use std::collections::HashSet;
@@ -800,7 +864,8 @@ mod srccache {
     static LAST_USE_MS: AtomicU64 = AtomicU64::new(0);
     static USE_EPOCH: AtomicU64 = AtomicU64::new(0);
     static SEQ: AtomicU64 = AtomicU64::new(1);
-    static EVICTING: Mutex<()> = Mutex::new(());
+    /// The time of the last cap pass.
+    static EVICTING: Mutex<Option<Instant>> = Mutex::new(None);
     static RELEASED_KEYS: Mutex<Option<HashSet<(usize, String)>>> = Mutex::new(None);
 
     fn epoch() -> Instant {
@@ -849,6 +914,18 @@ mod srccache {
     fn live_bytes() -> i64 {
         (0..3).map(|k| LIVE[2 * k].load(Relaxed)).sum()
     }
+    /// What the caches may hold beyond the files in use (AUTHORED host limit): about the textures of one window.
+    const KEEP: i64 = 256 << 20;
+    pub(super) fn crowded() -> bool {
+        live_bytes() > KEEP
+    }
+    /// An entry left the cache while windows were still produced.
+    pub(super) fn evicted(kind: usize, key: &str, bytes: i64) {
+        count(kind, -bytes, -1);
+        released(kind, key);
+        EVICTS[0].fetch_add(1, Relaxed);
+        EVICTS[1].fetch_add(bytes, Relaxed);
+    }
     /// A new cache entry (`t0`: when its load started).
     pub(super) fn admitted(kind: usize, key: &str, bytes: i64, t0: Instant) {
         count(kind, bytes, 1);
@@ -873,7 +950,17 @@ mod srccache {
         if !on() || cap == 0 || live_bytes() <= cap {
             return;
         }
-        let Ok(_one) = EVICTING.try_lock() else { return };
+        // What is left above the cap may all be in use: a pass per admission would find nothing.
+        let Ok(mut last) = EVICTING.try_lock() else { return };
+        if last.is_some_and(|t| t.elapsed().as_millis() < 100) {
+            return;
+        }
+        *last = Some(Instant::now());
+        evict_to(cap / 4 * 3, u64::MAX);
+    }
+    /// Removes the least recently used entries nobody holds, of those last used before use `before`, until the caches
+    /// hold `target` bytes.
+    fn evict_to(target: i64, before: u64) {
         let caches = caches();
         let mut all = Vec::new();
         for (i, c) in caches.iter().enumerate() {
@@ -886,15 +973,12 @@ mod srccache {
         all.sort_unstable_by_key(|e| e.0);
         let mut live = live_bytes();
         for (used, slot, key, _) in all {
-            if live <= cap / 4 * 3 {
+            if live <= target || used >= before {
                 break;
             }
             let (c, kind) = (slot / 3, slot % 3);
             if let Some(b) = caches[c].evict(kind, &key, used) {
-                count(kind, -b, -1);
-                released(kind, &key);
-                EVICTS[0].fetch_add(1, Relaxed);
-                EVICTS[1].fetch_add(b, Relaxed);
+                evicted(kind, &key, b);
                 live -= b;
             }
         }
@@ -921,11 +1005,33 @@ mod srccache {
             READMIT[1].load(Relaxed) as f64 / 1e3
         )
     }
+    /// Once a second, while the caches are crowded: the use number of an idle time ago. Entries last used before it
+    /// were not needed since.
+    fn unused_since(now: u64) -> Option<u64> {
+        static MARKS: Mutex<std::collections::VecDeque<(u64, u64)>> = Mutex::new(std::collections::VecDeque::new());
+        let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+        if marks.back().is_some_and(|m| now < m.0 + 1000) {
+            return None;
+        }
+        marks.push_back((now, SEQ.load(Relaxed)));
+        let mut before = None;
+        while marks.front().is_some_and(|m| m.0 + idle_ms() <= now) {
+            before = marks.pop_front().map(|m| m.1);
+        }
+        before.filter(|_| crowded())
+    }
     /// Releases every catalogue cache once `settled` (the caller: every wanted window is bound)
     /// and no production used one for the idle time. Returns the console line when something was
     /// released. Cheap when there is nothing to do (atomics only).
     pub fn idle_tick(settled: bool) -> Option<String> {
-        if !on() || !settled {
+        if !on() {
+            return None;
+        }
+        if !settled {
+            if let Some(before) = unused_since(now_ms()) {
+                // The scan and the frees take milliseconds: not on the frame thread.
+                let _ = std::thread::Builder::new().name("srccache-free".into()).spawn(move || evict_to(KEEP, before));
+            }
             return None;
         }
         let live: i64 = (0..3).map(|k| LIVE[2 * k + 1].load(Relaxed)).sum();
@@ -1439,7 +1545,9 @@ impl SourceCatalog {
             return Ok(t);
         }
         let t0 = std::time::Instant::now();
-        let t = Arc::new(if trace { self.read_texture_traced(&key)? } else { self.read_texture_uncached(&key, true)? });
+        let mut t = if trace { self.read_texture_traced(&key)? } else { self.read_texture_uncached(&key, true)? };
+        t.file = Some(Arc::new(TextureSource { caches: Arc::downgrade(&self.caches), roots: self.texture_roots.clone(), key: key.clone() }));
+        let t = Arc::new(t);
         let bytes = t.bytes.capacity() as i64;
         let t = self.caches.textures.insert(srccache::TEXTURES, &key, t, bytes, t0);
         drop(_loading);
@@ -1501,15 +1609,19 @@ impl SourceCatalog {
     /// parts B1.1: texture `key` (lower case) read and parsed from the texture roots, NOT
     /// cached ([`Self::texture`] is this plus the shared cache).
     pub(super) fn read_texture_uncached(&self, key: &str, compact: bool) -> Result<TextureFile> {
-        let bytes = d2r_assets::gamefiles::read_from_roots(&self.texture_roots, key).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                super::WindowError(format!("texture source missing: {key}"))
-            } else {
-                super::WindowError(e.to_string())
-            }
-        })?;
-        TextureFile::parse(bytes)?.select_quality(key, d2r_assets::texture::TextureQuality::startup(), compact)
+        read_texture(&self.texture_roots, key, compact)
     }
+}
+
+fn read_texture(roots: &[PathBuf], key: &str, compact: bool) -> Result<TextureFile> {
+    let bytes = d2r_assets::gamefiles::read_from_roots(roots, key).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            super::WindowError(format!("texture source missing: {key}"))
+        } else {
+            super::WindowError(e.to_string())
+        }
+    })?;
+    TextureFile::parse(bytes)?.select_quality(key, d2r_assets::texture::TextureQuality::startup(), compact)
 }
 
 /// loadperf Report 89 (timing only): adds the texture SHA memo time when dropped.
@@ -3115,7 +3227,7 @@ mod texture_quality_tests {
         bytes[150..166].fill(0xb2);
         for offset in [1000, 1016, 1032, 1048, 150] { bytes[offset] = 255; }
         let original = || TextureFile { bytes: bytes.clone(), tag: 61, width: 32, height: 32,
-            levels: vec![(1400,1024),(3000,256),(1000,64),(150,16)], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new() };
+            levels: vec![(1400,1024),(3000,256),(1000,64),(150,16)], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new(), file: None };
         let path = "data/hd/env/a.texture";
         let selected = original().select_quality(path, TextureQuality::Medium, true).unwrap();
         assert_eq!((selected.width, selected.height, selected.levels.as_slice()), (8,8,[(0,64),(64,16)].as_slice()));
@@ -3136,18 +3248,18 @@ mod texture_quality_tests {
         let mut opaque_bytes = vec![0u8; 32];
         opaque_bytes[0] = 255; opaque_bytes[1] = 255;
         opaque_bytes[16] = 255; opaque_bytes[17] = 255;
-        let tex_opaque = TextureFile { bytes: opaque_bytes.clone(), tag: 61, width: 4, height: 4, levels: vec![(0, 16), (16, 16)], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new() };
+        let tex_opaque = TextureFile { bytes: opaque_bytes.clone(), tag: 61, width: 4, height: 4, levels: vec![(0, 16), (16, 16)], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new(), file: None };
         assert!(tex_opaque.bc3_opaque());
         assert!(tex_opaque.bc3_opaque(), "memoised second call matches");
 
         // Omitted top mip already non-opaque -> false even when retained mips are opaque.
-        let tex_omitted = TextureFile { bytes: opaque_bytes.clone(), tag: 61, width: 4, height: 4, levels: vec![(0, 16), (16, 16)], omitted_bc3_opaque: false, bc3_opaque: std::sync::OnceLock::new() };
+        let tex_omitted = TextureFile { bytes: opaque_bytes.clone(), tag: 61, width: 4, height: 4, levels: vec![(0, 16), (16, 16)], omitted_bc3_opaque: false, bc3_opaque: std::sync::OnceLock::new(), file: None };
         assert!(!tex_omitted.bc3_opaque());
 
         // Non-opaque retained mip (alpha0=128, alpha1=128) -> false.
         let mut partial_bytes = opaque_bytes;
         partial_bytes[16] = 128; partial_bytes[17] = 128;
-        let tex_partial = TextureFile { bytes: partial_bytes, tag: 61, width: 4, height: 4, levels: vec![(0, 16), (16, 16)], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new() };
+        let tex_partial = TextureFile { bytes: partial_bytes, tag: 61, width: 4, height: 4, levels: vec![(0, 16), (16, 16)], omitted_bc3_opaque: true, bc3_opaque: std::sync::OnceLock::new(), file: None };
         assert!(!tex_partial.bc3_opaque());
         assert!(!tex_partial.bc3_opaque());
     }

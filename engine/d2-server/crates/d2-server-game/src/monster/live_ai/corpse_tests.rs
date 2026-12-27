@@ -89,6 +89,25 @@ fn pet_corpse_search_checks_dead_collision_and_ownership_without_consuming() {
     assert_eq!(find(&mut area, 4), 0, "the pet owns the corpse");
 }
 
+#[test]
+fn a_game_keeps_the_last_sixty_bodies_of_a_limited_class() {
+    let mut rules = crate::monster::live_tests::fixture_rules();
+    rules.class.flags2 |= 1 << crate::monster::tables::flag::LIMIT_CORPSES;
+    let game = Game { clients: vec![client(0, (100, 100))], ..Game::default() };
+    let spawn = SpawnSpec { guid: 32, x: 101, y: 100, seed: (1, 666), room: ROOM, class: None, creation_level: None };
+    let spawns: Vec<_> = (0..62).map(|n| SpawnSpec { guid: 32 + n, x: 85 + (n % 8) as i32 * 2, y: 85 + (n / 8) as i32 * 2, ..spawn }).collect();
+    let mut area = Area::new(rules, &game, &[player_spec(0)], &spawns);
+    let bodies: Vec<UnitId> = area.st.units.iter().filter(|u| u.kind == crate::monster::ai::UNIT_MONSTER).map(|u| u.id).collect();
+    let mut gone = Vec::new();
+    for &body in &bodies {
+        area.st.units[body as usize].mode = mode::DEATH;
+        area.with_ctx(|ctx| ctx.limit_corpses(body));
+        gone.push(area.st.combat.summon.freed.len());
+    }
+    assert_eq!(gone[59..], [0, 1, 2]);
+    assert!(area.st.combat.summon.freed.iter().eq(&bodies[..2]), "the oldest go first");
+}
+
 fn caller(data: &Installed, class: i32, player_x: i32, corpse_x: i32) -> (Area, AiMonster) {
     // The trap acquires a living enemy. Other callers encounter a spent corpse first.
     let other_x = if class == 416 { 120 } else { 101 };

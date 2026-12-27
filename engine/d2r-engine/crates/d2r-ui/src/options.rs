@@ -1102,7 +1102,9 @@ fn all_rows(ui: &Ui, o: &Options, file: &str) -> Rows {
             for (_, ws) in &mut rows {
                 for (_, name, f) in ws.iter_mut() {
                     let Value::Object(m) = f else { continue };
-                    let id = if name == "AdvancedAudioPreset" {
+                    let id = if name == "VerbDisable" && o.host.is_some() {
+                        Some(store::audio::ids::VERB_DISABLE)
+                    } else if name == "AdvancedAudioPreset" {
                         m.insert("values".into(), Value::from(store::audio::PRESETS.to_vec()));
                         Some(store::audio::ids::ADVANCED_PRESET)
                     } else if (o.npc_speech_only || o.host.is_some()) && name == "NPCSpeech" {

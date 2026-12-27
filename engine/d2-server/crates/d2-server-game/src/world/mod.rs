@@ -5,6 +5,8 @@ pub(crate) mod activation;
 #[path = "../quest/act45_live.rs"]
 pub(crate) mod act45_live;
 #[cfg(test)]
+mod esr_levels_tests;
+#[cfg(test)]
 mod act2_tests;
 #[cfg(test)]
 mod act3_tests;

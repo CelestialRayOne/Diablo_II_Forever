@@ -1467,7 +1467,7 @@ fn interact_warp(state: &mut FrameState<'_>, area: &mut Area, game: &mut Game, i
 /// Check quest access to the destination, relocate the player and send the exit walk (0x0D) using
 /// the warp's exit offsets.
 fn take_stairs_now(state: &mut FrameState<'_>, area: &mut Area, game: &mut Game, index: usize, guid: u32) -> io::Result<()> {
-    use crate::world::warp_tile::{stairs_quest_gate_blocked, take_stairs};
+    use crate::world::warp_tile::{stairs_quest_gate_blocked, take_stairs_with_loot};
     let act = state.client_act(index);
     let Some(slot) = state.slots[index].as_mut() else { return Ok(()) };
     let (base, count, unit_level) = {
@@ -1482,8 +1482,9 @@ fn take_stairs_now(state: &mut FrameState<'_>, area: &mut Area, game: &mut Game,
     slot.walker.path.set_target(None);
     slot.walker.path.zero_path_points_size();
     state.act_slot_mut(act).world.pull_room_seeds(area);
-    let landing = area.map_mut().with_act_slice(base, count, act, |map| {
-        take_stairs(&mut state.act_slot_mut(act).world, map, guid, PLAYER_SIZE)
+    let loot = area.st.loot.as_mut();
+    let landing = area.st.map.with_act_slice(base, count, act, |map| {
+        take_stairs_with_loot(&mut state.act_slot_mut(act).world, map, loot, guid, PLAYER_SIZE)
     })?;
     state.act_slot(act).world.push_rooms(area);
     let Some(mut landing) = landing else { return Ok(()) };

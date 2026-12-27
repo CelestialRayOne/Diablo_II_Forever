@@ -27,7 +27,7 @@ fn book(read: Read) -> Arc<BTreeMap<u32, Arc<Clips>>> {
     }
     let mut all: BTreeMap<u32, Clips> = BTreeMap::new();
     for class in CLASSES {
-        let Ok(graph) = json_of(read, &graph(class)) else { continue };
+        let Ok(graph) = json_of(read, &graph(class)).map(crate::skill_identity::drawn_states) else { continue };
         let Ok(timelines) = json_of(read, &format!("data/hd/character/player/{class}/animation/combined.timelines")) else { continue };
         for state in graph["states"].as_array().into_iter().flatten() {
             let Some(skill) = state["skillIndex"].as_u64().filter(|id| *id > 0) else { continue };

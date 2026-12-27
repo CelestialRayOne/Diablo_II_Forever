@@ -202,7 +202,7 @@ pub fn prison_classes(read: Read, summon: &str) -> std::result::Result<Vec<Priso
                 return Err(format!("monstats.txt {id}: hcIdx {h}, not {summon} + {i}"));
             }
         }
-        let dir = monsters[id.as_str()].as_str().ok_or(format!("{MONSTERS_JSON}: no {id}"))?;
+        let dir = monsters[id.as_str()].as_str().unwrap_or(&id);
         let entity = format!("data/hd/character/enemy/{dir}.json");
         let tl = json_of(read, &format!("data/hd/character/enemy/{dir}/animation/combined.timelines"))?;
         let skill1_tl_s = tl["timelines"][PRISON_SPAWN_CLIP]["duration"].as_f64().ok_or(format!("{dir} combined.timelines: no {PRISON_SPAWN_CLIP}"))? as f32;

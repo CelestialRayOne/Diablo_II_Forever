@@ -37,6 +37,7 @@ const PETTYPE_RANGE: u8 = 2;
 const PETTYPE_PARTYSEND: u8 = 4;
 /// State flag 0x21 excludes corpses from selection.
 const STATES_FLAG_UDEAD: u32 = 0x21;
+const LIMITED_CORPSES: usize = 60;
 /// MonStats `inventory` (flag byte 3 bit 0).
 const MONFLAG_INVENTORY: usize = 24;
 /// Broadcast ally and party information 250 frames after placement and every 30 frames afterward.
@@ -334,6 +335,8 @@ pub(crate) struct SummonState {
     pub(crate) flags: BTreeMap<UnitId, u32>,
     /// Removed units.
     pub(crate) freed: BTreeSet<UnitId>,
+    /// Bodies of `limitCorpses` classes, oldest first.
+    limited_corpses: std::collections::VecDeque<u32>,
     /// Summons skip the first-reveal AI wakeup.
     pub(crate) summoned: BTreeSet<UnitId>,
     /// Current Necromancer pet by owner.
@@ -799,6 +802,25 @@ impl Ctx<'_> {
         summon.freed.insert(unit);
         self.free_unit_nodes(unit);
         self.free_server_unit(unit);
+    }
+
+    /// A game keeps [`LIMITED_CORPSES`] bodies of `limitCorpses` classes. A body that a skill can still
+    /// raise neither counts nor goes.
+    pub(in crate::monster::live) fn limit_corpses(&mut self, unit: UnitId) {
+        let raisable = |ctx: &Self, unit| ctx.is_selectable_corpse(unit) && ctx.st.class_rules(unit).class.velocity != 0;
+        if !self.st.class_rules(unit).class.flag2(crate::monster::tables::flag::LIMIT_CORPSES) || raisable(self, unit) {
+            return;
+        }
+        let guid = self.u(unit).guid;
+        let bodies = &mut self.st.combat.summon.limited_corpses;
+        bodies.push_back(guid);
+        if bodies.len() <= LIMITED_CORPSES {
+            return;
+        }
+        let oldest = bodies.pop_front().and_then(|guid| self.find_monster(guid));
+        if let Some(body) = oldest.filter(|&body| self.u(body).dead() && !raisable(self, body)) {
+            self.free_monster_with_room_delete(body);
+        }
     }
 
     /// Remove conflicting pets in the same group.

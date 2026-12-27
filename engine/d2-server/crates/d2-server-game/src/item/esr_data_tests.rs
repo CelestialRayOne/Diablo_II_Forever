@@ -10,7 +10,7 @@ use super::ground::{Loot, LootData};
 use super::item_save_replenish_tests::make_item;
 use d2_tables::DataProfile;
 
-fn path(name: &str) -> PathBuf {
+pub(super) fn path(name: &str) -> PathBuf {
     PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")))
 }
 
@@ -51,7 +51,7 @@ impl CubeHost for Host {
     }
 }
 
-fn context(class_id: i32, quality: i32) -> GenContext {
+pub(super) fn context(class_id: i32, quality: i32) -> GenContext {
     GenContext {
         class_id, quality, file_index: -1, flags: 0x10, item_level: 80, pos: (0, 0), item_format: 0x65, expansion: true,
         difficulty: 0, closed_non_ladder: false, source_class: None, source_is_player: false,

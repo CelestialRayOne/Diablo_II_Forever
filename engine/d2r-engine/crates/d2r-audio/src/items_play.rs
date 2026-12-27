@@ -238,6 +238,7 @@ impl ItemPlayer {
             Ok(mut m) => m.start_at_prio(src, spec, None, priority).inspect(|&v| {
                 m.set_duration(v, row.duration); // duration: the row's `Duration` ends the voice
                 m.set_solo(v, row.solo);
+                m.set_music_slider(v, row.music_vol);
             }),
             Err(_) => return silent("mixer poisoned".into()),
         };
@@ -410,6 +411,7 @@ impl ItemPlayer {
             Ok(mut m) => m.start_at_prio(src, spec, matrix, row.priority).inspect(|&v| {
                 m.set_duration(v, row.duration); // duration: the row's `Duration` ends the voice
                 m.set_solo(v, row.solo);
+                m.set_music_slider(v, row.music_vol);
                 if dist2 > 0.0 {
                     m.set_distance(v, dist2);
                 }

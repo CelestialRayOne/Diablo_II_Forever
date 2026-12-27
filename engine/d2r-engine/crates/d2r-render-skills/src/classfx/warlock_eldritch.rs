@@ -49,7 +49,6 @@ const ENHANCED_ENTROPY: u32 = 397;
 
 const OFF_ENV: &str = "D2R_WARLOCK_ELDRITCH";
 const ROOT: [f32; 4] = [0.0, 0.3826834, 0.0, 0.9238795];
-const WARLOCK_DEMONS: [&str; 3] = ["wargoatman", "warbighead", "warputriddefiler"];
 const TARGET_ATTR: &str = "__a_Target";
 const FLOAT3_TYPE: u32 = 33;
 const MIASMA_LOCK_RADIUS_WORLD: f32 = 6.0;
@@ -135,11 +134,6 @@ fn local_level(skill_id: u32) -> i32 {
     i32::from(super::war_cry_presentation::local_level(skill_id).unwrap_or(1).max(1))
 }
 
-fn is_warlock_demon(monstats: &str) -> bool {
-    WARLOCK_DEMONS
-        .iter()
-        .any(|k| monstats.eq_ignore_ascii_case(k))
-}
 
 /// Miasma Chains cloud frame count from installed `missiles.txt` 696:
 /// `par2 + min(EnhancedEntropy.lvl * par3, 100)`.
@@ -324,7 +318,7 @@ impl CastSkill for EngorgeFx {
                     if matches!(u.mode, UnitMode::Death | UnitMode::Dead) {
                         return None;
                     }
-                    (is_warlock_demon(&u.monstats) && u.pos.into_iter().all(f32::is_finite))
+                    (super::is_warlock_demon(&u.monstats) && u.pos.into_iter().all(f32::is_finite))
                         .then_some(u.pos)
                 })
                 .collect()
@@ -415,7 +409,11 @@ impl CastSkill for SigilLethargyFx {
     }
 
     fn replaces_running(&self) -> Option<&'static str> {
-        Some("skills.txt 393 calc3 = 1 active Sigil: Lethargy limit")
+        Some("skills.txt 393 calc3 active Sigil: Lethargy limit")
+    }
+
+    fn running_limit(&self) -> usize {
+        super::sigil_limit(SIGIL_LETHARGY)
     }
 
     fn plan(&self, read: Read) -> Result<MissilePlan, String> {
@@ -449,7 +447,11 @@ impl CastSkill for SigilDeathFx {
     }
 
     fn replaces_running(&self) -> Option<&'static str> {
-        Some("skills.txt 400 calc3 = 1 active Sigil: Death limit")
+        Some("skills.txt 400 calc3 active Sigil: Death limit")
+    }
+
+    fn running_limit(&self) -> usize {
+        super::sigil_limit(SIGIL_DEATH)
     }
 
     fn plan(&self, read: Read) -> Result<MissilePlan, String> {
@@ -688,7 +690,7 @@ impl CastSkill for MiasmaChainsFx {
             let mut best: Option<(u64, [f32; 3], f32)> = None;
             for (key, u) in store.iter() {
                 if matches!(u.mode, UnitMode::Death | UnitMode::Dead)
-                    || is_warlock_demon(&u.monstats)
+                    || super::is_warlock_demon(&u.monstats)
                     || !u.pos.into_iter().all(f32::is_finite)
                 {
                     continue;

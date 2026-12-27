@@ -1817,6 +1817,7 @@ impl Scene {
             VRAM_BASE_RESERVE as f64 / (1u64 << 30) as f64
         );
         args.gpu_windows = args.gpu_windows.min(vram_cap);
+        crate::world_limits::set_window_cap(args.gpu_windows);
         let idle_keep = gpu_idle_keep(std::env::var("D2R_GPU_IDLE_KEEP").ok().as_deref(), vram_cap);
         println!("906 GPU idle keep (AUTHORED host limit GPU_IDLE_KEEP_WINDOWS {GPU_IDLE_KEEP_WINDOWS}, env D2R_GPU_IDLE_KEEP): idle windows stay bound up to {idle_keep} bound+pending (cap {vram_cap} minus {GPU_IDLE_KEEP_HEADROOM}); evict after {} idle frames above it", args.evict_after);
         crate::world_limits::start_frame_watchdog_checked(super::scene_hooks::frame_hang)?; // world step 5d-2 HOOK (viewer: settle the stdout relay, exit 3)
@@ -4008,7 +4009,10 @@ impl Scene {
         // The producer catalogue's file caches (raw meshes, textures, imported
         // models) released once every desired window is bound (the near_set_bound rule, every frame)
         // and no production used them for D2R_SRCCACHE_IDLE_S (5 s); D2R_SRCCACHE_RELEASE=0 keeps them.
-        let settled = !src.first_frame && !src.desired.is_empty() && src.desired.keys().all(|k| self.bound.contains_key(k) && src.gpu_only(k));
+        let all_bound = src.desired.keys().all(|k| self.bound.contains_key(k) && src.gpu_only(k));
+        let producing = src.generated.as_ref().map_or(0, |g| g.queue_len().1);
+        let settled = !src.first_frame && !src.desired.is_empty()
+            && crate::world_limits::windows_settled(all_bound, self.uploads.pending_count(), producing);
         if let Some(line) = d2r_map::generation::window_packets::source_cache_idle_tick(settled) {
             println!("906 SRCCACHE frame {frame}: {line}");
             self.events.push(json!({"frame":frame,"event":"srccache_release","line":line}));
@@ -4136,16 +4140,18 @@ impl Scene {
         mark!(5);
         // Idle GPU eviction with hysteresis; retire through the last fence.
         // follow step 4 (AUTHORED): only above `idle_keep` bound+pending, least recently wanted first.
+        let travelling = crate::map_particles::castspawn::travelling();
+        let (idle_keep, evict_after) = crate::world_limits::idle_rule(travelling, self.idle_keep, self.args.evict_after);
         let idle: Vec<(String, u64)> = self
             .bound
             .keys()
             .map(|k| (k, self.gpu_last_wanted.get(k).copied().unwrap_or(0)))
             // bank_template P3: a GPU-only window wanted within RELEASE_WANTED_HOLD_FRAMES keeps
             // its residency (its re-upload is a re-production).
-            .filter(|(k, w)| !wanted.contains(*k) && frame.saturating_sub(*w) > self.args.evict_after && !(src.gpu_only(k) && src.recently_wanted(k, frame)) && !src.gpu_anchored(k))
+            .filter(|(k, w)| !wanted.contains(*k) && frame.saturating_sub(*w) > evict_after && !(evict_after > 0 && src.gpu_only(k) && src.recently_wanted(k, frame)) && !src.gpu_anchored(k))
             .map(|(k, w)| (k.clone(), w))
             .collect();
-        let idle = idle_evictions(idle, self.bound.len() + self.uploads.pending_count(), self.idle_keep);
+        let idle = idle_evictions(idle, self.bound.len() + self.uploads.pending_count(), idle_keep);
         for k in &idle {
             self.evict(k, src);
             self.events.push(json!({"frame":frame,"event":"gpu_evict_idle","window":k}));
