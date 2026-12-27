@@ -1273,6 +1273,10 @@ impl ActorSet {
         let effects_only = !definition.models.is_empty()
             && definition.models.iter().all(|model| model.visible_layers == 0x4000_0000)
             && std::env::var("D2R_EFFECTS_ONLY_ACTORS").map_or(true, |v| v.trim() != "0");
+        // Or no model at all: ESR's Storm Obelisk is only its ball of lightning.
+        let only_an_effect = definition.models.is_empty() && root["entities"].as_array().into_iter().flatten()
+            .flat_map(|e| e["components"].as_array().into_iter().flatten())
+            .any(|c| c["type"] == "VfxDefinitionComponent" && c["filename"].as_str().is_some_and(|file| !file.is_empty()));
         let effects_preview = preview && definition.models.iter().all(|model| model.visible_layers == 0x4000_0000);
         let objfx_entities: std::collections::BTreeSet<&str> = if preview || effects_only || objfx_context_on() {
             root["entities"].as_array().into_iter().flatten()
@@ -1703,7 +1707,7 @@ impl ActorSet {
             emissive::Animation::read(&timelines, &material_groups)
         } else { emissive::Animation::default() };
         skeleton.bones.extend(embedded_bones);
-        need(!meshes.is_empty() || (effects_preview || effects_only) && !parts.is_empty(), "actor variant selects visible meshes or posed effect contexts")?;
+        need(!meshes.is_empty() || (effects_preview || effects_only) && !parts.is_empty() || only_an_effect, "actor variant selects visible meshes or posed effect contexts")?;
         // Reflectance volumes of the hair materials (installed storage when the source lacks them).
         let mut reflectance: Vec<(String, std::sync::Arc<[u8]>, &'static str)> = vec![];
         for g in hair.iter().flat_map(|m| m.groups.iter()) {

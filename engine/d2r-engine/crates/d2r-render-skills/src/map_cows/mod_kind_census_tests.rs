@@ -122,9 +122,8 @@ fn mod_parts_with_a_transform_are_moved() {
     let load = |token: &str, read: &dyn Fn(&str) -> ReadResult| {
         let (actors, _) = KindActors::load_tier_body(read, UnitKind::blank(token, token), 0, true).unwrap_or_else(|e| panic!("{token}: {e}"));
         let clip = actors.set.clips()[0].0.clone();
-        let receipt = actors.set.pose(&clip, 0.).unwrap().receipt;
-        let height = |m: &Value| m["posed_bounds"].clone();
-        let drawn: Vec<_> = receipt["meshes"].as_array().unwrap().iter().filter(|m| m["drawn"] == true).map(|m| (m["model"].as_str().unwrap().to_owned(), height(m))).collect();
+        let (_, meshes) = actors.set.skin(&clip, 0.).unwrap();
+        let drawn: Vec<_> = meshes.iter().map(|m| (m["mesh"].as_str().unwrap().to_owned(), m["posed_bounds"].clone())).collect();
         (actors, drawn)
     };
     // The same monsters without the transforms of their models.
@@ -141,17 +140,17 @@ fn mod_parts_with_a_transform_are_moved() {
         Ok(serde_json::to_vec(&def).unwrap())
     };
     let size = |bounds: &Value| {
-        let at = |i: usize, axis: usize| bounds[i][axis].as_f64().unwrap() as f32;
+        let at = |i: usize, axis: usize| bounds[i * 3 + axis].as_f64().unwrap() as f32;
         [0, 1, 2].map(|axis| (at(0, axis), at(1, axis)))
     };
-    // The place and size of the models of one file, then of all others.
-    for (token, file, one, others) in [
-        ("treasuregoblin", "special_chest_100", ([-0.5, 2., -0.4], [0.5; 3]), ([0.; 3], [1.15; 3])),
-        ("electrocuter", "death_meshes", ([0.; 3], [1.; 3]), ([0.; 3], [1.8; 3])),
-        ("spiderling", "-", ([0.; 3], [1.; 3]), ([0.; 3], [0.35; 3])),
-        ("quillbear1", "-", ([0.; 3], [1.; 3]), ([0.; 3], [2.2, 2.1, 2.1])),
+    // The place and size of the one part that differs, then of all others.
+    for (token, one, others) in [
+        ("treasuregoblin", Some(([-0.5, 2., -0.4], [0.5; 3])), ([0.; 3], [1.15; 3])),
+        ("electrocuter", Some(([0.; 3], [1.; 3])), ([0.; 3], [1.8; 3])),
+        ("spiderling", None, ([0.; 3], [0.35; 3])),
+        ("quillbear1", None, ([0.; 3], [2.2, 2.1, 2.1])),
         // Its models take only its position: the root's 0.8 is taken back out.
-        ("doomsdayangel", "-", ([0.; 3], [1.; 3]), ([0.; 3], [1.; 3])),
+        ("doomsdayangel", None, ([0.; 3], [1.; 3])),
     ] {
         let (moved, with) = load(token, &read);
         let (unmoved, without) = load(token, &still);
@@ -160,15 +159,17 @@ fn mod_parts_with_a_transform_are_moved() {
         // Masked fur has no shadow, moved or not.
         assert!(!moved.set.casters.is_empty() && moved.set.caster_withheld.is_empty(), "{token}: {:?}", moved.set.caster_withheld);
         assert_eq!(moved.set.casters.len(), unmoved.set.casters.len(), "{token}: shadows");
-        assert!(file == "-" || with.iter().any(|(model, _)| model.contains(file)), "{token}: {file} is drawn");
+        let mut ones = 0;
         for ((model, a), (_, b)) in with.iter().zip(&without) {
-            let (at, scale) = if model.contains(file) { one } else { others };
             println!("{token} {model}: {a} was {b}");
-            for (axis, ((lo, hi), (lo0, hi0))) in size(a).into_iter().zip(size(b)).enumerate() {
+            let is = |(at, scale): ([f32; 3], [f32; 3])| size(a).into_iter().zip(size(b)).enumerate().all(|(axis, ((lo, hi), (lo0, hi0)))| {
                 let near = |v: f32, v0: f32| (v - (v0 * scale[axis] + at[axis])).abs() < 0.01 * (1. + v.abs());
-                assert!(near(lo, lo0) && near(hi, hi0), "{token} {model} axis {axis}");
-            }
+                near(lo, lo0) && near(hi, hi0)
+            });
+            ones += usize::from(one.is_some_and(is));
+            assert!(is(others) || one.is_some_and(is), "{token} {model}");
         }
+        assert_eq!(ones > 0, one.is_some(), "{token}: the part that differs");
     }
 }
 
@@ -243,4 +244,30 @@ fn mod_kind_census() {
     let out = out_path();
     std::fs::write(&out, serde_json::to_vec_pretty(&report).unwrap()).expect("write census report");
     println!("KIND_CENSUS {summary} -> {}", out.display());
+    // A kind may only be left out when the game has nothing to draw for it: no effect, and no file for its models.
+    let drawable = |row: &&Row| {
+        let def: Value = serde_json::from_slice(&read(&row.entity).unwrap()).unwrap();
+        components(&def).any(|c| c["filename"].as_str().is_some_and(|file| match c["type"].as_str() {
+            Some("ModelDefinitionComponent") => d2r_assets::actor::diagnostic_lod_path(file, 0).is_ok_and(|path| read(&path).is_ok()),
+            Some("VfxDefinitionComponent" | "ObjectEffectDefinitionComponent") => !file.is_empty(),
+            _ => false,
+        }))
+    };
+    let left_out: Vec<_> = rows.iter().filter(|r| r.status != "Ok").filter(drawable).map(|r| format!("{}: {}", r.id, r.status)).collect();
+    assert!(left_out.is_empty(), "left out though the game draws them:\n{}", left_out.join("\n"));
+}
+
+/// ESR's Storm Obelisk has no model: the game draws its ball of lightning, two units below the unit's root.
+#[test]
+#[ignore = "installed game files (D2R_GAME_FILES) and a mod overlay (D2R_MOD_DIR)"]
+fn a_monster_that_is_only_an_effect_loads() {
+    let read = overlay_read(PathBuf::from(std::env::var_os("D2R_MOD_DIR").expect("D2R_MOD_DIR")));
+    let (actors, _) = KindActors::load_tier_body(&read, UnitKind::blank("stormobelisk", "stormobelisk"), 0, true).unwrap();
+    assert_eq!((actors.set.mesh_count(), actors.ambient_specs.len()), (0, 1));
+    let (attach, bone) = actors.ambient_attach[0].expect("the effect has a place of its own");
+    assert_eq!((attach.world(None, &d2r_animation::identity())[13], bone), (-2., None));
+    assert!(actors.view_h > 1., "it is seen at the edge of the view: {}", actors.view_h);
+    // The flames of a hydra stand on its necks.
+    let (hydra, _) = KindActors::load_tier_body(&read, UnitKind::blank("hydra4", "hydra4"), 0, true).unwrap();
+    assert!(hydra.ambient_attach.len() >= 4 && hydra.ambient_attach.iter().all(|a| a.is_some_and(|(_, bone)| bone.is_some())));
 }

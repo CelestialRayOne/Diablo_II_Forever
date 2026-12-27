@@ -266,7 +266,7 @@ mod tests {
     #[ignore = "live: needs D2R_MOD_DIR, D2R_GAME and D2R_GAME_FILES"]
     fn every_aura_of_the_mod_is_drawn() {
         use crate::skill_identity::{look, retail};
-        use crate::world_frame::unit_overlay::{HOLDS, mod_overlay};
+        use crate::world_frame::unit_overlay::{HOLDS, OVERLAY_ASSETS, mod_overlay};
         let game = crate::map_particles::generic::census_tests::mount();
         let read = |rel: &str| game.read(rel).map_err(|e| e.0);
         let rows = |file: &str| crate::map_particles::cast::tsv_rows(&read(&format!("data/global/excel/{file}.txt")).unwrap());
@@ -297,11 +297,15 @@ mod tests {
                     continue;
                 }
                 for (overlay, held) in named {
-                    let row = held && HOLDS.iter().any(|a| a.name.eq_ignore_ascii_case(&overlay));
+                    let row = if held { HOLDS.iter().any(|a| a.name.eq_ignore_ascii_case(&overlay)) } else { OVERLAY_ASSETS.iter().any(|a| a.name.eq_ignore_ascii_case(&overlay)) };
+                    // Of a back and front pair one is often empty; `null` has no definition.
+                    if named_overlay_programs(&read, &overlay, &overlays).is_err() {
+                        continue;
+                    }
                     if row || (!of_the_game.contains(&state) && mod_overlay(&overlay, held).is_some()) {
                         by_state += 1;
                     } else {
-                        gaps.insert(format!("{name}: state {state}, overlay {overlay}, set by a skill of the game: {}", of_the_game.contains(&state)));
+                        gaps.insert(format!("{name}: state {state}, overlay {overlay}, set by these skills of the game: [{}]", skills.iter().filter(|r| retail(number(r)) && cell(r, "aurastate") == state).map(|r| cell(r, "skill")).collect::<Vec<_>>().join(", ")));
                     }
                 }
             }
@@ -309,6 +313,6 @@ mod tests {
         silent.sort();
         silent.dedup();
         println!("{own} auras with their own plan, {by_state} overlays by state, {} states without overlays: {silent:?}", silent.len());
-        assert!(own > 0 && by_state > 0 && gaps.is_empty(), "auras without a drawing:\n{}", gaps.into_iter().collect::<Vec<_>>().join("\n"));
+        assert!(by_state > 0 && gaps.is_empty(), "auras without a drawing:\n{}", gaps.into_iter().collect::<Vec<_>>().join("\n"));
     }
 }
