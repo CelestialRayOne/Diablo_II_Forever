@@ -193,8 +193,8 @@ fn skin_mesh_scalar(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut 
             }
         }
         let pp = point(&blend, v.position);
-        let nn = norm3(dir(&blend, v.normal));
-        let tt = norm3(dir(&blend, v.tangent));
+        let nn = norm3(dir(&blend, v.normal()));
+        let tt = norm3(dir(&blend, v.tangent()));
         need(pp.iter().chain(&nn).chain(&tt).all(|x| x.is_finite()), "finite skinned vertex")?;
         max_abs = pp.iter().fold(max_abs, |a, x| a.max(x.abs()));
         posed.push((pp, nn, tt));
@@ -212,8 +212,8 @@ fn skin_mesh_scalar(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut 
             bounds[c + 3] = bounds[c + 3].max(pp[c]);
         }
         raw20.extend_from_slice(&w.to_le_bytes());
-        raw20.extend_from_slice(&[enc8(nn[0]), enc8(nn[1]), enc8(nn[2]), v.normal_w]);
-        raw20.extend_from_slice(&[enc8(tt[0]), enc8(tt[1]), enc8(tt[2]), v.tangent_w]);
+        raw20.extend_from_slice(&[enc8(nn[0]), enc8(nn[1]), enc8(nn[2]), v.normal[3]]);
+        raw20.extend_from_slice(&[enc8(tt[0]), enc8(tt[1]), enc8(tt[2]), v.tangent[3]]);
         raw20.extend_from_slice(&v.uv);
     }
     Ok((bounds, w))
@@ -231,7 +231,7 @@ fn skin_mesh_fast(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut Ve
         let w3 = v.weights[3];
         let (pp, nn, tt) = if w1 == 0. && w2 == 0. && w3 == 0. && w0 == 1. {
             let s = &skin[v.skin[0] as usize];
-            (point(s, v.position), norm3(dir(s, v.normal)), norm3(dir(s, v.tangent)))
+            (point(s, v.position), norm3(dir(s, v.normal())), norm3(dir(s, v.tangent())))
         } else {
             let mut b = [0f32; 12];
             if w0 != 0. {
@@ -263,7 +263,7 @@ fn skin_mesh_fast(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut Ve
                 b[9] += s[12] * w3; b[10] += s[13] * w3; b[11] += s[14] * w3;
             }
             let (pp, _) = skin_blend_12(&b, v.position);
-            (pp, norm3(skin_dir_12(&b, v.normal)), norm3(skin_dir_12(&b, v.tangent)))
+            (pp, norm3(skin_dir_12(&b, v.normal())), norm3(skin_dir_12(&b, v.tangent())))
         };
         need(
             pp[0].is_finite() && pp[1].is_finite() && pp[2].is_finite()
@@ -293,8 +293,8 @@ fn skin_mesh_fast(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut Ve
         bounds[5] = bounds[5].max(pp[2]);
         let rec: [u8; 20] = [
             p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], w_le[0], w_le[1],
-            enc8(nn[0]), enc8(nn[1]), enc8(nn[2]), v.normal_w,
-            enc8(tt[0]), enc8(tt[1]), enc8(tt[2]), v.tangent_w,
+            enc8(nn[0]), enc8(nn[1]), enc8(nn[2]), v.normal[3],
+            enc8(tt[0]), enc8(tt[1]), enc8(tt[2]), v.tangent[3],
             v.uv[0], v.uv[1], v.uv[2], v.uv[3],
         ];
         raw20.extend_from_slice(&rec);
@@ -773,13 +773,26 @@ pub fn diablo_skill_clip(states: &Value, skill: Option<u64>, step: u64, mode_nam
 #[derive(Clone)]
 struct SourceVertex {
     position: [f32; 3],
-    normal: [f32; 3],
-    normal_w: u8,
-    tangent: [f32; 3],
-    tangent_w: u8,
+    /// The bytes of the original row, as [`SourceVertex::tangent`]. The kinds of one fight hold millions of vertices,
+    /// and as numbers these two and the joints took 28 bytes more each.
+    normal: [u8; 4],
+    tangent: [u8; 4],
     uv: [u8; 4],
-    skin: [u32; 4],
+    skin: [u16; 4],
     weights: [f32; 4],
+}
+impl SourceVertex {
+    #[inline(always)]
+    fn normal(&self) -> [f32; 3] {
+        [snorm8(self.normal[0]), snorm8(self.normal[1]), snorm8(self.normal[2])]
+    }
+    #[inline(always)]
+    fn tangent(&self) -> [f32; 3] {
+        [snorm8(self.tangent[0]), snorm8(self.tangent[1]), snorm8(self.tangent[2])]
+    }
+    fn joints(&self) -> [u32; 4] {
+        self.skin.map(u32::from)
+    }
 }
 struct SourceMesh {
     name: String,
@@ -1457,21 +1470,19 @@ impl ActorSet {
                     for c in 0..3 {
                         decode_err = decode_err.max((decoded[c] - v.position[c]).abs());
                     }
-                    let nr = &row[no as usize..no as usize + 4];
-                    let tr = &row[to as usize..to as usize + 4];
-                    let mut skin = [0u32; 4];
+                    let four = |at: u32| [0, 1, 2, 3].map(|i| row[at as usize + i]);
+                    let mut skin = [0u16; 4];
                     for k in 0..4 {
                         if v.weights[k] != 0. {
-                            skin[k] = *palette.get(v.joints[k] as usize).ok_or_else(|| bad("joint outside the mesh palette"))?;
+                            let bone = *palette.get(v.joints[k] as usize).ok_or_else(|| bad("joint outside the mesh palette"))?;
+                            skin[k] = u16::try_from(bone).map_err(|_| bad("a skeleton of more than 65536 bones"))?;
                         }
                     }
                     vertices.push(SourceVertex {
                         position: decoded,
-                        normal: [snorm8(nr[0]), snorm8(nr[1]), snorm8(nr[2])],
-                        normal_w: nr[3],
-                        tangent: [snorm8(tr[0]), snorm8(tr[1]), snorm8(tr[2])],
-                        tangent_w: tr[3],
-                        uv: [row[uo as usize], row[uo as usize + 1], row[uo as usize + 2], row[uo as usize + 3]],
+                        normal: four(no),
+                        tangent: four(to),
+                        uv: four(uo),
                         skin,
                         weights: v.weights,
                     });
@@ -1888,7 +1899,7 @@ impl ActorSet {
         self.meshes.iter().find(|m| m.name == mesh_name).is_some_and(|m| {
             m.vertices
                 .iter()
-                .any(|v| v.skin.iter().zip(v.weights).any(|(&j, w)| j == bone_idx && w > min_weight))
+                .any(|v| v.joints().iter().zip(v.weights).any(|(&j, w)| j == bone_idx && w > min_weight))
         })
     }
 
@@ -7428,12 +7439,10 @@ mod tests {
                 let f = i as f32 * 0.013;
                 SourceVertex {
                     position: [f.sin() * 2.5, f.cos() * 1.8, (f * 0.7).sin() * 3.1],
-                    normal: [0.3, 0.8, 0.5],
-                    normal_w: (i & 0xFF) as u8,
-                    tangent: [0.9, -0.2, 0.1],
-                    tangent_w: ((i * 3) & 0xFF) as u8,
+                    normal: [38, 102, 64, (i & 0xFF) as u8],
+                    tangent: [114, 231, 13, ((i * 3) & 0xFF) as u8],
                     uv: [(i & 0xFF) as u8, ((i >> 2) & 0xFF) as u8, 0x3C, 0x00],
-                    skin: [(i % 8) as u32, ((i + 1) % 8) as u32, ((i + 2) % 8) as u32, ((i + 3) % 8) as u32],
+                    skin: [i % 8, (i + 1) % 8, (i + 2) % 8, (i + 3) % 8].map(|b| b as u16),
                     weights: weight_patterns[i % weight_patterns.len()],
                 }
             })

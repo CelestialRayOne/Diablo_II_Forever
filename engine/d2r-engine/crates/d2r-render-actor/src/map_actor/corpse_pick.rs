@@ -41,7 +41,7 @@ fn build_mesh_bounds(mesh: &SourceMesh) -> PickMeshBounds {
             visited[vi] = true;
             let v = &mesh.vertices[vi];
             let mut sum_w = 0.0f32;
-            for (&bone, &w) in v.skin.iter().zip(&v.weights) {
+            for (&bone, &w) in v.joints().iter().zip(&v.weights) {
                 if w < 0.0 {
                     weights_unit = false;
                 }
@@ -89,7 +89,7 @@ impl ActorSet {
                     .iter()
                     .map(|v| {
                         let mut p = [0.; 3];
-                        for (bone, w) in v.skin.into_iter().zip(v.weights) {
+                        for (bone, w) in v.joints().into_iter().zip(v.weights) {
                             if w != 0. {
                                 let q = point(&skin[bone as usize], v.position);
                                 for i in 0..3 {
@@ -246,7 +246,7 @@ fn pick_meshes_fast(
                 } else {
                     for v in &mesh.vertices {
                         let mut pos = [0.0f32; 3];
-                        for (bone, w) in v.skin.into_iter().zip(v.weights) {
+                        for (bone, w) in v.joints().into_iter().zip(v.weights) {
                             if w != 0.0 {
                                 let q = point(&skin[bone as usize], v.position);
                                 pos[0] += w * q[0];
@@ -361,12 +361,10 @@ fn corpse_triangle_depth_and_ground_in_projected_bounds() {
 fn fast_cursor_pick_matches_legacy_depth_and_hits() {
     use super::{ActorGroup, SourceVertex};
     // Build a synthetic two-mesh, two-bone skinned actor with non-trivial bone transforms and perspective VP.
-    let v = |position: [f32; 3], skin: [u32; 4], weights: [f32; 4]| SourceVertex {
+    let v = |position: [f32; 3], skin: [u16; 4], weights: [f32; 4]| SourceVertex {
         position,
-        normal: [0., 1., 0.],
-        normal_w: 0,
-        tangent: [1., 0., 0.],
-        tangent_w: 0,
+        normal: [0, 127, 0, 0],
+        tangent: [127, 0, 0, 0],
         uv: [0; 4],
         skin,
         weights,
@@ -427,7 +425,7 @@ fn fast_cursor_pick_matches_legacy_depth_and_hits() {
                 .iter()
                 .map(|v| {
                     let mut p = [0.; 3];
-                    for (bone, w) in v.skin.into_iter().zip(v.weights) {
+                    for (bone, w) in v.joints().into_iter().zip(v.weights) {
                         if w != 0. {
                             let q = point(&skin[bone as usize], v.position);
                             for i in 0..3 {

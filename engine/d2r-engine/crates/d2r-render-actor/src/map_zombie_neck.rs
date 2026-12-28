@@ -76,7 +76,7 @@ impl Surface {
 }
 
 fn rigid(v: &SourceVertex, joint: u32) -> bool {
-    v.skin.iter().zip(v.weights).all(|(&bone, w)| w == 0. || bone == joint)
+    v.joints().iter().zip(v.weights).all(|(&bone, w)| w == 0. || bone == joint)
 }
 
 /// The same complete ring occurs on both parts, with different packed position scales.
@@ -95,7 +95,7 @@ fn matched_ring(
         .iter()
         .filter(|(i, _)| {
             let v = &torso.vertices[**i];
-            v.skin.iter().zip(v.weights).any(|(&j, w)| j == neck_joint && w > 0.)
+            v.joints().iter().zip(v.weights).any(|(&j, w)| j == neck_joint && w > 0.)
         })
         .collect();
     let mut pairs = BTreeMap::new();
@@ -202,7 +202,7 @@ fn bindings(
     };
     let mut palette = Vec::new();
     for v in head.vertices.iter().chain(ring.values().map(|&i| &torso.vertices[i])) {
-        for (j, w) in v.skin.into_iter().zip(v.weights) {
+        for (j, w) in v.joints().into_iter().zip(v.weights) {
             if w > 0. && !palette.contains(&j) {
                 palette.push(j);
             }
@@ -230,7 +230,7 @@ fn bindings(
     let mut field = vec![0.; n * head.vertices.len()];
     let copy_weights = |row: &mut [f64], vertex: &SourceVertex| {
         row.fill(0.);
-        for (bone, w) in vertex.skin.into_iter().zip(vertex.weights) {
+        for (bone, w) in vertex.joints().into_iter().zip(vertex.weights) {
             if w > 0. {
                 row[palette.iter().position(|&b| b == bone).unwrap()] += f64::from(w);
             }
@@ -246,7 +246,7 @@ fn bindings(
         let row = &mut field[n * i..n * i + n];
         copy_weights(row, vertex);
         edits[i] = Some(Binding {
-            joints: vertex.skin,
+            joints: vertex.joints(),
             weights: raw[8..12].try_into().unwrap(),
             rim: Some(RimVertex {
                 position: vertex.position,
@@ -391,7 +391,8 @@ pub(super) fn stitch(
             let Some(e) = e else {
                 continue;
             };
-            v.skin = e.joints;
+            // They come from other vertices of the same skeleton.
+            v.skin = e.joints.map(|bone| bone as u16);
             if let Some(rim) = e.rim {
                 v.position = rim.position;
                 v.weights = rim.weights;
