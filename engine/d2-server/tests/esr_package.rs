@@ -904,7 +904,11 @@ impl Wire {
         let is_answer = |m: &Msg| matches!(m, Msg::Server(ServerMessage::Chat(_)));
         self.seen.retain(|m| !is_answer(m));
         self.say(text);
-        self.settle(Duration::from_millis(500));
+        // A busy PC can take longer to answer.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !self.seen.iter().any(is_answer) {
+            self.settle(Duration::from_millis(500));
+        }
         let answers = self.seen.iter().filter_map(|m| match m {
             Msg::Server(ServerMessage::Chat(chat)) => Some(String::from_utf8_lossy(&chat.message).trim_end_matches('\0').to_owned()),
             _ => None,
