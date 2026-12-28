@@ -1590,6 +1590,8 @@ struct Network {
     /// The names of levels and level groups, read with the first terror zone.
     #[cfg(feature = "world")]
     terror_names: Option<Option<d2r_map::generation::automap::TerrorNames>>,
+    #[cfg(feature = "world")]
+    terror_warnings: Option<terror_news::Warnings>,
     /// The open merchant store and its confirmed stock (`d2_gs::merchant`); read-only, no prices.
     merchant: MerchantStock,
     vendor_trade_owner: Option<(crate::monster_view::ActorKey, u32)>,
@@ -8937,6 +8939,13 @@ impl Network {
                 self.sounds.play_resolved(sound);
             }
         }
+        let Some(ends) = self.wire.terror_zone_ends() else { return };
+        let Ok(clock) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else { return };
+        if let Some(key) = self.terror_warnings.get_or_insert_with(terror_news::Warnings::load).due(ends, clock.as_secs()) {
+            let line = crate::wire::strings::ClassicStrings::installed().key(&key).unwrap_or(&key).to_owned();
+            self.wire.log.push_local_notice(line, 0, now);
+            self.wire.bump_for_notice();
+        }
     }
 
     fn finish_revive_observe(&mut self, now: u64) {
@@ -10181,6 +10190,8 @@ impl PlayNetwork {
                 waypoint_levels,
                 #[cfg(feature = "world")]
                 terror_names: None,
+                #[cfg(feature = "world")]
+                terror_warnings: None,
                 merchant: MerchantStock::new(),
                 vendor_trade_owner: None,
                 merchant_views: MerchantViews::default(),
@@ -11988,6 +11999,8 @@ mod melee_hold_tests {
                 waypoint_levels: None,
                 #[cfg(feature = "world")]
                 terror_names: None,
+                #[cfg(feature = "world")]
+                terror_warnings: None,
                 merchant: MerchantStock::new(),
                 vendor_trade_owner: None,
                 merchant_views: Default::default(),

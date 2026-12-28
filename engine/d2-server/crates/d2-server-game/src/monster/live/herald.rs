@@ -11,6 +11,7 @@ const MAX_TIER: usize = 5;
 const HIT_SPAWN_HERALD: i32 = 49;
 /// The modifiers every unique monster starts with.
 const BASE_UMODS: [u8; 4] = [1, 2, 3, 4];
+const CHAOS_SANCTUARY: u32 = 0x6C;
 
 /// A Herald on its way, in the class and tier of the kill that called it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +66,15 @@ impl State {
         (complete / total * 100.0).max(0.0)
     }
 
+    /// The last seal kills the whole Chaos Sanctuary at once. Its Heralds then come to the newest player there.
+    fn player_after_the_seals(&self, level: u32) -> Option<(i32, i32)> {
+        if level != CHAOS_SANCTUARY || !self.quests.as_ref().is_some_and(|q| crate::quest::a4q2::all_seals_activated(q)) {
+            return None;
+        }
+        let here = |u: &&Unit| u.room.and_then(|room| self.ai.rooms.get(&room)).is_some_and(|r| r.level as u32 == level);
+        self.units.iter().rev().filter(|u| u.kind == UNIT_PLAYER && u.client.is_some()).find(here).map(|u| u.pos)
+    }
+
     fn herald_spawner(&self) -> Option<usize> {
         self.combat.rules.as_ref()?.missiles.iter().position(|row| row.srv_hit_func == HIT_SPAWN_HERALD)
     }
@@ -112,7 +122,8 @@ impl Ctx<'_> {
         if chance <= 0.0 || f64::from(self.um(victim).seed.draw()) > chance * 4_294_967_296.0 {
             return;
         }
-        let missile = self.create_herald_spawner(victim, pos, tier);
+        let at = self.st.player_after_the_seals(level).unwrap_or(pos);
+        let missile = self.create_herald_spawner(victim, at, tier);
         let heralds = &mut self.st.heralds;
         heralds.coming.push(Coming { level, class, tier, missile });
         heralds.called.push(level);
@@ -123,7 +134,9 @@ impl Ctx<'_> {
     fn create_herald_spawner(&mut self, owner: UnitId, at: (i32, i32), tier: usize) -> Option<u32> {
         let id = self.st.herald_spawner()?;
         // Its level tells the clients the tier.
-        self.creating_missile(owner, &combat::skill_sor::missile_args(id as i32, 0, tier as i32, Some(at), at))
+        let guid = self.creating_missile(owner, &combat::skill_sor::missile_args(id as i32, 0, tier as i32, Some(at), at))?;
+        self.show_bolt(guid, at);
+        Some(guid)
     }
 
     /// Hit 49, the end of the spawner `guid`.

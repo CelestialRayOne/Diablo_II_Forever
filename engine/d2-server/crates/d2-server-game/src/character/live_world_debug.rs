@@ -209,9 +209,13 @@ impl LiveWorld {
             let mode = if [59, 60].contains(&object.class) { object.shrine } else { object.mode };
             format!("2 {} {} {} {} {mode}", object.class, object.guid, object.position[0], object.position[1])
         });
-        let items = self.area.st.loot.iter().flat_map(|loot| &loot.items).filter(|ground| here(ground.room)).map(|ground| {
-            let code = ground.item.code.to_le_bytes();
-            format!("4 {} {} {} {} {}", String::from_utf8_lossy(&code).trim_end(), ground.item.guid, ground.item.pos.0, ground.item.pos.1, ground.item.quality)
+        // A unique also tells its name: several can share one code.
+        let items = self.area.st.loot.iter().flat_map(|loot| loot.items.iter().map(move |ground| (loot, ground))).filter(|(_, ground)| here(ground.room)).map(|(loot, ground)| {
+            let item = &ground.item;
+            let code = item.code.to_le_bytes();
+            let unique = usize::try_from(item.file_index).ok().filter(|_| item.quality == crate::item::drop::quality::UNIQUE);
+            let name = unique.and_then(|row| loot.data.tables.uniques.get(row)).map_or(String::new(), |row| format!(" {}", String::from_utf8_lossy(&row.name)));
+            format!("4 {} {} {} {} {}{name}", String::from_utf8_lossy(&code).trim_end(), item.guid, item.pos.0, item.pos.1, item.quality)
         });
         let warps = world.warps.iter().filter(|warp| world.rooms[warp.room].level == level)
             .map(|warp| format!("5 {} {} {} {} 0", warp.class, warp.guid, warp.position[0], warp.position[1]));

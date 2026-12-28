@@ -177,7 +177,8 @@ pub(super) fn fighter() -> Player {
     // Nothing of these bosses is weak, so the magic of the player is strong.
     // It takes no points off a hit: what they take beyond one kind of damage lowers the other kinds too.
     // The Eternals resist 1595 percent: only much Sundering lets magic through.
-    for (stat, value) in [(357, 20_000), (358, 90), (193, 1500), (34, 0), (35, 0)] {
+    // It is never chilled: Uber Diablo and his clone do not use their cold touch on a chilled player.
+    for (stat, value) in [(357, 20_000), (358, 90), (193, 1500), (34, 0), (35, 0), (153, 1)] {
         player.debug(json!({"op": "stat", "stat": stat, "set": value}));
     }
     player
@@ -245,7 +246,7 @@ fn esr_uber_fights() {
     }
     let ground = player.ground();
     eprintln!("ESR DATA the last drops {ground:?}");
-    assert_eq!(ground.iter().filter(|(code, quality)| code == "cm2" && *quality == 7).count(), 1, "one Hellfire Torch");
+    assert_eq!(player.uniques("Hellfire Torch"), 1, "one Hellfire Torch");
     assert_eq!(ground.iter().filter(|(code, _)| code == "std").count(), 1, "one Standard of Heroes");
     assert!(wrong.is_empty(), "{wrong:#?}");
     eprintln!("ESR PASS uber fights");
@@ -363,7 +364,7 @@ fn esr_uber_tristram_with_two_players() {
     assert_eq!(player.ground().iter().filter(|(code, _)| code == "std").count(), 0, "not before the last boss");
     player.slay(709);
     let ground = player.ground();
-    assert_eq!(ground.iter().filter(|(code, quality)| code == "cm2" && *quality == 7).count(), 1, "one Hellfire Torch: {ground:?}");
+    assert_eq!(player.uniques("Hellfire Torch"), 1, "one Hellfire Torch: {ground:?}");
     assert_eq!(ground.iter().filter(|(code, _)| code == "std").count(), 2, "a Standard of Heroes for each player: {ground:?}");
 
     // The dead stay dead for those who come later.
@@ -410,7 +411,7 @@ fn esr_uber_eternals() {
     }
     let ground = player.ground();
     eprintln!("ESR DATA the Eternals drop {ground:?}");
-    assert_eq!(ground.iter().filter(|(code, quality)| code == "cm2" && *quality == 7).count(), 1, "one Eternal Hourglass");
+    assert_eq!(player.uniques("Eternal Hourglass"), 1, "one Eternal Hourglass");
     assert_eq!(door(player), DOOR_OPEN, "the door opens");
     assert!(wrong.is_empty(), "{wrong:#?}");
     eprintln!("ESR PASS the Eternals");

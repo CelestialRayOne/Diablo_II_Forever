@@ -50,7 +50,7 @@ fn esr_a_mercenary_fights_learns_falls_and_returns() {
         assert_eq!(player.holds(code), None, "the mercenary takes the {code}");
     }
 
-    // It kills by itself. The player makes one step: until then an arrival is protected, and its pets do not fight.
+    // It kills by itself: the player only stands there.
     player.warp(2);
     player.steps();
     let merc = player.mercenary().expect("it follows");
@@ -58,8 +58,6 @@ fn esr_a_mercenary_fights_learns_falls_and_returns() {
     for (dx, dy) in [(4, 0), (5, 2), (3, -3)] {
         victims.push(player.guid(json!({"op": "spawn-monster", "class": 5, "dx": dx, "dy": dy, "life": 40 << 8})));
     }
-    let (x, y) = player.at();
-    player.wire.send(ClientMessage::Move(MoveCommand::Walk(Position { x: x + 1, y })));
     let mut steps = Vec::new();
     for _ in 0..30 {
         player.wait(1000);

@@ -571,10 +571,14 @@ impl GenericCast {
 /// Every unit of one generic cast (the cast's units and their range-end contacts) as a live particle instance or queued model missile;
 /// all of them start or none do. Returns the unit count.
 pub fn start_generic(streamer: &mut super::ParticleStreamer, root: &std::path::Path, cast: &GenericCast, input: &CastInput) -> std::result::Result<usize, String> {
+    start_units(streamer, root, generic_units(cast, input)?)
+}
+
+fn generic_units(cast: &GenericCast, input: &CastInput) -> std::result::Result<Vec<EffectUnit>, String> {
     let mut units = cast.spawn(input)?;
     let contacts = cast.ground_hits(input, &units)?;
     units.extend(contacts);
-    start_units(streamer, root, units)
+    Ok(units)
 }
 
 pub fn start_units(streamer: &mut super::ParticleStreamer, root: &std::path::Path, units: Vec<EffectUnit>) -> std::result::Result<usize, String> {
@@ -765,7 +769,24 @@ pub fn start_bolt(streamer: &mut super::ParticleStreamer, root: &std::path::Path
         let plan = generic::event::bolt(&read, tables.as_ref()?, i32::from(missile), bolt.skill, bolt.level).ok()?;
         Some(GenericCast { plan: Arc::new(plan), kit: None, late: Arc::default(), clips: Default::default(), arc: None })
     }).clone();
-    cast.map_or(Ok(()), |cast| start_generic(streamer, root, &cast, &CastInput::at_once(from, at)).map(drop))
+    let Some(cast) = cast else { return Ok(()) };
+    let units = generic_units(&cast, &CastInput::at_once(from, at))?;
+    let lives = bolt_lives(bolt.skill, &cast.plan.base, &units, from);
+    start_units(streamer, root, units)?;
+    lives.into_iter().for_each(push_life);
+    Ok(())
+}
+
+/// What is heard of a bolt: its missiles, and itself where it has nothing to draw.
+fn bolt_lives(skill: u32, bolt: &super::cast::MissilePlan, units: &[EffectUnit], from: [f32; 3]) -> Vec<LifeEvent> {
+    let life = |missile: &str, after_cast_s, life_s, world| LifeEvent { skill, missile: missile.into(), program: String::new(), after_cast_s, life_s, world, live_end: false };
+    let mut lives: Vec<_> = units.iter()
+        .filter_map(|u| Some(life(u.missile.as_deref()?, u.delay_s, u.life_s, u.anchor)))
+        .collect();
+    if !lives.iter().any(|l| l.missile.eq_ignore_ascii_case(&bolt.missile)) {
+        lives.push(life(&bolt.missile, 0.0, bolt.range_s(), from));
+    }
+    lives
 }
 
 /// Draws a server event of a skill at world point `at`: the skill an item casts from `from`, else its `0xA3` program.

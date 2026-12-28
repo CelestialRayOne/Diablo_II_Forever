@@ -1291,9 +1291,6 @@ fn use_in_area_with(
         inventory.gold = inventory.gold.wrapping_add(outcome.gold);
     }
     let player = &mut st.units[index];
-    if outcome.used {
-        player.arrival_protect_until = None;
-    }
     let client_rec = &mut game.clients[client];
     let vitals = client_rec.unit.as_mut()?;
     if vitals.stamina != stamina {

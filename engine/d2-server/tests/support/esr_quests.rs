@@ -43,6 +43,11 @@ impl Player {
         }).collect()
     }
 
+    /// How many of the unique item `name` lie on the ground of this level. Ordinary loot can hold others of its code.
+    fn uniques(&mut self, name: &str) -> usize {
+        self.lines("units").iter().filter(|line| line[0] == "4" && line[6..].join(" ") == name).count()
+    }
+
     fn level(&mut self) -> i64 {
         self.debug(json!({"op": "player"}))["level"].as_i64().unwrap()
     }
@@ -1156,8 +1161,7 @@ fn esr_uber_bosses() {
     player.wait(2000);
     let drops: Vec<Unit> = player.units().into_iter().filter(|unit| unit.kind == ITEM).collect();
     eprintln!("ESR DATA the last drops {drops:?}");
-    let torches = drops.iter().filter(|unit| unit.class == "cm2" && unit.mode == 7).count();
-    assert_eq!(torches, 1, "one Hellfire Torch");
+    assert_eq!(player.uniques("Hellfire Torch"), 1, "one Hellfire Torch");
     assert!(drops.iter().any(|unit| unit.class == "std"), "the Standard of Heroes");
     eprintln!("ESR PASS uber bosses");
 }
