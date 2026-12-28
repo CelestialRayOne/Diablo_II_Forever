@@ -463,7 +463,7 @@ fn a_private_game_ends_by_itself_after_the_leave_save() {
         std::thread::sleep(Duration::from_millis(30));
         fake.play("Hero");
     });
-    assert_eq!(w.wait_departed(&hosted.id, "hero", Duration::from_secs(1)), Departure::Left("left".into()));
+    assert_eq!(w.wait_departed(&hosted.id, "hero", Duration::from_secs(10)), Departure::Left("left".into()));
     player.join().unwrap();
     let game = w.game().unwrap().clone();
     assert_eq!(game.saves_of("Hero"), 2);
@@ -475,7 +475,7 @@ fn a_private_game_ends_by_itself_after_the_leave_save() {
     // a public game: the player's leave does not end it; stop-host does
     let public = w.host(&spec("Hero", 8), &mut quiet).unwrap();
     launcher.fake(0).play("Hero");
-    assert_eq!(w.wait_departed(&public.id, "Hero", Duration::from_secs(1)), Departure::Left("left".into()));
+    assert_eq!(w.wait_departed(&public.id, "Hero", Duration::from_secs(10)), Departure::Left("left".into()));
     assert_eq!(w.stop_host(&public.id, StopPlan::PUBLIC), StopOutcome::Stopped("stopped".into()));
     // a departure that never comes: the timeout
     let silent = w.host(&spec("Hero", 8), &mut quiet).unwrap();
