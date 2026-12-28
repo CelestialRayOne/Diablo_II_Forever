@@ -1,5 +1,5 @@
-//! The notices of this program and the rules a mod decides, in one window. A tab at the left edge opens it and counts
-//! what is new. A new warning also shows itself for a moment.
+//! The notices of this program, the rules a mod decides and the backups, in one window. A tab at the left edge opens it
+//! and counts what is new. A new warning also shows itself for a moment.
 
 use crate::assets::Face;
 use crate::draw::Rect;
@@ -36,6 +36,19 @@ pub struct Notice {
 /// A rule, its value in the plain game, its value here and who set it.
 pub type Rule = (String, String, String, String);
 
+/// A hero or a shared stash and its copies, the newest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedFile {
+    pub name: String,
+    pub copies: Vec<SavedCopy>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedCopy {
+    pub name: String,
+    pub seconds_ago: u64,
+}
+
 const SIZE: [f32; 2] = [1500., 1200.];
 const HEAD: f32 = 190.;
 const LINE: f32 = 40.;
@@ -59,21 +72,39 @@ fn ago(seconds: u64) -> String {
     match seconds {
         0..60 => "just now".into(),
         60..3600 => format!("{} min ago", seconds / 60),
-        _ => format!("{} h ago", seconds / 3600),
+        3600..172_800 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} days ago", seconds / 86_400),
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CenterEvent {
     /// The player saw the notices.
     Read,
+    /// The copy takes the place of its file.
+    Restore { file: String, copy: String },
+    Delete { file: String, copy: String },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Notices,
+    Rules,
+    Backups,
 }
 
 #[derive(Default)]
 pub struct NoticeCenter {
     open: bool,
-    rules: bool,
+    page: Page,
     scroll: usize,
+    /// The first file in sight.
+    files: usize,
+    /// The file whose copies are shown.
+    file: String,
+    /// The button that waits for a second click: its copy, and whether it deletes.
+    asked: Option<(String, bool)>,
 }
 
 impl NoticeCenter {
@@ -83,7 +114,11 @@ impl NoticeCenter {
 
     /// Opens or closes the window.
     pub fn toggle(&mut self) {
-        (self.open, self.scroll) = (!self.open, 0);
+        (self.open, self.scroll, self.asked) = (!self.open, 0, None);
+    }
+
+    pub fn shows_backups(&self) -> bool {
+        self.open && self.page == Page::Backups
     }
 
     fn style(size: f32, color: [f32; 4], h: HAlign) -> Style {
@@ -124,23 +159,29 @@ impl NoticeCenter {
         }
     }
 
-    /// The window. The wheel scrolls it.
-    pub fn draw(&mut self, ui: &mut Ui<'_>, notices: &[Notice], rules: &[Rule]) -> Option<CenterEvent> {
+    /// The window. The wheel scrolls it. Without `saves` there is no page for backups.
+    pub fn draw(&mut self, ui: &mut Ui<'_>, notices: &[Notice], rules: &[Rule], saves: Option<&[SavedFile]>) -> Option<CenterEvent> {
         if !self.open {
             return None;
+        }
+        if saves.is_none() && self.page == Page::Backups {
+            self.page = Page::Notices;
         }
         let corner = ui.anchored([0.5, 0.5], [-SIZE[0] / 2., -SIZE[1] / 2.]);
         let part = |ui: &Ui<'_>, x: f32, y: f32, w: f32, h: f32| Rect::new(corner[0] + ui.px(x), corner[1] + ui.px(y), ui.px(w), ui.px(h));
         ui.fill(part(ui, 0., 0., SIZE[0], SIZE[1]), EDGE);
         ui.fill(part(ui, 3., 3., SIZE[0] - 6., SIZE[1] - 6.), BACK);
-        for (label, rules_tab, x) in [("Notices", false, 40.), ("Rules of the mod", true, 420.)] {
+        for (label, page, x) in [("Notices", Page::Notices, 40.), ("Rules of the mod", Page::Rules, 420.), ("Backups", Page::Backups, 800.)] {
+            if page == Page::Backups && saves.is_none() {
+                continue;
+            }
             let tab = part(ui, x, 40., 360., 70.);
             let resp = ui.interact(id(&["notice_center/page", label]), tab, true);
-            ui.fill(tab, if self.rules == rules_tab { TEXT } else { EDGE });
-            ui.fill(part(ui, x + 2., 42., 356., 66.), if resp.hovered || self.rules == rules_tab { LIT } else { BACK });
+            ui.fill(tab, if self.page == page { TEXT } else { EDGE });
+            ui.fill(part(ui, x + 2., 42., 356., 66.), if resp.hovered || self.page == page { LIT } else { BACK });
             ui.text(label, &Self::style(28., TEXT, HAlign::Center), tab);
             if resp.clicked {
-                (self.rules, self.scroll) = (rules_tab, 0);
+                (self.page, self.scroll, self.asked) = (page, 0, None);
             }
         }
         let close = part(ui, SIZE[0] - 240., 40., 200., 70.);
@@ -148,11 +189,18 @@ impl NoticeCenter {
         ui.fill(close, if resp.hovered { LIT } else { EDGE });
         ui.text("Close", &Self::style(28., TEXT, HAlign::Center), close);
         let closed = resp.clicked;
+        if let (Page::Backups, Some(saves)) = (self.page, saves) {
+            let event = self.draw_backups(ui, corner, saves);
+            if closed {
+                self.toggle();
+            }
+            return if closed { Some(CenterEvent::Read) } else { event };
+        }
 
         // Each line: its color, its left and its right text.
         let wide = Self::style(26., TEXT, HAlign::Left);
         let mut lines: Vec<([f32; 4], String, String)> = Vec::new();
-        if self.rules {
+        if self.page == Page::Rules {
             lines.extend(rules.iter().map(|(rule, plain, here, by)| (TEXT, rule.clone(), format!("{here}   (plain game: {plain})   {by}"))));
             if rules.is_empty() {
                 lines.push((QUIET, "The rules are those of the plain game.".into(), String::new()));
@@ -180,6 +228,57 @@ impl NoticeCenter {
         }
         closed.then_some(CenterEvent::Read)
     }
+
+    /// The files on the left, the copies of the chosen one on the right.
+    fn draw_backups(&mut self, ui: &mut Ui<'_>, corner: [f32; 2], saves: &[SavedFile]) -> Option<CenterEvent> {
+        const ROW: f32 = 60.;
+        let part = |ui: &Ui<'_>, x: f32, y: f32, w: f32| Rect::new(corner[0] + ui.px(x), corner[1] + ui.px(y), ui.px(w), ui.px(ROW - 8.));
+        let left = Self::style(26., TEXT, HAlign::Left);
+        let button = Self::style(24., TEXT, HAlign::Center);
+        let top = HEAD - 40.;
+        let Some(chosen) = saves.iter().find(|f| f.name == self.file).or(saves.first()) else {
+            ui.text("There is no copy yet. One is made of a hero and of the shared stash before each game.", &left.color(QUIET), part(ui, 50., top, 1400.));
+            return None;
+        };
+        let fits = ((SIZE[1] - HEAD) / ROW) as usize;
+        let over_files = ui.input.cursor[0] < corner[0] + ui.px(480.);
+        let turn = |at: usize, all: usize| at.saturating_add_signed(-3 * ui.input.wheel as isize).min(all.saturating_sub(fits));
+        let (files_from, copies_from) = if over_files { (turn(self.files, saves.len()), self.scroll) } else { (self.files, turn(self.scroll, chosen.copies.len())) };
+        (self.files, self.scroll) = (files_from.min(saves.len().saturating_sub(fits)), copies_from.min(chosen.copies.len().saturating_sub(fits)));
+        let mut picked = None;
+        for (i, file) in saves.iter().skip(self.files).take(fits).enumerate() {
+            let row = part(ui, 40., top + ROW * i as f32, 420.);
+            let resp = ui.interact(id(&["notice_center/file", &file.name]), row, true);
+            ui.fill(row, if resp.hovered || file.name == chosen.name { LIT } else { BACK });
+            ui.text(&file.name, &left, part(ui, 55., top + ROW * i as f32, 400.));
+            picked = picked.or(resp.clicked.then(|| file.name.clone()));
+        }
+        let mut event = None;
+        for (i, copy) in chosen.copies.iter().skip(self.scroll).take(fits).enumerate() {
+            let y = top + ROW * i as f32;
+            ui.text(&copy.name, &left, part(ui, 500., y, 380.));
+            ui.text(&ago(copy.seconds_ago), &left.color(QUIET), part(ui, 880., y, 180.));
+            for (label, deletes, x) in [("Restore", false, 1070.), ("Delete", true, 1270.)] {
+                let place = part(ui, x, y, 190.);
+                let resp = ui.interact(id(&["notice_center/copy", label, &copy.name]), place, true);
+                let this = (copy.name.clone(), deletes);
+                let asked = self.asked.as_ref() == Some(&this);
+                ui.fill(place, if asked { color(Level::Error) } else if resp.hovered { LIT } else { EDGE });
+                ui.text(if asked { "Click again" } else { label }, &button, place);
+                if resp.clicked && asked {
+                    self.asked = None;
+                    let (file, copy) = (chosen.name.clone(), copy.name.clone());
+                    event = Some(if deletes { CenterEvent::Delete { file, copy } } else { CenterEvent::Restore { file, copy } });
+                } else if resp.clicked {
+                    self.asked = Some(this);
+                }
+            }
+        }
+        if let Some(file) = picked {
+            (self.file, self.scroll, self.asked) = (file, 0, None);
+        }
+        event
+    }
 }
 
 #[cfg(test)]
@@ -198,13 +297,18 @@ mod tests {
             notice(Level::Error, "The hero could not be copied to the backups: the disk is full.", 1),
         ];
         let rules = [("Highest chance to hit".to_owned(), "95 %".to_owned(), "100 %".to_owned(), "set by A".to_owned())];
+        let copies = |names: &[&str]| names.iter().map(|n| SavedCopy { name: (*n).into(), seconds_ago: 90_000 }).collect();
+        let saves = [
+            SavedFile { name: "Amy.d2s".into(), copies: copies(&["20261227-201500", "20261226-190000"]) },
+            SavedFile { name: "ModernSharedStash.d2i".into(), copies: copies(&["20261227-201501"]) },
+        ];
         let (mut center, mut st) = (NoticeCenter::default(), UiState::default());
         let mut frame = |center: &mut NoticeCenter, cursor: [f32; 2], [down, pressed, released]: [bool; 3], file: &str| {
             let input = Input { cursor, down, pressed, released, ..Default::default() };
             let mut ui = Ui::new(&assets, &mut fonts, &input, &mut st, 1920, 1080);
             center.draw_tab(&mut ui, &notices);
             center.draw_new(&mut ui, &notices);
-            let event = center.draw(&mut ui, &notices, &rules);
+            let event = center.draw(&mut ui, &notices, &rules, Some(&saves));
             let list = ui.finish().0;
             if !file.is_empty() {
                 dump(file, &list, &fonts, 1920, 1080);
@@ -215,12 +319,28 @@ mod tests {
         let (rest, press, release) = ([false; 3], [true, true, false], [false, false, true]);
         frame(&mut center, far, rest, "notice-new.png");
         let at = |x: f32, y: f32| [960. + (x - SIZE[0] / 2.) * 0.5, 540. + (y - SIZE[1] / 2.) * 0.5];
-        for (point, open, rules_page) in [([20., 540.], true, false), (at(600., 75.), true, true), (at(100., 75.), true, false)] {
+        for (point, open, page) in [([20., 540.], true, Page::Notices), (at(600., 75.), true, Page::Rules), (at(100., 75.), true, Page::Notices)] {
             frame(&mut center, point, press, "");
             assert_eq!(frame(&mut center, point, release, ""), None);
-            assert_eq!((center.is_open(), center.rules), (open, rules_page));
+            assert_eq!((center.is_open(), center.page), (open, page));
         }
         frame(&mut center, far, rest, "notice-center.png");
+        // A copy is put back or deleted only after a second click on the same button.
+        let mut click = |center: &mut NoticeCenter, point| {
+            frame(center, point, press, "");
+            frame(center, point, release, "")
+        };
+        let (restore, delete) = (at(1160., 175.), at(1360., 175.));
+        assert_eq!(click(&mut center, at(980., 75.)), None);
+        assert_eq!(click(&mut center, restore), None);
+        assert_eq!(click(&mut center, delete), None, "another button asks anew");
+        let (file, copy) = ("Amy.d2s".to_owned(), "20261227-201500".to_owned());
+        assert_eq!(click(&mut center, delete), Some(CenterEvent::Delete { file, copy }));
+        assert_eq!(click(&mut center, at(100., 235.)), None, "the stash");
+        assert_eq!(click(&mut center, restore), None);
+        let (file, copy) = ("ModernSharedStash.d2i".to_owned(), "20261227-201501".to_owned());
+        assert_eq!(click(&mut center, restore), Some(CenterEvent::Restore { file, copy }));
+        frame(&mut center, restore, rest, "notice-backups.png");
         let close = at(SIZE[0] - 100., 75.);
         frame(&mut center, close, press, "");
         assert_eq!(frame(&mut center, close, release, ""), Some(CenterEvent::Read));

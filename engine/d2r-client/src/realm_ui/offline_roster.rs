@@ -262,6 +262,11 @@ pub(super) fn nearby_saves() -> Vec<LocalCharacter> {
     Roster::current().nearby_in(nearby_roots())
 }
 
+/// The folders the heroes of this list lie in.
+pub(super) fn save_folders() -> Vec<PathBuf> {
+    Roster::current().nearby_dirs(nearby_roots()).into_iter().collect()
+}
+
 fn nearby_roots() -> impl Iterator<Item = PathBuf> {
     create_scan::executable_dir()
         .into_iter()

@@ -10988,7 +10988,7 @@ impl App {
                 out.sounds.extend(menu.sounds);
                 if paused && ui.overlay.screen == Screen::Pause {
                     let center = &mut ui.notices;
-                    let drawn = ui.overlay.custom(&live, w, h, |u| crate::notices::draw(center, u));
+                    let drawn = ui.overlay.custom(&live, w, h, |u| { crate::notices::draw(center, u, None); });
                     out.list.quads.extend(drawn.list.quads);
                 } else {
                     crate::notices::close(&mut ui.notices);
