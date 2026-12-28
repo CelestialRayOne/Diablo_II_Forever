@@ -363,10 +363,11 @@ impl d2_mod::ModWorldBridge for LiveAreaWorldBridge {
         if !st.host.stash_players.contains(&player_unit_id) {
             return Err(BridgeError::Denied("no shared stash is bound to this player".to_owned()));
         }
+        let (page_width, page_height) = st.inventory(player_unit_id)?.0.data.tables.inventory_grids.shared_tab();
         let mut info = StashPageInfo {
             page_count: d2_save::stash::SHARED_PAGES as u8, // corrected below for a longer stash
-            page_width: SHARED_STASH_GRID,
-            page_height: SHARED_STASH_GRID,
+            page_width,
+            page_height,
             items_per_page: Vec::new(),
         };
         if let Ok(view) = st.shared_for(player_unit_id) {
@@ -408,9 +409,6 @@ impl d2_mod::ModWorldBridge for LiveAreaWorldBridge {
         self.state().host.policy
     }
 }
-
-/// Shared stash tabs are `SHARED_STASH_GRID` cells wide and high.
-const SHARED_STASH_GRID: u8 = 10;
 
 impl Area {
     fn bridge_telemetry(&self) -> HashMap<(u8, u32), UnitTelemetry> {

@@ -1007,8 +1007,8 @@ mod tests {
 
         // Cube Transmute button
         let cube_frame = LegacyCubeFrame {
-            items: &[],
             transmute_ready: true,
+            ..Default::default()
         };
         let mut list = DrawList::new();
         let (_, hit, _) = containers::draw_cube_panel(
@@ -1020,6 +1020,17 @@ mod tests {
             &click_at(containers::cube_transmute_rect(left).center()),
         );
         assert_eq!(hit, Some(LegacyPanelsHit::CubeTransmute));
+
+        // A mod's cube of 16 x 13 cells: its last cell takes a click, and the button is off the grid.
+        let large = LegacyCubeFrame { grid_size: [16, 13], ..cube_frame };
+        let [x, y] = containers::stash_grid_origin(left, true, large.grid_size);
+        let mut click = |at| {
+            containers::draw_cube_panel(&mut DrawList::new(), &space, &assets, &files, &large, &click_at(at)).1
+        };
+        let last = click([x + 15.5 * borders::ITEM_CELL_SIZE, y + 12.5 * borders::ITEM_CELL_SIZE]);
+        assert!(matches!(last, Some(LegacyPanelsHit::CubeCell { column: 15, row: 12, .. })), "{last:?}");
+        let button = containers::cube_transmute_rect(left).center()[0];
+        assert_eq!(click([button, left.y + containers::CUBE_LARGE_TRANSMUTE_Y + 4.0]), Some(LegacyPanelsHit::CubeTransmute));
 
         // Vendor Repair All button in smith mode
         let vendor_frame = LegacyVendorFrame {

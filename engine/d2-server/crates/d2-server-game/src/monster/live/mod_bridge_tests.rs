@@ -205,7 +205,7 @@ fn shared_stash_deposits_validate_now_and_queue_for_the_account() {
         let results = [
             b.move_item(request(ALICE, 12, ItemLocation::SharedStash { page: 2 }, 0, 0)),
             b.move_item(request(ALICE, 13, ItemLocation::SharedStash { page: 5 }, 0, 0)),
-            b.move_item(request(ALICE, 13, ItemLocation::SharedStash { page: 1 }, 9, 9)),
+            b.move_item(request(ALICE, 13, ItemLocation::SharedStash { page: 1 }, 15, 12)),
             b.move_item(request(ALICE, 10, ItemLocation::SharedStash { page: 2 }, 3, 3)),
             b.move_item(request(ALICE, 13, ItemLocation::SharedStash { page: 0 }, 0, 0)),
             b.move_item(request(ALICE, shared_stash::shared_unit_id(0, 9, 9), ItemLocation::Inventory, 0, 1)),
@@ -218,7 +218,7 @@ fn shared_stash_deposits_validate_now_and_queue_for_the_account() {
     assert_eq!(results[3], Ok(MoveItemOutcome::Moved { from: ItemLocation::Inventory, to: ItemLocation::SharedStash { page: 2 } }));
     assert!(matches!(results[4], Err(BridgeError::Denied(_))), "one transfer per dispatch: {:?}", results[4]);
     assert!(matches!(results[5], Err(BridgeError::Denied(_) | BridgeError::UnknownUnit(_))), "{:?}", results[5]);
-    assert_eq!(info.page_count, 5);
+    assert_eq!((info.page_count, info.page_width, info.page_height), (5, 16, 13));
     assert_eq!(effects.stash_moves.len(), 1);
     assert_eq!(held(&area, 0, 10), (mode::CONTAINER, 0, (0, 0)), "the item moves when the world applies the transfer");
 }

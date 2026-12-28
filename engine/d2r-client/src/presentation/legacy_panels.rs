@@ -483,6 +483,7 @@ impl LegacyPanelsBridge {
         let left = if open.cube_open && snapshot.cube.is_some() {
             let cv = snapshot.cube.as_deref().unwrap();
             Some(LegacyLeftPanel::Cube(LegacyCubeFrame {
+                grid_size: cv.size,
                 items: &cube_items,
                 transmute_ready: cv.transmute_ready,
             }))
