@@ -24,6 +24,7 @@
 //!   `<frame> missile|hit|life|mode|skill|state|end|unit|unported <unit kind>:<unit id> ...`;
 //! * `rooms`: the rooms of the player's level, four numbers each: x, y, width and height;
 //! * `go` `x` `y`: the player stands on the nearest free spot to that point of its act;
+//! * `walls` `x` `y` `width` `height`: 1 when a wall or a barrier for missiles is in the box around that point, else 0;
 //! * `units`: the units of the player's level that are there now, one line each:
 //!   `<kind> <class or item code> <unit id> <x> <y> <mode, item quality or a portal's level>`;
 //! * `items`: what the player carries: `<unit id> <code> <mode> <page> <quality> <row>`;
@@ -148,6 +149,10 @@ pub fn operation(op: &str, command: &Map<String, Value>) -> Result<DebugCommand,
         "trace" => DebugCommand::Trace,
         "rooms" => DebugCommand::Rooms,
         "go" => DebugCommand::Go { at: [whole("x", None)?, whole("y", None)?] },
+        "walls" => DebugCommand::Walls {
+            at: [whole("x", None)?, whole("y", None)?],
+            size: [at_least_zero("width", None)? as u32, at_least_zero("height", None)? as u32],
+        },
         "units" => DebugCommand::Units,
         "items" => DebugCommand::Items,
         "quests" => DebugCommand::Quests,

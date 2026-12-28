@@ -131,6 +131,34 @@ impl Player {
         }
     }
 
+    /// Whether missiles fly freely wherever the enemies of a skill stand and its ground is.
+    fn in_the_open(&mut self, (x, y): (u16, u16)) -> bool {
+        let asked = json!({"op": "walls", "name": self.name, "x": x + 6, "y": y + 1, "width": 21, "height": 11});
+        self.control.debug_quietly(asked).is_some_and(|found| found["walls"] == 0)
+    }
+
+    /// Goes to open ground of the level: most missiles do not start beside a wall, and the maps are random.
+    fn seek_the_open(&mut self) {
+        let at = self.at();
+        if self.in_the_open(at) {
+            return;
+        }
+        let rooms = self.debug(json!({"op": "rooms"}));
+        let sides: Vec<u16> = rooms["rooms"].as_array().unwrap().iter().map(|value| value.as_i64().unwrap() as u16).collect();
+        for room in sides.chunks(4) {
+            for (dx, dy) in [(1, 2), (1, 1), (1, 3), (2, 2), (2, 1), (2, 3)] {
+                let place = (room[0] + room[2] * dx / 4, room[1] + room[3] * dy / 4);
+                let went = self.control.debug_quietly(json!({"op": "go", "name": self.name, "x": place.0, "y": place.1})).is_some();
+                let at = self.at();
+                if went && self.in_the_open(at) {
+                    self.wait(600);
+                    return;
+                }
+            }
+        }
+        panic!("no open ground in this level");
+    }
+
     /// A zombie that nothing kills.
     fn enemy(&mut self, dx: i32, dy: i32) -> Option<u32> {
         let spawned = self.control.debug_quietly(json!({"op": "spawn-monster", "name": self.name, "class": ZOMBIE, "dx": dx, "dy": dy, "life": LIFE}))?;
@@ -252,6 +280,7 @@ fn use_every_skill(class: usize) {
             }
             assert_eq!(player.states.contains(state), on, "{} changes the form", change);
         }
+        player.seek_the_open();
         let mut demon = None;
         if skill.is("requirespettype") || skill.text("srvdofunc") == "155" {
             let (x, y) = player.at();
