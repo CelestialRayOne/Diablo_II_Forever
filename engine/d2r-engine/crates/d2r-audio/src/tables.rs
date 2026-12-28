@@ -36,9 +36,30 @@ pub type Read<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
 /// Tab-separated original table (first row = column names; Latin-1 text).
 pub struct Tsv {
     cols: HashMap<String, usize>,
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<Row>,
     /// 1-based file line of each row (header = line 1), for report provenance.
     pub lines: Vec<usize>,
+}
+/// One row: its trimmed cells in one text, and where each ends. Most of the hundreds of cells are blank, and the four
+/// tables the mixer keeps took 47 MB with a string for each.
+#[derive(Clone, Debug)]
+pub struct Row {
+    text: Box<str>,
+    ends: Box<[u32]>,
+}
+impl Row {
+    fn of(line: &str) -> Self {
+        let mut text = String::with_capacity(line.len());
+        let ends = line.split('\t').map(|c| {
+            text.push_str(c.trim());
+            text.len() as u32
+        }).collect();
+        Self { text: text.into(), ends }
+    }
+    fn cell(&self, i: usize) -> Option<&str> {
+        let start = i.checked_sub(1).map_or(0, |before| self.ends.get(before).copied().unwrap_or(0));
+        self.ends.get(i).map(|&end| &self.text[start as usize..end as usize])
+    }
 }
 impl Tsv {
     pub fn parse(bytes: &[u8]) -> Self {
@@ -50,7 +71,7 @@ impl Tsv {
             if l.trim().is_empty() {
                 continue;
             }
-            rows.push(l.split('\t').map(|c| c.trim().to_owned()).collect());
+            rows.push(Row::of(l));
             lines.push(n + 1);
         }
         Tsv { cols, rows, lines }
@@ -58,10 +79,10 @@ impl Tsv {
     pub fn has(&self, col: &str) -> bool {
         self.cols.contains_key(col)
     }
-    pub fn get<'r>(&self, row: &'r [String], col: &str) -> &'r str {
-        self.cols.get(col).and_then(|&i| row.get(i)).map_or("", |s| s.as_str())
+    pub fn get<'r>(&self, row: &'r Row, col: &str) -> &'r str {
+        self.cols.get(col).and_then(|&i| row.cell(i)).unwrap_or_default()
     }
-    pub fn int(&self, row: &[String], col: &str) -> i64 {
+    pub fn int(&self, row: &Row, col: &str) -> i64 {
         self.get(row, col).parse().unwrap_or(0)
     }
     fn need(&self, file: &str, cols: &[&str]) -> Result<(), String> {
@@ -836,7 +857,7 @@ pub fn area_ambience_override(
         Phase::Day => ("HD Day Ambience", "HD Day Event"),
         Phase::Night => ("HD Night Ambience", "HD Night Event"),
     };
-    let read_delay = |row: &[String]| {
+    let read_delay = |row: &Row| {
         if !envs.get(row, "HD Event Delay").is_empty() {
             Some(envs.int(row, "HD Event Delay"))
         } else if envs.has("Event Delay") && !envs.get(row, "Event Delay").is_empty() {

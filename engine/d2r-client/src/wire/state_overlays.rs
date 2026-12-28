@@ -53,7 +53,7 @@ pub struct OverlayColumns {
 }
 
 impl OverlayColumns {
-    pub fn read(t: &d2r_audio::tables::Tsv, r: &[String]) -> Self {
+    pub fn read(t: &d2r_audio::tables::Tsv, r: &d2r_audio::tables::Row) -> Self {
         let cell = |c: &str| Some(t.get(r, c).trim().to_owned()).filter(|s| !s.is_empty());
         Self {
             aura: t.get(r, "aura").trim() == "1",
@@ -67,7 +67,7 @@ impl OverlayColumns {
     }
 
     /// Fills [`Self::progress`] of a `setfunc` 1 row.
-    pub fn with_progress(mut self, t: &d2r_audio::tables::Tsv, r: &[String], overlays: &OverlayRows, stat_id: impl Fn(&str) -> Option<u16>) -> Self {
+    pub fn with_progress(mut self, t: &d2r_audio::tables::Tsv, r: &d2r_audio::tables::Row, overlays: &OverlayRows, stat_id: impl Fn(&str) -> Option<u16>) -> Self {
         if t.get(r, "setfunc").trim() == "1" {
             self.progress = stat_id(t.get(r, "stat").trim()).zip(overlays.run_of_three(t.get(r, "pgsvoverlay").trim()));
         }
