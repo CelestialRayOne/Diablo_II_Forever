@@ -2690,6 +2690,23 @@ fn act45_quest_tcp_routes_are_open() {
     assert!(bfs_reachable(&map5, fh_wp, cage0, 2, 6), "Frigid Highlands WP -> CagedWussie pen open");
 }
 
+/// The player stands five subtiles west of a wall when Tyrael opens the exit.
+#[test]
+fn the_last_portal_stays_out_of_walls_in_resurrected() {
+    use crate::path::{CollisionMap, RoomGrid};
+    let mut map = CollisionMap::default();
+    let room = map.add_room(RoomGrid::new(0, 0, 80, 80, true));
+    map.add_vector(Some(room), 60, 40, 40, 80, 1);
+    let exit = |class| crate::quest::Spawn::Object { class, room: None, x: 43, y: 40, mode: 1 };
+    let place = |d2r, class| {
+        let mask = act45_live::search_mask(d2r, &exit(class), 0x400);
+        let (_, [x, y]) = act45_live::find_spawnable_location(&map, room, [43, 40], 5, mask, 100).unwrap();
+        map.cell_at(x, y).unwrap()
+    };
+    assert_eq!(place(true, 565), 0);
+    assert_eq!([place(false, 565), place(true, 0x236)], [1, 1], "the other searches allow walls");
+}
+
 /// In a clear 40×40 room the first candidate (18, 20) returns (19, 21). Blocking that cell
 /// invalidates every 7×7 square through radius 4. At radius 5 the first clear square starts at (14,
 /// 24) and returns (15, 25).
