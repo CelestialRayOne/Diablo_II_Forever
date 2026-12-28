@@ -86,7 +86,7 @@ impl Player {
             }
         }
         assert_eq!(self.level(), level, "arrived");
-        self.refill();
+        self.heal();
         self.wait(300);
     }
 
@@ -142,7 +142,7 @@ impl Player {
                     break;
                 }
                 here = room;
-                self.refill();
+                self.heal();
             }
             if here == goal {
                 seen.insert(goal);

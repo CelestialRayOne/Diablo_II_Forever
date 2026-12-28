@@ -101,7 +101,10 @@ impl Player {
     }
 
     /// More life than the bosses take in a second, so that all their damage shows.
-    fn heal(&mut self) {
+    /// Nor do 30,000 last between two rooms of the tier 5 maps: the fire of `Line of Fire Mon Uber` does 2 to 3 times 206 = 412 to 619
+    /// a frame at level 111, 1,052 to 1,578 from a monster with 155 % fire mastery and twice that on a critical hit. A 25th of the
+    /// flat reduction and 75 to 79 % resistance leave up to 400 of it, and four such monsters took 22,800 life in 92 frames.
+    pub(super) fn heal(&mut self) {
         for (stat, points) in [(7, 1_000_000), (6, 1_000_000), (9, 30_000), (8, 30_000)] {
             self.debug(json!({"op": "stat", "stat": stat, "set": points << 8}));
         }
