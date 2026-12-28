@@ -49,7 +49,7 @@ pub struct SavedCopy {
     pub seconds_ago: u64,
 }
 
-const SIZE: [f32; 2] = [1500., 1200.];
+const SIZE: [f32; 2] = [1900., 1200.];
 const HEAD: f32 = 190.;
 const LINE: f32 = 40.;
 /// How long a new warning shows itself.
@@ -197,18 +197,38 @@ impl NoticeCenter {
             return if closed { Some(CenterEvent::Read) } else { event };
         }
 
+        let fits = ((SIZE[1] - HEAD - 40.) / LINE) as usize;
+        let turned = -3 * ui.input.wheel as isize;
+        let turn = |at: usize, all: usize| at.saturating_add_signed(turned).min(all.saturating_sub(fits));
+        if self.page == Page::Rules && !rules.is_empty() {
+            self.scroll = turn(self.scroll, rules.len());
+            for (i, (rule, plain, here, by)) in rules.iter().skip(self.scroll).take(fits).enumerate() {
+                let y = HEAD - 40. + LINE * i as f32;
+                let quiet = Self::style(24., QUIET, HAlign::Left);
+                let (name, place) = (Self::style(26., TEXT, HAlign::Left), part(ui, 50., y, 600., LINE));
+                let rule = crate::mod_panel::ellipsized(rule, place.w, &|t| ui.text_width(t, &name));
+                ui.text(&rule, &name, place);
+                ui.text(here, &Self::style(26., TEXT, HAlign::Right), part(ui, 660., y, 220., LINE));
+                ui.text(&format!("(plain game: {plain})"), &quiet, part(ui, 900., y, 370., LINE));
+                let place = part(ui, 1280., y, SIZE[0] - 1330., LINE);
+                let by = crate::mod_panel::ellipsized(by, place.w, &|t| ui.text_width(t, &quiet));
+                ui.text(&by, &quiet.align(HAlign::Right, VAlign::Center), place);
+            }
+            if closed {
+                self.toggle();
+            }
+            return closed.then_some(CenterEvent::Read);
+        }
+
         // Each line: its color, its left and its right text.
         let wide = Self::style(26., TEXT, HAlign::Left);
         let mut lines: Vec<([f32; 4], String, String)> = Vec::new();
         if self.page == Page::Rules {
-            lines.extend(rules.iter().map(|(rule, plain, here, by)| (TEXT, rule.clone(), format!("{here}   (plain game: {plain})   {by}"))));
-            if rules.is_empty() {
-                lines.push((QUIET, "The rules are those of the plain game.".into(), String::new()));
-            }
+            lines.push((QUIET, "The rules are those of the plain game.".into(), String::new()));
         } else {
             for notice in notices.iter().rev() {
                 let when = if notice.times > 1 { format!("{} times, {}", notice.times, ago(notice.seconds_ago)) } else { ago(notice.seconds_ago) };
-                let parts = crate::mods_panel::wrap_text_with_measure(&notice.text, ui.px(1080.), |t| ui.text_width(t, &wide));
+                let parts = crate::mods_panel::wrap_text_with_measure(&notice.text, ui.px(SIZE[0] - 420.), |t| ui.text_width(t, &wide));
                 let whens = std::iter::once(when).chain(std::iter::repeat(String::new()));
                 lines.extend(parts.into_iter().zip(whens).map(|(text, when)| (color(notice.level), text, when)));
             }
@@ -216,12 +236,11 @@ impl NoticeCenter {
                 lines.push((QUIET, "Nothing happened yet.".into(), String::new()));
             }
         }
-        let fits = ((SIZE[1] - HEAD - 40.) / LINE) as usize;
-        self.scroll = self.scroll.saturating_add_signed(-3 * ui.input.wheel as isize).min(lines.len().saturating_sub(fits));
+        self.scroll = turn(self.scroll, lines.len());
         for (i, (color, left, right)) in lines.iter().skip(self.scroll).take(fits).enumerate() {
             let y = HEAD - 40. + LINE * i as f32;
-            ui.text(left, &wide.color(*color), part(ui, 50., y, 1100., LINE));
-            ui.text(right, &Self::style(24., QUIET, HAlign::Right), part(ui, 850., y, SIZE[0] - 900., LINE));
+            ui.text(left, &wide.color(*color), part(ui, 50., y, SIZE[0] - 400., LINE));
+            ui.text(right, &Self::style(24., QUIET, HAlign::Right), part(ui, SIZE[0] - 350., y, 300., LINE));
         }
         if closed {
             self.toggle();
@@ -241,24 +260,26 @@ impl NoticeCenter {
             return None;
         };
         let fits = ((SIZE[1] - HEAD) / ROW) as usize;
-        let over_files = ui.input.cursor[0] < corner[0] + ui.px(480.);
+        let over_files = ui.input.cursor[0] < corner[0] + ui.px(560.);
         let turn = |at: usize, all: usize| at.saturating_add_signed(-3 * ui.input.wheel as isize).min(all.saturating_sub(fits));
         let (files_from, copies_from) = if over_files { (turn(self.files, saves.len()), self.scroll) } else { (self.files, turn(self.scroll, chosen.copies.len())) };
         (self.files, self.scroll) = (files_from.min(saves.len().saturating_sub(fits)), copies_from.min(chosen.copies.len().saturating_sub(fits)));
         let mut picked = None;
         for (i, file) in saves.iter().skip(self.files).take(fits).enumerate() {
-            let row = part(ui, 40., top + ROW * i as f32, 420.);
+            let row = part(ui, 40., top + ROW * i as f32, 500.);
             let resp = ui.interact(id(&["notice_center/file", &file.name]), row, true);
             ui.fill(row, if resp.hovered || file.name == chosen.name { LIT } else { BACK });
-            ui.text(&file.name, &left, part(ui, 55., top + ROW * i as f32, 400.));
+            let place = part(ui, 55., top + ROW * i as f32, 470.);
+            let name = crate::mod_panel::ellipsized(&file.name, place.w, &|t| ui.text_width(t, &left));
+            ui.text(&name, &left, place);
             picked = picked.or(resp.clicked.then(|| file.name.clone()));
         }
         let mut event = None;
         for (i, copy) in chosen.copies.iter().skip(self.scroll).take(fits).enumerate() {
             let y = top + ROW * i as f32;
-            ui.text(&copy.name, &left, part(ui, 500., y, 380.));
-            ui.text(&ago(copy.seconds_ago), &left.color(QUIET), part(ui, 880., y, 180.));
-            for (label, deletes, x) in [("Restore", false, 1070.), ("Delete", true, 1270.)] {
+            ui.text(&copy.name, &left, part(ui, 590., y, 400.));
+            ui.text(&ago(copy.seconds_ago), &left.color(QUIET), part(ui, 1000., y, 300.));
+            for (label, deletes, x) in [("Restore", false, SIZE[0] - 430.), ("Delete", true, SIZE[0] - 230.)] {
                 let place = part(ui, x, y, 190.);
                 let resp = ui.interact(id(&["notice_center/copy", label, &copy.name]), place, true);
                 let this = (copy.name.clone(), deletes);
@@ -296,7 +317,9 @@ mod tests {
             notice(Level::Warning, "The router did not renew port 4000: no answer.", 3),
             notice(Level::Error, "The hero could not be copied to the backups: the disk is full.", 1),
         ];
-        let rules = [("Highest chance to hit".to_owned(), "95 %".to_owned(), "100 %".to_owned(), "set by A".to_owned())];
+        let rule = |of: [&str; 4]| (of[0].to_owned(), of[1].to_owned(), of[2].to_owned(), of[3].to_owned());
+        let by = "set by Eastern Sun Resurrected";
+        let rules = [rule(["Block chance kept while running", "33 %", "100 %", by]), rule(["Gold in the personal stash", "2500000", "2000000000", by])];
         let copies = |names: &[&str]| names.iter().map(|n| SavedCopy { name: (*n).into(), seconds_ago: 90_000 }).collect();
         let saves = [
             SavedFile { name: "Amy.d2s".into(), copies: copies(&["20261227-201500", "20261226-190000"]) },
@@ -325,12 +348,15 @@ mod tests {
             assert_eq!((center.is_open(), center.page), (open, page));
         }
         frame(&mut center, far, rest, "notice-center.png");
+        center.page = Page::Rules;
+        frame(&mut center, far, rest, "notice-rules.png");
+        center.page = Page::Notices;
         // A copy is put back or deleted only after a second click on the same button.
         let mut click = |center: &mut NoticeCenter, point| {
             frame(center, point, press, "");
             frame(center, point, release, "")
         };
-        let (restore, delete) = (at(1160., 175.), at(1360., 175.));
+        let (restore, delete) = (at(SIZE[0] - 340., 175.), at(SIZE[0] - 140., 175.));
         assert_eq!(click(&mut center, at(980., 75.)), None);
         assert_eq!(click(&mut center, restore), None);
         assert_eq!(click(&mut center, delete), None, "another button asks anew");

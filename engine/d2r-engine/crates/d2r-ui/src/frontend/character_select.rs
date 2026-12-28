@@ -727,12 +727,19 @@ fn draw_row(ui: &mut Ui<'_>, t: &Tree, list: usize, off: [f32; 2], row: &Charact
             _ => {}
         }
     }
-    draw_mod_mark(ui, &t.nodes[tpl], off, &row.mods);
+    if let Some(title) = t.index_in(tpl, "Title").map(|i| &t.nodes[i]) {
+        let mut strip = tree::rect(ui, title, off);
+        if let Some(text) = &row.title {
+            let taken = ui.text_width(&super::title_text(ui.assets, text), &title.style("style")) + ui.px(24.);
+            strip = Rect::new(strip.x + taken, strip.y, (strip.w - taken).max(0.), strip.h);
+        }
+        draw_mod_mark(ui, strip, &row.mods);
+    }
 }
 
-/// The mods of the character's last game, in the right half of the strip below its class. A coloured bar and text tell that
-/// this game may read the save differently.
-fn draw_mod_mark(ui: &mut Ui<'_>, row: &tree::Node, off: [f32; 2], mods: &super::ModMark) {
+/// The mods of the character's last game, behind its title above the name. A coloured bar and text tell that this game
+/// may read the save differently.
+fn draw_mod_mark(ui: &mut Ui<'_>, strip: Rect, mods: &super::ModMark) {
     use crate::text::{HAlign, Style, VAlign};
     const PLAIN: [f32; 4] = [0.60, 0.70, 0.74, 1.];
     const CHANGED: [f32; 4] = [0.93, 0.62, 0.35, 1.];
@@ -742,14 +749,14 @@ fn draw_mod_mark(ui: &mut Ui<'_>, row: &tree::Node, off: [f32; 2], mods: &super:
     }
     let color = if changed { CHANGED } else { PLAIN };
     let name = if mods.names.is_empty() { "other files" } else { mods.names.as_str() };
-    let r = tree::rect(ui, row, off);
-    let style = Style::new(crate::assets::Face::Formal, 18., color).align(HAlign::Right, VAlign::Center);
-    let line = Rect::new(r.x + ui.px(30.), r.y + ui.px(154.), r.w - ui.px(60.), ui.px(26.));
+    let style = Style::new(crate::assets::Face::Formal, 22., color).align(HAlign::Left, VAlign::Center);
+    let bar = if changed { ui.px(14.) } else { 0. };
+    let line = Rect::new(strip.x + bar, strip.y, (strip.w - bar).max(0.), strip.h);
+    if changed {
+        ui.fill(Rect::new(strip.x, strip.y + ui.px(8.), ui.px(5.), strip.h - ui.px(16.)), color);
+    }
     let text = crate::mod_panel::ellipsized(name, line.w, &|t| ui.text_width(t, &style));
     ui.text(&text, &style, line);
-    if changed {
-        ui.fill(Rect::new(line.x + line.w + ui.px(8.), line.y + ui.px(3.), ui.px(4.), line.h - ui.px(6.)), color);
-    }
 }
 
 #[cfg(all(test, feature = "gpu"))]
@@ -885,7 +892,7 @@ This is a longer test line that wraps at the width of the message of the day tex
         let l = Layouts::load(&assets).expect("installed realm layouts");
         let count = |names: &str, warnings: &[&str], fonts: &mut crate::text::Fonts| {
             let mut rows = rows();
-            rows[1].mods = super::super::ModMark { names: names.into(), warnings: warnings.iter().map(|w| w.to_string()).collect() };
+            rows[2].mods = super::super::ModMark { names: names.into(), warnings: warnings.iter().map(|w| w.to_string()).collect() };
             let list = frames(&assets, fonts, &mut UiState::default(), &[idle()], 1920, 1080, |ui, _| {
                 CharacterSelect::default().draw(ui, &l, &rows, false, &[]);
             });
