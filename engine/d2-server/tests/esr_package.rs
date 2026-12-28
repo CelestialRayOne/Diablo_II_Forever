@@ -1977,6 +1977,107 @@ fn esr_the_orb_key_stores_items_and_finds_enter_the_chronicle() {
     println!("ESR PASS orb key and Chronicle");
 }
 
+/// ESR has a backpack of 10 x 8 cells and a cube and stash tabs of 16 x 13. Items get into cells near the far corner of
+/// each by hand, come back from a second game where they were, and a stash of the old size loads unchanged.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_every_page_holds_items_in_its_last_cells() {
+    use d2_gs::stash::{Action, Request, Slot, Tab, upload_frames};
+    use d2_save::stash::Stash;
+    let name = "Corner";
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let t = tables.save_tables();
+    let item = |code: &str, page: u32, (x, y): (u32, u32)| {
+        let mut item = amulet(code, 0, 1);
+        (item.x, item.y, item.page) = (x as _, y as _, page as _);
+        let ext = item.ext.as_mut().unwrap();
+        (ext.seed, ext.quality) = (1 + x + 16 * y, Quality::Normal(Default::default()));
+        Record { item: d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() }
+    };
+    let mut hero = D2rSave::parse_extended(&native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap(), t).unwrap();
+    hero.items.player.items = vec![item("box", 1, (0, 0)), item("amu", 1, (9, 7)), item("amu", 4, (15, 12)), item("amu", 5, (15, 12))];
+    hero.items.player.count = 4;
+    let hero = hero.encode_extended(t).unwrap();
+    let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+    stash.pages[0].items = (0..100).map(|n| item("rin", 5, (n % 10, n / 10))).collect();
+    let bytes = stash.encode_native(t).unwrap();
+    let cells = |character: &[u8], stash: &[u8]| {
+        let saved = D2rSave::parse_extended(character, t).unwrap();
+        let stash = Stash::parse_native(stash, t).unwrap();
+        let all = std::iter::once(&saved.items.player.items).chain(stash.pages.iter().map(|page| &page.items)).enumerate();
+        let mut cells: Vec<_> = all.flat_map(|(list, items)| items.iter().map(move |r| (list, r))).map(|(list, r)| {
+            let at = r.item.stored.as_ref().unwrap();
+            (item_from_d2r(&r.item, t).unwrap().0.code_str().trim().to_string(), list, at.page, at.x, at.y)
+        }).filter(|cell| cell.0 != "rin" || cell.1 != 1).collect();
+        cells.sort();
+        cells
+    };
+    let end = |wire: &mut Wire, inbox: &mut Inbox| {
+        wire.pinging.store(false, Ordering::Release);
+        wire.send(ClientMessage::EndGame(c2s::EndGame {}));
+        wire.server("the end of the game", |m| matches!(m, ServerMessage::GameExitSuccessful(_)).then_some(()));
+        let last = stash_updates(wire, inbox).0.into_iter().rev().find_map(|update| if let Update::Snapshot(last) = update { Some(last) } else { None });
+        last.filter(|last| last.final_save).expect("the last save")
+    };
+
+    let (mut control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
+    let mut wire = Wire::connect_with(address, d2r::STASH_CAPABILITIES);
+    let owner = wire.join_with(name, 1, upload_frames(&hero, &bytes, 0).unwrap(), true);
+    let mut inbox = Inbox::after_upload(&bytes);
+    let first = next_stash(&mut wire, &mut inbox).1;
+    assert_eq!(first.stash, bytes, "a stash of the old size loads unchanged");
+    wire.settle(Duration::from_millis(800));
+    let mut ring = |wire: &mut Wire, page: u32, (x, y): (u32, u32)| {
+        let id = control.debug(json!({"op": "spawn-item", "name": name, "code": "rin", "quality": "magic", "level": 1}))["guid"].as_u64().unwrap() as u32;
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: id, to_cursor: 1 }));
+        wire.settle(Duration::from_millis(400));
+        wire.send(ClientMessage::ItemToBuffer(c2s::ItemToBuffer { item_id: id, x, y, page }));
+        wire.settle(Duration::from_millis(400));
+        id
+    };
+    ring(&mut wire, 3, (14, 12));
+    let carried = ring(&mut wire, 0, (8, 7));
+    open_stash(&mut wire, owner);
+    wire.send(ClientMessage::PickupBufferItem(c2s::PickupBufferItem { item_id: carried }));
+    wire.settle(Duration::from_millis(400));
+    wire.send(ClientMessage::ItemToBuffer(c2s::ItemToBuffer { item_id: carried, x: 14, y: 12, page: 4 }));
+    wire.settle(Duration::from_millis(400));
+    let latest = stash_updates(&mut wire, &mut inbox).0.into_iter().rev().find_map(|update| if let Update::Snapshot(s) = update { Some(s.generation) } else { None });
+    let mut generation = latest.unwrap_or(first.generation);
+    let slot = |tab, x, y| Slot { tab, x, y };
+    // Out of the backpack's last cell into a tab's last one, and from there on to the next tab.
+    for (nonce, (from, to)) in (1..).zip([
+        (slot(Tab::Backpack, 9, 7), slot(Tab::Shared(0), 15, 12)),
+        (slot(Tab::Shared(0), 15, 12), slot(Tab::Shared(1), 14, 12)),
+        (slot(Tab::Personal, 15, 12), slot(Tab::Shared(1), 15, 12)),
+    ]) {
+        wire.raw(&Request { nonce, generation, action: Action::Move { from, to, count: 0 } }.encode().unwrap());
+        let (accepted, snapshot, _) = next_stash(&mut wire, &mut inbox);
+        assert_eq!(accepted, Some(true), "{from:?} to {to:?}");
+        generation = snapshot.generation;
+    }
+    let last = end(&mut wire, &mut inbox);
+    let held = cells(&last.character, &last.stash);
+    println!("ESR DATA held {held:?}");
+    let expected = [("amu", 0, 4, 15, 12), ("amu", 2, 5, 14, 12), ("amu", 2, 5, 15, 12), ("box", 0, 1, 0, 0), ("rin", 0, 4, 14, 12), ("rin", 0, 5, 14, 12)];
+    assert_eq!(held, expected.map(|(code, list, page, x, y)| (code.to_string(), list, page, x, y)));
+
+    drop((control, wire));
+    let (_control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
+    let mut wire = Wire::connect_with(address, d2r::STASH_CAPABILITIES);
+    wire.join_with(name, 1, upload_frames(&last.character, &last.stash, 0).unwrap(), true);
+    let mut inbox = Inbox::after_upload(&last.stash);
+    assert_eq!(next_stash(&mut wire, &mut inbox).1.stash, last.stash);
+    wire.settle(Duration::from_millis(800));
+    let again = end(&mut wire, &mut inbox);
+    assert_eq!(cells(&again.character, &again.stash), held, "the second game changes no cell");
+    println!("ESR PASS last cells");
+}
+
 /// The store key moves runes and gems into their stockers a few at a time. Every state the server hands out in between
 /// holds each of them exactly once, so a stop, another move or a lost connection costs nothing. A cube with something in
 /// it is refused, and its own key empties it into one tab as far as that has room.

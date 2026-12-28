@@ -362,11 +362,15 @@ pub const CUBE_GRID_ORIGIN: [f32; 2] = [118.0, 139.0];
 pub const CUBE_COLS: u8 = 3;
 pub const CUBE_ROWS: u8 = 4;
 pub const CUBE_TRANSMUTE_POS: [f32; 2] = [144.0, 260.0];
+/// Where the button is when the grid takes its usual place.
+pub const CUBE_LARGE_TRANSMUTE_Y: f32 = 28.0;
 pub const CUBE_CLOSE_POS: [f32; 2] = [275.0, 383.0];
 
 /// Per-frame state for the classic Horadric Cube panel.
 #[derive(Clone, Debug, Default)]
 pub struct LegacyCubeFrame<'a> {
+    /// The server's cube; a mod can have a larger one.
+    pub grid_size: [u8; 2],
     pub items: &'a [LegacyContainerItem<'a>],
     pub transmute_ready: bool,
 }
@@ -410,15 +414,26 @@ pub fn draw_cube_panel(
 
     draw_panel_backdrop(list, space, assets, files, paths::CUBE, 0, panel);
 
-    let grid_origin = [o[0] + CUBE_GRID_ORIGIN[0], o[1] + CUBE_GRID_ORIGIN[1]];
+    let [cols, rows] = if frame.grid_size.contains(&0) { [CUBE_COLS, CUBE_ROWS] } else { frame.grid_size };
+    // A larger cube starts where a large stash does, and its button stands above it.
+    let large = cols > CUBE_COLS || rows > CUBE_ROWS;
+    let mut transmute = cube_transmute_rect(panel);
+    if large {
+        transmute.y = panel.y + CUBE_LARGE_TRANSMUTE_Y;
+    }
+    let grid_origin = if large {
+        stash_grid_origin(panel, true, [cols, rows])
+    } else {
+        [o[0] + CUBE_GRID_ORIGIN[0], o[1] + CUBE_GRID_ORIGIN[1]]
+    };
     let (hovered_cell, hovered_item) = draw_grid_items(
         list,
         space,
         assets,
         files,
         grid_origin,
-        CUBE_COLS,
-        CUBE_ROWS,
+        cols,
+        rows,
         frame.items,
         input.cursor_legacy,
     );
@@ -441,7 +456,7 @@ pub fn draw_cube_panel(
         assets,
         files,
         paths::MINI_CONVERT,
-        cube_transmute_rect(panel),
+        transmute,
         0,
         1,
         input.cursor_legacy,

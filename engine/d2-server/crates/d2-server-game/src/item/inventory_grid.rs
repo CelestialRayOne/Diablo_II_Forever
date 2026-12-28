@@ -399,6 +399,8 @@ pub(crate) mod extra_page_tests {
     pub(crate) fn extra_grids(pages: Vec<ExtraPage>) -> InventoryGrids {
         let mut grids = InventoryGrids::from_bin(&binary(30), Layout::Native).unwrap();
         grids.rows[14] = (10, 4);
+        // Stash tabs as large as ESR's.
+        grids.rows[10] = (16, 13);
         grids.with_extra_pages(pages).unwrap()
     }
 

@@ -1100,6 +1100,18 @@ fn tier2_save_anomaly_guard_handles_v96_and_extended_versions() {
     assert_eq!(alerts[1].alert_kind, "stash_surge");
     assert_eq!(alerts[1].severity, "warn");
 
+    // A mod's full tab of 16 x 13 cells is a valid stash, not a broken one.
+    let mut full = next_seat(&mut rig, &lease, 3, 50, false);
+    full.char_image = ext_image(b"Iris", 50);
+    full.stash.as_mut().unwrap().image = valid_stash_image([0; 5], 16 * 13);
+    let g3 = group(g, 1, 3, g2.group_id, 0xF3, inc, vec![full]);
+    committed(save_group(&mut rig, &s, &g3));
+    let alerts = rig
+        .link(|l| l.audit_alerts(Some(&enrolled.node_id)))
+        .unwrap();
+    assert_eq!(alerts.len(), 3);
+    assert!(alerts[2].detail.contains("items=208"), "{}", alerts[2].detail);
+
     // Part B: Classic v96 on Namespace::Legacy tier-2 node (character-only).
     let mut legacy = MemRig::new();
     legacy.backend.state.namespace = crate::native::Namespace::Legacy;

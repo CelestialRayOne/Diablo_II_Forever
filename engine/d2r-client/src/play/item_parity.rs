@@ -2,7 +2,7 @@
 
 use std::io;
 
-use d2r_ui::horadric_cube_panel::{CubeMove, CubePlace, SERVER_GRID};
+use d2r_ui::horadric_cube_panel::{CubeMove, CubePlace};
 use d2r_ui::stash_panel::{StashMove, StashPlace};
 
 use crate::item_parity::{free_cell, Code, Expect, ItemOp, PlaceClass, Snapshot, OP_TIMEOUT_MS, SNAPSHOT_ENV};
@@ -16,8 +16,6 @@ enum Start {
     Send(Action, Expect, String),
     Done(Result<String, String>),
 }
-
-const BAG_GRID: [u8; 2] = [10, 4];
 
 fn class(item: &LiveItem) -> Option<PlaceClass> {
     Some(match item.place {
@@ -108,7 +106,7 @@ impl Network {
 
     fn parity_free_bag(&self, id: u32) -> Option<(u8, u8)> {
         let size = self.world.items.get(id).and_then(|i| self.world.items.footprint(i))?;
-        self.parity_free(BAG_GRID, |p| match *p { Place::Bag { x, y } => Some((x, y)), _ => None }, size)
+        self.parity_free(self.world.items.bag_grid().cells(), |p| match *p { Place::Bag { x, y } => Some((x, y)), _ => None }, size)
     }
 
     fn item_parity_start(&mut self, op: ItemOp) -> Start {
@@ -336,7 +334,7 @@ impl Network {
             ItemOp::ToCube(code) => match (self.cube.opened(), self.parity_bag_item(code)) {
                 (Some(_), Some((id, column, row))) => {
                     let size = self.world.items.get(id).and_then(|i| self.world.items.footprint(i)).unwrap_or([1, 1]);
-                    match self.parity_free(SERVER_GRID, |p| match *p { Place::Cube { x, y } => Some((x, y)), _ => None }, size) {
+                    match self.parity_free(self.world.items.cube_grid(), |p| match *p { Place::Cube { x, y } => Some((x, y)), _ => None }, size) {
                         Some((cc, cr)) => Start::Send(
                             Action::MoveCubeItem(CubeMove { item_id: id, from: CubePlace::Inventory(Location::Bag { column, row }), to: CubePlace::Cube { column: cc, row: cr } }),
                             Expect::At { id, place: PlaceClass::Cube },
