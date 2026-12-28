@@ -95,13 +95,13 @@ impl PageCarry {
         }
         let source = bank.pages.get(usize::from(a))?;
         let destination = bank.pages.get(usize::from(b))?;
-        if [source, destination].iter().any(|p| p.opened != dest.opened || p.size != [10, 10] || p.incomplete_footprints) {
+        if [source, destination].iter().any(|p| p.opened != dest.opened || p.size != source.size || p.incomplete_footprints) {
             return None;
         }
         let item = source.items.iter().find(|i| i.id == self.id && i.location == self.location)?;
         let Location::Bag { column, row } = item.location else { return None };
         let [w, h] = item.size;
-        (w > 0 && h > 0 && column.saturating_add(w) <= 10 && row.saturating_add(h) <= 10).then_some(item)
+        (w > 0 && h > 0 && column.saturating_add(w) <= source.size[0] && row.saturating_add(h) <= source.size[1]).then_some(item)
     }
 
     pub(super) fn movement(self, snapshot: &Snapshot, dest: Target, request: StashMove) -> Option<Action> {
@@ -140,7 +140,7 @@ impl Target {
         };
         if tab <= SHARED {
             let grid = target.grid(snapshot)?;
-            if grid.opened != opened || grid.size != [10, 10] {
+            if grid.opened != opened {
                 return None;
             }
         } else if !panel.tabs.is_advanced(tab) {
@@ -193,6 +193,15 @@ impl Target {
         self.wrap(snapshot, Request::Transfer { everything })
     }
 
+    /// Everything in the cube goes to the open tab.
+    pub(super) fn empty_cube(self, snapshot: &Snapshot) -> Option<Action> {
+        // With the stash open the cube's content comes on its own, and the cube need not be open.
+        if snapshot.stash_cube.as_deref().or(snapshot.cube.as_deref()).is_some_and(|cube| cube.items.is_empty()) {
+            return None;
+        }
+        self.wrap(snapshot, Request::EmptyCube { tab: self.tab()? })
+    }
+
     pub(super) fn gold(self, snapshot: &Snapshot, direction: GoldTransfer, amount: u32) -> Option<Action> {
         if amount == 0 || amount > self.limit(snapshot, direction)? {
             return None;
@@ -216,9 +225,10 @@ impl Target {
         if page.incomplete_footprints || (page.withdraw_only && matches!(request.to, StashPlace::Stash { .. })) {
             return None;
         }
+        let bag = snapshot.inventory.as_ref()?.size;
         let slot = |place| match place {
-            StashPlace::Stash { column: x, row: y } if x < 10 && y < 10 => Some(Slot { tab: self.tab()?, x, y }),
-            StashPlace::Inventory(Location::Bag { column: x, row: y }) if x < 10 && y < 4 => Some(Slot {
+            StashPlace::Stash { column: x, row: y } if x < page.size[0] && y < page.size[1] => Some(Slot { tab: self.tab()?, x, y }),
+            StashPlace::Inventory(Location::Bag { column: x, row: y }) if x < bag[0] && y < bag[1] => Some(Slot {
                 tab: Tab::Backpack,
                 x,
                 y,
@@ -266,9 +276,6 @@ impl Target {
             let Location::Bag { column: x, row: y } = item.location else {
                 return None;
             };
-            if x >= 10 || y >= 4 {
-                return None;
-            }
             let personal_grid = ctrl && shift && self.view == (PERSONAL, 0);
             let is_cube = item
                 .hover
@@ -303,9 +310,6 @@ impl Target {
             let Location::Bag { column, row } = item.location else {
                 return None;
             };
-            if column >= 10 || row >= 10 {
-                return None;
-            }
             if shift && self.tab()? == Tab::Personal {
                 return self.wrap(
                     snapshot,
@@ -344,9 +348,6 @@ impl Target {
         let Location::Bag { column: x, row: y } = item.location else {
             return None;
         };
-        if x >= 10 || y >= 4 {
-            return None;
-        }
         let code = item.hover.base_code.as_deref()?;
         if code.trim().eq_ignore_ascii_case("box") || !tabs.has_material_slot(code) {
             return None;
@@ -518,6 +519,17 @@ mod tests {
         };
         let sends = |code, everything| transfers([with(code)].iter(), &panel.tabs, everything);
         assert_eq!(["xyz", "rin", "box"].map(|code| (sends(code, false), sends(code, true))), [(true, true), (false, true), (false, false)]);
+    }
+
+    #[test]
+    fn the_cube_empties_into_the_open_tab() {
+        let (mut snapshot, panel) = fixture();
+        let target = Target::current(&snapshot, &panel).unwrap();
+        let cube = |items| Some(crate::presentation::CubeView { items, ..Default::default() }.into());
+        snapshot.stash_cube = cube(vec![item(5, 0, 0)]);
+        assert_eq!(target.empty_cube(&snapshot), expected(Request::EmptyCube { tab: Tab::Shared(1) }));
+        snapshot.stash_cube = cube(Vec::new());
+        assert_eq!(target.empty_cube(&snapshot), None, "nothing in it");
     }
 
     #[test]

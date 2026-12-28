@@ -27,6 +27,7 @@ mod cube_vectors;
 pub(crate) mod drop;
 pub(crate) mod esr_crafting;
 pub(crate) mod esr_finds;
+pub(crate) mod esr_stock;
 pub(crate) mod drop_spot;
 pub(crate) mod equip;
 #[cfg(test)]

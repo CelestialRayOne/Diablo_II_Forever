@@ -72,7 +72,7 @@ fn a_wide_stash_sends_only_its_changed_tabs() {
     assert!(second.frames_after(&first.stash).unwrap().iter().any(|f| fresh.push(f).is_err()));
 
     for page in [0, 4, 5, 252, 253, 500, 999] {
-        let slot = Slot { tab: Tab::Shared(page), x: 9, y: 8 };
+        let slot = Slot { tab: Tab::Shared(page), x: 15, y: 12 };
         for action in [Action::Move { from: slot, to: Slot { tab: Tab::Backpack, x: 1, y: 2 }, count: 0 },
             Action::Gold { tab: slot.tab, amount: -3 }, Action::Sort { tab: slot.tab }]
         {
@@ -259,6 +259,7 @@ fn requests_are_canonical_and_have_stable_material_keys() {
         Action::Gold { tab: Tab::Personal, amount: -1337 },
         Action::Convert { class: 0x235, down: true, all: false }, Action::Convert { class: 700, down: false, all: true },
         Action::ToBelt { class: 0x235, count: 3 }, Action::Transfer { everything: false }, Action::Transfer { everything: true },
+        Action::EmptyCube { tab: Tab::Personal }, Action::EmptyCube { tab: Tab::Shared(1) },
         Action::ToCube { class: 0x235, count: 1 },
     ] {
         let r = req(action);
@@ -274,7 +275,7 @@ fn requests_are_canonical_and_have_stable_material_keys() {
         Action::Move { from: pack, to: material, count: 3 },
         Action::Gold { tab: Tab::Personal, amount: i32::MIN },
         Action::ToBelt { class: 0x235, count: 0 }, Action::ToCube { class: 0x235, count: 0 },
-        Action::Deposit { from: Slot { y: 4, ..pack } },
+        Action::Deposit { from: Slot { y: 16, ..pack } },
         Action::Sort { tab: Tab::Shared(1000) },
     ] { assert!(req(action).encode().is_err()); }
 }

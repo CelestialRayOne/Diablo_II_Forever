@@ -34,6 +34,7 @@ pub mod socket_perks;
 pub mod perks;
 pub mod unusable_items;
 pub mod orb_store;
+pub mod store_key;
 pub mod settings;
 pub mod table;
 pub mod txt_tables;

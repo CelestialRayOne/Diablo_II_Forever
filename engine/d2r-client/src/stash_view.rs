@@ -234,6 +234,8 @@ impl StashViews {
         let limits = StashView {
             opened: personal.opened,
             close_deferrals: personal.close_deferrals,
+            // a shared tab is as large as the personal one
+            size: personal.size,
             max_deposit: carried,
             max_withdraw: max_withdraw(carried, Some(u32::MAX), level),
             ..Default::default()

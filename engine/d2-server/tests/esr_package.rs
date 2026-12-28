@@ -1127,12 +1127,12 @@ fn esr_a_thousand_shared_tabs_are_used() {
     let ring = |x: u32, y: u32| {
         let mut item = amulet("rin", 0, 1);
         (item.x, item.y, item.page) = (x as _, y as _, 5);
-        item.ext.as_mut().unwrap().seed = 1 + x + 10 * y;
+        item.ext.as_mut().unwrap().seed = 1 + x + 16 * y;
         Record { item: d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() }
     };
     let mut stash = Stash::empty_for(D2RLOADER_VERSION);
     assert!(stash.reach(999));
-    let full: Vec<Record> = (0..100).map(|i| ring(i % 10, i / 10)).collect();
+    let full: Vec<Record> = (0..16 * 13).map(|i| ring(i % 16, i / 16)).collect();
     for page in &mut stash.pages {
         page.items.clone_from(&full);
         page.gold = 10;
@@ -1174,7 +1174,7 @@ fn esr_a_thousand_shared_tabs_are_used() {
         generation = s.generation;
     }
     let mut last = first.stash;
-    let (from, to) = (Slot { tab: Tab::Shared(500), x: 4, y: 5 }, Slot { tab: Tab::Shared(998), x: 9, y: 9 });
+    let (from, to) = (Slot { tab: Tab::Shared(500), x: 4, y: 5 }, Slot { tab: Tab::Shared(998), x: 15, y: 12 });
     let bag = Slot { tab: Tab::Backpack, x: 9, y: 3 };
     let actions = [
         Action::Move { from, to: bag, count: 0 },
@@ -1235,7 +1235,7 @@ fn esr_a_thousand_shared_tabs_are_used() {
     assert_eq!(["01c", "gcv", "gfv", "skc", "rvs"].map(count), [4, 1, 4, 1, 2]);
     wire.settle(Duration::from_millis(300));
     let end = Stash::parse_native(&last, t).unwrap();
-    assert_eq!([500, 998].map(|i| end.pages[i].items.len()), [100, 99]);
+    assert_eq!([500, 998].map(|i| end.pages[i].items.len()), [208, 207]);
     assert_eq!([999, 700].map(|i: usize| end.pages[i].gold), [0, 20]);
 }
 
@@ -1975,6 +1975,156 @@ fn esr_the_orb_key_stores_items_and_finds_enter_the_chronicle() {
     assert_eq!(held.iter().filter(|(code, _)| code == "rin").count(), 2, "the plain ring and the unique one");
     assert!(held.contains(&("amu".into(), Some((1, 6, 0)))) && held.contains(&("rin".into(), Some((1, 5, 0)))));
     println!("ESR PASS orb key and Chronicle");
+}
+
+/// The store key moves runes and gems into their stockers a few at a time. Every state the server hands out in between
+/// holds each of them exactly once, so a stop, another move or a lost connection costs nothing. A cube with something in
+/// it is refused, and its own key empties it into one tab as far as that has room.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_the_store_keys_keep_every_item_whole() {
+    use d2_gs::stash::{Action, Request, Tab, upload_frames};
+    use d2_save::stash::Stash;
+    use d2_tables::store_key::StoreChoices;
+    const RUNES: i64 = 70;
+    let name = "Keeper";
+    let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
+    let (mut control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let tables = NativeTables::read(&mut source).unwrap();
+    let t = tables.save_tables();
+    let stats = std::fs::read(mods.join("esr/data/global/excel/itemstatcost.txt")).unwrap();
+    let stats = String::from_utf8_lossy(&stats);
+    let counter = |name: &str| stats.lines().skip(1).position(|line| line.split('\t').next() == Some(name)).unwrap() as u32;
+    let (rune, gem) = (counter("rune_01"), counter("gem_v"));
+    let misc = std::fs::read(mods.join("esr/data/global/excel/misc.txt")).unwrap();
+    let misc = Table::parse("misc.txt", &misc);
+    let compact = |code: &str| misc.records().iter().any(|row| misc.get(row, "code") == code && misc.int(row, "compactsave") == 1);
+    let item = |code: &str, magic: bool, page: u32, (x, y): (u32, u32)| {
+        let mut item = amulet(code, 0, 1);
+        (item.x, item.y, item.page) = (x as _, y as _, page as _);
+        let ext = item.ext.as_mut().unwrap();
+        (ext.seed, ext.quality) = (1 + x + 10 * y, if magic { Quality::Magic { prefix: 1, suffix: 0 } } else { Quality::Normal(Default::default()) });
+        if compact(code) {
+            (item.flags, item.ext) = (item.flags | d2_items::item_codec::F_COMPACT, None);
+        }
+        Record { item: d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() }
+    };
+    let mut hero = D2rSave::parse_extended(&native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap(), t).unwrap();
+    hero.items.player.items = vec![
+        item("box", false, 1, (0, 0)), item("kv0", false, 1, (4, 0)), item("gcv", false, 1, (5, 0)), item("gcv", false, 1, (6, 0)), item("rin", true, 1, (7, 0)),
+        item("rin", true, 4, (0, 0)), item("rin", true, 4, (1, 0)),
+    ];
+    hero.items.player.count = hero.items.player.items.len() as _;
+    let hero = hero.encode_extended(t).unwrap();
+    let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+    let cell = |n: u32| (n % 16, n / 16);
+    // One free cell: ESR's tabs have 16 x 13.
+    stash.pages[0].items = (0..16 * 13 - 1).map(|n| item("rin", true, 5, cell(n))).collect();
+    stash.pages[1].items = (0..RUNES as u32).map(|n| item("r01", false, 5, cell(n))).collect();
+    // Neither a coupon nor a crafting stone comes back as it was.
+    stash.pages[1].items.extend([item("01c", false, 5, (0, 9)), item("sss", false, 5, (1, 9))]);
+    stash.pages[2].items = vec![item("s01", false, 5, (4, 4))];
+    let bytes = stash.encode_native(t).unwrap();
+
+    /// How often a code lies there, in the cube, and the sum of a stat.
+    type Look<'a> = &'a dyn Fn(&Snapshot, &str) -> (i64, i64);
+    let records = |snapshot: &Snapshot| {
+        let saved = D2rSave::parse_extended(&snapshot.character, t).unwrap();
+        let stash = Stash::parse_native(&snapshot.stash, t).unwrap();
+        saved.items.player.items.into_iter().chain(stash.pages.into_iter().flat_map(|page| page.items)).collect::<Vec<_>>()
+    };
+    let look: Look = &|snapshot, code| {
+        let found = records(snapshot).into_iter().map(|r| (item_from_d2r(&r.item, t).unwrap().0, r.item.stored.map(|at| at.page)));
+        let found: Vec<_> = found.filter(|(item, _)| item.code_str().trim() == code).collect();
+        (found.len() as i64, found.iter().filter(|(_, page)| *page == Some(4)).count() as i64)
+    };
+    let sum = |snapshot: &Snapshot, id: u32| -> i64 {
+        let of = |r: Record| item_from_d2r(&r.item, t).unwrap().0.ext.into_iter().flat_map(|ext| ext.lists).flatten();
+        records(snapshot).into_iter().flat_map(of).filter(|stat| stat.id == id).map(|stat| stat.value).sum()
+    };
+    let whole = |snapshot: &Snapshot| {
+        assert_eq!(look(snapshot, "r01").0 + sum(snapshot, rune), RUNES, "every rune exactly once");
+        assert_eq!(look(snapshot, "gcv").0 + sum(snapshot, gem), 2, "every gem exactly once");
+        assert_eq!([look(snapshot, "s01"), look(snapshot, "kv0"), look(snapshot, "01c"), look(snapshot, "sss")], [(1, 0); 4]);
+    };
+
+    let mut wire = Wire::connect_with(address, d2r::STASH_CAPABILITIES);
+    let owner = wire.join_with(name, 1, upload_frames(&hero, &bytes, 0).unwrap(), true);
+    let mut inbox = Inbox::after_upload(&bytes);
+    let mut last = next_stash(&mut wire, &mut inbox).1;
+    wire.settle(Duration::from_millis(800));
+    let key = format!("/store-items {}", StoreChoices::read(&d2_tables::settings::GameSettings::VANILLA).command());
+    /// Lets the server run and checks each state it hands out.
+    let mut run = |wire: &mut Wire, last: &mut Snapshot, ms: u64| {
+        let mut states = 0;
+        for _ in 0..ms / 50 {
+            wire.settle(Duration::from_millis(50));
+            for update in stash_updates(wire, &mut inbox).0 {
+                match update {
+                    Update::Snapshot(snapshot) => {
+                        whole(&snapshot);
+                        states += 1;
+                        *last = snapshot;
+                    }
+                    Update::Result { accepted, .. } => eprintln!("ESR DATA request accepted: {accepted}"),
+                    Update::Rewards { .. } => {}
+                }
+            }
+        }
+        states
+    };
+    // Something to lift later.
+    let amulet = control.debug(json!({"op": "spawn-item", "name": name, "code": "amu", "quality": "magic", "level": 1}))["guid"].as_u64().unwrap() as u32;
+    run(&mut wire, &mut last, 300);
+    wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: amulet, to_cursor: 1 }));
+    run(&mut wire, &mut last, 500);
+    wire.send(ClientMessage::ItemToBuffer(c2s::ItemToBuffer { item_id: amulet, x: 9, y: 3, page: 0 }));
+    run(&mut wire, &mut last, 300);
+    open_stash(&mut wire, owner);
+    run(&mut wire, &mut last, 300);
+
+    // The two rings in the cube.
+    wire.say(&key);
+    run(&mut wire, &mut last, 700);
+    assert_eq!((look(&last, "r01").0, look(&last, "rin")), (RUNES, (210, 2)), "a full cube is refused");
+    let mut nonce = 1;
+    let mut empty = |wire: &mut Wire, last: &Snapshot, tab| {
+        nonce += 1;
+        wire.raw(&Request { nonce, generation: last.generation, action: Action::EmptyCube { tab } }.encode().unwrap());
+    };
+    empty(&mut wire, &last, Tab::Shared(0));
+    run(&mut wire, &mut last, 500);
+    assert_eq!(look(&last, "rin"), (210, 1), "one more had room");
+    empty(&mut wire, &last, Tab::Personal);
+    run(&mut wire, &mut last, 500);
+    assert_eq!(look(&last, "rin"), (210, 0));
+
+    wire.say(&key);
+    let states = run(&mut wire, &mut last, 500);
+    wire.say("/store-stop");
+    run(&mut wire, &mut last, 500);
+    let stopped = look(&last, "r01").0;
+    eprintln!("ESR DATA {states} states, {stopped} runes left at the stop");
+    assert!(states > 1 && (1..RUNES).contains(&stopped));
+    run(&mut wire, &mut last, 500);
+    assert_eq!(look(&last, "r01").0, stopped, "nothing moves after the stop");
+
+    // The player lifts an amulet in the middle of the next run.
+    wire.say(&key);
+    run(&mut wire, &mut last, 300);
+    wire.send(ClientMessage::PickupBufferItem(c2s::PickupBufferItem { item_id: amulet }));
+    run(&mut wire, &mut last, 700);
+    let held = look(&last, "r01").0;
+    assert!((1..stopped).contains(&held), "{held} of {stopped}");
+    wire.send(ClientMessage::ItemToBuffer(c2s::ItemToBuffer { item_id: amulet, x: 9, y: 3, page: 0 }));
+    run(&mut wire, &mut last, 300);
+
+    wire.say(&key);
+    run(&mut wire, &mut last, 4000);
+    assert_eq!(["r01", "gcv", "rin", "amu"].map(|code| look(&last, code).0), [0, 0, 210, 1], "all runes and gems, nothing else");
+    println!("ESR PASS store keys");
 }
 
 /// The files of `from` as hard links below `to`.

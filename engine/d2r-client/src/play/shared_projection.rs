@@ -10,7 +10,8 @@ use d2_save::stash::Stash;
 use d2_tables::{DataProfile, TxtSaveTables, table::Table};
 use d2r_assets::item_catalog::{ARMOR, ITEMSTATCOST, ITEMTYPES, ItemCode, MISC, WEAPONS};
 
-const SIDE: u8 = 10;
+/// The most cells a tab has in one direction.
+const SIDE: u8 = 16;
 
 fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
@@ -65,7 +66,7 @@ fn page(limits: &StashView, gold: u32, withdraw_only: bool) -> StashView {
     let tab_limit = crate::native_profile::data_profile().gold().shared_tab as u32;
     // StashViews supplies carried gold and free carry room before per-tab clipping.
     StashView {
-        size: [SIDE; 2],
+        size: limits.size,
         gold_bank: Some(gold),
         max_withdraw: limits.max_withdraw.map(|room| room.min(gold)),
         withdraw_only,
@@ -80,8 +81,9 @@ fn page(limits: &StashView, gold: u32, withdraw_only: bool) -> StashView {
     }
 }
 
-fn occupy(grid: &mut [[bool; 10]; 10], x: u8, y: u8, [w, h]: [u8; 2]) -> io::Result<()> {
-    if w == 0 || h == 0 || x > SIDE || y > SIDE || w > SIDE - x || h > SIDE - y {
+fn occupy(grid: &mut [[bool; SIDE as usize]; SIDE as usize], size: [u8; 2], x: u8, y: u8, [w, h]: [u8; 2]) -> io::Result<()> {
+    let [cols, rows] = size.map(|side| side.min(SIDE));
+    if w == 0 || h == 0 || x > cols || y > rows || w > cols - x || h > rows - y {
         return Err(invalid("invalid shared stash footprint"));
     }
     for row in y..y + h {
@@ -165,7 +167,7 @@ fn project_with(
             let mut views = Vec::with_capacity(entries.len());
             for (entry, record) in entries.into_iter().zip(&tab.items) {
                 let item = project_item(record)?;
-                occupy(&mut grid, entry.x, entry.y, item.size)?;
+                occupy(&mut grid, limits.size, entry.x, entry.y, item.size)?;
                 views.push(item);
             }
             let keep = views.iter().all(|item| item.hover.set_membership.is_none());
@@ -306,7 +308,7 @@ mod tests {
         let catalog = d2r_assets::item_catalog::ItemCatalog::load(d2r_assets::gamefiles::active().unwrap(), "enUS");
         let items = LiveItems::new(Some(Arc::new(catalog)));
         let mut cache = Cache::default();
-        let limits = StashView::default();
+        let limits = StashView { size: [10, 10], ..Default::default() };
         let mut run = |generation, bytes: &[u8]| {
             let started = std::time::Instant::now();
             let bank = project_with(&tables, &mut cache, generation, bytes, false, &limits, &items).unwrap();
@@ -359,8 +361,8 @@ mod tests {
 
     #[test]
     fn rejects_overlap_and_bounds_including_overflow() {
-        let mut grid = [[false; 10]; 10];
-        occupy(&mut grid, 8, 7, [2, 3]).unwrap();
+        let mut grid = [[false; 16]; 16];
+        occupy(&mut grid, [10, 10], 8, 7, [2, 3]).unwrap();
         for (x, y, size) in [
             (9, 9, [1, 1]),
             (7, 6, [2, 2]),
@@ -369,8 +371,9 @@ mod tests {
             (255, 0, [1, 1]),
             (0, 9, [1, 255]),
         ] {
-            assert!(occupy(&mut grid, x, y, size).is_err());
+            assert!(occupy(&mut grid, [10, 10], x, y, size).is_err());
         }
+        occupy(&mut grid, [16, 13], 14, 11, [2, 2]).unwrap();
     }
 
     #[test]
@@ -386,9 +389,9 @@ mod tests {
             assert_eq!(count, 1);
         }
         let bytes = Stash::empty_bytes();
-        let bank = project_with(tables, &mut Cache::default(), 1, &bytes, false, &StashView::default(), &LiveItems::new(None)).unwrap();
+        let bank = project_with(tables, &mut Cache::default(), 1, &bytes, false, &StashView { size: [16, 13], ..Default::default() }, &LiveItems::new(None)).unwrap();
         assert_eq!(bank.pages.len(), 5);
-        assert!(bank.pages.iter().all(|page| page.size == [10, 10] && page.items.is_empty()));
+        assert!(bank.pages.iter().all(|page| page.size == [16, 13] && page.items.is_empty()));
     }
 
     #[test]

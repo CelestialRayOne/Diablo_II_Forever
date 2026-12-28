@@ -126,8 +126,7 @@ impl ExtendedStash {
                 TAB_KIND_REGULAR | TAB_KIND_ADVANCED | TAB_KIND_EXTENDED_GRID | TAB_KIND_EXTENDED_ADVANCED => {
                     let list = section.items.ok_or_else(|| invalid("missing stash item list"))?;
                     let max_items = match h.kind {
-                        TAB_KIND_REGULAR => Some(100usize),
-                        TAB_KIND_EXTENDED_GRID => Some(EXTENDED_GRID_MAX_ITEMS),
+                        TAB_KIND_REGULAR | TAB_KIND_EXTENDED_GRID => Some(EXTENDED_GRID_MAX_ITEMS),
                         _ => None,
                     };
                     if max_items.is_some_and(|m| usize::from(list.count) > m)
