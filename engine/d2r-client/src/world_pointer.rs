@@ -863,12 +863,12 @@ fn hostile_to(world: &ClientWorld, owner: u32) -> bool {
 
 /// Whether pet `id` is an enemy: outside town, the pet of a player whom the local one has declared hostile
 /// (0x1400971e0).
-pub(crate) fn enemy_pet(world: &ClientWorld, id: u32) -> bool {
+pub fn enemy_pet(world: &ClientWorld, id: u32) -> bool {
     pet_owner(world, id).is_some_and(|owner| Some(owner) != world.player_id && world.in_town() != Some(true) && hostile_to(world, owner))
 }
 
 /// Whether an attack leaves `unit` alone because it is a pet or a hireling.
-pub(crate) fn spared_pet(world: &ClientWorld, unit: &crate::monsters::MonsterUnit) -> bool {
+pub fn spared_pet(world: &ClientWorld, unit: &crate::monsters::MonsterUnit) -> bool {
     let pet = pet_owner(world, unit.id.0).is_some() || unit.unique_info().is_some_and(|i| i.hireling_owner.is_some());
     pet && !enemy_pet(world, unit.id.0)
 }
