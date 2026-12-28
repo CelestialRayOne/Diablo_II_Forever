@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+mod wiki;
+
 /// The table format number of the `V` line.
 pub const TABLE_FORMAT: u32 = 1;
 /// Longest Back trail; the oldest visit is dropped when full.
@@ -25,7 +27,7 @@ pub const QUERY_MAX_CHARS: usize = 64;
 /// Label of the "every category" choice until [`RefPanelState::set_all_label`] changes it.
 pub const DEFAULT_ALL_LABEL: &str = "All";
 /// Most wrapped lines one entry shows; a longer entry ends in a truncation notice.
-pub const MAX_DETAIL_LINES: usize = 1024;
+pub const MAX_DETAIL_LINES: usize = 4096;
 /// The line that ends a truncated entry.
 pub const TRUNCATION_NOTICE: &str = "[Entry truncated: display limit reached]";
 /// Default category tab count used by [`RefPanelLayout::new`] and [`RefPanelLayout::new_in_mode`].
@@ -273,7 +275,7 @@ impl Default for ParseLimits {
             max_categories: 512,
             max_entries: 200_000,
             max_entry_bytes: 128 * 1024,
-            max_entry_lines: 1024,
+            max_entry_lines: 4096,
             max_entry_links: 512,
             max_total_bytes: 48 * 1024 * 1024,
         }
@@ -364,7 +366,11 @@ impl RefTable {
     ///
     /// A bad line is skipped and counted in [`RefTable::diagnostics`]; the table is unusable without the format line, a category or an entry.
     /// Keeps to [`ParseLimits::default`] (past-cap lines dropped or the parse stopped, reported in the diagnostics).
+    /// The guide files ESR ships ([`wiki`]) are read too.
     pub fn parse(text: &str) -> Result<Self, TableError> {
+        if let Some(table) = wiki::table_text(text) {
+            return Self::parse(&table);
+        }
         Self::parse_with(text, &ParseLimits::default())
     }
 

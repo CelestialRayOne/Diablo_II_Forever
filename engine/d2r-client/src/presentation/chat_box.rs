@@ -364,6 +364,7 @@ impl ChatBox {
                         | ClientCommand::ToggleNoPickup
                         | ClientCommand::Help
                         | ClientCommand::HeroModel(_)
+                        | ClientCommand::Guide(_)
                         | ClientCommand::SetPlayers(_) => {
                             return ChatOutcome::Client(cmd);
                         }
