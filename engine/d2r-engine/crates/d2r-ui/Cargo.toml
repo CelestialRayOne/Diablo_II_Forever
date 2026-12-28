@@ -13,7 +13,7 @@ bytemuck.workspace = true
 png.workspace = true
 wgpu = { workspace = true, optional = true }
 ab_glyph = "=0.2.32"
-lz4_flex = "0.12.3"
+flate2.workspace = true
 d2r-assets = { path = "../d2r-assets" }
 d2-mod.workspace = true
 d2r-options = { path = "../d2r-options" }

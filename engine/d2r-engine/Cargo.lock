@@ -932,7 +932,7 @@ dependencies = [
  "d2r-bestiary",
  "d2r-legacy",
  "d2r-options",
- "lz4_flex",
+ "flate2",
  "png",
  "serde",
  "serde_json",

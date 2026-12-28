@@ -19,6 +19,7 @@ use d2_mod::{HookPoint, HookRegistry, LocalizationResolve, LocalizationResolvePa
 use serde_json::Value;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 pub const PROFILE_HD: &str = "data/global/ui/layouts/_profilehd.json";
@@ -389,22 +390,69 @@ impl Sheet {
 }
 
 /// A sheet read ahead of its first draw. Most panels stay closed for the whole session, and their plain pixels took
-/// 300 MB; unpacking takes 1 to 4 ms.
+/// 300 MB.
 struct PackedSheet {
     /// The sheet without its pixels.
     sheet: Sheet,
-    pixels: Vec<u8>,
+    /// The pixels in [`PACKED_PARTS`] runs, so that several threads unpack a sheet the player waits for.
+    parts: Vec<Vec<u8>>,
+}
+
+const PACKED_PARTS: usize = 4;
+
+/// One run of RGBA pixels: a plane per channel, each value as the difference to the pixel before, red and blue also
+/// as the difference to green. Painted panels take half the room this way that LZ4 needs for the plain pixels.
+fn pack_pixels(rgba: &[u8]) -> Vec<u8> {
+    let n = rgba.len() / 4;
+    let mut planes = vec![0u8; n * 4];
+    let mut last = [0u8; 4];
+    for (i, p) in rgba.chunks_exact(4).enumerate() {
+        let v = [p[0].wrapping_sub(p[1]), p[1], p[2].wrapping_sub(p[1]), p[3]];
+        for c in 0..4 {
+            planes[c * n + i] = v[c].wrapping_sub(last[c]);
+        }
+        last = v;
+    }
+    let mut out = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut packed = out.write_all(&planes).and_then(|()| out.finish()).expect("writing to memory");
+    packed.shrink_to_fit();
+    packed
+}
+
+fn unpack_pixels(packed: &[u8], rgba: &mut [u8]) {
+    let n = rgba.len() / 4;
+    let mut planes = vec![0u8; n * 4];
+    flate2::read::ZlibDecoder::new(packed).read_exact(&mut planes).expect("pixels packed in this process");
+    let mut v = [0u8; 4];
+    for (i, p) in rgba.chunks_exact_mut(4).enumerate() {
+        for c in 0..4 {
+            v[c] = v[c].wrapping_add(planes[c * n + i]);
+        }
+        p.copy_from_slice(&[v[0].wrapping_add(v[1]), v[1], v[2].wrapping_add(v[1]), v[3]]);
+    }
 }
 
 impl PackedSheet {
     fn of(mut sheet: Sheet) -> Self {
-        let mut pixels = lz4_flex::compress_prepend_size(&std::mem::take(&mut sheet.rgba));
-        pixels.shrink_to_fit();
-        Self { sheet, pixels }
+        let rgba = std::mem::take(&mut sheet.rgba);
+        let parts = rgba.chunks(Self::part_len(rgba.len())).map(pack_pixels).collect();
+        Self { sheet, parts }
+    }
+
+    /// Bytes of plain pixels in one part.
+    fn part_len(len: usize) -> usize {
+        (len / 4).div_ceil(PACKED_PARTS).max(1) * 4
     }
 
     fn unpack(&self) -> Sheet {
-        Sheet { rgba: lz4_flex::decompress_size_prepended(&self.pixels).expect("pixels packed in this process"), ..self.sheet.clone() }
+        let mut rgba = vec![0; self.sheet.strip_w as usize * self.sheet.h as usize * 4];
+        let part = Self::part_len(rgba.len());
+        std::thread::scope(|s| {
+            for (packed, plain) in self.parts.iter().zip(rgba.chunks_mut(part)) {
+                s.spawn(|| unpack_pixels(packed, plain));
+            }
+        });
+        Sheet { rgba, ..self.sheet.clone() }
     }
 }
 
@@ -1291,12 +1339,33 @@ mod tests {
     }
 
     #[test]
+    fn a_packed_sheet_gives_back_every_pixel() {
+        for (w, h) in [(1, 1), (3, 1), (37, 11), (256, 64)] {
+            let rgba = (0..w * h * 4).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+            let plain = Sheet::from_rgba_atlas("noise", w, h, rgba);
+            assert_eq!(PackedSheet::of(plain.clone()).unpack(), plain, "{w}x{h}");
+        }
+    }
+
+    /// A painted surface: a slow run of shades with a little grain, which LZ4 leaves at nearly its full size.
+    #[test]
+    fn painted_pixels_pack_to_a_third() {
+        let (w, h) = (512u32, 128u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| {
+            let v = 60 + (i % w / 8) as u8 + (i.wrapping_mul(2_654_435_761) >> 30) as u8;
+            [v + 20, v, v - 10, 255]
+        }).collect();
+        let packed = PackedSheet::of(Sheet::from_rgba_atlas("painted", w, h, rgba.clone()));
+        assert!(packed.parts.iter().map(Vec::len).sum::<usize>() * 3 < rgba.len());
+    }
+
+    #[test]
     #[ignore = "requires the installed D2R UI assets"]
     fn a_prefetched_sheet_is_packed_until_its_first_draw() {
         let assets = installed();
         let plain = Sheet::solid("panel", 64, 32, 2, [1, 2, 3, 255]);
         let packed = PackedSheet::of(plain.clone());
-        assert!(packed.sheet.rgba.is_empty() && packed.pixels.capacity() * 20 < plain.rgba.len());
+        assert!(packed.sheet.rgba.is_empty() && packed.parts.iter().map(Vec::len).sum::<usize>() * 20 < plain.rgba.len());
         assets.prefetched.lock().unwrap().insert(sprite_path("panel/test"), packed);
         assert_eq!(*assets.sheet("panel/test").expect("the prefetched sheet"), plain);
         assert!(assets.prefetched.lock().unwrap().is_empty());
