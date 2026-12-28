@@ -276,6 +276,9 @@ impl Target {
             let Location::Bag { column: x, row: y } = item.location else {
                 return None;
             };
+            if x >= inv.size[0] || y >= inv.size[1] {
+                return None;
+            }
             let personal_grid = ctrl && shift && self.view == (PERSONAL, 0);
             let is_cube = item
                 .hover
@@ -306,10 +309,14 @@ impl Target {
             )
         } else {
             let id = stash?;
-            let item = self.grid(snapshot)?.items.iter().find(|i| i.id == id)?;
+            let page = self.grid(snapshot)?;
+            let item = page.items.iter().find(|i| i.id == id)?;
             let Location::Bag { column, row } = item.location else {
                 return None;
             };
+            if column >= page.size[0] || row >= page.size[1] {
+                return None;
+            }
             if shift && self.tab()? == Tab::Personal {
                 return self.wrap(
                     snapshot,
@@ -348,6 +355,9 @@ impl Target {
         let Location::Bag { column: x, row: y } = item.location else {
             return None;
         };
+        if x >= inv.size[0] || y >= inv.size[1] {
+            return None;
+        }
         let code = item.hover.base_code.as_deref()?;
         if code.trim().eq_ignore_ascii_case("box") || !tabs.has_material_slot(code) {
             return None;
@@ -519,6 +529,24 @@ mod tests {
         };
         let sends = |code, everything| transfers([with(code)].iter(), &panel.tabs, everything);
         assert_eq!(["xyz", "rin", "box"].map(|code| (sends(code, false), sends(code, true))), [(true, true), (false, true), (false, false)]);
+    }
+
+    /// ESR's stash tabs have 16 x 13 cells and its backpack 10 x 8.
+    #[test]
+    fn larger_pages_of_a_mod_take_items_in_every_cell() {
+        let (mut snapshot, mut panel) = fixture();
+        assert!(panel.tabs.select(PERSONAL));
+        Arc::make_mut(snapshot.stash.as_mut().unwrap()).size = [16, 13];
+        let bag = Arc::make_mut(snapshot.inventory.as_mut().unwrap());
+        (bag.size, bag.items[0].location) = ([10, 8], Location::Bag { column: 9, row: 7 });
+        let target = Target::current(&snapshot, &panel).unwrap();
+        let go = |column, row| {
+            let from = StashPlace::Inventory(Location::Bag { column: 9, row: 7 });
+            target.movement(&snapshot, StashMove { item_id: 3, from, to: StashPlace::Stash { column, row } })
+        };
+        let from = Slot { tab: Tab::Backpack, x: 9, y: 7 };
+        assert_eq!(go(15, 12), expected(Request::Move { from, to: Slot { tab: Tab::Personal, x: 15, y: 12 }, count: 0 }));
+        assert_eq!(go(15, 13), None);
     }
 
     #[test]
