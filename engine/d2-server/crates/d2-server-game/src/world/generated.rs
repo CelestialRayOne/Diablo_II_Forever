@@ -2364,6 +2364,18 @@ fn town_population_rooms(plan: &TownRooms) -> io::Result<Vec<TownPopRoom>> {
     Ok(rooms)
 }
 
+/// Which rooms the game frees only together. Resurrected added the Colossal Summit (0x140328880).
+fn level_class(level: i32, town: i32) -> LevelClass {
+    const COLOSSAL_SUMMIT: i32 = 137;
+    if [town, act45::ARREAT_SUMMIT, COLOSSAL_SUMMIT].contains(&level) { LevelClass::Protected } else { LevelClass::Ordinary }
+}
+
+#[test]
+fn the_summits_and_towns_are_freed_as_a_whole() {
+    let whole = |level| level_class(level, 109) == LevelClass::Protected;
+    assert_eq!([109, 120, 137, 1, 119, 136].map(whole), [true, true, true, false, false, false]);
+}
+
 /// Expose the act room list and each room's live monsters to idle cleanup.
 struct IdleRooms<'w, 'a, 'r> {
     world: &'w mut World<'a>,
@@ -2393,15 +2405,11 @@ impl IdleRoomWorld for IdleRooms<'_, '_, '_> {
         &mut self.world.idle[room]
     }
 
-    /// Towns and the Summit wait until the entire level leaves the active neighborhood.
+    /// Towns and the two summits wait until the entire level leaves the active neighborhood.
     fn can_untile(&self, _act: usize, room: usize) -> bool {
         let world = &*self.world;
         let level = world.rooms[room].level;
-        let class = if level == world.town_level || level == act45::ARREAT_SUMMIT {
-            LevelClass::Protected
-        } else {
-            LevelClass::Ordinary
-        };
+        let class = level_class(level, world.town_level);
         let untile = UntileRoom {
             portal_hold: world.portal_hold[room],
             status: world.activation.rooms[room].status,

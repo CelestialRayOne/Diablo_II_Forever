@@ -43,6 +43,8 @@ const HERE: &[(&str, &str, &str)] = &[
     ("details", "", "shows or hides frame times, the place and the units around"),
     ("nopickup", "", "turns picking up on or off"),
     ("model", "<name>|off", "gives your hero another model, or lists them"),
+    ("wiki", "", "opens or closes the guide to the mod"),
+    ("recipes", "", "opens or closes the list of cube recipes"),
     ("players", "<1-8 or auto>", "monsters as strong as for this many players"),
     ("say", "<text>", "says the text in the game"),
     ("debugkeys", "<on or off>", "lets the number pad move the camera, zoom, and stop the time"),
@@ -275,8 +277,8 @@ impl Console {
                 None => Err(usage(&command)),
             },
             "say" if !rest.is_empty() => return self.send(rest),
-            "fps" | "details" | "nopickup" | "players" | "model" => match parse_client_command(&format!("/{command} {rest}").trim_end().to_owned()) {
-                Some(done @ (ClientCommand::ToggleFps | ClientCommand::ToggleDetails | ClientCommand::ToggleNoPickup | ClientCommand::SetPlayers(_) | ClientCommand::HeroModel(_))) => return Effect::Client(done),
+            "fps" | "details" | "nopickup" | "players" | "model" | "wiki" | "recipes" => match parse_client_command(&format!("/{command} {rest}").trim_end().to_owned()) {
+                Some(done @ (ClientCommand::ToggleFps | ClientCommand::ToggleDetails | ClientCommand::ToggleNoPickup | ClientCommand::SetPlayers(_) | ClientCommand::HeroModel(_) | ClientCommand::Guide(_))) => return Effect::Client(done),
                 _ => Err(usage(&command)),
             },
             "seed" if !rest.is_empty() => match rest.parse() {
@@ -441,6 +443,7 @@ mod tests {
             assert_eq!(typed(&mut c, &facts, command).0, Effect::Send(server_command(&format!("/{command}")).unwrap()));
         }
         assert_eq!(typed(&mut c, &facts, "fps").0, Effect::Client(ClientCommand::ToggleFps));
+        assert_eq!(typed(&mut c, &facts, "wiki").0, Effect::Client(ClientCommand::Guide(crate::ui::esr_guide::Guide::World)));
         assert_eq!(typed(&mut c, &facts, "details").0, Effect::Client(ClientCommand::ToggleDetails));
         assert_eq!(typed(&mut c, &facts, "players 99").1, ["Write: players <1-8 or auto>"]);
         assert_eq!(typed(&mut c, &facts, "fly").1, ["There is no command fly. Type help."]);

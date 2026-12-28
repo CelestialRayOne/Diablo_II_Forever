@@ -158,6 +158,8 @@ pub enum ClientCommand {
     ToggleDetails,
     ToggleNoPickup,
     Help,
+    /// `/wiki` and `/recipes`.
+    Guide(crate::ui::esr_guide::Guide),
     /// `/model <id>`, `/model off`, or no word for the list.
     HeroModel(String),
     Reply { text: String },
@@ -181,6 +183,9 @@ pub fn parse_client_command(typed: &str) -> Option<ClientCommand> {
     }
     if line.eq_ignore_ascii_case("/nopickup") {
         return Some(ClientCommand::ToggleNoPickup);
+    }
+    if let Some(guide) = crate::ui::esr_guide::Guide::ALL.into_iter().find(|guide| line.strip_prefix('/').is_some_and(|word| word.eq_ignore_ascii_case(guide.id()))) {
+        return Some(ClientCommand::Guide(guide));
     }
     if let Some((command, words)) = line.split_once(' ').or(Some((line, ""))) && command.eq_ignore_ascii_case("/model") {
         return Some(ClientCommand::HeroModel(words.to_owned()));
@@ -403,6 +408,8 @@ mod tests {
     fn client_slash_commands_parse_fps_nopickup_help_and_reply() {
         assert_eq!(parse_client_command("/fps"), Some(ClientCommand::ToggleFps));
         assert_eq!(parse_client_command("  /FrameRate"), Some(ClientCommand::ToggleFps));
+        assert_eq!(parse_client_command("/Wiki"), Some(ClientCommand::Guide(crate::ui::esr_guide::Guide::World)));
+        assert_eq!(parse_client_command("/recipes"), Some(ClientCommand::Guide(crate::ui::esr_guide::Guide::Recipes)));
         assert_eq!(parse_client_command("/Model old_knight"), Some(ClientCommand::HeroModel("old_knight".into())));
         assert_eq!(parse_client_command("/models"), None);
         assert_eq!(parse_client_command("/nopickup"), Some(ClientCommand::ToggleNoPickup));

@@ -357,6 +357,14 @@ fn use_every_skill(class: usize) {
                 steps.extend(player.steps());
             }
         }
+        if skill.text("skill") == "Call of the Ancients" {
+            // Its bolts fall in a pattern that turns with the target, and may miss everybody in one direction.
+            for (dx, dy) in [(8, 8), (4, 8), (0, 8), (0, 4), (4, 0), (8, 0)] {
+                player.cast(skill.id, CastTarget::Point { x: x + dx - 4, y: y + dy - 4 }, 1200);
+                player.wait(1300);
+                steps.extend(player.steps());
+            }
+        }
         let of_enemies: Vec<_> = enemies.iter().map(|guid| format!("1:{guid}")).collect();
         // What the skill's row promises: a missile, a state or a unit of its own, else damage.
         let at = |names: &[String], column: &str| {
