@@ -90,14 +90,21 @@ pub(crate) fn ask(host: &Host) -> (Vec<u8>, [u8; 16]) {
 
 /// Reads the host's frame and gives the guest's answer.
 pub(crate) fn answer(stream: &mut impl Read, guest: &Guest) -> io::Result<Vec<u8>> {
+    let (description, answer) = read_and_answer(stream, guest)?;
+    set(&DESCRIPTION, description);
+    Ok(answer)
+}
+
+/// The description in the host's frame and the guest's answer.
+fn read_and_answer(stream: &mut impl Read, guest: &Guest) -> io::Result<(String, Vec<u8>)> {
     let mut raw = vec![0; 19];
     stream.read_exact(&mut raw)?;
     let start = raw.len();
     raw.resize(start + usize::from(raw[18]), 0);
     stream.read_exact(&mut raw[start..])?;
     let door = wire::D2rDoor::decode(&raw).map_err(|e| Error::new(ErrorKind::InvalidData, e.to_string()))?;
-    set(&DESCRIPTION, String::from_utf8_lossy(&door.description).into_owned());
-    Ok(wire_key::D2rDoorKey { level: guest.level, key: key(&door.salt, &guest.password), trailing: Vec::new() }.encode())
+    let answer = wire_key::D2rDoorKey { level: guest.level, key: key(&door.salt, &guest.password), trailing: Vec::new() }.encode();
+    Ok((String::from_utf8_lossy(&door.description).into_owned(), answer))
 }
 
 /// Reads the guest's answer. Why this guest may not join, in words for the player.
@@ -135,7 +142,8 @@ mod tests {
         assert_eq!(joins(&locked, &guest("tristram", 1)), None);
         let refused = joins(&locked, &guest("", 30)).unwrap();
         assert!(refused.contains("password") && refused.ends_with("\"Cow runs\""), "{refused}");
-        assert_eq!(description(), "Cow runs");
+        // `description()` belongs to the whole process, and other tests join games at the same time.
+        assert_eq!(read_and_answer(&mut ask(&locked).0.as_slice(), &guest("", 30)).unwrap().0, "Cow runs");
         let near = Host { levels_apart: 10, ..open };
         assert_eq!((joins(&near, &guest("", 40)), joins(&near, &guest("", 0))), (None, None));
         assert!(joins(&near, &guest("", 41)).unwrap().contains("up to 10 levels"));
