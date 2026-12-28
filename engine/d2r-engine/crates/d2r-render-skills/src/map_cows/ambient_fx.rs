@@ -3,7 +3,7 @@
 //! `ACTOR_AMBIENT_FX`. The retail rows stay authoritative for their own entity paths; only the retail-only context
 //! mesh override is a fixed table here.
 
-use super::ActorAmbientFxSpec;
+use super::{ActorAmbientFxSpec, UnitId};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -11,14 +11,50 @@ use std::sync::Mutex;
 pub const CONTEXT_OVERRIDE_ENTITIES: [&str; 2] = ["data/hd/character/npc/tyrael2.json", "data/hd/character/npc/malachai.json"];
 
 /// One ambient effect derived from an entity definition (owned form of [`ActorAmbientFxSpec`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DerivedAmbientFx {
     pub key: String,
     pub part_entity: String,
     pub program: String,
     pub context_model: Option<String>,
     pub context_override: bool,
+    pub attach: Attach,
 }
+
+/// Where an effect entity stands on its unit, and the body part variant it belongs to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attach {
+    /// Its target bone; empty = the unit's root.
+    pub bone: String,
+    /// The entity's own place at that bone; None = none.
+    pub local: Option<[f32; 16]>,
+    /// (part, variant) of its `UnitPartComponent`: it shows only on a unit whose body has that variant.
+    pub part: Option<(String, String)>,
+}
+
+impl Attach {
+    fn of(components: &[serde_json::Value]) -> Self {
+        let text = |kind: &str, key: &str| components.iter().find(|c| c["type"] == kind).and_then(|c| c[key].as_str()).unwrap_or("").to_owned();
+        let part = text("UnitPartComponent", "part");
+        let local = d2r_assets::actor::Placement::of(components).and_then(|p| {
+            let [x, y, z] = p.scale;
+            d2r_animation::compose(&d2r_animation::Transform { flags: 0, translation: p.position, rotation: p.rotation, scale: [x, 0., 0., 0., y, 0., 0., 0., z] }).ok()
+        });
+        Self { bone: text("EntityAttachmentDefinitionComponent", "targetbone"), local, part: (!part.is_empty()).then(|| (part, text("UnitPartComponent", "variant"))) }
+    }
+
+    /// The effect's world on a unit at `unit`; `bone` is the model-space world of its target bone.
+    pub fn world(&self, bone: Option<&[f32; 16]>, unit: &[f32; 16]) -> [f32; 16] {
+        let mut world = *unit;
+        for m in bone.into_iter().chain(&self.local) {
+            world = d2r_animation::multiply(m, &world);
+        }
+        world
+    }
+}
+
+/// These two have a drawing of their effects at the bones of their own (`companions::fire_golem_fx`, `mage_wrists`).
+const BONES_DRAWN_ELSEWHERE: [&str; 2] = ["data/hd/character/enemy/firegolem.json", "data/hd/character/enemy/necromage.json"];
 
 /// Lowercase `/` path with the Tyrael variants folded onto the one entity that carries their wings.
 pub fn canonical_entity_path(entity_path: &str) -> String {
@@ -55,6 +91,7 @@ pub fn derive(entity_path: &str, entity: &[u8]) -> Result<Vec<DerivedAmbientFx>,
     let mut out = Vec::new();
     for e in doc["entities"].as_array().into_iter().flatten() {
         let (Some(name), Some(components)) = (e["name"].as_str(), e["components"].as_array()) else { continue };
+        let attach = Attach::of(components);
         if let Some(program) = component_file(components, "ObjectEffectDefinitionComponent") {
             out.push(DerivedAmbientFx {
                 key: format!("ambient-{stem}-{name}-objfx"),
@@ -62,10 +99,15 @@ pub fn derive(entity_path: &str, entity: &[u8]) -> Result<Vec<DerivedAmbientFx>,
                 program,
                 context_model: component_file(components, "ModelDefinitionComponent"),
                 context_override,
+                // It draws the entity's own model, which is posed with the body.
+                attach: Attach { part: attach.part.clone(), ..Attach::default() },
             });
         }
+        if !attach.bone.is_empty() && BONES_DRAWN_ELSEWHERE.contains(&canonical.as_str()) {
+            continue;
+        }
         if let Some(program) = component_file(components, "VfxDefinitionComponent") {
-            out.push(DerivedAmbientFx { key: format!("ambient-{stem}-{name}-vfx"), part_entity: name.to_owned(), program, context_model: None, context_override });
+            out.push(DerivedAmbientFx { key: format!("ambient-{stem}-{name}-vfx"), part_entity: name.to_owned(), program, context_model: None, context_override, attach });
         }
     }
     Ok(out)
@@ -77,6 +119,25 @@ fn leak(s: String) -> &'static str {
 
 // Leaked once per distinct entity path (a kind set is small and fixed for a session).
 static REGISTRY: Mutex<BTreeMap<String, &'static [ActorAmbientFxSpec]>> = Mutex::new(BTreeMap::new());
+
+/// The derived effects that do not simply stand at the unit's root, by key.
+static ATTACHED: Mutex<BTreeMap<&'static str, &'static Attach>> = Mutex::new(BTreeMap::new());
+
+pub fn attach_of(key: &str) -> Option<&'static Attach> {
+    ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).get(key).copied()
+}
+
+/// End the effects of `specs` on `unit` whose body part variant the unit does not have.
+pub(super) fn hide_other_variants(specs: &[&'static ActorAmbientFxSpec], unit: UnitId, has: impl Fn(&str, &str) -> bool) {
+    for spec in specs {
+        if let Some((part, variant)) = attach_of(spec.key).and_then(|a| a.part.as_ref())
+            && !has(part, variant)
+            && let Ok(mut poses) = super::ACTOR_AMBIENT_FX_POSES.lock()
+        {
+            poses.remove(&(unit, spec.key.to_string()));
+        }
+    }
+}
 
 /// Register the derived effects of a loaded kind entity. A retail entity (a row in `ACTOR_AMBIENT_FX`) and a path
 /// registered before are left alone. Returns the number of specs now held for the path.
@@ -96,13 +157,19 @@ pub fn register_entity(entity_path: &str, entity: &[u8]) -> usize {
     let entity_path: &'static str = leak(canonical.clone());
     let specs: Vec<ActorAmbientFxSpec> = derived
         .into_iter()
-        .map(|d| ActorAmbientFxSpec {
-            key: leak(d.key),
-            entity_path,
-            part_entity: leak(d.part_entity),
-            program: leak(d.program),
-            context_model: d.context_model.map(leak),
-            context_override: d.context_override,
+        .map(|d| {
+            let key = leak(d.key);
+            if d.attach != Attach::default() {
+                ATTACHED.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Box::leak(Box::new(d.attach)));
+            }
+            ActorAmbientFxSpec {
+                key,
+                entity_path,
+                part_entity: leak(d.part_entity),
+                program: leak(d.program),
+                context_model: d.context_model.map(leak),
+                context_override: d.context_override,
+            }
         })
         .collect();
     let n = specs.len();
@@ -221,6 +288,48 @@ mod tests {
         assert!(d.iter().all(|x| !x.context_override), "a mod monster takes no retail override");
         let keys: std::collections::BTreeSet<_> = d.iter().map(|x| x.key.as_str()).collect();
         assert_eq!(keys.len(), 3, "keys unique");
+    }
+
+    #[test]
+    fn an_effect_stands_at_its_bone_and_belongs_to_its_part_variant() {
+        let vfx = |name: &str, more: serde_json::Value| {
+            let mut comps = vec![json!({"type": "VfxDefinitionComponent", "filename": "a.particles"})];
+            comps.extend(more.as_array().unwrap().iter().cloned());
+            json!({"name": name, "components": comps})
+        };
+        let place = |y: f64| json!({"type": "TransformDefinitionComponent", "position": {"x": 0.0, "y": y, "z": 0.0},
+            "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}, "scale": {"x": 1.0, "y": 1.0, "z": 1.0}});
+        let entity = json!({"entities": [
+            vfx("ball", json!([place(-2.0)])),
+            vfx("hand", json!([{"type": "UnitPartComponent", "part": "special3", "variant": "col"},
+                {"type": "EntityAttachmentDefinitionComponent", "targetbone": "R_weapon_attach"}, place(1.0)])),
+            vfx("root", json!([])),
+        ]}).to_string();
+        let d = derive("data/hd/character/enemy/custom_attach.json", entity.as_bytes()).unwrap();
+        let at = |x: f32, y: f32| { let mut m = d2r_animation::identity(); (m[12], m[13]) = (x, y); m };
+        let (unit, bone) = (at(100.0, 10.0), at(3.0, 5.0));
+        let place = |m: [f32; 16]| (m[12], m[13]);
+        assert_eq!(place(d[0].attach.world(None, &unit)), (100.0, 8.0));
+        assert_eq!(place(d[1].attach.world(Some(&bone), &unit)), (103.0, 16.0));
+        assert_eq!((d[1].attach.bone.as_str(), d[1].attach.part.clone()), ("R_weapon_attach", Some(("special3".into(), "col".into()))));
+        assert_eq!(d[2].attach, Attach::default());
+        assert!(derive(BONES_DRAWN_ELSEWHERE[0], entity.as_bytes()).unwrap().iter().all(|d| d.part_entity != "hand"), "drawn by its own code");
+    }
+
+    #[test]
+    fn an_effect_of_another_part_variant_ends() {
+        let path = "data/hd/character/enemy/custom_variants.json";
+        let part = |name: &str, variant: &str| json!({"name": name, "components": [{"type": "VfxDefinitionComponent", "filename": "v.particles"},
+            {"type": "UnitPartComponent", "part": "special3", "variant": variant}]});
+        assert_eq!(register_entity(path, json!({"entities": [part("fire", "fir"), part("cold", "col")]}).to_string().as_bytes()), 2);
+        let (specs, unit) = (actor_ambient_specs(path), 0x7001);
+        for spec in &specs {
+            let pose = super::super::ActorAmbientFxPose { program: spec.program, world: d2r_animation::identity(), object_context: false, posed: None, frame: 1 };
+            super::super::ACTOR_AMBIENT_FX_POSES.lock().unwrap().insert((unit, spec.key.to_string()), pose);
+        }
+        hide_other_variants(&specs, unit, |_, variant| variant == "col");
+        let left: Vec<_> = specs.iter().filter(|s| super::super::actor_ambient_fx_pose(unit, s.key).is_some()).map(|s| s.part_entity).collect();
+        assert_eq!(left, ["cold"]);
     }
 
     #[test]

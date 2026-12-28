@@ -204,13 +204,23 @@ pub fn fps_ping_lines(fps: f32, ping_ms: Option<u32>, corrections: u32) -> [Stri
     [format!("FPS: {fps_int}"), ping, format!("Corrections: {corrections}")]
 }
 
-/// The line for a server that has not answered for `seconds`.
-pub fn silent_server_line(seconds: u32) -> String {
-    format!("No answer from the server for {seconds} s. Waiting...")
+/// A server that has not answered for `seconds`; `reconnecting` once the connection itself is given up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Silence {
+    pub seconds: u32,
+    pub reconnecting: bool,
+}
+
+pub fn silent_server_line(Silence { seconds, reconnecting }: Silence) -> String {
+    if reconnecting {
+        format!("Connection lost {seconds} s ago. Trying to get you back into the game...")
+    } else {
+        format!("No answer from the server for {seconds} s. Waiting...")
+    }
 }
 
 /// Draws [`silent_server_line`] at the top middle of the screen.
-pub fn silent_server_overlay(ui: &mut Ui<'_>, seconds: u32) {
+pub fn silent_server_overlay(ui: &mut Ui<'_>, silence: Silence) {
     let (pt, top, height, shadow) = if ui.mode.is_classic() { (9.0, 40.0, 14.0, [1., 1.]) } else { (30.0, 180.0, 48.0, [2., 2.]) };
     let mut style = Style::new(Face::BlizzardGlobal, pt, [1.0, 0.72, 0.35, 1.0]);
     style.h = HAlign::Center;
@@ -218,7 +228,7 @@ pub fn silent_server_overlay(ui: &mut Ui<'_>, seconds: u32) {
     style.shadow = Some(([0., 0., 0., 200. / 255.], shadow));
     let vp = ui.viewport();
     let rect = Rect::new(vp.x, vp.y + ui.px(top), vp.right() - vp.x, ui.px(height));
-    ui.text(&silent_server_line(seconds), &style, rect);
+    ui.text(&silent_server_line(silence), &style, rect);
 }
 
 /// Draws the `/fps` clean top-left corner overlay ([`fps_ping_lines`]), with `more` lines below.

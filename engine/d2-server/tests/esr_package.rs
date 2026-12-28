@@ -46,10 +46,13 @@ use d2_server::{
     mods::init_server_mods,
 };
 use d2_tables::table::Table;
+use d2_transport::PeerStream;
 use serde_json::{Value, json};
 
 #[path = "support/esr_play.rs"]
 mod play;
+#[path = "support/esr_reconnect.rs"]
+mod reconnect;
 #[path = "support/esr_quests.rs"]
 mod quests;
 
@@ -72,7 +75,7 @@ enum Msg {
     Closed(String),
 }
 
-fn read_frame(inbound: &mut Inbound<TcpStream>) -> Result<Msg, String> {
+fn read_frame(inbound: &mut Inbound<PeerStream>) -> Result<Msg, String> {
     let mut buffer = Vec::new();
     loop {
         let mut byte = [0];
@@ -101,7 +104,7 @@ fn read_frame(inbound: &mut Inbound<TcpStream>) -> Result<Msg, String> {
 }
 
 struct Wire {
-    writer: Arc<Mutex<TcpStream>>,
+    writer: Arc<Mutex<PeerStream>>,
     inbox: Receiver<Msg>,
     seen: VecDeque<Msg>,
     pinging: Arc<AtomicBool>,
@@ -121,6 +124,10 @@ impl Wire {
             refusal_reason: None,
         };
         d2r::exchange_client_mods(&mut socket, Profile::for_data_profile(BUILD, capabilities, PROFILE), accept).unwrap();
+        Self::over(socket.into())
+    }
+
+    fn over(socket: PeerStream) -> Self {
         let writer = Arc::new(Mutex::new(socket.try_clone().unwrap()));
         let mut inbound = Inbound::new(socket);
         let mut greeting = [0; 2];
@@ -249,6 +256,38 @@ impl Wire {
                 return save;
             }
         }
+    }
+}
+
+impl Wire {
+    /// Leaves, and takes in everything the host sends before it closes the connection.
+    fn leave_until_closed(&mut self) {
+        self.pinging.store(false, Ordering::Release);
+        self.send(ClientMessage::EndGame(c2s::EndGame {}));
+        let deadline = Instant::now() + TIMEOUT;
+        while !matches!(self.seen.back(), Some(Msg::Closed(_))) {
+            assert!(Instant::now() < deadline, "the host keeps the connection");
+            if let Ok(message) = self.inbox.recv_timeout(Duration::from_millis(50)) {
+                self.seen.push_back(message);
+            }
+        }
+    }
+
+    /// Leaves, and returns the last save the host sent before it ended the game.
+    fn leave_for_good(&mut self) -> Vec<u8> {
+        self.leave_until_closed();
+        let (mut assembler, mut last) = (ReturnAssembler::new_d2r(), None);
+        for message in &self.seen {
+            if let Msg::Server(ServerMessage::SavePart(part)) = message {
+                if part.first_part != 0 {
+                    assembler = ReturnAssembler::new_d2r();
+                }
+                if let Some(save) = assembler.push(part).unwrap() {
+                    last = Some(save);
+                }
+            }
+        }
+        last.expect("a save")
     }
 }
 
@@ -812,13 +851,21 @@ fn sorceress_with(name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Control, Wire
 }
 
 fn sorceress_in(mods: &Path, name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Control, Wire, NativeTables) {
+    hero_in(mods, name, 1, edit, Wire::connect)
+}
+
+fn hero_over(name: &str, class: u8, edit: impl FnOnce(&mut D2rSave), open: impl FnOnce(SocketAddr) -> Wire) -> (Control, Wire, NativeTables) {
+    hero_in(&required("D2_SERVER_ESR_MODS_DIR"), name, class, edit, open)
+}
+
+fn hero_in(mods: &Path, name: &str, class: u8, edit: impl FnOnce(&mut D2rSave), open: impl FnOnce(SocketAddr) -> Wire) -> (Control, Wire, NativeTables) {
     let game = required("D2_SERVER_TEST_DATA_D2R");
     let (control, address) = Control::spawn(&game, mods);
     let _server_mods = init_server_mods(Some(mods), false, None).unwrap();
     let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     let tables = NativeTables::read(&mut source).unwrap();
     let _ = d2_tables::settings::install_from(&mods.join("esr"));
-    let bytes = native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap();
+    let bytes = native_starter::create(&mut source, name, class, false, false, 7, 1_700_000_000).unwrap();
     let mut save = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
     for stat in &mut save.stats.stats {
         match stat.id {
@@ -841,8 +888,8 @@ fn sorceress_in(mods: &Path, name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Co
     if let Some(out) = std::env::var_os("D2_SERVER_ESR_SAVE_OUT") {
         std::fs::write(out, &save).unwrap();
     }
-    let mut wire = Wire::connect(address);
-    wire.join(name, 1, &save, true);
+    let mut wire = open(address);
+    wire.join(name, class, &save, true);
     wire.settle(Duration::from_millis(500));
     (control, wire, tables)
 }
@@ -1936,48 +1983,200 @@ fn host_cpu(control: &Control) -> Duration {
     Duration::from_millis(String::from_utf8_lossy(&out.stdout).trim().parse().unwrap())
 }
 
+/// ESR with a mod beside it that adds these pages of 16 x 16 cells, in a folder of the test's own.
+#[cfg(windows)]
+fn mods_with_pages(folder: &str, pages: &[u8]) -> (PathBuf, NativeTables) {
+    let mods = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder);
+    let _ = std::fs::remove_dir_all(&mods);
+    link_tree(&required("D2_SERVER_ESR_MODS_DIR").join("esr"), &mods.join("esr"));
+    let mut manifest = "id = 'pages'\nname = 'Pages'\nbuiltin_plugin = 'player-pages'\n[config.player-pages]\nenabled = true\n".to_owned();
+    for page in pages {
+        manifest += &format!("[[config.player-pages.pages]]\npage_id = {page}\ncols = 16\nrows = 16\n");
+    }
+    std::fs::create_dir_all(mods.join("pages")).unwrap();
+    std::fs::write(mods.join("pages/mod.toml"), manifest).unwrap();
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let root = DataRoot::native_d2r(required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap();
+    let tables = NativeTables::read(&mut root.open(true).unwrap()).unwrap();
+    (mods, tables)
+}
+
+/// An amulet in every cell of these pages, and nothing else.
+fn fill_pages(save: &mut D2rSave, tables: &NativeTables, pages: &[u8]) {
+    save.items.player.items.clear();
+    for &page in pages {
+        for cell in 0..=255u8 {
+            let mut item = amulet("amu", 0, 1);
+            let (body_loc, field) = d2_tables::extra_pages::stored_fields(page, 0);
+            (item.page, item.body_loc, item.x, item.y) = (field.into(), body_loc.into(), (cell % 16).into(), (cell / 16).into());
+            let item = d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, tables.save_tables()).unwrap();
+            save.items.player.items.push(Record { item, socketed: Vec::new() });
+        }
+    }
+    save.items.player.count = save.items.player.items.len() as u16;
+}
+
+/// The pages of a hoarder: as many as there can be, and few in a build that takes ten times as long.
+fn hoard() -> Vec<u8> {
+    let count = if cfg!(debug_assertions) { 8 } else { 254 };
+    (5..=254).filter(|&page| page != d2_tables::charm_page::PAGE).take(count).collect()
+}
+
+/// How many cells hold an item. Every item must have a cell of its own.
+fn cells_in_use(bytes: &[u8], tables: &NativeTables) -> usize {
+    let save = D2rSave::parse_extended(bytes, tables.save_tables()).unwrap();
+    let mut cells: Vec<_> = save.items.player.items.iter()
+        .map(|r| item_from_d2r(&r.item, tables.save_tables()).unwrap().0)
+        .map(|i| (d2_tables::extra_pages::stored_page(i.page as u8, i.body_loc as u8), i.y, i.x, i.body_loc))
+        .collect();
+    let all = cells.len();
+    cells.sort_unstable();
+    cells.dedup();
+    assert_eq!(cells.len(), all, "two items in one cell");
+    all
+}
+
+/// A hero with so many items is read and written beside the game. The save it leaves with is the newest state, also
+/// when others left just before it and older saves were still being written, and it can come back with it at once.
+#[test]
+#[ignore = "needs the retail install and the ESR package"]
+#[cfg(windows)]
+fn esr_a_hoarder_leaves_amid_saves_and_comes_back_at_once() {
+    let pages = hoard();
+    let (mods, tables) = mods_with_pages("hoarder", &pages);
+    let full = pages.len() * 256;
+    // Another player owns the game, so it goes on without the hoarder.
+    let (mut control, mut keeper, _) = sorceress_in(&mods, "Keeper", |_| {});
+    let address = control.address;
+    let mut source = DataRoot::native_d2r(required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let mut hero = |name: &str, many: bool| {
+        let bytes = native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap();
+        let mut save = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
+        if many {
+            fill_pages(&mut save, &tables, &pages);
+        }
+        save.encode_extended(tables.save_tables()).unwrap()
+    };
+    let (mut saved, guest) = (hero("Hoarder", true), hero("Guest", false));
+    for round in 1..=3 {
+        let mut wire = Wire::connect(address);
+        wire.join("Hoarder", 1, &saved, false);
+        wire.settle(Duration::from_millis(500));
+        // Each guest that leaves saves everyone, so there are two saves in a row.
+        let mut guests = [Wire::connect(address), Wire::connect(address)];
+        guests[0].join("Guest", 1, &guest, false);
+        guests[0].leave_for_good();
+        // A ring of this round tells the newest save from the ones before it.
+        let ring = control.debug(json!({"op": "spawn-item", "name": "Hoarder", "code": "rin", "quality": "magic", "level": 1}));
+        let ring = ring["guid"].as_u64().unwrap() as u32;
+        guests[1].join("Guest", 1, &guest, false);
+        wire.settle(Duration::from_millis(300));
+        wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: ring, to_cursor: 0 }));
+        wire.server("the ring", |m| match m {
+            ServerMessage::ItemWorld(i) => (i.item_id == ring).then_some(()),
+            ServerMessage::ItemOwned(i) => (i.item_id == ring).then_some(()),
+            _ => None,
+        });
+        guests[1].send(ClientMessage::EndGame(c2s::EndGame {}));
+        saved = wire.leave_for_good();
+        assert_eq!(cells_in_use(&saved, &tables), full + round, "round {round}");
+        keeper.settle(Duration::from_millis(50));
+    }
+    // A lost connection leaves the last save as the truth: nothing of it is missing or there twice.
+    let mut wire = Wire::connect(address);
+    wire.join("Hoarder", 1, &saved, false);
+    wire.writer.lock().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
+    drop(wire);
+    keeper.settle(Duration::from_secs(2));
+    let mut wire = Wire::connect(address);
+    wire.join("Hoarder", 1, &saved, false);
+    assert_eq!(cells_in_use(&wire.leave_for_good(), &tables), full + 3);
+    drop((control, keeper, wire));
+    let _ = std::fs::remove_dir_all(&mods);
+}
+
+/// The same hero beside a shared stash. The two are written together: gold that goes from one to the other is in
+/// every checkpoint once, also when the player leaves right after an action.
+#[test]
+#[ignore = "needs the retail install and the ESR package"]
+#[cfg(windows)]
+fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
+    use d2_gs::stash::{Action, Request, Tab, upload_frames};
+    use d2_save::stash::Stash;
+    let pages = hoard();
+    let (mods, tables) = mods_with_pages("hoarder-stash", &pages);
+    let game = required("D2_SERVER_TEST_DATA_D2R");
+    let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
+    let t = tables.save_tables();
+    let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let hero = native_starter::create(&mut source, "Hoarder", 1, false, false, 7, 1_700_000_000).unwrap();
+    let mut hero = D2rSave::parse_extended(&hero, t).unwrap();
+    fill_pages(&mut hero, &tables, &pages);
+    let mut hero = hero.encode_extended(t).unwrap();
+    let mut stash = Stash::empty_for(D2RLOADER_VERSION);
+    stash.pages[0].gold = 5000;
+    let mut stash = stash.encode_native(t).unwrap();
+    let check = |snapshot: &Snapshot| {
+        let hero = D2rSave::parse_extended(&snapshot.character, t).unwrap();
+        let stash = Stash::parse_native(&snapshot.stash, t).unwrap();
+        let carried = hero.stats.stats.iter().find(|s| s.id == 14).and_then(|s| s.value).unwrap_or(0);
+        assert_eq!(carried + u64::from(stash.pages[0].gold), 5000, "the gold is there once");
+        assert_eq!(cells_in_use(&snapshot.character, &tables), pages.len() * 256);
+        carried
+    };
+    let mut carried = 0;
+    for _ in 0..2 {
+        let (_control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
+        let mut wire = Wire::connect_with(address, d2r::STASH_CAPABILITIES);
+        let owner = wire.join_with("Hoarder", 1, upload_frames(&hero, &stash, 0).unwrap(), true);
+        let mut inbox = Inbox::after_upload(&stash);
+        let (_, first, _) = next_stash(&mut wire, &mut inbox);
+        assert_eq!(check(&first), carried);
+        wire.settle(Duration::from_millis(800));
+        open_stash(&mut wire, owner);
+        let mut generation = first.generation;
+        for update in stash_updates(&mut wire, &mut inbox).0 {
+            if let Update::Snapshot(snapshot) = update {
+                generation = snapshot.generation;
+            }
+        }
+        for nonce in 1..=2 {
+            wire.raw(&Request { nonce, generation, action: Action::Gold { tab: Tab::Shared(0), amount: -100 } }.encode().unwrap());
+            let (accepted, snapshot, _) = next_stash(&mut wire, &mut inbox);
+            assert_eq!(accepted, Some(true));
+            carried += 100;
+            assert_eq!(check(&snapshot), carried);
+            generation = snapshot.generation;
+        }
+        wire.raw(&Request { nonce: 3, generation, action: Action::Gold { tab: Tab::Shared(0), amount: -100 } }.encode().unwrap());
+        wire.leave_until_closed();
+        let mut last = None;
+        for update in stash_updates(&mut wire, &mut inbox).0 {
+            if let Update::Snapshot(snapshot) = update {
+                assert!(snapshot.generation > generation, "checkpoints arrive in order");
+                generation = snapshot.generation;
+                carried = check(&snapshot);
+                last = Some(snapshot);
+            }
+        }
+        let last = last.filter(|last| last.final_save).expect("the save of the departure comes last");
+        (hero, stash) = (last.character, last.stash);
+    }
+    assert!(carried >= 400);
+    let _ = std::fs::remove_dir_all(&mods);
+}
+
 /// 249 extra pages of 16 x 16 cells beside ESR's charm page, all full: the hero joins, plays, moves an item and is saved.
 #[test]
 #[ignore = "needs the retail install and the ESR package"]
 #[cfg(windows)]
 fn esr_249_full_pages_beside_the_charm_page_are_played_and_saved() {
     let pages: Vec<u8> = (5..=254).filter(|&page| page != d2_tables::charm_page::PAGE).collect();
-    let mods = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("full-pages");
-    let _ = std::fs::remove_dir_all(&mods);
-    link_tree(&required("D2_SERVER_ESR_MODS_DIR").join("esr"), &mods.join("esr"));
-    let mut manifest = "id = 'pages'\nname = 'Pages'\nbuiltin_plugin = 'player-pages'\n[config.player-pages]\nenabled = true\n".to_owned();
-    for &page in &pages {
-        manifest += &format!("[[config.player-pages.pages]]\npage_id = {page}\ncols = 16\nrows = 16\n");
-    }
-    std::fs::create_dir_all(mods.join("pages")).unwrap();
-    std::fs::write(mods.join("pages/mod.toml"), manifest).unwrap();
-
     let game = required("D2_SERVER_TEST_DATA_D2R");
-    let tables = NativeTables::read(&mut DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap()).unwrap();
+    let (mods, tables) = mods_with_pages("full-pages", &pages);
     let full = pages.len() * 256;
-    let edit = |save: &mut D2rSave| {
-        save.items.player.items.clear();
-        for &page in &pages {
-            for cell in 0..=255u8 {
-                let mut item = amulet("amu", 0, 1);
-                let (body_loc, field) = d2_tables::extra_pages::stored_fields(page, 0);
-                (item.page, item.body_loc, item.x, item.y) = (field.into(), body_loc.into(), (cell % 16).into(), (cell / 16).into());
-                let item = d2r_from_item(&item, &D2rItemData::default(), 0, D2RLOADER_VERSION, tables.save_tables()).unwrap();
-                save.items.player.items.push(Record { item, socketed: Vec::new() });
-            }
-        }
-        save.items.player.count = full as u16;
-    };
-    let pages_of = |bytes: &[u8]| {
-        let save = D2rSave::parse_extended(bytes, tables.save_tables()).unwrap();
-        let mut cells: Vec<_> = save.items.player.items.iter()
-            .map(|r| item_from_d2r(&r.item, tables.save_tables()).unwrap().0)
-            .map(|i| (d2_tables::extra_pages::stored_page(i.page as u8, i.body_loc as u8), i.y, i.x))
-            .collect();
-        cells.sort_unstable();
-        cells.dedup();
-        cells.len()
-    };
+    let edit = |save: &mut D2rSave| fill_pages(save, &tables, &pages);
+    let pages_of = |bytes: &[u8]| cells_in_use(bytes, &tables);
     let (mut control, mut wire, _) = sorceress_in(&mods, "Hoarder", edit);
     let sent = wire.seen.iter().filter(|m| matches!(m, Msg::Server(ServerMessage::ItemWorld(_) | ServerMessage::ItemOwned(_)))).count();
     eprintln!("ESR DATA {sent} item frames");

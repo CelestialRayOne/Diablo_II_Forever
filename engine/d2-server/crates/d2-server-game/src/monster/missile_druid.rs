@@ -198,6 +198,7 @@ impl Ctx<'_> {
         let flight = self.st.combat.flights.get(&guid)?.clone();
         let row = self.missile_row(flight.missile)?;
         match row.srv_hit_func {
+            46 => Some(self.sub_missile_and_neighbors(guid, &flight, &row, target)),
             47 => Some(self.area_damage_large_and_radial(guid, &flight, &row, target)),
             48 => Some(self.sub_missile_at_direction_point(&flight, &row)),
             51 => Some(self.up_to_three_sub_missiles(&flight, &row)),
@@ -205,6 +206,48 @@ impl Ctx<'_> {
             56 => Some(self.area_damage_and_sub_missile(guid, &flight, &row)),
             _ => None,
         }
+    }
+
+    /// Hit 46 (0x1404569d0 in the 3.4 program) makes its first child at the unit it hit, and the second child, or the
+    /// first again, for up to `SHitCalc1` enemies of the owner within `Radius`: from here to each of them with
+    /// `sHitPar2`, at each of them without. With `sHitPar1` the first child stays on the unit it hit.
+    fn sub_missile_and_neighbors(&mut self, guid: u32, flight: &Flight, row: &MissileRow, target: Option<UnitId>) -> u32 {
+        let first = row.hit_sub_missile[0];
+        if first < 0 || !self.missile_owner_present(flight.owner) {
+            return 1;
+        }
+        let owner = flight.owner;
+        let here = cell(flight.fixed);
+        let at = target.map_or(here, |id| self.u(id).pos);
+        if let Some(child) = self.creating_missile(owner, &args(first, flight, at, at))
+            && let Some(child) = self.st.combat.flights.get_mut(&child)
+        {
+            child.last_contact = target;
+            if row.hit_par1 > 0 {
+                child.target = target;
+            }
+        }
+        let mut left = self.eval_missile_calc(owner, None, row.s_hit_calc1, row, flight.level);
+        if left <= 0 {
+            return 3;
+        }
+        let radius = row.radius_calc.map_or(0, |calc| self.eval_missile_calc(owner, None, calc, row, flight.level));
+        let second = if row.hit_sub_missile[1] >= 0 { row.hit_sub_missile[1] } else { first };
+        self.apply_area_effect_from(aura::AreaSource::Missile(guid), radius, 0x583, false, |ctx, unit| {
+            if left <= 0 || Some(unit) == target || !ctx.can_attack_target(owner, unit) {
+                return false;
+            }
+            let there = ctx.u(unit).pos;
+            let from = if row.hit_par2 > 0 { here } else { there };
+            let Some(child) = ctx.creating_missile(owner, &args(second, flight, from, there)) else { return false };
+            // A child that sets out from here would strike the unit that was hit once more.
+            if let Some(child) = ctx.st.combat.flights.get_mut(&child) {
+                child.last_contact = target;
+            }
+            left -= 1;
+            true
+        });
+        3
     }
 
     /// Hit 47 stops on a non-large target. Otherwise Molten Boulder deals area damage and emits a

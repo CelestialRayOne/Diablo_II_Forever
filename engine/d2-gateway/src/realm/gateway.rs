@@ -19,7 +19,7 @@ mod roster;
 
 use std::{
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
     num::NonZeroU16,
     sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool},
     thread::{self, JoinHandle},
@@ -41,7 +41,8 @@ use d2_bnet::{
 };
 use d2_transport::{PeerStream, TransportPolicy, udp::validate_endpoint_ip};
 
-const MAX_CONNECTIONS: usize = 256;
+/// The 512 players of 64 full games keep two connections each; the rest is for those who come back.
+pub(crate) const MAX_CONNECTIONS: usize = 1200;
 const INCOMPLETE_TIMEOUT: Duration = Duration::from_secs(30);
 // A final reply on a QUIC stream must reach the peer before the stream is dropped.
 const FINAL_DRAIN: Duration = Duration::from_secs(2);
@@ -223,6 +224,13 @@ fn write_bncs(stream: &mut PeerStream, replies: Vec<BncsServer>) -> io::Result<(
         stream.write_all(&bncs_frame(reply.id(), &body).map_err(malformed)?)?;
     }
     Ok(())
+}
+
+/// On Windows an accepted socket does not wait either when its listener does not. An idle lobby would then
+/// read without a pause and keep a core busy.
+fn waiting_stream(stream: TcpStream) -> io::Result<PeerStream> {
+    stream.set_nonblocking(false)?;
+    Ok(stream.into())
 }
 
 fn lock_games(games: &Mutex<games::Games>) -> io::Result<MutexGuard<'_, games::Games>> {
@@ -434,7 +442,7 @@ fn accept(
                 workers.push(thread::Builder::new().name("lobby".into()).spawn(move || {
                     // A rejected frame closes only the offending connection. Never log
                     // account names, proofs, ticket contents or other peer input.
-                    let _ = shared.session(stream.into(), protocol, None);
+                    let _ = waiting_stream(stream).and_then(|stream| shared.session(stream, protocol, None));
                 })?);
             }
         }
@@ -674,6 +682,25 @@ impl Serving {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_lobby_waits_for_its_player() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let _player = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
+                Err(e) => panic!("{e}"),
+            }
+        };
+        let mut stream = waiting_stream(accepted).unwrap();
+        stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let start = Instant::now();
+        assert!(stream.read(&mut [0; 8]).is_err());
+        assert!(start.elapsed() >= Duration::from_millis(100), "the read came back at once");
+    }
 
     fn test_config(realm: &str) -> Config {
         Config {

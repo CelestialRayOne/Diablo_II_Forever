@@ -880,6 +880,11 @@ impl Session {
         self.stream.is_compressed()
     }
 
+    /// The line to a server that takes this player back over a new connection.
+    pub fn link_watch(&self) -> Option<d2_transport::resume::LinkWatch> {
+        self.stream.link_watch()
+    }
+
     /// Poll before dispatch when a window request is already queued, retaining partial packet bytes.
     pub fn try_next_world_frame(&mut self, raw: &mut Vec<u8>) -> io::Result<Option<WorldEvent>> {
         self.stream.set_nonblocking(true)?;
@@ -1801,7 +1806,7 @@ fn require_native_realm_profile(
 ) -> Result<(), crate::d2r::ModNegotiationError> {
     if !matches!(
         profile.capabilities,
-        crate::d2r::ALL_CAPABILITIES | crate::d2r::EXTENDED_CAPABILITIES
+        crate::d2r::ALL_CAPABILITIES | crate::d2r::EXTENDED_CAPABILITIES | crate::d2r::D2RLOADER_CAPABILITIES
     ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1829,7 +1834,8 @@ fn connect_socket(
     timeout: Duration,
     profile: Option<crate::d2r::Profile>,
 ) -> io::Result<PeerStream> {
-    connect_socket_with_mods(address, timeout, profile, &[])
+    // A look at the greeting is no session to return to.
+    negotiate_stream_with_mods(TcpStream::connect_timeout(&address, timeout)?.into(), timeout, profile, &[])
         .map(|(stream, _)| stream)
         .map_err(mod_negotiation_to_io)
 }
@@ -1844,8 +1850,24 @@ fn connect_socket_with_mods(
     if let Some(profile) = profile {
         profile.validate()?;
     }
-    let tcp = TcpStream::connect_timeout(&address, timeout)?;
-    negotiate_stream_with_mods(tcp.into(), timeout, profile, installed_mods)
+    let mut tcp = TcpStream::connect_timeout(&address, timeout)?;
+    let Some(profile) = profile.filter(|profile| keepable(*profile)) else {
+        return negotiate_stream_with_mods(tcp.into(), timeout, profile, installed_mods);
+    };
+    tcp.set_read_timeout(Some(timeout))?;
+    tcp.set_write_timeout(Some(timeout))?;
+    tcp.set_nodelay(true)?;
+    let (manifest, secret) = crate::d2r::negotiate_client_kept(&mut tcp, profile, installed_mods)?;
+    let stream = crate::resume::client_stream(tcp, address, secret, profile)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    Ok((stream, profile.supports(crate::d2r::CAP_MOD_PROTOCOL).then_some(manifest)))
+}
+
+/// Whether the player can return to a session of this profile after its connection died.
+#[cfg(feature = "client")]
+fn keepable(profile: crate::d2r::Profile) -> bool {
+    profile.data_profile() == d2_tables::DataProfile::D2rLoader && !profile.supports(crate::d2r::CAP_REALM_PROOF)
 }
 
 /// Apply the join timeouts, write the QUIC preface and run the optional profile and mod negotiation.
@@ -3189,6 +3211,7 @@ fn native_realm_profile_check_accepts_vanilla_and_extended_and_rejects_others() 
             Profile::new(build, EXTENDED_CAPABILITIES),
             Profile::for_data_profile(build, ALL_CAPABILITIES, DataProfile::D2r34Vanilla),
             Profile::for_data_profile(build, ALL_CAPABILITIES, DataProfile::D2r34Extended),
+            Profile::for_data_profile(build, ALL_CAPABILITIES, DataProfile::D2rLoader),
         ] {
             require_native_realm_profile(profile).unwrap();
         }
@@ -3206,7 +3229,7 @@ fn native_realm_profile_check_accepts_vanilla_and_extended_and_rejects_others() 
         Profile::new(95032, ALL_CAPABILITIES).with_realm_proof(),
         Profile::new(95032, EXTENDED_CAPABILITIES).with_realm_proof(),
         Profile::new(95032, ALL_CAPABILITIES | 0x20),
-        Profile::new(95032, EXTENDED_CAPABILITIES | (1 << 12)),
+        Profile::new(95032, EXTENDED_CAPABILITIES | (1 << 20)),
         Profile::new(95032, u32::MAX),
         Profile::new(95031, EXTENDED_CAPABILITIES),
     ] {

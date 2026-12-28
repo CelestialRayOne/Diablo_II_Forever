@@ -1,6 +1,6 @@
 //! Build the indoor tile stage from DS1 maps, tile libraries and preset units.
 
-use std::{collections::HashMap, io, rc::Rc};
+use std::{collections::HashMap, io, rc::Rc, sync::Arc};
 
 use crate::data_source::DataSource;
 
@@ -38,7 +38,7 @@ pub struct MazeStageCache {
     pub(super) monsters: MonsterTables,
     warps: Vec<crate::preset_resources::act1_town::moor_border::room_tiles::WarpRow>,
     dt1_cache: Dt1Cache,
-    projects_cache: HashMap<(i32, u32), TileProjects>,
+    projects_cache: HashMap<(i32, u32), Arc<TileProjects>>,
     pub(super) ds1_cache: HashMap<String, Rc<Ds1File>>,
 }
 

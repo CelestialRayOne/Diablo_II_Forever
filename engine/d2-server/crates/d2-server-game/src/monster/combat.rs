@@ -865,7 +865,7 @@ pub(super) struct Flight {
     pub(super) owner: UnitId,
     missile: usize,
     seed: Seed,
-    fixed: (u32, u32),
+    pub(super) fixed: (u32, u32),
     direction: (i32, i32),
     velocity: i32,
     max_velocity: i32,
@@ -1472,7 +1472,7 @@ pub(crate) fn center(point: (i32, i32)) -> (u32, u32) {
     (((point.0 as u32) << 16) | 0x8000, ((point.1 as u32) << 16) | 0x8000)
 }
 
-fn cell(fixed: (u32, u32)) -> (i32, i32) {
+pub(super) fn cell(fixed: (u32, u32)) -> (i32, i32) {
     ((fixed.0 >> 16) as i32, (fixed.1 >> 16) as i32)
 }
 

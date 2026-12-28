@@ -157,9 +157,7 @@ pub fn apply_pose(s: &d2r_animation::Skeleton, pose: d2r_animation::Pose, key: &
         let head = first_person::head_joint(s, &rig).ok_or_else(|| Error::Invalid(format!("xr: no head joint in {}", s.name)))?;
         first_person::collapse_head(&mut local, head);
     }
-    let parents: Vec<i32> = s.bones.iter().map(|b| b.parent).collect();
-    let inverse: Vec<d2r_animation::Matrix> = s.bones.iter().map(|b| b.inverse).collect();
-    Ok(d2r_animation::build_pose(&parents, &inverse, &local)?)
+    Ok(d2r_animation::Pose::from_locals(s, local)?)
 }
 
 /// The first-person facts of a posed hero (skeleton space): the head joint, the eye point and the body frame.

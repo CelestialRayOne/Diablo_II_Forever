@@ -238,7 +238,7 @@ pub(crate) fn mana_absorb(fields: &mut [&mut i32], mut mana: i32, pct: i32, rati
     (total, mana)
 }
 
-pub(super) fn missile_args(id: i32, skill: i32, level: i32, origin: Option<(i32, i32)>, aim: (i32, i32)) -> MissileArgs {
+pub(crate) fn missile_args(id: i32, skill: i32, level: i32, origin: Option<(i32, i32)>, aim: (i32, i32)) -> MissileArgs {
     MissileArgs { id: id as usize, skill, level, origin, aim, activate: None, flag2: false, quantity: -1, velocity: None, frames: None, sub_loop: None }
 }
 
@@ -1375,6 +1375,7 @@ impl Ctx<'_> {
                 38 if self.st.rules.runs_d2r_added_content() && event.skill_id() == self.fixed(skill_pet::HEALTH_LINK) => {
                     self.health_link_event(unit, other, damage.as_deref_mut(), event)
                 }
+                32 if event.queue == 1 => self.explode_on_event(kind, unit, other, damage.as_deref(), event),
                 4 | 5 | 22 | 23 | 26 | 27 => self.nec_event(unit, other, damage.as_deref_mut(), event).unwrap_or(0),
                 _ => self.item_event(kind, unit, other, damage.as_deref_mut(), event).unwrap_or(0),
             };

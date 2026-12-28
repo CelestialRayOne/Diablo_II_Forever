@@ -107,6 +107,7 @@ Usage:
       [--exit-on-input-end]
   d2-server create-realm-character --d2r --data-dir PATH
   d2-server inspect-realm-character --d2r --data-dir PATH
+  d2-server realm-characters --d2r --data-dir PATH
   d2-server node-identity --quic-identity BASE --print-fp
   d2-server serve-realm [--d2r] [--shared-stash] --data-dir PATH --store ADDR --gsid N --game-id N
       [--data legacy] [--mod-dir PATH]
@@ -413,8 +414,8 @@ fn extract_mod_flags(
 }
 
 /// Modes that take `--d2r`, so a resolved D2R profile reaches them as that switch.
-const NATIVE_FLAG_MODES: [&str; 5] =
-    ["serve-tcpip", "serve-control", "serve-realm", "create-realm-character", "inspect-realm-character"];
+const NATIVE_FLAG_MODES: [&str; 6] =
+    ["serve-tcpip", "serve-control", "serve-realm", "create-realm-character", "inspect-realm-character", "realm-characters"];
 
 /// Resolves the startup profile and bridges it to the `--d2r` switch the host parsers still read.
 fn apply_runtime_profile(
@@ -892,6 +893,7 @@ fn run(mut args: impl Iterator<Item = OsString>, runtime_profile: RuntimeProfile
         Some(mode @ ("serve-counter" | "serve-character")) => serve_application(mode, args)?,
         Some("create-realm-character") => realm_character::run(args, realm_character::Action::Create, runtime_profile)?,
         Some("inspect-realm-character") => realm_character::run(args, realm_character::Action::Inspect, runtime_profile)?,
+        Some("realm-characters") => realm_character::serve(args, runtime_profile)?,
         Some("serve-realm") => {
             if let Some(exit) = serve_realm(args, runtime_profile)? {
                 return Err(exit.reason.into());

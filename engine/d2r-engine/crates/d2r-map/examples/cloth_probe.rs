@@ -22,7 +22,7 @@ fn skeletons(bytes: &[u8]) -> d2r_assets::Result<Vec<Skeleton>> {
         let f = r.find(node, "Name")?;
         let name = r.string(f)?;
         let f = r.find(node, "Bones")?;
-        let mut sk = Skeleton { name, bones: vec![] };
+        let mut sk = Skeleton { name, bones: vec![], moved: vec![] };
         for b in r.array(f)? {
             let f = r.find(b, "Name")?;
             let name = r.string(f)?;

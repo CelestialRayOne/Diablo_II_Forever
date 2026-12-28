@@ -312,9 +312,9 @@ pub struct Snapshot {
     pub allies: Arc<Vec<crate::ui::allies::AllyEntry>>,
     /// The latest server heartbeat round-trip time in milliseconds (`None` before the first pong).
     pub ping_ms: Option<u32>,
-    /// How often the server has moved the hero, and the seconds it has been silent (`MovementLane::silent_s`).
+    /// How often the server has moved the hero, and its silence (`MovementLane::silent_s`).
     pub corrections: u32,
-    pub silent_s: Option<u32>,
+    pub silence: Option<d2r_ui::hud::Silence>,
 }
 
 /// Status of a dead mercenary awaiting resurrection at a town mercenary NPC (`0x9B` quote).
@@ -2211,7 +2211,7 @@ pub fn offline_snapshot() -> Snapshot {
         allies: Arc::new(crate::ui::allies::offline_sample()), // D2R_CLIENT_OFFLINE_PETS=1
         ping_ms: None,
         corrections: 0,
-        silent_s: None,
+        silence: None,
     }
 }
 

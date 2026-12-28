@@ -25,6 +25,9 @@ pub enum FnKind {
     HasPayloadElement,
     Sample,
     SamplePosition,
+    /// `samplerShape:samplePCoords`: a random point of the shape, as the int3 the two samplers below take.
+    SamplePCoords,
+    SampleNormal,
     XformL2W { point: bool },
     BuildPayloadElement,
     AppendPayload,
@@ -213,6 +216,8 @@ pub fn resolve(symbol: &str) -> FnKind {
         "hasPayloadElement" => Some(HasPayloadElement),
         "sample" => Some(Sample),
         "samplePosition" => Some(SamplePosition),
+        "samplePCoords" => Some(SamplePCoords),
+        "sampleNormal" => Some(SampleNormal),
         "xform_l2w_f_masked" => Some(XformL2W { point: true }),
         "xform_l2w_d_masked" => Some(XformL2W { point: false }),
         "xform_w2l_f_masked" => Some(XformW2L { point: true }),
@@ -1069,6 +1074,18 @@ fn call_inner(ins: &Ins, r: &mut Run) -> VmResult<()> {
             }
         }
         SamplePosition => sample_position(r, ins, &mut out)?,
+        SamplePCoords => {
+            sampled_shape(r, ins, "samplePCoords")?;
+            out = Rv::typed(bank::INT3, 3);
+            out.l[..3].fill_with(|| r.p.rng.advance());
+        }
+        SampleNormal => {
+            let sh = sampled_shape(r, ins, "sampleNormal")?;
+            let Some(at) = read_value_arg(r, ins, 0)?.filter(|a| a.b == bank::INT3) else { return fatal("sampleNormal without int3 coordinates not ported") };
+            let n = shape_normal(&sh, point_at(&sh, &at));
+            out = Rv::typed(bank::FLOAT3, 3);
+            (0..3).for_each(|i| out.setf(i, n[i]));
+        }
         XformL2W { point } => xform_l2w(r, ins, *point, &mut out)?,
         BuildPayloadElement => {
             if r.context.is_some() && payload::is_orientation(r.prog,ins) {
@@ -1974,30 +1991,66 @@ fn xform_l2w(r: &mut Run, ins: &Ins, point: bool, out: &mut Rv) -> VmResult<()> 
     Ok(())
 }
 
+/// The analytic shape a sampler call works on. Mesh needs the mesh resource provider and stays not ported.
+fn sampled_shape(r: &Run, ins: &Ins, call: &str) -> VmResult<super::bind::Shape> {
+    let Some(s) = target_sampler(r, ins) else { return fatal(format!("{call}: no sampler (reference stub)")) };
+    let SamplerKind::Shape(sh) = &s.kind else { return fatal(format!("{call}: non-shape sampler not ported")) };
+    if !(0..=5).contains(&sh.shape_type) {
+        return fatal(format!("{call} shape type {} not ported", sh.shape_type));
+    }
+    Ok(sh.clone())
+}
+
+/// The local point of parametric coordinates. The game's own packing of the int3 is UNRESOLVED; a program only hands
+/// it from `samplePCoords` to the other two, so it holds the random words the point is made of.
+fn point_at(sh: &super::bind::Shape, at: &Rv) -> [f32; 3] {
+    let mut words = at.l[..3].iter().copied().chain([at.l[0].rotate_left(13) ^ at.l[2]]).cycle();
+    shape_point(sh, sh.dimensionality == 3, &mut || words.next().unwrap_or(0))
+}
+
 fn sample_position(r: &mut Run, ins: &Ins, out: &mut Rv) -> VmResult<()> {
-    let Some(s) = target_sampler(r, ins) else { return fatal("samplePosition: no sampler (reference stub)") };
-    let SamplerKind::Shape(sh) = &s.kind else { return fatal("samplePosition: non-shape sampler not ported") };
-    let sh = sh.clone();
+    let sh = sampled_shape(r, ins, "samplePosition")?;
     *out = Rv::typed(bank::FLOAT3, 3);
-    // readShapePCoordsArg: a float3+ value argument means parametric coordinates (not ported).
-    if let Some(a) = read_value_arg(r, ins, 0)? {
-        if a.n >= 3 {
-            return fatal("samplePosition with parametric coordinates not ported");
-        }
+    // readShapePCoordsArg: a value of three lanes means parametric coordinates.
+    let at = read_value_arg(r, ins, 0)?.filter(|a| a.n >= 3);
+    if at.is_some_and(|a| a.b != bank::INT3) {
+        return fatal("samplePosition with float coordinates not ported");
     }
     // shape_sampler: PORT of the reference dispatchSamplePosition for every analytic shape type (Box, Sphere,
     // ComplexEllipsoid, Cylinder, Capsule, Cone); field values come from the native registration decode.
-    // Mesh needs the mesh resource provider and stays not ported.
-    if !(0..=5).contains(&sh.shape_type) {
-        return fatal(format!("samplePosition shape type {} not ported", sh.shape_type));
-    }
-    let volume = sh.dimensionality == 3;
-    let p = shape_point(&sh, volume, &mut || r.p.rng.advance());
-    let [sx, sy, sz] = place_shape_point(&sh, p);
-    out.setf(0, sx);
-    out.setf(1, sy);
-    out.setf(2, sz);
+    let p = match at {
+        Some(at) => point_at(&sh, &at),
+        None => shape_point(&sh, sh.dimensionality == 3, &mut || r.p.rng.advance()),
+    };
+    let p = place_shape_point(&sh, p);
+    (0..3).for_each(|i| out.setf(i, p[i]));
     Ok(())
+}
+
+/// The outward unit normal at the local point `p`, turned as the shape is.
+fn shape_normal(sh: &super::bind::Shape, p: [f32; 3]) -> [f32; 3] {
+    let n = match sh.shape_type {
+        0 => {
+            // The side the point is nearest to.
+            let share = |i: usize| p[i].abs() / (sh.box_dimensions[i] * 0.5).max(1e-12);
+            let side = (1..3).fold(0, |a, i| if share(i) > share(a) { i } else { a });
+            let mut n = [0.0; 3];
+            n[side] = 1f32.copysign(p[side]);
+            n
+        }
+        // The point is still that of the sphere: its normal shrinks with the stretch.
+        2 => std::array::from_fn(|i| if sh.non_uniform_scale[i] == 0.0 { 0.0 } else { p[i] / sh.non_uniform_scale[i] }),
+        3 => [p[0], p[1], 0.0],
+        4 => [p[0], p[1], p[2] - p[2].clamp(-0.5 * sh.height, 0.5 * sh.height)],
+        5 => {
+            let around = (p[0] * p[0] + p[1] * p[1]).sqrt().max(1e-12);
+            [p[0] / around * sh.height, p[1] / around * sh.height, sh.radius]
+        }
+        _ => p,
+    };
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let n = if len > 1e-12 { n.map(|v| v / len) } else { [0.0, 0.0, 1.0] };
+    place_shape_point(&super::bind::Shape { transform_translate: false, non_uniform_scale: [1.0; 3], ..sh.clone() }, n)
 }
 
 /// Shape transform of a local sample point (reference `applyShapeTrs`), then the shape_frame frame transition.
@@ -2397,7 +2450,7 @@ mod native_axes {
 
 #[cfg(test)]
 mod shape_frame {
-    use super::place_shape_point;
+    use super::{place_shape_point, point_at, shape_normal, Rv};
     use crate::pvm::bind::Shape;
 
     /// A shape as the bind leaves it: authored Y-up Position swapped into the reference's Z-up frame.
@@ -2412,6 +2465,29 @@ mod shape_frame {
             non_uniform_scale: [1.0; 3],
             y_up,
             ..Default::default()
+        }
+    }
+
+    /// The same coordinates always give the same point, and its normal points straight out of every shape there.
+    #[test]
+    fn a_normal_belongs_to_the_point_of_the_same_coordinates() {
+        for shape_type in 0..=5 {
+            let sh = Shape { shape_type, dimensionality: 2, radius: 2.0, height: 3.0, box_dimensions: [2.0, 4.0, 6.0], ..bound([5.0, 1.0, 0.0], [30.0, 0.0, 0.0], true) };
+            let sh = Shape { non_uniform_scale: [1.0, 2.0, 0.5], ..sh };
+            let put = |p| place_shape_point(&sh, p);
+            let words = |k: u32| Rv { l: [k.wrapping_mul(0x9E37_79B9), k.wrapping_mul(0x85EB_CA6B), k.wrapping_mul(0xC2B2_AE35), 0], n: 3, b: crate::pvm::vm::bank::INT3 };
+            let all: Vec<[f32; 3]> = (1..400).map(|k| put(point_at(&sh, &words(k)))).collect();
+            for k in 1..40 {
+                let (local, p) = (point_at(&sh, &words(k)), all[k as usize - 1]);
+                assert_eq!(put(local), p);
+                let n = shape_normal(&sh, local);
+                assert!((n.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-4, "shape {shape_type}: {n:?}");
+                // All of these shapes are convex: no other point lies further out along the normal.
+                for q in &all {
+                    let out: f32 = (0..3).map(|i| (q[i] - p[i]) * n[i]).sum();
+                    assert!(out < 1e-3, "shape {shape_type}: {q:?} is {out} outside of {p:?} along {n:?}");
+                }
+            }
         }
     }
 

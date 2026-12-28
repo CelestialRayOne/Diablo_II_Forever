@@ -206,7 +206,7 @@ pub(crate) enum Expire {
     /// Clear the state and mark the skill effect complete.
     ClearStateSetFlag,
     /// Stop pending actions only if the channel is still the active skill.
-    BindChannel,
+    Channel,
     /// End Mind Blast conversion.
     AssConversion,
     /// Remove a curse, Taunt or Cloak of Shadows.

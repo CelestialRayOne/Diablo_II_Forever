@@ -351,9 +351,7 @@ pub fn pose(skeleton: &Skeleton, clips: &[(String, Animation)], cast: &str, cast
         .zip(mask.iter())
         .map(|((r, a), &m)| mix_local(r, a, if m { layer.w_upper } else { layer.w_lower }))
         .collect::<Result<Vec<_>>>()?;
-    let parents: Vec<i32> = skeleton.bones.iter().map(|b| b.parent).collect();
-    let inverse: Vec<d2r_animation::Matrix> = skeleton.bones.iter().map(|b| b.inverse).collect();
-    Ok(d2r_animation::build_pose(&parents, &inverse, &local)?)
+    Ok(d2r_animation::Pose::from_locals(skeleton, local)?)
 }
 
 /// One local matrix toward `b` by weight `w` (0 = `a`, 1 = `b` unchanged; between: AffinePose mix).

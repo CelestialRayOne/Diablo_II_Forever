@@ -986,6 +986,7 @@ impl Ctx<'_> {
             10 => self.lightning_strike_start(player, skill_id, level),
             11..=14 => self.sorc_start(player, skill_id, level),
             29 | 31 | 35 | 36 | 37 => self.pal_start(player, skill_id, level),
+            30 => self.channel_start(player, skill_id, level, &row),
             56..=58 => self.druid_start(player, skill_id, level),
             32..=34 | 38..=41 => self.bar_start(player, skill_id, level),
             68 if self.native_double_swing(&row) => self.bar_start(player, skill_id, level),

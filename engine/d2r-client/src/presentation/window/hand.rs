@@ -88,8 +88,8 @@
 //! A steering cursor sits `R` from the centre in the route's screen direction, as a player holds the mouse ahead of
 //! the hero; the window's own click planner and held re-send do the rest.
 //!
-//! `D2R_HAND_LOG=<file>` writes one CSV row per frame: script ms, segment, button, cursor pixel, the drawn hero
-//! and the server's player sub-tile.
+//! `D2R_HAND_LOG=<file>` writes one CSV row per frame: script ms, segment, button, cursor pixel, the drawn hero,
+//! the server's player sub-tile, the right button, the casts shown so far and the drawn monsters as `id:x:y|...` (sub-tiles).
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -1592,7 +1592,7 @@ pub fn step(now: Instant, size: [f32; 2], hero: Option<[f32; 2]>, server: Option
         }
         if let Some(log) = hand.log.as_mut() {
             if index == 0 {
-                let _ = writeln!(log, "ms,segment,down,cursor_x,cursor_y,hero_x,hero_y,server_x,server_y");
+                let _ = writeln!(log, "ms,segment,down,cursor_x,cursor_y,hero_x,hero_y,server_x,server_y,right,casts,monsters");
             }
             let _ = log.flush();
         }
@@ -1869,7 +1869,13 @@ pub fn step(now: Instant, size: [f32; 2], hero: Option<[f32; 2]>, server: Option
     if let Some(log) = hand.log.as_mut() {
         let h = hero.unwrap_or([0.; 2]);
         let s = server.unwrap_or([0; 2]);
-        let _ = writeln!(log, "{},{index},{},{:.1},{:.1},{:.3},{:.3},{},{}", ms - LEAD_MS, u8::from(down), cursor[0], cursor[1], h[0], h[1], s[0], s[1]);
+        // Where the drawn monsters stand, by the same flat ground scale as [`ground_pixel`].
+        let scale = size[1] * RADIUS_PER_SUBTILE;
+        let monsters: Vec<String> = MONSTERS.lock().map(|mobs| mobs.iter().map(|mob| {
+            let (across, along) = ((mob.centre[0] - size[0] * 0.5) / scale, (mob.centre[1] - size[1] * 0.5) / scale * 2.);
+            format!("{}:{:.2}:{:.2}", mob.key.0, h[0] + (across + along) * 0.5, h[1] + (along - across) * 0.5)
+        }).collect()).unwrap_or_default();
+        let _ = writeln!(log, "{},{index},{},{:.1},{:.1},{:.3},{:.3},{},{},{},{},{}", ms - LEAD_MS, u8::from(down), cursor[0], cursor[1], h[0], h[1], s[0], s[1], u8::from(right), crate::casts::SHOWN.load(Ordering::Relaxed), monsters.join("|"));
     }
     RIGHT.store(right, Ordering::Relaxed);
     let script_ms = ms - LEAD_MS;

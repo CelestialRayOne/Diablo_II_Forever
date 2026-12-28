@@ -939,12 +939,14 @@ pub fn actor_ambient_specs(entity_path: &str) -> Vec<&'static ActorAmbientFxSpec
 /// Live per-frame world & posed context meshes of an ambient actor effect.
 #[derive(Clone, Debug)]
 pub struct ActorAmbientFxPose {
+    pub program: &'static str,
     pub world: [f32; 16],
     pub object_context: bool,
     pub posed: Option<Arc<Vec<Vec<([f32; 3], [f32; 3])>>>>,
     pub frame: u64,
 }
 
+/// By unit and [`ActorAmbientFxSpec::key`]: a monster may play one program at several bones.
 static ACTOR_AMBIENT_FX_POSES: std::sync::Mutex<BTreeMap<(UnitId, String), ActorAmbientFxPose>> =
     std::sync::Mutex::new(BTreeMap::new());
 
@@ -952,8 +954,8 @@ pub fn actor_ambient_fx_poses() -> Vec<((UnitId, String), ActorAmbientFxPose)> {
     ACTOR_AMBIENT_FX_POSES.lock().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
 }
 
-pub fn actor_ambient_fx_pose(unit: UnitId, program: &str) -> Option<ActorAmbientFxPose> {
-    ACTOR_AMBIENT_FX_POSES.lock().ok()?.get(&(unit, program.to_string())).cloned()
+pub fn actor_ambient_fx_pose(unit: UnitId, key: &str) -> Option<ActorAmbientFxPose> {
+    ACTOR_AMBIENT_FX_POSES.lock().ok()?.get(&(unit, key.to_string())).cloned()
 }
 
 pub fn retain_actor_ambient_fx_poses(keep: &dyn Fn(UnitId) -> bool) {
@@ -967,7 +969,7 @@ pub fn retain_actor_ambient_fx_poses(keep: &dyn Fn(UnitId) -> bool) {
 /// vertices ONLY to mesh records whose vertex count matches a posed part mesh (never collapsing billboard records).
 pub struct ActorAmbientFxFollow {
     pub unit: UnitId,
-    pub program: String,
+    pub key: String,
     pub anchor: [f32; 3],
     pub object_context: bool,
     pub mesh_records: Vec<bool>,
@@ -975,11 +977,11 @@ pub struct ActorAmbientFxFollow {
 }
 
 impl ActorAmbientFxFollow {
-    pub fn new(unit: UnitId, program: &str, pose: &ActorAmbientFxPose, mesh_records: Vec<bool>) -> Self {
+    pub fn new(unit: UnitId, key: &str, pose: &ActorAmbientFxPose, mesh_records: Vec<bool>) -> Self {
         let at = [pose.world[12], pose.world[13], pose.world[14]];
         Self {
             unit,
-            program: program.to_string(),
+            key: key.to_string(),
             anchor: at,
             object_context: pose.object_context,
             mesh_records,
@@ -988,7 +990,7 @@ impl ActorAmbientFxFollow {
     }
     fn now(&self) -> ([f32; 3], [f32; 4], Option<Arc<Vec<Vec<([f32; 3], [f32; 3])>>>>) {
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = actor_ambient_fx_pose(self.unit, &self.program) {
+        if let Some(p) = actor_ambient_fx_pose(self.unit, &self.key) {
             *last = ([p.world[12], p.world[13], p.world[14]], rotation_of(&p.world), p.posed);
         }
         last.clone()
@@ -1603,6 +1605,8 @@ struct KindActors {
     weapon_note: String,
     /// Precomputed ambient actor effect specs matching `entity` (never changes after load).
     ambient_specs: Vec<&'static ActorAmbientFxSpec>,
+    /// For each of them, where it stands (None: the unit's root) and the bone it hangs on.
+    ambient_attach: Vec<Option<(&'static ambient_fx::Attach, Option<usize>)>>,
     ambient_part_indices: Vec<Vec<usize>>,
     /// Staged units whose RH / SH code had no loaded attachment, and units whose code is a WITHHELD attachment.
     weapon_unmatched: u64,
@@ -2477,6 +2481,10 @@ impl KindActors {
             w.held_key = format!("{} {} {}", kind.monstats, w.part, w.variant);
         }
         let ambient_specs = actor_ambient_specs(&entity_path);
+        let ambient_attach = ambient_specs.iter().map(|spec| {
+            let attach = ambient_fx::attach_of(spec.key)?;
+            Some((attach, set.skeleton().bones.iter().position(|b| b.name.eq_ignore_ascii_case(&attach.bone))))
+        }).collect();
         let ambient_part_indices: Vec<Vec<usize>> = ambient_specs
             .iter()
             .map(|spec| {
@@ -2565,6 +2573,7 @@ impl KindActors {
                 weapon_seeded,
                 weapon_note: notes.join("; "),
                 ambient_specs,
+                ambient_attach,
                 ambient_part_indices,
                 weapon_unmatched: 0,
                 attachment_withheld: 0,
@@ -3568,11 +3577,15 @@ impl KindActors {
                                     &self.ambient_specs,
                                     &self.ambient_part_indices,
                                 );
-                                for (spec, posed) in self.ambient_specs.iter().zip(posed_list) {
+                                for ((spec, attach), posed) in self.ambient_specs.iter().zip(&self.ambient_attach).zip(posed_list) {
+                                    let world = attach.map_or(cw, |(attach, bone)| {
+                                        attach.world(bone.and_then(|b| cow.pose_world.as_ref()?.get(b)), &cw)
+                                    });
                                     ambient_fx_poses.push((
-                                        (id, spec.program.to_string()),
+                                        (id, spec.key.to_string()),
                                         ActorAmbientFxPose {
-                                            world: cw,
+                                            program: spec.program,
+                                            world,
                                             object_context: spec.context_model.is_some(),
                                             posed,
                                             frame: fx_frame,
@@ -4418,6 +4431,11 @@ impl Cows {
             let kinds = &self.kinds;
             self.shared_tails.retain(|id| kinds.iter().any(|k| k.cows.values().any(|c| c.tail == Some(id))));
         }
+        for k in self.kinds.iter().filter(|k| k.body_tier == 0 && !k.ambient_specs.is_empty()) {
+            for id in k.cows.keys() {
+                ambient_fx::hide_other_variants(&k.ambient_specs, *id, |part, variant| self.appearance.has_part(&k.monstats, *id, part, variant));
+            }
+        }
         // mesh_layers: each unit's body mask under its mesh layer state.
         for k in self.kinds.iter().filter(|k| k.body_tier == 0 && k.layers.is_some()) {
             for (id, c) in &k.cows {
@@ -5074,6 +5092,7 @@ mod tests {
         let root = Mat4::from_scale_rotation_translation(Vec3::splat(0.9), Quat::from_rotation_y(std::f32::consts::FRAC_PI_4), anchor);
         let vertex = root.transform_point3(Vec3::new(1., 4., -2.));
         let pose = ActorAmbientFxPose {
+            program: "",
             world: root.to_cols_array(),
             object_context: true,
             posed: Some(Arc::new(vec![vec![(vertex.to_array(), Vec3::Y.to_array()); 5]])),
@@ -6364,6 +6383,7 @@ mod tests {
             10.0, 32.0, 20.0, 1.0,
         ];
         let initial_pose = ActorAmbientFxPose {
+            program,
             world: initial_world,
             object_context: true,
             posed: Some(Arc::new(vec![vec![([10.0, 32.0, 20.0], [0.0, 1.0, 0.0])]])),
@@ -6379,6 +6399,7 @@ mod tests {
             m.insert(
                 (unit_id, program.to_string()),
                 ActorAmbientFxPose {
+                    program,
                     world: descended,
                     object_context: true,
                     posed: Some(Arc::new(vec![vec![([10.0, 2.0, 20.0], [0.0, 1.0, 0.0])]])),

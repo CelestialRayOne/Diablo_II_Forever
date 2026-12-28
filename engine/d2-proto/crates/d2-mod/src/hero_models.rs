@@ -7,10 +7,14 @@ use std::sync::{Arc, RwLock};
 
 use serde_json::Value;
 
-use crate::data_patch::AssetOverlayRoot;
+use crate::data_patch::{AssetOverlayRoot, ModManifest};
 
 pub const FOLDER: &str = "models";
 const DESCRIPTION: &str = "d2rlm.json";
+/// A picture of the hero, for the form that makes one.
+pub const PICTURE: &str = "preview.png";
+/// The builtin that tells the players of a game who looks like what.
+pub const BUILTIN: &str = "hero-models";
 /// Where the files of a package live in the game's file tree.
 const HOME: &str = "data/hd/character/custom";
 pub const ID_MAX: usize = 32;
@@ -111,7 +115,7 @@ fn read(dir: &Path) -> Result<(HeroModel, Vec<String>), String> {
     files(dir, "", &mut held)?;
     let home = format!("{HOME}/{}/", model.id);
     if json["replaces"].as_bool() != Some(true) {
-        let stray = held.iter().find(|f| !f.starts_with(&home) && !matches!(f.as_str(), DESCRIPTION | "preview.png"));
+        let stray = held.iter().find(|f| !f.starts_with(&home) && !matches!(f.as_str(), DESCRIPTION | PICTURE));
         if let Some(stray) = stray {
             return Err(format!("{stray} is outside {home}, and the package does not say that it replaces files"));
         }
@@ -191,6 +195,21 @@ pub fn overlays(of_mod: &Path) -> Vec<AssetOverlayRoot> {
         .collect()
 }
 
+/// A mod with models uses the builtin without a word in its manifest, so that the others see the models. It says
+/// `enabled = false` in `[config.hero-models]` to be left out, and one that runs another builtin keeps that.
+pub(crate) fn show_to_others(manifest: &mut ModManifest, dir: &Path) {
+    if manifest.builtin_plugin.is_some() || manifest.is_client_only() || manifest.config.get(BUILTIN).is_some_and(|c| c.get("enabled").is_some()) {
+        return;
+    }
+    if !package_folders(dir).iter().any(|package| package.join(DESCRIPTION).is_file()) {
+        return;
+    }
+    // Models alone are a look: who lacks them may still join.
+    manifest.required &= manifest.has_server_content();
+    manifest.builtin_plugin = Some(BUILTIN.to_owned());
+    manifest.config.enable(BUILTIN);
+}
+
 static INSTALLED: RwLock<Option<Arc<Vec<HeroModel>>>> = RwLock::new(None);
 
 /// The packages of this process, set once the mods are known.
@@ -247,6 +266,25 @@ mod tests {
         assert_eq!(knight.layers(|_| false), (64, 0));
         assert_eq!(knight.layers(|slot| slot == "helmet"), (0, 64));
         assert_eq!(overlays(&root).len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_mod_with_models_shows_them_to_the_others_unasked() {
+        let root = folder("shown");
+        let load = |more: &str| {
+            std::fs::write(root.join("mod.toml"), format!("id = 'm'\nname = 'M'\n{more}")).unwrap();
+            let m = ModManifest::load_from_file(&root.join("mod.toml")).unwrap();
+            (m.builtin_plugin.clone(), m.config.get_bool("hero-models.enabled"), m.required)
+        };
+        assert_eq!(load(""), (None, None, true), "no models yet");
+        package(&root, "a", "{}", &[]);
+        let shown = |required| (Some(BUILTIN.to_owned()), Some(true), required);
+        assert_eq!(load(""), shown(false));
+        assert_eq!(load("side = 'server'"), shown(true), "what it does on the server still needs both sides");
+        assert_eq!(load("client_only = true"), (None, None, true));
+        assert_eq!(load("[config.hero-models]\nenabled = false"), (None, Some(false), true));
+        assert_eq!(load("builtin_plugin = 'dev-menu'"), (Some("dev-menu".into()), None, true));
         std::fs::remove_dir_all(root).unwrap();
     }
 

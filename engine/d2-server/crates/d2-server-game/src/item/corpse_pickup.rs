@@ -255,8 +255,8 @@ impl Loot {
         let data = std::sync::Arc::clone(&self.data);
         let tables = &data.tables;
         let wearer = live_wearer(tables, self.inventory(client), other);
-        let carried = self.inventory(client).items.clone();
-        let loc = find_best_body_loc(tables, item, &carried, &wearer);
+        let worn = self.inventory(client).worn();
+        let loc = find_best_body_loc(tables, item, &worn, &wearer);
         if loc == 0 {
             return false;
         }

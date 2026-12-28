@@ -10,10 +10,11 @@ use crate::{
     character::{
         CharacterAdmission, PreparedCharacterTables,
         live_world::{LivePlayer, LiveSave},
-        native_items,
+        native_items::{self, Placed},
         native_load::{NativeAdmission, NativeTables},
         native_write,
     },
+    later::Later,
     save_transfer::UploadGameSpec,
     session::{Application, ApplicationLoad},
 };
@@ -67,17 +68,33 @@ pub(super) struct NativeSeat {
     difficulty: u8,
     tables: Arc<NativeTables>,
     pub(crate) stash: Option<crate::shared_stash::SharedStash>,
+    placing: Placing,
+}
+
+/// The items of a hero with very many are placed beside the game before it joins.
+enum Placing {
+    NotYet,
+    Underway(Later<Placed>),
+    Over,
 }
 
 impl NativeSeat {
     fn new(hero: NativeAdmission, difficulty: u8, tables: &Arc<NativeTables>) -> Self {
-        Self { hero, original: None, latest: None, difficulty, tables: tables.clone(), stash: None }
+        Self { hero, original: None, latest: None, difficulty, tables: tables.clone(), stash: None, placing: Placing::NotYet }
     }
 
-    fn encode(&self, snapshot: &LiveSave) -> io::Result<Vec<u8>> {
-        let original = self.original.as_deref().ok_or_else(||
-            io::Error::other("native character is not admitted"))?;
-        encode_native(self.hero.save(), original, snapshot, self.difficulty, &self.tables)
+    /// Write the hero as it is in `snapshot` and make `then` of the bytes: beside the game when it has very many items,
+    /// at once otherwise.
+    pub(super) fn encode<T: Send + 'static>(
+        &self,
+        snapshot: LiveSave,
+        then: impl FnOnce(Vec<u8>) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<Later<T>> {
+        let original = self.original.clone().ok_or_else(|| io::Error::other("native character is not admitted"))?;
+        let (source, tables, difficulty) = (self.hero.shared_save(), Arc::clone(&self.tables), self.difficulty);
+        let large = snapshot.is_large();
+        let work = move || encode_native(&source, &original, &snapshot, difficulty, &tables).and_then(then);
+        Ok(if large { Later::run(work) } else { Later::done(work()) })
     }
 }
 
@@ -88,6 +105,7 @@ fn encode_native(
     difficulty: u8,
     tables: &NativeTables,
 ) -> io::Result<Vec<u8>> {
+    let _span = crate::stall_profile::span("hero encode");
     let data = native_write::write_native(save, original, snapshot, difficulty, tables.save_tables())?;
     if data.is_empty() || data.len() >= D2R_UPLOAD_LIMIT as usize {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid native save length"));
@@ -188,6 +206,34 @@ impl Admission {
         }
     }
 
+    pub(super) fn has_many_items(&self) -> bool {
+        matches!(self, Self::Native(n) if n.hero.many_items().is_some())
+    }
+
+    /// Place the items of a hero with very many beside the game. `true` while that lasts.
+    pub(super) fn place_ahead(&mut self, world: &mut crate::character::live_world::LiveWorld, unit: NonZeroU32) -> bool {
+        let Self::Native(n) = self else { return false };
+        match std::mem::replace(&mut n.placing, Placing::Over) {
+            Placing::NotYet => {
+                let Some(needed) = n.hero.many_items() else { return false };
+                n.placing = Placing::Underway(n.hero.place_later(world.arrival_desk(needed), unit));
+                true
+            }
+            Placing::Underway(work) if !work.is_ready() => {
+                n.placing = Placing::Underway(work);
+                true
+            }
+            Placing::Underway(work) => {
+                // The admission checks the same items again and names what is wrong with them.
+                if let Ok(placed) = work.wait() {
+                    n.hero.set_placed(placed);
+                }
+                false
+            }
+            Placing::Over => false,
+        }
+    }
+
     pub(super) fn queue_active_pongs(&self) -> bool {
         match self {
             Self::Classic(c) => c.queue_active_pongs(),
@@ -220,10 +266,10 @@ impl Admission {
                 c.network_save()
             }
             Self::Native(n) => {
-                let live = snapshot.as_ref().ok_or_else(|| {
+                let live = snapshot.ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "missing native live snapshot")
                 })?;
-                n.encode(live).map(Some)
+                n.encode(live, Ok)?.wait().map(Some)
             }
         }
     }

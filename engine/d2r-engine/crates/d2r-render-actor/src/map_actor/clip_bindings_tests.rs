@@ -31,7 +31,7 @@ fn skeleton() -> Skeleton {
             }
         })
         .collect();
-    Skeleton { name: "synthetic".into(), bones }
+    Skeleton { name: "synthetic".into(), bones, moved: vec![] }
 }
 
 fn curve(rng: &mut Lcg, dimension: usize, keys: usize) -> Curve {

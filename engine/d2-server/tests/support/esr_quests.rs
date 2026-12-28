@@ -4,6 +4,13 @@
 use super::play::{Player, veteran_with};
 use super::*;
 
+#[path = "esr_hirelings.rs"]
+mod hirelings;
+#[path = "esr_ubers.rs"]
+mod ubers;
+#[path = "esr_zones.rs"]
+mod zones;
+
 const COMPLETED: i64 = 1;
 const MONSTER: u32 = 1;
 const OBJECT: u32 = 2;
@@ -355,9 +362,9 @@ impl Player {
     /// Lifts a carried item with the mouse.
     fn lift(&mut self, code: &str) -> u32 {
         let item_id = self.carried(code);
-        // Picked up with empty hands, a weapon or an amulet is worn at once.
+        // Picked up with empty hands, a weapon, a cap or an amulet is worn at once.
         if self.lines("items").iter().any(|line| line[0] == item_id.to_string() && line[2] == "1") {
-            let body_loc = if code == "vip" { 2 } else { 4 };
+            let body_loc = match code { "vip" => 2, "cap" => 1, _ => 4 };
             self.wire.send(ClientMessage::PickupBodyItem(c2s::PickupBodyItem { body_loc }));
         } else {
             self.wire.send(ClientMessage::PickupBufferItem(c2s::PickupBufferItem { item_id }));
@@ -461,34 +468,36 @@ const DIFFICULTIES: [&str; 3] = ["normal", "nightmare", "hell"];
 
 /// A level 99 Sorceress in `difficulty` whose first `words` quests of it are done.
 fn hero(difficulty: &str, words: usize) -> Player {
+    hero_of(SORCERESS, difficulty, words)
+}
+
+fn hero_of(class: usize, difficulty: &str, words: usize) -> Player {
+    let mut player = veteran_with(class, difficulty, |save| finish_quests(save, class, difficulty, words));
+    player.difficulty = DIFFICULTIES.iter().position(|name| *name == difficulty).unwrap();
+    player.wait(500);
+    if player.difficulty > 0 {
+        player.guard();
+    }
+    player
+}
+
+fn finish_quests(save: &mut D2rSave, class: usize, difficulty: &str, words: usize) {
     let at = DIFFICULTIES.iter().position(|name| *name == difficulty).unwrap();
     // The first kill sets the level that the experience allows.
     let table = super::play::read_table("experience.txt");
-    let experience: u64 = table.iter().find(|row| row["Level"] == "98").unwrap()["Sorceress"].parse().unwrap();
-    let mut player = veteran_with(SORCERESS, difficulty, |save| {
-        let stats = &mut save.stats.stats;
-        let mut own = stats[0].clone();
-        (own.id, own.value) = (13, Some(experience as _));
-        stats.retain(|stat| stat.id != 13);
-        stats.push(own);
-        stats.sort_by_key(|stat| stat.id);
-        save.head.header.progression = 5 * at as u8;
-        for (index, record) in save.head.quests.records.iter_mut().enumerate() {
-            record.words.fill(0);
-            let done = if index < at { 41 } else if index == at { words } else { 0 };
-            record.words[..done].fill(COMPLETED as u16);
-        }
-    });
-    player.difficulty = at;
-    player.wait(500);
-    if at > 0 {
-        // The monsters of Nightmare and Hell kill a player who only stands there: take most of the damage away.
-        let guard = [(34, 30_000), (35, 30_000), (36, 50), (37, 75), (39, 300), (41, 300), (43, 300), (45, 300), (110, 100)];
-        for (stat, value) in guard {
-            player.debug(json!({"op": "stat", "stat": stat, "set": value}));
-        }
+    let experience: u64 = table.iter().find(|row| row["Level"] == "98").unwrap()[CLASSES[class]].parse().unwrap();
+    let stats = &mut save.stats.stats;
+    let mut own = stats[0].clone();
+    (own.id, own.value) = (13, Some(experience as _));
+    stats.retain(|stat| stat.id != 13);
+    stats.push(own);
+    stats.sort_by_key(|stat| stat.id);
+    save.head.header.progression = 5 * at as u8;
+    for (index, record) in save.head.quests.records.iter_mut().enumerate() {
+        record.words.fill(0);
+        let done = if index < at { 41 } else if index == at { words } else { 0 };
+        record.words[..done].fill(COMPLETED as u16);
     }
-    player
 }
 
 macro_rules! acts {
@@ -1042,10 +1051,24 @@ impl Player {
 
 /// A Hell hero of Act V with a Cube.
 fn champion() -> Player {
-    let mut player = hero("hell", 41);
+    champion_of(SORCERESS)
+}
+
+fn champion_of(class: usize) -> Player {
+    let mut player = hero_of(class, "hell", 41);
     player.warp(109);
     player.receive("box");
     player
+}
+
+impl Player {
+    /// The monsters of Nightmare, Hell and the maps kill a player who only stands there: takes most of the damage away.
+    fn guard(&mut self) {
+        let guard = [(34, 30_000), (35, 30_000), (36, 50), (37, 75), (39, 300), (41, 300), (43, 300), (45, 300), (110, 100)];
+        for (stat, value) in guard {
+            self.debug(json!({"op": "stat", "stat": stat, "set": value}));
+        }
+    }
 }
 
 /// Opens each of these maps, clears it to its last level and compares the levels with the exits of `levels.txt`.

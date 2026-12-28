@@ -266,7 +266,7 @@ impl Ctx<'_> {
         id >= 0 && (id as usize) < self.st.rules.states.stats.len()
     }
 
-    fn skill_count(&self) -> i32 {
+    pub(super) fn skill_count(&self) -> i32 {
         self.combat_rules().map_or(0, |r| r.skills.len() as i32)
     }
 

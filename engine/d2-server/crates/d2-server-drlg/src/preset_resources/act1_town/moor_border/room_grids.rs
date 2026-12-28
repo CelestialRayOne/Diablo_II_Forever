@@ -128,7 +128,7 @@ pub(crate) enum RoomGrids {
 /// Room grids and their DT1 slots.
 pub(super) struct RoomSource {
     pub(super) grids: RoomGrids,
-    pub(super) projects: TileProjects,
+    pub(super) projects: Arc<TileProjects>,
 }
 
 impl RoomGrids {
@@ -675,11 +675,27 @@ impl TileProjects {
         dt1_mask: u32,
         cache: &mut Dt1Cache,
         archives: &mut DataSource,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Arc<Self>> {
         Self::load_for_type(BLOOD_MOOR as i32, level_type, type_archive, dt1_mask, cache, archives)
     }
 
+    /// The rooms of all games with the same tile files share one: it is a megabyte for some levels.
     pub(crate) fn load_for_type(
+        level_type_id: i32,
+        level_type: &[u8; LEVEL_TYPE_RECORD_SIZE],
+        type_archive: &str,
+        dt1_mask: u32,
+        cache: &mut Dt1Cache,
+        archives: &mut DataSource,
+    ) -> io::Result<Arc<Self>> {
+        // The outdoor levels all pass Blood Moor's number, so the key holds the row itself.
+        let key = [&b"tile projects"[..], level_type, &dt1_mask.to_le_bytes()].concat();
+        archives.derived(&key, |archives| {
+            Self::build(level_type_id, level_type, type_archive, dt1_mask, cache, archives)
+        })
+    }
+
+    fn build(
         level_type_id: i32,
         level_type: &[u8; LEVEL_TYPE_RECORD_SIZE],
         type_archive: &str,
@@ -720,10 +736,14 @@ impl TileProjects {
             let file = match cache.get(&key) {
                 Some(file) => file.clone(),
                 None => {
-                    let file = TileFile {
-                        name: key.as_str().into(),
-                        records: Arc::new(read_dt1_records(archives, declaration)?.1),
-                    };
+                    // Rooms compare tiles by file identity, so the files are shared like the projects.
+                    let file = archives.derived(format!("tile file {key}").as_bytes(), |archives| {
+                        io::Result::Ok(TileFile {
+                            name: key.as_str().into(),
+                            records: Arc::new(read_dt1_records(archives, declaration)?.1),
+                        })
+                    })?;
+                    let file = TileFile::clone(&file);
                     cache.insert(key, file.clone());
                     file
                 }

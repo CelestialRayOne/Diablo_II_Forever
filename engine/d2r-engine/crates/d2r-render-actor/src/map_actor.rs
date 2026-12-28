@@ -994,6 +994,38 @@ fn embedded_preview_bone(
     Ok(bone)
 }
 
+/// The bone of a rigid mesh: it hangs on no bone of the unit, only on its part (0x140edb450).
+fn rigid_bone(s: f32) -> d2r_animation::Bone {
+    d2r_animation::Bone {
+        name: format!("(rigid mesh {s})"),
+        parent: -1,
+        local: d2r_animation::Transform { flags: 0, translation: [0.; 3], rotation: [0., 0., 0., 1.], scale: [1., 0., 0., 0., 1., 0., 0., 0., 1.] },
+        inverse: [s, 0., 0., 0., 0., s, 0., 0., 0., 0., s, 0., 0., 0., 0., 1.],
+    }
+}
+
+/// The matrix of a part in the space of the unit. `not_scaled_by`: the root scale that must not reach the part.
+fn placement_matrix(p: &d2r_assets::actor::Placement, not_scaled_by: Option<[f32; 3]>) -> Result<d2r_animation::Matrix> {
+    let [x, y, z] = p.scale;
+    let mut m = d2r_animation::compose(&d2r_animation::Transform {
+        flags: 0, translation: p.position, rotation: p.rotation, scale: [x, 0., 0., 0., y, 0., 0., 0., z],
+    })?;
+    for row in m.chunks_exact_mut(4) {
+        for (v, scale) in row.iter_mut().zip(not_scaled_by.unwrap_or([1.; 3])) {
+            *v /= scale;
+        }
+    }
+    Ok(m)
+}
+
+/// The mesh palette of a part: the bones themselves, or the bones as the moved part sees them.
+fn place(skeleton: &mut d2r_assets::skeleton::Skeleton, palette: Vec<u32>, part: Option<d2r_animation::Matrix>) -> Vec<u32> {
+    match part {
+        None => palette,
+        Some(part) => palette.into_iter().map(|bone| skeleton.moved_slot(Some(bone), part)).collect(),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActorMaterials { Ordinary, Preview, ConnectedEnemy }
 
@@ -1156,6 +1188,7 @@ impl ActorSet {
         let mut warlock_rarm_mask_channel = 0u32;
         let mut root_rotation = None;
         let mut do_not_inherit = None;
+        let mut root_scale = [1f32; 3];
         for e in root["entities"].as_array().into_iter().flatten() {
             for c in e["components"].as_array().into_iter().flatten() {
                 if c["type"] == "UnitRootComponent" {
@@ -1164,6 +1197,8 @@ impl ActorSet {
                     need(root_rotation.is_none(), "one UnitRootComponent")?;
                     root_rotation = Some([f("x")?, f("y")?, f("z")?, f("w")?]);
                     do_not_inherit = Some(c["doNotInheritRotation"].as_bool().ok_or_else(|| bad("doNotInheritRotation"))?);
+                    let root = e["components"].as_array().and_then(|all| d2r_assets::actor::Placement::of(all));
+                    root_scale = root.map_or([1.; 3], |root| root.scale);
                 }
             }
         }
@@ -1171,7 +1206,11 @@ impl ActorSet {
         // Source-selected branch (wiki Technical/Unit root rotation and missile heading):
         // doNotInheritRotation=false derives orientation from the unit heading only; the
         // stored override quaternion is used only when the flag is set.
-        let do_not_inherit_rotation = do_not_inherit.unwrap_or(false);
+        // Models that take only the unit's position never turn with it, and its root scale does not reach them.
+        let only_position = !definition.models.is_empty()
+            && definition.models.iter().all(|m| m.placement.as_ref().is_some_and(|p| p.only_position));
+        let rotation_override = if only_position { [0., 0., 0., 1.] } else { rotation_override };
+        let do_not_inherit_rotation = only_position || do_not_inherit.unwrap_or(false);
         let root_rotation = if do_not_inherit_rotation { rotation_override } else { [0., 0., 0., 1.] };
         let skeleton_bytes = source.read(&definition.skeleton)?;
         let mut skeleton = d2r_assets::skeleton::read_skeleton(&mut Reader::new(skeleton_bytes.bytes())?)?;
@@ -1233,6 +1272,10 @@ impl ActorSet {
         let effects_only = !definition.models.is_empty()
             && definition.models.iter().all(|model| model.visible_layers == 0x4000_0000)
             && std::env::var("D2R_EFFECTS_ONLY_ACTORS").map_or(true, |v| v.trim() != "0");
+        // Or no model at all: ESR's Storm Obelisk is only its ball of lightning.
+        let only_an_effect = definition.models.is_empty() && root["entities"].as_array().into_iter().flatten()
+            .flat_map(|e| e["components"].as_array().into_iter().flatten())
+            .any(|c| c["type"] == "VfxDefinitionComponent" && c["filename"].as_str().is_some_and(|file| !file.is_empty()));
         let effects_preview = preview && definition.models.iter().all(|model| model.visible_layers == 0x4000_0000);
         let objfx_entities: std::collections::BTreeSet<&str> = if preview || effects_only || objfx_context_on() {
             root["entities"].as_array().into_iter().flatten()
@@ -1258,6 +1301,8 @@ impl ActorSet {
             Default::default()
         };
         let mut material_groups = Vec::new();
+        // The skin matrices of moved parts follow those of the bones, so such an actor gets no further bones.
+        let moves_parts = definition.models.iter().any(|m| m.placement.is_some());
         let mut embedded_bones: Vec<d2r_animation::Bone> = Vec::new();
         for component in &definition.models {
             let original = diagnostic_lod_path(&component.logical_filename, lod)?;
@@ -1286,6 +1331,7 @@ impl ActorSet {
             };
             let mut reader = Reader::new(asset.bytes())?;
             let model = read_model_of(&path, &mut reader)?;
+            let placement = component.placement.as_ref().map(|p| placement_matrix(p, only_position.then_some(root_scale))).transpose()?;
             if component.part == "rarm" {
                 let variant_or_path = if component.variant.is_empty() {
                     path.as_str()
@@ -1327,14 +1373,14 @@ impl ActorSet {
                 } else {
                     None
                 };
-                if let Some(bone) = rigid {
-                    let vertices = m.vertices.iter().map(|v| (v.position, v.normal, [bone as u32, 0, 0, 0], [1., 0., 0., 0.])).collect();
+                if let Some(bone) = rigid.map(|bone| place(&mut skeleton, vec![bone as u32], placement)[0]) {
+                    let vertices = m.vertices.iter().map(|v| (v.position, v.normal, [bone, 0, 0, 0], [1., 0., 0., 0.])).collect();
                     parts.push(PartMesh { entity: component.entity.clone(), part: component.part.clone(), model: component.logical_filename.clone(), mesh: m.name.clone(), vertices });
                 }
                 if ((!visible && (!component.part.is_empty() || effects_preview || effects_only))
                     || objfx_context
                     || (!component.part.is_empty() && s1_parts.contains(&component.part))) && m.skinned {
-                    if let Ok(palette) = bone_palette(m, &skeleton) {
+                    if let Ok(palette) = bone_palette(m, &skeleton).map(|palette| place(&mut skeleton, palette, placement)) {
                         let mut vertices = Vec::with_capacity(m.vertices.len());
                         for v in &m.vertices {
                             let mut skin = [0u32; 4];
@@ -1357,12 +1403,17 @@ impl ActorSet {
                     mesh_receipts.last_mut().unwrap()["admitted_layer_withheld"] = json!("not skinned");
                     continue;
                 }
-                need(m.skinned, "drawn actor mesh is skinned")?;
+                let hung;
+                let (m, rigid) = if m.skinned { (m, None) } else {
+                    let scale = m.scale_not_in_rows()?;
+                    hung = m.hung_on(&rigid_bone(scale).name)?;
+                    (&hung, Some(scale))
+                };
                 let embedded_bones_on = std::env::var_os("D2R_ACTOR_EMBEDDED_BONE").map_or(true, |v| v != "0");
                 let palette = match bone_palette(m, &skeleton) {
-                    Ok(palette) => palette,
-                    Err(e) if preview || embedded_bones_on || connected_ghost_materials => {
-                        let bone = match embedded_preview_bone(&mut reader, mesh_index, m, &loaded) {
+                    Ok(palette) => place(&mut skeleton, palette, placement),
+                    Err(e) if rigid.is_some() || preview || embedded_bones_on || connected_ghost_materials => {
+                        let bone = match rigid.map_or_else(|| embedded_preview_bone(&mut reader, mesh_index, m, &loaded), |scale| Ok(rigid_bone(scale))) {
                             Ok(bone) => bone,
                             Err(why) if only_admitted => {
                                 mesh_receipts.last_mut().unwrap()["admitted_layer_withheld"] = json!(format!("{e}; {why}"));
@@ -1371,12 +1422,17 @@ impl ActorSet {
                             Err(why) => return Err(bad(format!("{path} {}: {e}; {why}", m.name))),
                         };
                         mesh_receipts.last_mut().unwrap()["embedded_rigid_bone"] = json!(&bone.name);
-                        let slot = embedded_bones.iter().position(|bound| bound.name == bone.name).unwrap_or_else(|| {
-                            let slot = embedded_bones.len();
-                            embedded_bones.push(bone);
-                            slot
-                        });
-                        vec![(skeleton.bones.len() + slot) as u32]
+                        if moves_parts {
+                            // The bone has no track, so its skin matrix never changes.
+                            let still = d2r_animation::multiply(&bone.inverse, &d2r_animation::compose(&bone.local)?);
+                            vec![skeleton.moved_slot(None, placement.map_or(still, |part| d2r_animation::multiply(&still, &part)))]
+                        } else {
+                            let slot = embedded_bones.iter().position(|bound| bound.name == bone.name).unwrap_or_else(|| {
+                                embedded_bones.push(bone);
+                                embedded_bones.len() - 1
+                            });
+                            vec![(skeleton.bones.len() + slot) as u32]
+                        }
                     }
                     Err(e) if only_admitted => {
                         mesh_receipts.last_mut().unwrap()["admitted_layer_withheld"] = json!(e.to_string());
@@ -1651,7 +1707,7 @@ impl ActorSet {
             emissive::Animation::read(&timelines, &material_groups)
         } else { emissive::Animation::default() };
         skeleton.bones.extend(embedded_bones);
-        need(!meshes.is_empty() || (effects_preview || effects_only) && !parts.is_empty(), "actor variant selects visible meshes or posed effect contexts")?;
+        need(!meshes.is_empty() || (effects_preview || effects_only) && !parts.is_empty() || only_an_effect, "actor variant selects visible meshes or posed effect contexts")?;
         // Reflectance volumes of the hair materials (installed storage when the source lacks them).
         let mut reflectance: Vec<(String, std::sync::Arc<[u8]>, &'static str)> = vec![];
         for g in hair.iter().flat_map(|m| m.groups.iter()) {
@@ -1888,6 +1944,10 @@ impl ActorSet {
     }
     pub fn bone_names(&self) -> Vec<&str> {
         self.skeleton.bones.iter().map(|b| b.name.as_str()).collect()
+    }
+    /// How far a vertex the shader decodes from its row lies from the same vertex of the model.
+    pub fn raw_decode_error(&self) -> f32 {
+        self.decode_err
     }
     pub fn embedded_rigid_bones(&self) -> impl Iterator<Item = &str> {
         self.mesh_receipts.iter().filter_map(|r| r["embedded_rigid_bone"].as_str())

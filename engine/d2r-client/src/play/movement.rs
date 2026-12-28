@@ -446,6 +446,8 @@ fn npc_walk_no_end_sync_on() -> bool {
 /// The longest blend onto the server after a beyond-tolerance verify
 /// (HOST POLICY: short enough that the hero is never drawn far from the server for long).
 const SYNC_BLEND_MAX_MS: u64 = 500;
+/// From farther away the hero did not run, he was moved: he is drawn there at once (HOST POLICY).
+const LED_BACK_SUBTILES: f32 = 40.;
 
 /// After the predicted arrival: how long a request waits for a first confirmation before the resync (HOST POLICY).
 pub const RESYNC_GRACE_MS: u64 = 1_500;
@@ -3252,6 +3254,7 @@ impl MovementLane {
             } else if verify && self.anchor.is_some_and(|(a, _)| a != point(p)) {
                 // a 0x95 the sync rebases, also at the point a kept 0x95 already recorded
                 let prev_confirmed = self.confirmed.map(|(c, _)| c);
+                let drawn = self.stride_position(now);
                 self.confirmed = Some((p, now));
                 self.anchor = Some((point(p), now));
                 self.drift = None;
@@ -3270,6 +3273,14 @@ impl MovementLane {
                 }
                 if self.request.is_none() {
                     self.try_resume_halted_move(p, now, None, Some(point(p)), true);
+                } else if let Some(drawn) = drawn.filter(|_| self.sync_blend && self.drift_correct && self.predict) {
+                    // A blow stopped the hero on the server while the drawn one ran on: he is led back like after a 0x96.
+                    let offset = [drawn[0] - f32::from(p.x), drawn[1] - f32::from(p.y)];
+                    let distance = offset[0].hypot(offset[1]);
+                    let ms = ((distance / DRIFT_BLEND_SPEED * 1000.) as u64).clamp(DRIFT_BLEND_MIN_MS, SYNC_BLEND_MAX_MS);
+                    self.drift = self.anchor.filter(|_| distance <= LED_BACK_SUBTILES).map(|anchor| Drift {
+                        offset, ms, visual_offset: offset, visual_ms: ms, anchor, finish: None,
+                    });
                 }
             } else {
                 self.rebase(p, now);
@@ -5293,6 +5304,30 @@ pub mod tests {
         assert_eq!(l.predicted(600), Some([5020., 5000.]));
         assert_eq!(l.syncs_sent, 2);
         assert_eq!(MoveCommand::UpdatePlayerPos(start).encode(), [0x5F, 0x88, 0x13, 0x88, 0x13]);
+    }
+
+    /// At 300 ms a blow stops the hero on the server while the drawn one runs on: he comes back without a jump.
+    #[test]
+    fn a_running_hero_is_led_back_to_where_a_blow_stopped_him() {
+        let start = at(5000, 5000);
+        let vitals = |p: Position| WorldEvent::Vitals { life: 50, mana: 0, stamina: 0, position: p };
+        let behind = |back: u16| {
+            let mut l = MovementLane { sync_blend: true, drift_correct: true, classic_sync: false, ..lane() };
+            verify(&mut l, start, 0);
+            l.request_move(at(5100, 5000), true, Some(ME), Some(start), 0).unwrap();
+            let drawn = l.predicted(2500).unwrap();
+            let server = at(drawn[0].round() as u16 - back, 5000);
+            l.observe(&vitals(server), Some(server), Some(ME), 2500);
+            (l, drawn, server)
+        };
+        let (l, drawn, server) = behind(14);
+        assert_eq!(l.predicted(2500), Some(drawn), "no jump");
+        let steps: Vec<f32> = (0..=40).map(|i| l.predicted(2500 + i * 16).unwrap()[0]).collect();
+        assert!(steps.windows(2).all(|w| (w[1] - w[0]).abs() < 1.), "{steps:?}");
+        let expected = f32::from(server.x) + 0.64 * l.motion(true, true).unwrap().subtiles_per_second;
+        assert!((steps[40] - expected).abs() < 1., "he runs on from the server's place: {} against {expected}", steps[40]);
+        let (l, _, server) = behind(45);
+        assert_eq!(l.predicted(2500), Some(point(server)), "a hero who was moved is there at once");
     }
 
     /// In strict reporting mode, a disagreeing 0x96 reports the drawn point again without moving the hero.

@@ -103,6 +103,14 @@ impl ModConfig {
         self.get(path)?.as_bool()
     }
 
+    /// Sets `enabled = true` in the table of a builtin.
+    pub(crate) fn enable(&mut self, builtin: &str) {
+        let table = self.0.entry(builtin.to_owned()).or_insert_with(|| toml::Value::Table(Default::default()));
+        if let Some(table) = table.as_table_mut() {
+            table.insert("enabled".into(), true.into());
+        }
+    }
+
     pub fn get_i64(&self, path: &str) -> Option<i64> {
         self.get(path)?.as_integer()
     }
@@ -321,8 +329,10 @@ impl ModManifest {
     /// Reads and parses a `mod.toml` file from disk.
     pub fn load_from_file(path: &Path) -> ModResult<Self> {
         let raw = std::fs::read_to_string(path)?;
-        let manifest = Self::parse_toml(&raw)?;
-        crate::custom_table::check(path.parent().unwrap_or(Path::new(".")), &manifest.tables)?;
+        let mut manifest = Self::parse_toml(&raw)?;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        crate::custom_table::check(dir, &manifest.tables)?;
+        crate::hero_models::show_to_others(&mut manifest, dir);
         Ok(manifest)
     }
 

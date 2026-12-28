@@ -37,13 +37,13 @@ fn carried(loot: &mut Loot, client: usize) -> Vec<SavedItem> {
 
 // Check the returned bytes and a fresh placement, including the socket children.
 fn rejoin(loot: &mut Loot, client: usize, save: &D2rSave, expected: &[SavedItem]) {
-    let before = live_items(load(save, &Tables).unwrap().player);
+    let before = live_items(load(save, &Tables).unwrap().player.to_vec());
     let items = carried(loot, client);
     assert_eq!(items, expected);
     let bytes = write_native(save, &before, &live_items(items), 0, &Tables).unwrap();
     let parsed = D2rSave::parse_native(&bytes, &Tables).unwrap();
     let loaded = load(&parsed, &Tables).unwrap();
-    assert_eq!(loaded.player, expected);
+    assert_eq!(*loaded.player, expected);
     let mut fresh = Loot::new(Arc::clone(&loot.data), 93);
     loaded.restore_player(&mut fresh, 0, 0, 1).unwrap();
     assert_eq!(carried(&mut fresh, 0), expected);

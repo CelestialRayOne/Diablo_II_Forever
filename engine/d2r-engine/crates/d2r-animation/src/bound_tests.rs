@@ -93,6 +93,7 @@ fn skeleton(names: &[&str], parents: &[i32]) -> Skeleton {
     let mut rng = Lcg(7);
     Skeleton {
         name: "test".into(),
+        moved: vec![],
         bones: names
             .iter()
             .zip(parents)
@@ -313,4 +314,17 @@ fn build_from_locals_clears_world_and_skin_on_a_late_error() {
     pose.local = vec![identity(); 3];
     pose.build_from_locals(&s).unwrap();
     assert!(pose.world.len() == 3 && pose.skin.len() == 3);
+}
+
+#[test]
+fn a_moved_part_follows_the_bone_and_leaves_the_bones_alone() {
+    let mut s = skeleton(&BONES, &PARENTS);
+    let a = clip(61, &BONES);
+    let plain = pose_original(&s, &a, 0.4).unwrap();
+    let part = [2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 2., 0., -0.5, 2., -0.4, 1.];
+    let slots = [s.moved_slot(Some(2), part), s.moved_slot(None, part), s.moved_slot(Some(2), part)];
+    assert_eq!(slots, [BONES.len() as u32, BONES.len() as u32 + 1, BONES.len() as u32], "one entry for each bone and part");
+    let moved = pose_original(&s, &a, 0.4).unwrap();
+    assert!(same(&moved.world, &plain.world) && same(&moved.skin[..BONES.len()], &plain.skin));
+    assert!(same(&moved.skin[BONES.len()..], &[multiply(&plain.skin[2], &part), part]));
 }

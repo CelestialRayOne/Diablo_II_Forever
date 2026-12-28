@@ -711,7 +711,7 @@ mod tests {
         plugin.on_net_message(&mut ctx, 1, 7, &hello(PROTOCOL, "1.0.0")).unwrap();
         assert!(sent.0.lock().unwrap().is_empty());
 
-        let bad = "id = 'pages'\nname = 'P'\n[config.player-pages]\nenabled = true\n[[config.player-pages.pages]]\npage_id = 22\ncols = 8\nrows = 4";
+        let bad = "id = 'pages'\nname = 'P'\n[config.player-pages]\nenabled = true\n[[config.player-pages.pages]]\npage_id = 4\ncols = 8\nrows = 4";
         let (mut plugin, mut ctx, _) = enabled_plugin(bad);
         assert!(plugin.on_enable(&mut ctx).is_err());
     }
