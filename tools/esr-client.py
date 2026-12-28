@@ -111,9 +111,9 @@ def play_menu(client):
             if down: post(down,1 if what=="click" else 2,at); stay(0.12); post(down+1,0,at); stay(0.1)
         elif what=="wheel":
             sx,sy=win32gui.ClientToScreen(h,(w//2,hh//2)); post(0x20A,win32api.MAKELONG(0,int(arg)*120),win32api.MAKELONG(sx,sy))
-        elif what=="key": post(0x100,KEYS[arg],1); time.sleep(0.05); post(0x101,KEYS[arg],0xC0000001-(1<<32))
-        elif what=="type":
-            for c in arg: post(0x102,ord(c),1); time.sleep(0.03)
+        elif what in("key","type"):
+            for key in [KEYS[arg]] if arg in KEYS else [win32api.VkKeyScan(c)&0xFF for c in arg]:
+                post(0x100,key,1); time.sleep(0.05); post(0x101,key,0xC0000001-(1<<32))
         elif what=="shot": n+=1; shot(h,frames/f"{n:02}-{arg}-ui.png"); say("shot",arg)
         else: sys.exit(f"unknown step: {line}")
 CLIENT=exe("d2r-client","d2r-client")
