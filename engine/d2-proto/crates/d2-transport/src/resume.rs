@@ -1,4 +1,4 @@
-//! A byte stream that outlives its TCP connection. Both ends keep what the other has not acknowledged; a new
+//! A byte stream that outlives its connection, TCP or QUIC. Both ends keep what the other has not acknowledged; a new
 //! connection carries on at the first byte the other end is missing, so nothing arrives twice or not at all.
 //!
 //! Each frame is `length u16, acknowledged u32` (little endian) and that many bytes. Length 0 only acknowledges;
@@ -10,12 +10,14 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::PeerStream;
 
 const HEAD: usize = 6;
 const END: u16 = u16::MAX;
@@ -45,7 +47,7 @@ pub enum DialError {
 }
 
 /// Opens and authenticates a new connection: takes the count of bytes received so far and returns the other end's.
-pub type Dial = Arc<dyn Fn(u64) -> Result<(TcpStream, u64), DialError> + Send + Sync>;
+pub type Dial = Arc<dyn Fn(u64) -> Result<(PeerStream, u64), DialError> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkState {
@@ -107,7 +109,7 @@ enum Finish {
 }
 
 struct State {
-    raw: Option<TcpStream>,
+    raw: Option<PeerStream>,
     addresses: (SocketAddr, SocketAddr),
     nonblocking: bool,
     read_timeout: Option<Duration>,
@@ -128,7 +130,7 @@ struct State {
     ended: bool,
     last_sent: Instant,
     dial: Option<Dial>,
-    dialling: Option<Receiver<Option<(TcpStream, u64)>>>,
+    dialling: Option<Receiver<Option<(PeerStream, u64)>>>,
 }
 
 struct Link {
@@ -142,6 +144,7 @@ struct Link {
     abandoned: Arc<AtomicBool>,
     /// The other end may come back for the rest after the last owner is gone.
     worth_keeping: AtomicBool,
+    over_quic: bool,
 }
 
 fn temporary(error: &io::Error) -> bool {
@@ -235,11 +238,14 @@ impl State {
         let Some(raw) = &mut self.raw else { return };
         let mut chunk = [0; 16 * 1024];
         let read = match wait {
-            None => raw.read(&mut chunk),
+            None => match raw {
+                PeerStream::Tcp(raw) => raw.read(&mut chunk),
+                raw => raw.read(&mut chunk),
+            },
             Some(wait) => (|| {
                 raw.set_nonblocking(false)?;
                 raw.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
-                let read = crate::read_waiting(raw, &mut chunk);
+                let read = raw.read(&mut chunk);
                 raw.set_nonblocking(true)?;
                 read
             })(),
@@ -282,7 +288,7 @@ impl State {
     }
 
     /// Continues over `raw`, whose other end has received `count` bytes. False when that cannot be.
-    fn attach(&mut self, raw: TcpStream, count: u64, watch: &LinkWatch) -> bool {
+    fn attach(&mut self, raw: PeerStream, count: u64, watch: &LinkWatch) -> bool {
         self.lose(watch);
         let end = self.data_end() + u64::from(self.finish == Finish::Wanted);
         if count < self.base || count > end || raw.set_nonblocking(true).is_err() {
@@ -356,7 +362,7 @@ impl State {
 }
 
 /// Dials until somebody has the stream, says it is gone, or the time is up.
-fn search(dial: &Dial, received: u64, abandoned: &AtomicBool) -> Option<(TcpStream, u64)> {
+fn search(dial: &Dial, received: u64, abandoned: &AtomicBool) -> Option<(PeerStream, u64)> {
     let until = Instant::now() + SEARCH_FOR;
     let mut pause = Duration::from_millis(250);
     while !abandoned.load(Ordering::Acquire) && Instant::now() < until {
@@ -384,7 +390,9 @@ pub struct Keeper {
 
 impl ResumableStream {
     /// Frames `raw`, which both ends must do at the same byte. With `dial` this end replaces a dead connection.
-    pub fn new(raw: TcpStream, dial: Option<Dial>) -> io::Result<Self> {
+    pub fn new(raw: impl Into<PeerStream>, dial: Option<Dial>) -> io::Result<Self> {
+        let raw = raw.into();
+        let over_quic = raw.is_quic();
         let addresses = (raw.local_addr()?, raw.peer_addr()?);
         raw.set_nonblocking(true)?;
         raw.set_nodelay(true)?;
@@ -416,6 +424,7 @@ impl ResumableStream {
             writers: AtomicUsize::new(0),
             abandoned: Arc::default(),
             worth_keeping: AtomicBool::new(false),
+            over_quic,
         };
         Ok(Self { link: Arc::new(link) })
     }
@@ -431,6 +440,10 @@ impl ResumableStream {
     /// From here on the stream has something its other end must not lose, such as a character.
     pub fn keep_for_return(&self) {
         self.link.worth_keeping.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn over_quic(&self) -> bool {
+        self.link.over_quic
     }
 
     pub(crate) fn local_addr(&self) -> SocketAddr {
@@ -462,7 +475,7 @@ impl ResumableStream {
         self.link.lock().finish(&self.link.watch);
     }
 
-    /// Drops the TCP connection as a broken line would.
+    /// Drops the connection as a broken line would.
     pub fn cut(&self) {
         self.link.lock().lose(&self.link.watch);
     }
@@ -581,8 +594,8 @@ impl Keeper {
     }
 
     /// Continues over `raw`; `count` is what its other end has received. Refuses a count that cannot be.
-    pub fn attach(&self, raw: TcpStream, count: u64) -> bool {
-        let attached = self.link.lock().attach(raw, count, &self.link.watch);
+    pub fn attach(&self, raw: impl Into<PeerStream>, count: u64) -> bool {
+        let attached = self.link.lock().attach(raw.into(), count, &self.link.watch);
         if attached {
             self.link.watch.0.returns.fetch_add(1, Ordering::AcqRel);
         }
@@ -650,7 +663,7 @@ impl Write for ResumableStream {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::sync::Mutex as StdMutex;
 
     use super::*;
@@ -669,7 +682,7 @@ mod tests {
         let dial: Dial = Arc::new(move |received| {
             let (near, far) = pair();
             let theirs = keeper.detach();
-            if keeper.attach(far, received) { Ok((near, theirs)) } else { Err(DialError::Gone) }
+            if keeper.attach(far, received) { Ok((near.into(), theirs)) } else { Err(DialError::Gone) }
         });
         let client = ResumableStream::new(near, Some(dial)).unwrap();
         for stream in [&client, &server] {

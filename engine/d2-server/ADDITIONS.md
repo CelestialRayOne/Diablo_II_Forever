@@ -342,6 +342,17 @@ even if the failed connection created the game. In that case the game ends when 
 leaves. Keep the last complete, validated save if a return is interrupted. A control-channel
 `save` event reports a queued return and cannot confirm that the client stored it.
 
+The original host takes any valid save, so a player could give an item away, pull the plug and come
+back with the save from before. Here the host remembers fingerprints of the native saves each hero
+brought and got during the game. Who brings an older one continues with the newest state, with a
+shared stash both files together, also when the line broke before that state was sent. A save the host
+has not seen is accepted as before. Neither the name nor the address of a player matters for this.
+
+With the D2RLoader data profile a player whose connection dies returns to the running session, over TCP,
+TLS and QUIC alike. Only a secret that both ends agreed on at the join leads back; it never crosses the
+line again, and over TLS and QUIC its proof holds for that one connection alone. A return needs no new
+login proof and no join ticket. A new login of the same account replaces a session only when its line is dead.
+
 ## Native Warlock
 
 The server handles demon summons and commands, Blood Oath damage sharing, Levitation Mastery

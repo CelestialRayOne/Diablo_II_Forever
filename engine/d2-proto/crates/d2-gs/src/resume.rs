@@ -1,6 +1,7 @@
 //! Coming back to a game over a new connection. When the session begins both ends agree on a secret (X25519, so a
 //! listener on the line learns nothing) that never crosses the line again. The end that returns names the session and
-//! proves the secret over a challenge of the other end, which proves it in turn.
+//! proves the secret over a challenge of the other end, which proves it in turn. Inside TLS or QUIC both proofs also
+//! cover the channel binding, so nobody can sit between two encrypted lines and pass them on.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -19,7 +20,7 @@ use crate::d2r::Profile;
 const ACCEPTED: u8 = 1;
 const UNKNOWN: u8 = 0;
 /// How long one attempt to return may take.
-const DIAL: Duration = Duration::from_secs(4);
+pub const DIAL: Duration = Duration::from_secs(4);
 /// How long a session whose owner is done waits for the player to fetch the rest: the last save above all.
 const KEEP_REST: Duration = Duration::from_secs(600);
 /// Streams without an owner that are kept at once, and the bytes they may hold together.
@@ -60,9 +61,10 @@ impl Secret {
         Ok(Self { id, key: mac.finalize().into_bytes().into() })
     }
 
-    fn proof(&self, role: &[u8], nonces: &[[u8; 16]; 2], received: u64) -> Hmac<Sha256> {
+    fn proof(&self, role: &[u8], nonces: &[[u8; 16]; 2], received: u64, binding: &[u8]) -> Hmac<Sha256> {
         Hmac::<Sha256>::new_from_slice(&self.key).expect("any key length")
             .chain_update(role).chain_update(nonces[0]).chain_update(nonces[1]).chain_update(received.to_le_bytes())
+            .chain_update(binding)
     }
 
     /// The server's half, after it accepted the profile.
@@ -86,14 +88,21 @@ impl Secret {
     }
 }
 
-/// The client's side of one attempt, after the server's hello.
-fn come_back(stream: &mut (impl Read + Write), secret: &Secret, profile: Profile, received: u64) -> Result<u64, DialError> {
+/// The client's side of one attempt, after the server's hello. `binding` is the channel binding of an encrypted line,
+/// and empty on plain TCP. Returns how much the server has received.
+pub fn come_back(
+    stream: &mut (impl Read + Write),
+    secret: &Secret,
+    profile: Profile,
+    binding: &[u8],
+    received: u64,
+) -> Result<u64, DialError> {
     let retry = DialError::Retry;
     let block = profile.come_back(&crate::d2r::receive(stream).map_err(retry)?).map_err(retry)?;
     let mine = random().map_err(retry)?;
     stream.write_all(&[&block[..], &secret.id, &mine].concat()).map_err(retry)?;
     let nonces = [mine, receive(stream).map_err(retry)?];
-    let proof = secret.proof(b"client", &nonces, received).finalize().into_bytes();
+    let proof = secret.proof(b"client", &nonces, received, binding).finalize().into_bytes();
     stream.write_all(&received.to_le_bytes()).map_err(retry)?;
     stream.write_all(&proof).map_err(retry)?;
     if receive::<1>(stream).map_err(retry)? != [ACCEPTED] {
@@ -102,7 +111,7 @@ fn come_back(stream: &mut (impl Read + Write), secret: &Secret, profile: Profile
     let theirs = u64::from_le_bytes(receive(stream).map_err(retry)?);
     let proof = receive::<32>(stream).map_err(retry)?;
     // Somebody else at the server's address: the real one may answer the next time.
-    secret.proof(b"server", &nonces, theirs).verify_slice(&proof)
+    secret.proof(b"server", &nonces, theirs, binding).verify_slice(&proof)
         .map_err(|_| retry(refused("the server did not prove the session")))?;
     Ok(theirs)
 }
@@ -112,17 +121,31 @@ pub fn client_stream(raw: TcpStream, address: SocketAddr, secret: Secret, profil
     let dial: Dial = Arc::new(move |received| {
         let mut raw = TcpStream::connect_timeout(&address, DIAL).map_err(DialError::Retry)?;
         raw.set_read_timeout(Some(DIAL)).and_then(|()| raw.set_write_timeout(Some(DIAL))).map_err(DialError::Retry)?;
-        let theirs = come_back(&mut raw, &secret, profile, received)?;
-        Ok((raw, theirs))
+        let theirs = come_back(&mut raw, &secret, profile, &[], received)?;
+        Ok((raw.into(), theirs))
     });
+    client_stream_over(raw, dial)
+}
+
+/// [`client_stream`] for any line; `dial` opens a new one and calls [`come_back`] on it.
+pub fn client_stream_over(raw: impl Into<PeerStream>, dial: Dial) -> io::Result<PeerStream> {
     ResumableStream::new(raw, Some(dial)).map(PeerStream::Resumable)
 }
 
 struct Entry {
     secret: Secret,
     keeper: Keeper,
+    /// Where the player is; a line may end at a local bridge.
+    address: IpAddr,
     /// When the owner was first seen gone.
     alone: Option<Instant>,
+}
+
+/// A player who proved a session, before the new line takes over.
+pub struct Returning {
+    id: [u8; 16],
+    keeper: Keeper,
+    received: u64,
 }
 
 /// The sessions of one listener that a player may return to.
@@ -138,15 +161,16 @@ impl Sessions {
     }
 
     /// The server's stream of a session that may be returned to.
-    pub fn keep(&self, raw: TcpStream, secret: Secret) -> io::Result<PeerStream> {
+    pub fn keep(&self, raw: impl Into<PeerStream>, address: IpAddr, secret: Secret) -> io::Result<PeerStream> {
         let stream = ResumableStream::new(raw, None)?;
-        self.lock().insert(secret.id, Entry { secret, keeper: stream.keeper(), alone: None });
+        self.lock().insert(secret.id, Entry { secret, keeper: stream.keeper(), address, alone: None });
         Ok(PeerStream::Resumable(stream))
     }
 
-    /// Serves a returning player up to the point where the session goes on. `stream` is `raw` with the caller's
-    /// deadline. An unknown name is answered only after its proof, so that names cannot be tried out.
-    pub fn give_back(&self, stream: &mut (impl Read + Write), raw: impl FnOnce() -> io::Result<TcpStream>) -> io::Result<()> {
+    /// Serves a returning player up to the point where the session goes on with [`Self::attach`]. `binding` is the
+    /// channel binding of an encrypted line. An unknown name is answered only after its proof, so that names cannot be
+    /// tried out.
+    pub fn recognise(&self, stream: &mut (impl Read + Write), binding: &[u8]) -> io::Result<Returning> {
         let (id, theirs) = (receive::<16>(stream)?, receive::<16>(stream)?);
         let nonces = [theirs, random()?];
         stream.write_all(&nonces[1])?;
@@ -154,7 +178,7 @@ impl Sessions {
         let received = u64::from_le_bytes(receive(stream)?);
         let proof = receive::<32>(stream)?;
         let known = self.lock().get(&id).map(|entry| (entry.secret.clone(), entry.keeper.clone()));
-        let Some((secret, keeper)) = known.filter(|(secret, _)| secret.proof(b"client", &nonces, received).verify_slice(&proof).is_ok()) else {
+        let Some((secret, keeper)) = known.filter(|(secret, _)| secret.proof(b"client", &nonces, received, binding).verify_slice(&proof).is_ok()) else {
             stream.write_all(&[UNKNOWN])?;
             stream.flush()?;
             return Err(refused("no such session"));
@@ -163,9 +187,20 @@ impl Sessions {
         let mine = keeper.detach();
         stream.write_all(&[ACCEPTED])?;
         stream.write_all(&mine.to_le_bytes())?;
-        stream.write_all(&secret.proof(b"server", &nonces, mine).finalize().into_bytes())?;
+        stream.write_all(&secret.proof(b"server", &nonces, mine, binding).finalize().into_bytes())?;
         stream.flush()?;
-        if keeper.attach(raw()?, received) { Ok(()) } else { Err(refused("impossible session position")) }
+        Ok(Returning { id, keeper, received })
+    }
+
+    /// The session goes on over `raw`, whose player is at `address`.
+    pub fn attach(&self, returning: Returning, raw: impl Into<PeerStream>, address: IpAddr) -> io::Result<()> {
+        if !returning.keeper.attach(raw, returning.received) {
+            return Err(refused("impossible session position"));
+        }
+        if let Some(entry) = self.lock().get_mut(&returning.id) {
+            entry.address = address;
+        }
+        Ok(())
     }
 
     /// Delivers what sessions without an owner still hold, and forgets those that are done. Call it often.
@@ -190,7 +225,7 @@ impl Sessions {
             !entry.keeper.deliver() && now < alone + KEEP_REST
         });
         let rests = entries.iter().filter_map(|(id, entry)| {
-            Some(Rest { alone: entry.alone?, id: *id, address: entry.keeper.peer_addr().ip(), bytes: entry.keeper.kept_bytes() })
+            Some(Rest { alone: entry.alone?, id: *id, address: entry.address, bytes: entry.keeper.kept_bytes() })
         });
         for id in surplus(rests.collect(), MAX_RESTS, MAX_REST_BYTES) {
             entries.remove(&id);
@@ -247,6 +282,8 @@ mod tests {
 
     const PROFILE: Profile = Profile::for_data_profile(95032, ALL_CAPABILITIES, DataProfile::D2rLoader);
 
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
     /// A listener that serves sessions and hands their streams out.
     fn listen() -> (SocketAddr, Arc<Sessions>, std::sync::mpsc::Receiver<PeerStream>, Arc<AtomicBool>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -263,10 +300,10 @@ mod tests {
                 }
                 raw.set_read_timeout(Some(DIAL)).unwrap();
                 match negotiate_server_opening(&mut raw, PROFILE, &ModManifest::default()) {
-                    Ok(Opening::Kept(secret)) => send.send(kept.keep(raw, secret).unwrap()).unwrap(),
+                    Ok(Opening::Kept(secret)) => send.send(kept.keep(raw, HERE, secret).unwrap()).unwrap(),
                     Ok(Opening::Return) => {
                         let again = raw.try_clone().unwrap();
-                        let _ = kept.give_back(&mut raw, || Ok(again));
+                        let _ = kept.recognise(&mut raw, &[]).and_then(|player| kept.attach(player, again, HERE));
                     }
                     Ok(Opening::Plain) => panic!("a plain session"),
                     Err(_) => {}
@@ -303,10 +340,10 @@ mod tests {
         // Knowing the name is not enough, and the attempt leaves the player's connection alone.
         let thief = Secret { id: secret.id, key: [7; 32] };
         let mut raw = TcpStream::connect(address).unwrap();
-        assert!(matches!(come_back(&mut raw, &thief, PROFILE, 6), Err(DialError::Gone)));
+        assert!(matches!(come_back(&mut raw, &thief, PROFILE, &[], 6), Err(DialError::Gone)));
         let stranger = Secret { id: [1; 16], key: secret.key };
         let mut raw = TcpStream::connect(address).unwrap();
-        assert!(matches!(come_back(&mut raw, &stranger, PROFILE, 6), Err(DialError::Gone)));
+        assert!(matches!(come_back(&mut raw, &stranger, PROFILE, &[], 6), Err(DialError::Gone)));
         server.write_all(b"after!").unwrap();
         client.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"after!");
@@ -336,7 +373,7 @@ mod tests {
             }
         }
         let mut tap = Tap(TcpStream::connect(address).unwrap(), Vec::new());
-        come_back(&mut tap, &secret, PROFILE, 0).unwrap();
+        come_back(&mut tap, &secret, PROFILE, &[], 0).unwrap();
         let mut raw = TcpStream::connect(address).unwrap();
         raw.set_read_timeout(Some(DIAL)).unwrap();
         crate::d2r::receive(&mut raw).unwrap();
@@ -356,7 +393,7 @@ mod tests {
         assert_ne!((first.id, first.key), (second.id, second.key));
         let mixed = Secret { id: second.id, key: first.key };
         let mut raw = TcpStream::connect(address).unwrap();
-        assert!(matches!(come_back(&mut raw, &mixed, PROFILE, 0), Err(DialError::Gone)));
+        assert!(matches!(come_back(&mut raw, &mixed, PROFILE, &[], 0), Err(DialError::Gone)));
         // The proof of the right session with another position than the one it was made for.
         let mut raw = TcpStream::connect(address).unwrap();
         raw.set_read_timeout(Some(DIAL)).unwrap();
@@ -364,7 +401,7 @@ mod tests {
         raw.write_all(&[&block[..], &second.id, &[3; 16]].concat()).unwrap();
         let nonces = [[3; 16], receive(&mut raw).unwrap()];
         raw.write_all(&1_u64.to_le_bytes()).unwrap();
-        raw.write_all(&second.proof(b"client", &nonces, 0).finalize().into_bytes()).unwrap();
+        raw.write_all(&second.proof(b"client", &nonces, 0, &[]).finalize().into_bytes()).unwrap();
         assert_eq!(receive::<1>(&mut raw).unwrap(), [UNKNOWN]);
         server.write_all(b"one").unwrap();
         other.write_all(b"two").unwrap();
@@ -376,6 +413,18 @@ mod tests {
     }
 
     #[test]
+    fn a_return_through_the_line_of_somebody_else_fails() {
+        let (address, _sessions, streams, _open) = listen();
+        let (_client, secret) = join(address);
+        let _server = streams.recv().unwrap();
+        // The player proves the session over one encrypted line, and whoever ends it passes everything on.
+        let mut raw = TcpStream::connect(address).unwrap();
+        assert!(matches!(come_back(&mut raw, &secret, PROFILE, &[9; 32], 0), Err(DialError::Gone)));
+        let mut raw = TcpStream::connect(address).unwrap();
+        assert!(come_back(&mut raw, &secret, PROFILE, &[], 0).is_ok());
+    }
+
+    #[test]
     fn a_session_is_kept_only_for_a_time() {
         let (address, sessions, streams, _open) = listen();
         // Without a character there is nothing to come back for.
@@ -384,7 +433,7 @@ mod tests {
         sessions.sweep();
         assert!(!sessions.has_rests());
         let mut raw = TcpStream::connect(address).unwrap();
-        assert!(matches!(come_back(&mut raw, &secret, PROFILE, 0), Err(DialError::Gone)));
+        assert!(matches!(come_back(&mut raw, &secret, PROFILE, &[], 0), Err(DialError::Gone)));
         drop(client);
 
         let mut raw = TcpStream::connect(address).unwrap();
@@ -401,7 +450,7 @@ mod tests {
         sessions.sweep_at(start + KEEP_REST + SWEEP * 2);
         assert!(!sessions.has_rests());
         let mut raw = TcpStream::connect(address).unwrap();
-        assert!(matches!(come_back(&mut raw, &secret, PROFILE, 0), Err(DialError::Gone)));
+        assert!(matches!(come_back(&mut raw, &secret, PROFILE, &[], 0), Err(DialError::Gone)));
     }
 
     #[test]

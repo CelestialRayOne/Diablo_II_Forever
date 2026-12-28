@@ -504,7 +504,7 @@ fn join_over_stream_proves_the_given_binding_and_resumes_a_classic_session() {
         bound = Some(*binding);
         Ok(presentation())
     };
-    let session = join_over_stream(client, fp(9), None, &logon(), wire, None, &[], &mut build).unwrap();
+    let session = join_over_stream(client, fp(9), None, &logon(), wire, None, &[], &mut build, None).unwrap();
     assert_eq!(bound, Some(fp(9)));
     assert_eq!(session.d2r_profile(), None, "a classic base profile reports no native profile");
     assert!(session.is_compressed());
@@ -518,7 +518,7 @@ fn join_over_stream_negotiates_native_proof_and_mods() {
     let node = spawn_node(server, wire, ProofResult::accepted());
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
     let mut build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
-    let session = join_over_stream(client, fp(1), None, &logon(), wire, Some(native()), &[], &mut build).unwrap();
+    let session = join_over_stream(client, fp(1), None, &logon(), wire, Some(native()), &[], &mut build, None).unwrap();
     assert_eq!(session.d2r_profile(), Some(native()));
     assert_eq!(session.mod_manifest(), Some(&ModManifest::default()));
     node.join().unwrap().unwrap();
@@ -531,7 +531,7 @@ fn a_rejected_proof_and_an_expired_login_end_the_join_with_a_clear_error() {
     let node = spawn_node(server, wire, ProofResult::rejected(ProofStatus::EntitlementMissing, "no entitlement"));
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
     let mut build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
-    let error = join_over_stream(client, fp(1), None, &logon(), wire, None, &[], &mut build).err().unwrap();
+    let error = join_over_stream(client, fp(1), None, &logon(), wire, None, &[], &mut build, None).err().unwrap();
     assert!(matches!(&error, ModNegotiationError::Io(e) if e.kind() == ErrorKind::PermissionDenied && e.to_string() == "no entitlement"), "{error:?}");
     assert!(node.join().unwrap().is_err());
 
@@ -541,7 +541,7 @@ fn a_rejected_proof_and_an_expired_login_end_the_join_with_a_clear_error() {
     let mut expired = |_: &ProofChallenge, _: &[u8; 32]| {
         Err(ProofNegotiationError::Io(io::Error::new(ErrorKind::PermissionDenied, d2_gs::d2r::SESSION_EXPIRED_MESSAGE)))
     };
-    let error = join_over_stream(client, fp(1), None, &logon(), wire, None, &[], &mut expired).err().unwrap();
+    let error = join_over_stream(client, fp(1), None, &logon(), wire, None, &[], &mut expired, None).err().unwrap();
     assert!(matches!(&error, ModNegotiationError::Io(e) if e.to_string() == d2_gs::d2r::SESSION_EXPIRED_MESSAGE), "{error:?}");
     assert!(node.join().unwrap().is_err(), "the node sees the client leave, never a presentation");
 }
@@ -554,7 +554,7 @@ fn a_node_that_negotiates_another_base_profile_is_refused() {
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
     let mut build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
     let other = Profile::new(93847, d2_gs::d2r::ALL_CAPABILITIES);
-    let error = join_over_stream(client, fp(1), None, &logon(), wire, Some(other), &[], &mut build).err().unwrap();
+    let error = join_over_stream(client, fp(1), None, &logon(), wire, Some(other), &[], &mut build, None).err().unwrap();
     assert!(matches!(&error, ModNegotiationError::Io(e) if e.kind() == ErrorKind::InvalidData), "{error:?}");
     let _ = node.join();
 }
@@ -582,7 +582,7 @@ fn join_tickets_must_fit_the_preface_before_anything_is_written() {
     server.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
     let mut build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
     let ticket = phase2_ticket(max + 1);
-    let error = join_over_stream(client, fp(1), Some(&ticket), &logon(), wire, None, &[], &mut build).err().unwrap();
+    let error = join_over_stream(client, fp(1), Some(&ticket), &logon(), wire, None, &[], &mut build, None).err().unwrap();
     assert!(matches!(&error, ModNegotiationError::Io(e) if e.kind() == ErrorKind::InvalidInput), "{error:?}");
     assert_eq!(error.to_string(), TicketJoinError::Invalid.to_string());
     assert!(!format!("{error:?}").contains(&format!("{:?}", &ticket[..8])), "the ticket bytes leaked: {error:?}");
@@ -603,7 +603,7 @@ fn a_node_that_closes_the_stream_before_0xed_refuses_the_ticket_clearly() {
         began.set(true);
         Ok(presentation())
     };
-    let error = join_over_stream(client, fp(1), Some(&ticket), &logon(), wire, None, &[], &mut build).err().unwrap();
+    let error = join_over_stream(client, fp(1), Some(&ticket), &logon(), wire, None, &[], &mut build, None).err().unwrap();
     let ModNegotiationError::Io(io_error) = &error else { panic!("{error:?}") };
     assert!(matches!(io_error.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe), "{io_error:?}");
     assert_eq!(ticket_join_error(io_error), Some(TicketJoinError::Refused));
@@ -614,7 +614,7 @@ fn a_node_that_closes_the_stream_before_0xed_refuses_the_ticket_clearly() {
     let (client, server) = PeerStream::test_pair().unwrap();
     drop(server);
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
-    let error = join_over_stream(client, fp(1), None, &logon(), wire, None, &[], &mut build).err().unwrap();
+    let error = join_over_stream(client, fp(1), None, &logon(), wire, None, &[], &mut build, None).err().unwrap();
     assert!(matches!(&error, ModNegotiationError::Io(e) if ticket_join_error(e).is_none()), "{error:?}");
 }
 
@@ -626,7 +626,7 @@ fn a_close_after_the_proof_started_is_not_called_a_ticket_refusal() {
     let node = spawn_node(server, wire, ProofResult::accepted());
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
     let mut lost = |_: &ProofChallenge, _: &[u8; 32]| Err(ProofNegotiationError::Io(io::Error::from(ErrorKind::UnexpectedEof)));
-    let error = join_over_stream(client, fp(1), Some(&ticket), &logon(), wire, None, &[], &mut lost).err().unwrap();
+    let error = join_over_stream(client, fp(1), Some(&ticket), &logon(), wire, None, &[], &mut lost, None).err().unwrap();
     assert!(matches!(&error, ModNegotiationError::Io(e) if e.kind() == ErrorKind::UnexpectedEof && ticket_join_error(e).is_none()), "{error:?}");
     let _ = node.join();
 }
@@ -640,7 +640,7 @@ fn a_stage_b_expired_verdict_keeps_its_proof_reason_even_on_a_ticketed_join() {
         let node = spawn_node(server, wire, ProofResult::rejected(ProofStatus::Expired, "challenge expired"));
         client.set_read_timeout(Some(TIMEOUT)).unwrap();
         let mut build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
-        let error = join_over_stream(client, fp(1), ticketed.then_some(ticket.as_slice()), &logon(), wire, None, &[], &mut build)
+        let error = join_over_stream(client, fp(1), ticketed.then_some(ticket.as_slice()), &logon(), wire, None, &[], &mut build, None)
             .err()
             .unwrap();
         let ModNegotiationError::Io(io_error) = &error else { panic!("{error:?}") };
@@ -679,6 +679,110 @@ fn pure_quic_proof_profile_does_not_require_legacy_tcp_ca() {
     let mut orphan = args(&["--realm-proof-profile", "d2r", "realm"]);
     let orphan_cli = take_startup_flags(&mut orphan).unwrap();
     assert!(orphan_cli.resolve_paths_with(None, None, None).is_err());
+}
+
+/// A game node whose player loses the line once and returns. `accept` brings the next line and its channel binding.
+fn returning_node(mut accept: impl FnMut() -> (PeerStream, [u8; 32]) + Send + 'static, wire: Profile) -> JoinHandle<()> {
+    use d2_gs::{d2r::{Opening, negotiate_server_opening_with_proof}, resume::Sessions};
+    let here = std::net::Ipv4Addr::LOCALHOST.into();
+    let open = move |stream: &mut PeerStream| {
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let challenge = ProofChallenge::new(30, [5; 32]);
+        negotiate_server_opening_with_proof(stream, wire, &challenge, |_| ProofResult::accepted(), &ModManifest::default()).unwrap().0
+    };
+    thread::spawn(move || {
+        let sessions = Sessions::default();
+        let (mut stream, _) = accept();
+        let Opening::Kept(secret) = open(&mut stream) else { panic!("the session cannot be returned to") };
+        let mut kept = sessions.keep(stream, here, secret).unwrap();
+        kept.set_read_timeout(Some(TIMEOUT)).unwrap();
+        kept.write_all(&open_game::GREETING).unwrap();
+        kept.read_exact(&mut [0; 37]).unwrap();
+        finish_join(&mut kept);
+        let PeerStream::Resumable(line) = &kept else { panic!("not resumable") };
+        line.cut();
+        let (mut stream, binding) = accept();
+        assert!(matches!(open(&mut stream), Opening::Return));
+        let player = sessions.recognise(&mut stream, &binding).unwrap();
+        sessions.attach(player, stream, here).unwrap();
+        kept.write_all(&Codebook::default().deflate_frame(&[0x04]).unwrap()).unwrap();
+        let mut leave = [0; 1];
+        kept.read_exact(&mut leave).unwrap();
+        assert_eq!(leave, [0x69]);
+    })
+}
+
+/// The client's side: the frame sent after the return arrives, and the leave gets through.
+fn play_over_the_break(mut session: Session, node: JoinHandle<()>) {
+    let mut raw = Vec::new();
+    let until = std::time::Instant::now() + TIMEOUT * 2;
+    while raw.first() != Some(&0x04) {
+        assert!(std::time::Instant::now() < until, "nothing after the return");
+        if let Err(error) = session.next_world_frame(&mut raw) {
+            assert!(matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock), "{error}");
+        }
+    }
+    assert_eq!(session.link_watch().unwrap().returns(), 1);
+    session.send(d2_gs::d2gs::Command::Leave).unwrap();
+    session.finish_and_drain(Duration::from_millis(300)).unwrap();
+    node.join().unwrap();
+}
+
+/// A profile whose players can return.
+fn loader() -> Profile {
+    Profile::for_data_profile(95032, d2_gs::d2r::ALL_CAPABILITIES, d2_tables::DataProfile::D2rLoader)
+}
+
+#[test]
+fn a_lost_tls_line_leads_back_into_the_game() {
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    let identity = d2_realm_tls::EphemeralServerIdentity::generate("localhost").unwrap();
+    let server = d2_realm_tls::build_tls_server_config(vec![identity.cert_der.clone()], identity.private_key_der()).unwrap();
+    let config = RealmProofClientConfig::from_parts(
+        std::slice::from_ref(&identity.cert_der), Some("localhost".into()), Some(RealmProofProfileMode::D2r),
+    ).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let accept = move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut tls = rustls::ServerConnection::new(std::sync::Arc::clone(&server)).unwrap();
+        while tls.is_handshaking() {
+            tls.complete_io(&mut socket).unwrap();
+        }
+        let binding = d2_realm_tls::export_server_channel_binding(&tls).unwrap();
+        let mut tls = rustls::StreamOwned::new(tls, socket);
+        let inner = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let near = TcpStream::connect(inner.local_addr().unwrap()).unwrap();
+        let mut far = inner.accept().unwrap().0;
+        far.set_nonblocking(true).unwrap();
+        tls.sock.set_nonblocking(true).unwrap();
+        thread::spawn(move || {
+            let mut bytes = [0; 8192];
+            loop {
+                match tls.read(&mut bytes) {
+                    Ok(count) if count > 0 => far.write_all(&bytes[..count]).unwrap(),
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                    _ => break,
+                }
+                match far.read(&mut bytes) {
+                    Ok(count) if count > 0 => tls.write_all(&bytes[..count]).unwrap(),
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                    _ => break,
+                }
+                let _ = tls.flush();
+                thread::sleep(Duration::from_millis(1));
+            }
+            let _ = tls.sock.shutdown(std::net::Shutdown::Both);
+        });
+        (near.into(), binding)
+    };
+    let wire = loader().with_realm_proof();
+    let node = returning_node(accept, wire);
+    let build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
+    let session =
+        crate::realm_proof::join_returning(address, &config, &logon(), Upload::None, TIMEOUT, wire, &[], build).unwrap();
+    assert_eq!(session.d2r_profile(), Some(loader()));
+    play_over_the_break(session, node);
 }
 
 const INVALID: Option<EnvRef<'static>> = Some(EnvRef::InvalidUtf8);
@@ -864,7 +968,7 @@ fn a_graceful_leave_on_a_tcp_stream_is_left_alone() {
     });
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
     let mut build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
-    let mut session = join_over_stream(client, fp(1), None, &logon(), wire, None, &[], &mut build).unwrap();
+    let mut session = join_over_stream(client, fp(1), None, &logon(), wire, None, &[], &mut build, None).unwrap();
     assert!(!session.is_quic());
     session.send(Command::Leave).unwrap();
     finish_quic_leave(&mut session);
@@ -1081,6 +1185,7 @@ mod over_quic {
             None,
             &[],
             &mut build,
+            None,
         )
         .err()
         .unwrap();
@@ -1103,6 +1208,29 @@ mod over_quic {
             connect_realm_quic_with(&target, &logon(), TIMEOUT, None, Some(native()), false, &[], &mut build).unwrap();
         assert_eq!(session.d2r_profile(), Some(native()));
         seen.join().unwrap();
+    }
+
+    #[test]
+    fn a_lost_quic_line_leads_back_without_a_ticket() {
+        let node = node();
+        let endpoint = client(Duration::from_secs(5));
+        let listener = node.listener.try_clone().unwrap();
+        let (send, tickets) = std::sync::mpsc::channel();
+        let accept = move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            send.send(GsPreface::read_from_stream(&mut stream, PREFACE_DEADLINE).unwrap().ticket).unwrap();
+            let binding = stream.channel_binding().unwrap();
+            (stream, binding)
+        };
+        let served = returning_node(accept, loader().with_realm_proof());
+        let ticket = phase2_ticket(280);
+        let target = target(&node, &endpoint, vec![node.addr], Some(ticket.clone()));
+        let mut build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
+        let session = connect_realm_quic_with(&target, &logon(), TIMEOUT, None, Some(loader()), false, &[], &mut build).unwrap();
+        assert!(session.is_quic());
+        play_over_the_break(session, served);
+        assert_eq!(tickets.iter().collect::<Vec<_>>(), [ticket, Vec::new()]);
     }
 
     #[test]

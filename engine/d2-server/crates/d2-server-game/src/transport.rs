@@ -303,6 +303,8 @@ pub struct Connection<S> {
     pub(crate) verified_login: Option<crate::realm_proof::VerifiedLogin>,
     pub(crate) _session_guard: Option<crate::realm_proof::ActiveSessionGuard>,
     pub(crate) _connection_slot: Option<crate::realm_proof::ConnectionSlot>,
+    /// Where the player is, when the stream ends at a local bridge.
+    pub(crate) player_address: Option<std::net::IpAddr>,
     // A taken multi-node seat aborts if this connection drops before the world attaches it.
     #[cfg(feature = "quic")]
     lease: Option<crate::multi_peer::TakenLease>,
@@ -330,6 +332,7 @@ impl<S: Read + Write> Connection<S> {
             verified_login: None,
             _session_guard: None,
             _connection_slot: None,
+            player_address: None,
             #[cfg(feature = "quic")]
             lease: None,
             before_load: 0,
@@ -732,13 +735,17 @@ impl<S: Read + Write> Connection<S> {
 }
 
 impl Connection<PeerStream> {
+    pub(crate) fn over_quic(&self) -> bool {
+        self.stream.over_quic()
+    }
+
     /// The line of a player who can return over a new one.
     pub(crate) fn link_watch(&self) -> Option<d2_transport::resume::LinkWatch> {
         self.stream.link_watch()
     }
 
     pub(crate) fn peer_ip(&self) -> Option<std::net::IpAddr> {
-        self.stream.peer_addr().ok().map(|address| address.ip().to_canonical())
+        self.player_address.or_else(|| self.stream.peer_addr().ok().map(|address| address.ip().to_canonical()))
     }
 }
 

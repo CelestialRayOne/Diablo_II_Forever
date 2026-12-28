@@ -2,18 +2,21 @@
 
 use std::{
     io::{self, Read, Write},
+    net::IpAddr,
     thread,
     time::Instant,
 };
 
 use d2_gs::{
-    d2r::{Opening, Profile, negotiate_server_opening, negotiate_server_with_mods},
-    resume::Sessions,
+    d2r::{Opening, Profile, negotiate_server_opening},
+    resume::{Returning, Secret, Sessions},
 };
 use d2_transport::PeerStream;
 
 use crate::{host::StopHandle, session::SOCKET_POLL};
 
+/// The plain negotiation alone.
+#[cfg(test)]
 pub(super) fn negotiate(
     socket: &mut PeerStream,
     profile: Profile,
@@ -29,28 +32,64 @@ pub(super) fn negotiate(
         deadline,
     };
     let manifest = crate::mods::active_mod_manifest();
-    negotiate_server_with_mods(&mut stream, profile, &manifest).map(|_| ())
+    d2_gs::d2r::negotiate_server_with_mods(&mut stream, profile, &manifest).map(|_| ())
 }
 
-/// Negotiates on a TCP connection whose player may return later, or returns now. `None` when a session took the
-/// connection over.
+/// Who a line without the realm proof brought.
+pub(super) enum Served {
+    /// A new session, with the secret of one its player can return to.
+    Join(Option<Secret>),
+    Return(Returning),
+}
+
+/// Negotiates on a line whose player may return later, or returns now. `binding` is the channel binding of QUIC.
+pub(super) fn serve(
+    socket: &mut PeerStream,
+    profile: Profile,
+    binding: &[u8],
+    sessions: &Sessions,
+    stop: &StopHandle,
+    deadline: Instant,
+) -> io::Result<Served> {
+    socket.set_nonblocking(true)?;
+    let mut stream = AdmissionSocket { socket, stop, deadline };
+    Ok(match negotiate_server_opening(&mut stream, profile, &crate::mods::active_mod_manifest())? {
+        Opening::Plain => Served::Join(None),
+        Opening::Kept(secret) => Served::Join(Some(secret)),
+        Opening::Return => Served::Return(sessions.recognise(&mut stream, binding)?),
+    })
+}
+
+/// [`serve`] on plain TCP. `None` when a session took the connection over.
 pub(super) fn open(
     mut socket: PeerStream,
     profile: Profile,
+    address: IpAddr,
     sessions: &Sessions,
     stop: &StopHandle,
     deadline: Instant,
 ) -> io::Result<Option<PeerStream>> {
-    let Some(tcp) = socket.as_tcp().map(std::net::TcpStream::try_clone).transpose()? else {
-        return negotiate(&mut socket, profile, stop, deadline).map(|()| Some(socket));
-    };
-    socket.set_nonblocking(true)?;
-    let mut stream = AdmissionSocket { socket: &mut socket, stop, deadline };
-    match negotiate_server_opening(&mut stream, profile, &crate::mods::active_mod_manifest())? {
-        Opening::Plain => Ok(Some(socket)),
-        Opening::Kept(secret) => sessions.keep(tcp, secret).map(Some),
-        Opening::Return => sessions.give_back(&mut stream, || Ok(tcp)).map(|()| None),
+    match serve(&mut socket, profile, &[], sessions, stop, deadline)? {
+        Served::Join(None) => Ok(Some(socket)),
+        Served::Join(Some(secret)) => sessions.keep(socket, address, secret).map(Some),
+        Served::Return(player) => sessions.attach(player, socket, address).map(|()| None),
     }
+}
+
+/// Serves a player who returns, and nobody else.
+#[cfg(feature = "quic")]
+pub(super) fn take_back(
+    socket: &mut PeerStream,
+    profile: Profile,
+    binding: &[u8],
+    sessions: &Sessions,
+    stop: &StopHandle,
+    deadline: Instant,
+) -> io::Result<Returning> {
+    socket.set_nonblocking(true)?;
+    let mut stream = AdmissionSocket { socket, stop, deadline };
+    d2_gs::d2r::negotiate_server_return(&mut stream, profile)?;
+    sessions.recognise(&mut stream, binding)
 }
 
 struct AdmissionSocket<'a> {

@@ -2163,6 +2163,7 @@ pub(super) mod tests {
             session_guard: registry.try_acquire(user_hash).unwrap(),
             mod_handshake: Default::default(),
             manifest_digest: manifest,
+            secret: None,
         }
     }
 

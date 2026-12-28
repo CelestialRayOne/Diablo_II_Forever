@@ -30,7 +30,10 @@ use std::{
     net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream},
     num::NonZeroUsize,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -39,15 +42,16 @@ use bnet_crypt_vm::{ROTW_DLC, Vm};
 #[cfg(feature = "quic")]
 use d2_gs::d2r::ModHandshake;
 use d2_gs::d2r::{
-    CAP_REALM_PROOF, ModManifest, Profile, ProofChallenge, ProofResult, ProofStatus,
-    negotiate_server_with_proof_and_mods,
+    CAP_REALM_PROOF, ModManifest, Opening, Profile, ProofChallenge, ProofResult, ProofStatus,
+    negotiate_server_opening_with_proof,
 };
+use d2_gs::resume::{Returning, Secret, Sessions};
 use d2_realm_tls::{
     build_tls_server_config, export_server_channel_binding, load_pem_certs, load_pem_private_key,
 };
-#[cfg(feature = "quic")]
 use d2_transport::PeerStream;
 use d2_transport::limits::{AccountKey, AddrKey};
+use d2_transport::resume::{LinkState, LinkWatch};
 use rustls::{ServerConfig, ServerConnection};
 
 use crate::{host::StopHandle, session::SOCKET_POLL};
@@ -186,10 +190,35 @@ impl RealmProofVerifier for EmbeddedVmVerifier {
 /// Tracks active verified sessions by `user_hash`.
 ///
 /// Policy: at most one active D2GS session per `user_hash`; newcomers arriving while an active
-/// session exists are rejected with [`ProofStatus::DuplicateIdentity`].
+/// session exists are rejected with [`ProofStatus::DuplicateIdentity`]. A session that only waits for its player to
+/// return gives way to him when he proves the same login anew.
 #[derive(Default)]
 pub struct SessionRegistry {
-    active: Mutex<HashSet<[u8; 32]>>,
+    active: Mutex<HashMap<[u8; 32], Arc<Held>>>,
+}
+
+/// How quiet a line is before a second login of its player waits whether it is dead: more than two missing keepalives.
+const SUSPECT: Duration = Duration::from_millis(2500);
+/// How long a new login waits for a dead session to end; it covers the time until a line counts as dead.
+const TAKE_OVER: Duration = Duration::from_secs(9);
+
+/// What the registry knows of an active session.
+#[derive(Default)]
+pub(crate) struct Held {
+    line: OnceLock<LinkWatch>,
+    /// Logins of the same player that wait for the session to end.
+    wanted: AtomicUsize,
+}
+
+impl Held {
+    /// The player is at the door again. The session ends if its line is dead.
+    pub(crate) fn wanted(&self) -> bool {
+        self.wanted.load(Ordering::Acquire) != 0
+    }
+
+    fn suspect(&self) -> bool {
+        self.line.get().is_some_and(|line| line.state() != LinkState::Up || line.quiet_for() >= SUSPECT)
+    }
 }
 
 impl SessionRegistry {
@@ -200,22 +229,45 @@ impl SessionRegistry {
     /// Atomically claim the active-session slot for `user_hash`. Returns `None` if already active.
     pub fn try_acquire(self: &Arc<Self>, user_hash: [u8; 32]) -> Option<ActiveSessionGuard> {
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if active.insert(user_hash) {
-            Some(ActiveSessionGuard {
-                registry: Arc::clone(self),
-                user_hash,
-                _slot: None,
-            })
-        } else {
-            None
+        if active.contains_key(&user_hash) {
+            return None;
         }
+        let held = Arc::<Held>::default();
+        active.insert(user_hash, Arc::clone(&held));
+        Some(ActiveSessionGuard { registry: Arc::clone(self), user_hash, held, _slot: None })
+    }
+
+    /// Like [`Self::try_acquire`], but waits until `until` for a session whose line looks dead.
+    fn take_over(self: &Arc<Self>, user_hash: [u8; 32], stop: &StopHandle, until: Instant) -> Option<ActiveSessionGuard> {
+        let mut waited: Option<Arc<Held>> = None;
+        let guard = loop {
+            if let Some(guard) = self.try_acquire(user_hash) {
+                break Some(guard);
+            }
+            let held = self.active.lock().unwrap_or_else(|e| e.into_inner()).get(&user_hash).cloned();
+            let Some(held) = held else { continue };
+            if !held.suspect() || stop.is_requested() || Instant::now() >= until {
+                break None;
+            }
+            if !waited.as_ref().is_some_and(|waited| Arc::ptr_eq(waited, &held)) {
+                held.wanted.fetch_add(1, Ordering::AcqRel);
+                if let Some(before) = waited.replace(held) {
+                    before.wanted.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        if let Some(held) = waited {
+            held.wanted.fetch_sub(1, Ordering::AcqRel);
+        }
+        guard
     }
 
     pub fn is_active(&self, user_hash: &[u8; 32]) -> bool {
         self.active
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(user_hash)
+            .contains_key(user_hash)
     }
 
     pub fn active_count(&self) -> usize {
@@ -227,6 +279,7 @@ impl SessionRegistry {
 pub struct ActiveSessionGuard {
     registry: Arc<SessionRegistry>,
     user_hash: [u8; 32],
+    held: Arc<Held>,
     // Released with the session so a QUIC connection holds its source-prefix slot for its whole life.
     _slot: Option<ConnectionSlot>,
 }
@@ -234,6 +287,15 @@ pub struct ActiveSessionGuard {
 impl ActiveSessionGuard {
     pub const fn user_hash(&self) -> &[u8; 32] {
         &self.user_hash
+    }
+
+    /// The session's line, whose player may return.
+    pub(crate) fn follow(&self, line: LinkWatch) {
+        let _ = self.held.line.set(line);
+    }
+
+    pub(crate) fn held(&self) -> Arc<Held> {
+        Arc::clone(&self.held)
     }
 
     #[cfg(feature = "quic")]
@@ -629,9 +691,10 @@ impl RealmProofGate {
         socket: TcpStream,
         profile: Profile,
         manifest: &ModManifest,
+        returns: &Sessions,
         stop: &StopHandle,
         deadline: Instant,
-    ) -> io::Result<(TcpStream, VerifiedLogin, ActiveSessionGuard)> {
+    ) -> io::Result<Option<(PeerStream, VerifiedLogin, ActiveSessionGuard)>> {
         if !profile.supports(CAP_REALM_PROOF) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -644,6 +707,7 @@ impl RealmProofGate {
                 "a QUIC-only realm proof gate refuses TCP connections",
             ));
         };
+        let address = socket.peer_addr()?.ip().to_canonical();
         let _ = socket.set_nodelay(true);
         socket.set_nonblocking(true)?;
         let mut conn = ServerConnection::new(Arc::clone(tls_config))
@@ -660,21 +724,22 @@ impl RealmProofGate {
         let mut admitted: Option<(VerifiedLogin, ActiveSessionGuard)> = None;
         let ttl = Duration::from_secs(u64::from(self.ttl_secs));
         let ttl_secs = self.ttl_secs;
+        let mut opened = Opened::default();
 
         let negotiation = self.verifier.run_challenge(exporter, ttl, &mut |nonce, authorize| {
             let challenge = ProofChallenge::new(ttl_secs, nonce);
             let mut tls_stream = rustls::Stream::new(&mut conn, &mut io_socket);
-            negotiate_server_with_proof_and_mods(
+            let (opening, _) = negotiate_server_opening_with_proof(
                 &mut tls_stream,
                 profile,
                 &challenge,
                 |pres| {
                     let authorized = authorize(&pres.proof, &pres.token, &pres.machine_hash);
-                    self.verdict(authorized, &mut admitted)
+                    self.verdict(authorized, &mut admitted, stop, deadline)
                 },
                 manifest,
-            )
-            .map(|_| ())
+            )?;
+            opened.take(opening, &mut tls_stream, &exporter, returns)
         });
 
         if let Err(err) = negotiation {
@@ -683,16 +748,20 @@ impl RealmProofGate {
             return Err(err);
         }
 
+        let ext_socket = io_socket.socket;
+        if let Some(returning) = opened.returning {
+            let app_socket = spawn_tls_bridge(conn, ext_socket, stop.clone())?;
+            return returns.attach(returning, app_socket, address).map(|()| None);
+        }
         let Some((login, guard)) = admitted else {
             return Err(io::Error::new(
                 ErrorKind::PermissionDenied,
                 "realm proof accepted without verified login state",
             ));
         };
-
-        let ext_socket = io_socket.socket;
-        let app_socket = spawn_tls_bridge(conn, ext_socket, stop.clone())?;
-        Ok((app_socket, login, guard))
+        let app_socket = spawn_tls_bridge(conn, ext_socket, stop.clone())?.into();
+        let app_socket = keep(app_socket, opened.secret, Some(&guard), address, returns)?;
+        Ok(Some((app_socket, login, guard)))
     }
 
     /// The final `0xED` result for the VM's answer; an admitted login is recorded with its session lease.
@@ -700,6 +769,8 @@ impl RealmProofGate {
         &self,
         authorized: Result<VerifiedLogin, u32>,
         admitted: &mut Option<(VerifiedLogin, ActiveSessionGuard)>,
+        stop: &StopHandle,
+        deadline: Instant,
     ) -> ProofResult {
         let login = match authorized {
             Ok(login) => login,
@@ -714,7 +785,9 @@ impl RealmProofGate {
                 "Reign of the Warlock DLC entitlement required",
             );
         }
-        match self.sessions.try_acquire(login.user_hash) {
+        // The answer and the mods still have to go through before the deadline.
+        let until = (Instant::now() + TAKE_OVER).min(deadline.checked_sub(Duration::from_secs(1)).unwrap_or(deadline));
+        match self.sessions.take_over(login.user_hash, stop, until) {
             Some(guard) => {
                 *admitted = Some((login, guard));
                 ProofResult::accepted()
@@ -734,9 +807,10 @@ impl RealmProofGate {
         conn: &d2_transport::quic::QuicConn,
         profile: Profile,
         manifest: &ModManifest,
+        returns: &Sessions,
         stop: &StopHandle,
         deadline: Instant,
-    ) -> io::Result<QuicAdmission> {
+    ) -> io::Result<QuicEntry> {
         if !profile.supports(CAP_REALM_PROOF) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -749,6 +823,7 @@ impl RealmProofGate {
         let mut negotiated: Option<ModHandshake> = None;
         let ttl = Duration::from_secs(u64::from(self.ttl_secs));
         let ttl_secs = self.ttl_secs;
+        let mut opened = Opened::default();
         let negotiation = self.verifier.run_challenge(exporter, ttl, &mut |nonce, authorize| {
             let challenge = ProofChallenge::new(ttl_secs, nonce);
             let mut io_stream = PeerDeadline {
@@ -756,21 +831,25 @@ impl RealmProofGate {
                 stop,
                 deadline,
             };
-            negotiate_server_with_proof_and_mods(
+            let (opening, handshake) = negotiate_server_opening_with_proof(
                 &mut io_stream,
                 profile,
                 &challenge,
                 |pres| {
                     let authorized = authorize(&pres.proof, &pres.token, &pres.machine_hash);
-                    self.verdict(authorized, &mut admitted)
+                    self.verdict(authorized, &mut admitted, stop, deadline)
                 },
                 manifest,
-            )
-            .map(|(_, handshake)| negotiated = Some(handshake))
+            )?;
+            negotiated = Some(handshake);
+            opened.take(opening, &mut io_stream, &exporter, returns)
         });
         if let Err(err) = negotiation {
             drain_rejection(stream, &err, deadline);
             return Err(err);
+        }
+        if let Some(returning) = opened.returning {
+            return Ok(QuicEntry::Return(returning));
         }
         let (Some((login, session_guard)), Some(mod_handshake)) = (admitted, negotiated) else {
             return Err(io::Error::new(
@@ -781,13 +860,55 @@ impl RealmProofGate {
         stream.set_read_timeout(previous_read)?;
         stream.set_write_timeout(None)?;
         let manifest_digest = canonical_mod_handshake_digest(&mod_handshake);
-        Ok(QuicAdmission {
+        Ok(QuicEntry::Join(QuicAdmission {
             login,
             session_guard,
             mod_handshake,
             manifest_digest,
-        })
+            secret: opened.secret,
+        }))
     }
+}
+
+/// What came out of the opening: a secret agreed on, or a player who proved one.
+#[derive(Default)]
+struct Opened {
+    secret: Option<Secret>,
+    returning: Option<Returning>,
+}
+
+impl Opened {
+    fn take(&mut self, opening: Opening, stream: &mut (impl Read + Write), binding: &[u8], returns: &Sessions) -> io::Result<()> {
+        match opening {
+            Opening::Plain => {}
+            Opening::Kept(secret) => self.secret = Some(secret),
+            Opening::Return => self.returning = Some(returns.recognise(stream, binding)?),
+        }
+        Ok(())
+    }
+}
+
+/// The session's stream: with a `secret` its player can return to it.
+pub(crate) fn keep(
+    raw: PeerStream,
+    secret: Option<Secret>,
+    guard: Option<&ActiveSessionGuard>,
+    address: IpAddr,
+    returns: &Sessions,
+) -> io::Result<PeerStream> {
+    let Some(secret) = secret else { return Ok(raw) };
+    let stream = returns.keep(raw, address, secret)?;
+    if let (Some(guard), Some(line)) = (guard, stream.link_watch()) {
+        guard.follow(line);
+    }
+    Ok(stream)
+}
+
+/// Who a QUIC stream with the realm proof brought.
+#[cfg(feature = "quic")]
+pub(crate) enum QuicEntry {
+    Join(QuicAdmission),
+    Return(Returning),
 }
 
 /// A QUIC peer that passed the native proof: its login, the session lease, and the negotiated mods.
@@ -799,6 +920,8 @@ pub struct QuicAdmission {
     pub mod_handshake: ModHandshake,
     /// [`canonical_mod_handshake_digest`] of `mod_handshake`.
     pub manifest_digest: [u8; 32],
+    /// Agreed on when the player can return to the session.
+    pub secret: Option<Secret>,
 }
 
 /// `SHA-256("d2-mod-manifest/v1\0" || u16_le(count) || per (id, version) by id: u16_le(len) || id || u16_le(len) || version)`.

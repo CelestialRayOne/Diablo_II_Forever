@@ -356,6 +356,8 @@ impl EndpointShared {
             (SocketAddr::V4(v4), SocketAddr::V6(_)) if v4.ip().is_unspecified() => {
                 SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), v4.port())
             }
+            // No connection of a socket for IPv6 alone needs mapped addresses.
+            (SocketAddr::V4(_), current) if crate::udp::only_v6(current) => addr,
             (SocketAddr::V4(v4), SocketAddr::V6(_)) => {
                 SocketAddrV6::new(v4.ip().to_ipv6_mapped(), v4.port(), 0, 0).into()
             }
