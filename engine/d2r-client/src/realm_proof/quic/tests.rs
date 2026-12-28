@@ -682,7 +682,7 @@ fn pure_quic_proof_profile_does_not_require_legacy_tcp_ca() {
 }
 
 /// A game node whose player loses the line once and returns. `accept` brings the next line and its channel binding.
-fn returning_node(mut accept: impl FnMut() -> (PeerStream, [u8; 32]) + Send + 'static, wire: Profile) -> JoinHandle<()> {
+fn returning_node(mut accept: impl FnMut() -> (PeerStream, [u8; 32]) + Send + 'static, wire: Profile, upload: Vec<u8>) -> JoinHandle<()> {
     use d2_gs::{d2r::{Opening, negotiate_server_opening_with_proof}, resume::Sessions};
     let here = std::net::Ipv4Addr::LOCALHOST.into();
     let open = move |stream: &mut PeerStream| {
@@ -694,10 +694,13 @@ fn returning_node(mut accept: impl FnMut() -> (PeerStream, [u8; 32]) + Send + 's
         let sessions = Sessions::default();
         let (mut stream, _) = accept();
         let Opening::Kept(secret) = open(&mut stream) else { panic!("the session cannot be returned to") };
-        let mut kept = sessions.keep(stream, here, secret).unwrap();
+        let mut kept = sessions.keep(stream, here, secret, None).unwrap();
         kept.set_read_timeout(Some(TIMEOUT)).unwrap();
         kept.write_all(&open_game::GREETING).unwrap();
         kept.read_exact(&mut [0; 37]).unwrap();
+        let mut brought = vec![0; upload.len()];
+        kept.read_exact(&mut brought).unwrap();
+        assert!(brought == upload, "the whole hero arrives");
         finish_join(&mut kept);
         let PeerStream::Resumable(line) = &kept else { panic!("not resumable") };
         line.cut();
@@ -733,8 +736,8 @@ fn loader() -> Profile {
     Profile::for_data_profile(95032, d2_gs::d2r::ALL_CAPABILITIES, d2_tables::DataProfile::D2rLoader)
 }
 
-#[test]
-fn a_lost_tls_line_leads_back_into_the_game() {
+/// A game server behind TLS: its address, how a client trusts it, and how it takes the next line.
+fn tls_node() -> (SocketAddr, RealmProofClientConfig, impl FnMut() -> (PeerStream, [u8; 32]) + Send + 'static) {
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     let identity = d2_realm_tls::EphemeralServerIdentity::generate("localhost").unwrap();
     let server = d2_realm_tls::build_tls_server_config(vec![identity.cert_der.clone()], identity.private_key_der()).unwrap();
@@ -776,13 +779,44 @@ fn a_lost_tls_line_leads_back_into_the_game() {
         });
         (near.into(), binding)
     };
-    let wire = loader().with_realm_proof();
-    let node = returning_node(accept, wire);
-    let build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());
-    let session =
-        crate::realm_proof::join_returning(address, &config, &logon(), Upload::None, TIMEOUT, wire, &[], build).unwrap();
-    assert_eq!(session.d2r_profile(), Some(loader()));
-    play_over_the_break(session, node);
+    (address, config, accept)
+}
+
+/// Every way into a game over TLS works with the login prepared at the start, and leads back after the line is lost.
+#[test]
+fn a_lost_tls_line_leads_back_into_the_game() {
+    use crate::realm_proof as joins;
+    joins::TEST_LOGIN.set(Some(presentation));
+    let stash = Profile::for_data_profile(95032, d2r::STASH_CAPABILITIES, d2_tables::DataProfile::D2rLoader);
+    let save = {
+        use d2_save::save_header::{MAGIC, checksum};
+        let mut save = vec![7; 9000];
+        save[..4].copy_from_slice(&MAGIC);
+        save[4..8].copy_from_slice(&d2_save::d2r::D2RLOADER_VERSION.to_le_bytes());
+        save[8..12].copy_from_slice(&9000_u32.to_le_bytes());
+        save[0xf8] = 3;
+        let sum = checksum(&save);
+        save[12..16].copy_from_slice(&sum.to_le_bytes());
+        save
+    };
+    let single = d2_gs::open_game::upload_parts_d2r(&save).unwrap();
+    let single: Vec<u8> = single.into_iter().flat_map(|part| d2_gs::d2gs_messages::ClientMessage::SaveUpload(part).encode()).collect();
+    let paired = d2_gs::stash::upload_frames(&save, &[], 0).unwrap().concat();
+    for (way, profile, upload) in [(0, loader(), Vec::new()), (1, loader(), single), (2, stash, Vec::new()), (3, stash, paired)] {
+        let (address, config, accept) = tls_node();
+        let node = returning_node(accept, profile.with_realm_proof(), upload);
+        let (logon, proof) = (logon(), Some(&config));
+        let session = match way {
+            0 => joins::connect_realm_d2r_with_mods(address, &logon, TIMEOUT, profile, &[], proof),
+            1 => joins::connect_open_d2r_with_mods(address, &logon, &save, TIMEOUT, profile, &[], proof),
+            2 => joins::connect_realm_stash_d2r_with_mods(address, &logon, TIMEOUT, profile, &[], proof),
+            _ => joins::connect_open_stash_d2r_with_mods(address, &logon, &save, &[], 0, TIMEOUT, profile, &[], proof),
+        }
+        .unwrap_or_else(|error| panic!("way {way}: {error}"));
+        assert_eq!(session.d2r_profile(), Some(profile));
+        play_over_the_break(session, node);
+    }
+    joins::TEST_LOGIN.set(None);
 }
 
 const INVALID: Option<EnvRef<'static>> = Some(EnvRef::InvalidUtf8);
@@ -1223,7 +1257,7 @@ mod over_quic {
             let binding = stream.channel_binding().unwrap();
             (stream, binding)
         };
-        let served = returning_node(accept, loader().with_realm_proof());
+        let served = returning_node(accept, loader().with_realm_proof(), Vec::new());
         let ticket = phase2_ticket(280);
         let target = target(&node, &endpoint, vec![node.addr], Some(ticket.clone()));
         let mut build = |_: &ProofChallenge, _: &[u8; 32]| Ok(presentation());

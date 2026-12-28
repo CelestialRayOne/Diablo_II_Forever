@@ -179,6 +179,7 @@ struct Realm {
     way: Way,
     address: SocketAddr,
     verifier: Arc<Verifier>,
+    bans: Arc<BanList>,
     seen: Arc<Mutex<Vec<Seen>>>,
     stop: StopHandle,
     threads: Vec<thread::JoinHandle<io::Result<()>>>,
@@ -219,6 +220,7 @@ impl Realm {
 
     fn serve(listener: PeerListener, address: SocketAddr, way: Way, gate: RealmProofGate, verifier: Arc<Verifier>, seats: u16) -> Self {
         let stop = StopHandle::default();
+        let bans = Arc::clone(gate.bans());
         let (send, logons) = mpsc::channel::<RealmLogon>();
         let mut game = Game::default();
         let seen = Arc::clone(&game.seen);
@@ -234,7 +236,7 @@ impl Realm {
                 run_realm_routed(logons, Compression::Raw, seats, &mut game, &playing)
             }),
         ];
-        Self { way, address, verifier, seen, stop, threads }
+        Self { way, address, verifier, bans, seen, stop, threads }
     }
 
     fn door(&self) -> Door {
@@ -493,5 +495,33 @@ fn a_new_login_ends_a_session_only_when_its_line_is_dead() {
         }
         second.step(10);
         assert_eq!(second.returns(), 0);
+    }
+}
+
+#[test]
+fn a_banned_player_does_not_return() {
+    for realm in realms(1) {
+        let door = realm.door();
+        let mut player = door.join(3).unwrap();
+        player.step(1);
+        player.cut();
+        player.wait_return(1);
+        realm.wait_for("the step", |seen| seen.contains(&Seen::Step(FIRST, 1)));
+        // The ban comes while the player is away.
+        door.shut.store(true, Ordering::SeqCst);
+        player.cut();
+        realm.bans.ban([3; 32]);
+        assert!(matches!(realm.door().return_with(&player.secret, 0), Err(DialError::Gone)));
+        realm.wait_for("the end of the session", |seen| seen.last() == Some(&Seen::Save(FIRST)));
+        door.shut.store(false, Ordering::SeqCst);
+        let until = Instant::now() + WAIT;
+        while player.line.link_watch().unwrap().state() != LinkState::Gone && player.session.next_world_event().is_ok_and(|e| e.is_some()) {
+            assert!(Instant::now() < until);
+        }
+        assert!(realm.door().join(3).is_err(), "nor by a new login");
+        // The seat is free for others.
+        let mut other = realm.door().join(4).unwrap();
+        other.step(2);
+        realm.wait_for("the other player", |seen| matches!(seen.last(), Some(Seen::Step(_, 2))));
     }
 }

@@ -29,7 +29,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream},
     num::NonZeroUsize,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -208,12 +208,19 @@ pub(crate) struct Held {
     line: OnceLock<LinkWatch>,
     /// Logins of the same player that wait for the session to end.
     wanted: AtomicUsize,
+    /// The login, and the bans it was checked against.
+    login: OnceLock<([u8; 32], Arc<BanList>)>,
 }
 
 impl Held {
     /// The player is at the door again. The session ends if its line is dead.
     pub(crate) fn wanted(&self) -> bool {
         self.wanted.load(Ordering::Acquire) != 0
+    }
+
+    /// The player was banned after the join. He may not return, and the session ends if its line is dead.
+    pub(crate) fn banned(&self) -> bool {
+        self.login.get().is_some_and(|(login, bans)| bans.is_banned(login))
     }
 
     fn suspect(&self) -> bool {
@@ -462,6 +469,24 @@ impl Drop for AccountSlot {
 #[derive(Default)]
 pub struct BanList {
     banned: Mutex<HashSet<[u8; 32]>>,
+    file: Option<Mutex<BanFile>>,
+}
+
+/// The file of a ban list, which is read again when it changes.
+struct BanFile {
+    path: PathBuf,
+    /// Its time and length when it was last read.
+    seen: Option<(std::time::SystemTime, u64)>,
+    looked: Instant,
+    entries: HashSet<[u8; 32]>,
+}
+
+/// How often a ban file is looked at.
+const LOOK_AT_BANS: Duration = Duration::from_secs(1);
+
+fn state_of(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let data = fs::metadata(path).ok()?;
+    Some((data.modified().ok()?, data.len()))
 }
 
 impl BanList {
@@ -471,7 +496,39 @@ impl BanList {
 
     /// Load banned 64-hex `user_hash` entries from a UTF-8 file (one per line; blank lines and
     /// `#` comments are ignored).
+    /// Changes of the file count from then on.
     pub fn from_file(path: &Path) -> io::Result<Self> {
+        let seen = state_of(path);
+        let entries = Self::read(path)?;
+        let file = BanFile { path: path.to_owned(), seen, looked: Instant::now(), entries: entries.clone() };
+        Ok(Self { banned: Mutex::new(entries), file: Some(Mutex::new(file)) })
+    }
+
+    /// Takes over what changed in the file. Bans of the program stay, and a file with a mistake changes nothing.
+    fn look(&self) {
+        let Some(file) = &self.file else { return };
+        let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+        if file.looked.elapsed() < LOOK_AT_BANS {
+            return;
+        }
+        file.looked = Instant::now();
+        let now = state_of(&file.path);
+        if now == file.seen {
+            return;
+        }
+        file.seen = now;
+        match Self::read(&file.path) {
+            Ok(entries) => {
+                let mut banned = self.banned.lock().unwrap_or_else(|e| e.into_inner());
+                banned.retain(|hash| !file.entries.contains(hash));
+                banned.extend(entries.iter().copied());
+                file.entries = entries;
+            }
+            Err(error) => eprintln!("the bans stay as they were: {error}"),
+        }
+    }
+
+    fn read(path: &Path) -> io::Result<HashSet<[u8; 32]>> {
         let text = fs::read_to_string(path).map_err(|err| {
             io::Error::new(
                 err.kind(),
@@ -492,9 +549,7 @@ impl BanList {
             })?;
             entries.insert(hash);
         }
-        Ok(Self {
-            banned: Mutex::new(entries),
-        })
+        Ok(entries)
     }
 
     pub fn ban(&self, user_hash: [u8; 32]) {
@@ -512,6 +567,7 @@ impl BanList {
     }
 
     pub fn is_banned(&self, user_hash: &[u8; 32]) -> bool {
+        self.look();
         self.banned
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -789,6 +845,7 @@ impl RealmProofGate {
         let until = (Instant::now() + TAKE_OVER).min(deadline.checked_sub(Duration::from_secs(1)).unwrap_or(deadline));
         match self.sessions.take_over(login.user_hash, stop, until) {
             Some(guard) => {
+                let _ = guard.held.login.set((login.user_hash, Arc::clone(&self.bans)));
                 *admitted = Some((login, guard));
                 ProofResult::accepted()
             }
@@ -897,7 +954,11 @@ pub(crate) fn keep(
     returns: &Sessions,
 ) -> io::Result<PeerStream> {
     let Some(secret) = secret else { return Ok(raw) };
-    let stream = returns.keep(raw, address, secret)?;
+    let barred = guard.map(|guard| {
+        let held = guard.held();
+        Arc::new(move || held.banned()) as d2_gs::resume::Barred
+    });
+    let stream = returns.keep(raw, address, secret, barred)?;
     if let (Some(guard), Some(line)) = (guard, stream.link_watch()) {
         guard.follow(line);
     }
@@ -1311,6 +1372,26 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_changed_ban_file_counts_without_a_restart() {
+        let path = std::env::temp_dir().join(format!("d2-server-bans-{}.txt", std::process::id()));
+        let line = |hash: u8| format_user_hash_hex(&[hash; 32]) + "\n";
+        fs::write(&path, line(1)).unwrap();
+        let bans = BanList::from_file(&path).unwrap();
+        bans.ban([9; 32]);
+        let after = |text: String| {
+            fs::write(&path, text).unwrap();
+            thread::sleep(LOOK_AT_BANS + Duration::from_millis(50));
+            [1, 2, 9].map(|hash| bans.is_banned(&[hash; 32]))
+        };
+        assert_eq!(after(line(1) + &line(2)), [true, true, true]);
+        assert_eq!(after("# nobody\nnonsense".into()), [true, true, true], "a mistake frees nobody");
+        assert_eq!(after(line(2)), [false, true, true]);
+        fs::remove_file(&path).unwrap();
+        thread::sleep(LOOK_AT_BANS + Duration::from_millis(50));
+        assert!(bans.is_banned(&[2; 32]));
     }
 
     #[test]
