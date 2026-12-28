@@ -272,3 +272,26 @@ fn a_fury_bolt_is_shown_to_every_client_in_sight() {
     }
     assert!(take(&mut game, 4).is_empty(), "out of sight");
 }
+
+/// Resurrected tells a newcomer of the bolts of function 85 and of Baal's taunt, although their rows lack ClientSend.
+#[test]
+fn some_skills_show_their_missile_to_newcomers_in_resurrected() {
+    const TAUNT: i32 = 546;
+    for resurrected in [true, false] {
+        for (func, missile, shown) in [(85, 5, true), (85, 81, false), (28, TAUNT, true), (28, 5, false)] {
+            let (mut area, guid) = launch(0);
+            area.st.combat.flights.remove(&guid);
+            if resurrected {
+                area.st.rules.runtime_profile = crate::RuntimeProfile::from_data_profile(d2_tables::DataProfile::D2rLoader);
+            }
+            area.st.units[0].target = Some(1);
+            let rules = area.st.combat.rules.as_mut().unwrap();
+            rules.missiles = vec![MissileRow { range: 50, ..Default::default() }; TAUNT as usize + 1];
+            let row = SkillRow { srvmissile: [-1, missile, -1, -1], ..Default::default() };
+            rules.skills = std::sync::Arc::new(vec![row.clone()]);
+            assert!(area.with_ctx(|ctx| if func == 85 { ctx.fire_upgraded_missile(0, 0, 1) } else { ctx.meteor(0, 0, 1, &row) }));
+            assert_eq!(area.st.combat.flights.len(), 1);
+            assert_eq!(room_missiles(&area.st, 0).count(), usize::from(shown && resurrected), "function {func}, missile {missile}");
+        }
+    }
+}
