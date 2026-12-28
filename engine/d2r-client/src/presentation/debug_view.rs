@@ -35,7 +35,12 @@ pub fn away() -> [f32; 2] {
 }
 
 fn put(away: [f32; 2]) {
-    *AWAY.lock().unwrap_or_else(|e| e.into_inner()) = away;
+    *AWAY.lock().unwrap_or_else(|e| e.into_inner()) = away.map(|v| v.clamp(-FARTHEST, FARTHEST));
+}
+
+/// Up the screen both coordinates of the ground fall. To the right the first grows and the second falls.
+fn on_ground([right, down]: [f32; 2]) -> [f32; 2] {
+    [right + down, down - right]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +50,8 @@ pub enum Order {
     /// `None`: as the game has it.
     Zoom(Option<f32>),
     Time(Option<usize>),
+    /// To a place this far from the hero, in subtiles of the screen: right and down.
+    Look([f32; 2]),
     /// Back to the hero, with the game's zoom and time.
     Reset,
 }
@@ -57,6 +64,11 @@ impl Order {
             ("debugkeys", "off") => Some(Self::Keys(false)),
             ("zoom", "off") => Some(Self::Zoom(None)),
             ("zoom", _) => rest.parse().ok().filter(|zoom| ZOOM.contains(zoom)).map(|zoom| Self::Zoom(Some(zoom))),
+            ("camera", "") => Some(Self::Reset),
+            ("camera", _) => {
+                let (right, down) = rest.split_once(' ')?;
+                Some(Self::Look([right.trim().parse().ok()?, down.trim().parse().ok()?])).filter(|_| rest.chars().all(|c| !c.is_alphabetic()))
+            }
             ("time", "off") => Some(Self::Time(None)),
             ("time", _) => TIMES.iter().position(|time| *time == rest).map(|time| Self::Time(Some(time))),
             _ => None,
@@ -94,6 +106,10 @@ impl DebugView {
                 hold_time(time);
                 time.map_or("The day goes on.".into(), |time| format!("It stays {}.", TIMES[time]))
             }
+            Order::Look(to) => {
+                put(on_ground(to));
+                "The camera has left the hero.".into()
+            }
             Order::Reset => {
                 self.reset();
                 "The camera is with the hero.".into()
@@ -118,12 +134,11 @@ impl DebugView {
         }
         let dt = self.last.replace(now).map_or(0., |last| (now - last).as_secs_f32().min(0.1));
         let [up, down, left, right] = self.held.map(|held| if held { 1. } else { 0. });
-        // Up the screen both coordinates fall, to the right the first grows and the second falls.
-        let (x, y) = (right - left, down - up);
-        if (x, y) != (0., 0.) {
+        let way = [right - left, down - up];
+        if way != [0.; 2] {
             let far = SPEED * dt / zoom_held().unwrap_or(1.);
-            let at = away();
-            put([at[0] + (x + y) * far, at[1] + (y - x) * far].map(|v| v.clamp(-FARTHEST, FARTHEST)));
+            let (at, step) = (away(), on_ground(way.map(|v| v * far)));
+            put([at[0] + step[0], at[1] + step[1]]);
         }
     }
 
@@ -245,10 +260,12 @@ mod tests {
         assert_eq!(view.key('/', true, true), Some(None), "a held key counts once");
         view.key('*', true, false);
         assert_eq!(view.time, Some(0));
+        view.run(Order::parse("camera", "10 -5").unwrap());
+        assert_eq!(away(), [5., -15.]);
         view.step(false, after(20_000));
         assert_eq!((away(), view.keys, view.time), ([0.; 2], false, None));
         assert_eq!(Order::parse("zoom", "0.5"), Some(Order::Zoom(Some(0.5))));
-        for wrong in [("zoom", "9"), ("zoom", ""), ("time", "tea"), ("debugkeys", "")] {
+        for wrong in [("zoom", "9"), ("zoom", ""), ("time", "tea"), ("debugkeys", ""), ("camera", "up"), ("camera", "nan inf")] {
             assert_eq!(Order::parse(wrong.0, wrong.1), None, "{wrong:?}");
         }
     }

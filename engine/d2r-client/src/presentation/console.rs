@@ -48,7 +48,7 @@ const HERE: &[(&str, &str, &str)] = &[
     ("debugkeys", "<on or off>", "lets the number pad move the camera, zoom, and stop the time"),
     ("zoom", "<0.25 to 6, or off>", "holds the camera near or far"),
     ("time", "<sunrise, morning, day, evening, sunset, night or off>", "holds the time of day"),
-    ("camera", "", "brings the camera back to the hero, with the game's zoom and time"),
+    ("camera", "[<right> <down>]", "moves the camera away from the hero, or back with the game's zoom and time"),
 ];
 const SERVER: &[(&str, &str, &str)] = &[
     ("cheats", "<on or off>", "allows the commands below in an own game"),
@@ -270,8 +270,7 @@ impl Console {
                 Ok(listed(rules.map(|(rule, plain, here, by)| format!("{rule}: {here} (plain game: {plain}) {by}").trim_end().to_owned()), "The mod changes no such rule."))
             }
             "debugkeys" | "zoom" | "time" | "camera" if !facts.may_cheat => Err("Only in your own game, or when the host lets you cheat.".into()),
-            "camera" => return Effect::Debug(Order::Reset),
-            "debugkeys" | "zoom" | "time" => match Order::parse(&command, rest) {
+            "debugkeys" | "zoom" | "time" | "camera" => match Order::parse(&command, rest) {
                 Some(order) => return Effect::Debug(order),
                 None => Err(usage(&command)),
             },
