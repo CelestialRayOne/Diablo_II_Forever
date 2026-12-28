@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use d2_gs::d2gs_messages::{ServerMessage, s2c};
 use d2_gs::open_game::{D2R_UPLOAD_LIMIT, ReturnAssembler};
-use d2_gs::system_error::code::BAD_FILE;
+use d2_gs::system_error::code::{BAD_FILE, BANNED};
 use d2_save::SaveFormat;
 use d2_tables::TxtSaveTables;
 
@@ -1132,6 +1132,8 @@ impl SaveSink {
 
     fn frame_with_drops(&self, frame: &[u8], drops: Option<usize>) {
         let Some(&opcode) = frame.first() else { return };
+        // A ban ends the game as 0xB0 does: its saves still arrive.
+        let banned = opcode == SYSTEM_ERROR && frame.get(1..5) == Some(&BANNED.to_le_bytes());
         let mut s = self.lock();
         if s.ended {
             return;
@@ -1152,7 +1154,7 @@ impl SaveSink {
                 s.fail_shared("malformed shared game end");
                 return;
             }
-            if opcode == SYSTEM_ERROR && !s.awaiting_native_admission {
+            if opcode == SYSTEM_ERROR && !s.awaiting_native_admission && !banned {
                 s.fail_shared("server error during shared play");
             }
             if opcode == SAVE_PART {
@@ -1164,6 +1166,12 @@ impl SaveSink {
             return self.finish(s, Some(frame));
         }
         match opcode {
+            SYSTEM_ERROR if banned => {
+                s.join_failed = Some((Some(BANNED), "banned during play".into()));
+                s.game_end_seen = true;
+                s.awaiting_native_admission = false;
+                return;
+            }
             SYSTEM_ERROR => {
                 s.receipt = None;
                 if s.awaiting_native_admission
@@ -1904,6 +1912,25 @@ mod tests {
         assert_eq!(r, SinkReport { written: 2, after_leave: 1, ended: true, errors: Vec::new(), join_failed: None });
         assert_eq!(std::fs::read(&path).unwrap(), leave);
         assert_eq!(std::fs::read(sibling(&path, "bak")).unwrap(), periodic);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_ban_during_play_is_explained_and_keeps_the_save() {
+        let d = std::env::temp_dir().join(format!("d2r-open-ban-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let sink = SaveSink::new(d.join("Banned.d2s"));
+        sink.frame(&ServerMessage::SystemError(s2c::SystemError { error_code: BANNED }).encode());
+        let save: Vec<u8> = (0..300u32).map(|i| i as u8).collect();
+        for part in return_parts(&save) {
+            sink.frame(&ServerMessage::SavePart(part).encode());
+        }
+        sink.frame(&[GAME_EXIT, 0]);
+        let report = sink.report();
+        assert!(report.ended && report.errors.is_empty(), "{report:?}");
+        assert_eq!(std::fs::read(d.join("Banned.d2s")).unwrap(), save);
+        let code = report.join_failed.unwrap().0.unwrap();
+        assert_eq!(crate::realm_ui::refusals::system_error(code, true, ""), crate::realm_ui::refusals::BANNED_NOTICE);
         let _ = std::fs::remove_dir_all(&d);
     }
 

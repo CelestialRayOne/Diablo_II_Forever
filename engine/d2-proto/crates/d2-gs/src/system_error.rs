@@ -64,6 +64,8 @@ pub mod code {
     pub const JOIN_FAILED: u32 = 25;
     /// The join is illegal.
     pub const ILLEGAL_JOIN_2: u32 = 26;
+    /// The player was banned during play. A code of this server; the original knows none.
+    pub const BANNED: u32 = 100;
 }
 
 /// The classic client's refusal reason for a server 0xB4 code. Codes 0, 22 and

@@ -219,6 +219,8 @@ pub enum LiveDeparture {
 /// The disconnect reason of a timed-out client and of one whose sends keep failing: the
 /// "timed out" event.
 pub const DISCONNECT_TIMED_OUT: u8 = 0;
+/// The "dropped due to errors" event, which the others see when a player is banned.
+const DISCONNECT_BANNED: u8 = 1;
 
 /// Quest requests can supply several complete snapshots of one peer in the same frame.
 pub enum NativeSaveDelivery {
@@ -3977,7 +3979,7 @@ fn advance_frame_with(
     }
     let mut disconnects = BTreeMap::new();
     for (peer, reason) in application.take_disconnect_requests() {
-        disconnects.entry(peer.connection).or_insert((peer, reason));
+        disconnects.entry(peer.connection).or_insert((peer, reason, terminated()));
     }
     let now = elapsed_millis();
     for peer in application.take_newcomers() {
@@ -3989,6 +3991,12 @@ fn advance_frame_with(
     }
     for session in sessions.values_mut().filter(|session| session.io.line.as_ref().is_some_and(peer::Line::given_up)) {
         session.idle.evict(now);
+    }
+    for session in sessions.values().filter(|session| session.active() && session.loaded) {
+        if session.io.line.as_ref().is_some_and(|line| line.banned() && !line.dead()) {
+            let banned = s2c::SystemError { error_code: d2_gs::system_error::code::BANNED };
+            disconnects.insert(session.peer.connection, (session.peer, DISCONNECT_BANNED, ServerMessage::SystemError(banned)));
+        }
     }
     let mut watchdog_expiries = Vec::new();
     if !stop.is_requested() {
@@ -4003,10 +4011,10 @@ fn advance_frame_with(
         let id = session.peer.connection;
         let departure = departures.remove(&id);
         // A command disconnected the client while it ran: the event, the removal with its save,
-        // then 0xB0. The client's queued output and its leave request go with it.
-        if let Some((_, reason)) = disconnects
+        // then 0xB0, or 0xB4 for a ban. The client's queued output and its leave request go with it.
+        if let Some((_, reason, last)) = disconnects
             .remove(&id)
-            .filter(|(peer, _)| *peer == session.peer && !stop.is_requested())
+            .filter(|(peer, ..)| *peer == session.peer && !stop.is_requested())
         {
             addressed.remove(&id);
             if session.egress_member()
@@ -4015,7 +4023,7 @@ fn advance_frame_with(
                 game.set_departure(id, LiveDeparture::Disconnected(reason));
             }
             let Some(mut frames) = session.final_stash(application) else { continue };
-            frames.push(Frame::Packet(terminated()));
+            frames.push(Frame::Packet(last));
             if let Err(error) = session.save_on_cleanup(application) {
                 session.close_with_cause(false, DepartureCause::Disconnected(reason));
                 save_error.get_or_insert(error);

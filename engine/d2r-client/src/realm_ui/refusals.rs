@@ -195,6 +195,9 @@ fn installed(assets: &d2r_ui::assets::Assets, key: &str) -> Option<String> {
 /// A server S2C 0xB4 code as an encoded notice: the classic game text of its refusal reason
 /// (`d2_gs::system_error::system_error_key`; `expansion` selects the Baal variants), `detail` as the fallback.
 pub fn system_error(code: u32, expansion: bool, detail: &str) -> String {
+    if code == d2_gs::system_error::code::BANNED {
+        return BANNED_NOTICE.to_owned();
+    }
     encode(d2_gs::system_error::system_error_key(code, expansion), &[], detail)
 }
 
@@ -237,6 +240,8 @@ pub fn changes_friends(text: &str) -> bool {
 
 /// Shown when a realm game server ends the session without a player exit or a server reason (D8: the player rejoins).
 pub const GAME_SERVER_ENDED_NOTICE: &str = "Game server session ended; your character was saved. You can rejoin or create a new game.";
+/// Shown to a player who is banned while he plays.
+pub const BANNED_NOTICE: &str = "You were banned from this game server. Your character was saved.";
 /// Shown when the connection was lost and the player could not be brought back.
 pub const LOST_GAME_NOTICE: &str = "The connection was lost and your place in the game is gone. Your character was saved by the game server.";
 /// The same for a game without a realm, whose character is stored on this computer.
