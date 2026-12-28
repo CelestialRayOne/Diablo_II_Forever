@@ -376,8 +376,17 @@ fn session(
     });
     while !stop.load(Ordering::Acquire) && !reader.fill_buf()?.is_empty() {
         reader.get_mut().deadline = Some(Instant::now() + FRAME_TIMEOUT);
-        let args = match read_command(&mut reader) {
-            Ok(args) => args,
+        let request = read_command(&mut reader).and_then(|args| {
+            // The members of a save group follow as requests of their own.
+            let members = match args.as_slice() {
+                [name, count] if name == b"D2GROUP.SAVE1" => number(count).map_err(|_| invalid_resp())?,
+                _ => 0,
+            };
+            let group = (0..members).map(|_| read_command(&mut reader)).collect::<io::Result<Vec<_>>>()?;
+            Ok((args, group))
+        });
+        let (args, group) = match request {
+            Ok(request) => request,
             Err(e) => {
                 if !stop.load(Ordering::Acquire)
                     && matches!(
@@ -399,7 +408,9 @@ fn session(
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            let result = engine.execute(&args);
+            let result = if group.is_empty() { engine.execute(&args) } else { engine.execute_group(&group) };
+            // The log shows a group as one request: its announcement, then all it stores.
+            let args: Vec<Bytes> = args.into_iter().chain(group.into_iter().flatten()).collect();
             engine.history.push(ExecutedCommand {
                 args,
                 ok: result.is_ok(),
@@ -504,6 +515,21 @@ struct Engine {
 }
 
 impl Engine {
+    /// All of the saves, or none of them.
+    fn execute_group(&mut self, saves: &[Vec<Bytes>]) -> StoreResult<Reply> {
+        let before = (self.db.clone(), self.expiry.clone(), self.deadlines.clone());
+        let mut replies = Vec::new();
+        for save in saves {
+            let reply = self.execute(save);
+            if !matches!(reply, Ok(Reply::Bulk(_) | Reply::Array(_))) {
+                (self.db, self.expiry, self.deadlines) = before;
+                return reply;
+            }
+            replies.extend(reply);
+        }
+        Ok(Reply::Array(replies))
+    }
+
     fn expire(&mut self, now: Instant) {
         while self
             .deadlines
@@ -990,6 +1016,16 @@ fn pair_save(db: &mut Db, fields: &[Bytes], sale: Option<&[Bytes]>) -> StoreResu
         return Err(ARITY);
     };
     let current_char_rev = blob(db, char_rev)?.unwrap_or(b"0");
+    let next = (next_revision(expected_char_rev)?, next_revision(expected_stash_rev)?);
+    // The gateway answers the exact request again after a lost answer.
+    if sale.is_none()
+        && current_char_rev == next.0.as_slice()
+        && blob(db, char_blob)? == Some(snapshot.as_slice())
+        && blob(db, stash_rev)? == Some(next.1.as_slice())
+        && blob(db, stash_blob)? == Some(updated_stash.as_slice())
+    {
+        return Ok(Reply::Array(vec![Reply::Bulk(next.0), Reply::Bulk(next.1)]));
+    }
     if current_char_rev != expected_char_rev.as_slice()
         || blob(db, char_blob)? != Some(original.as_slice())
     {

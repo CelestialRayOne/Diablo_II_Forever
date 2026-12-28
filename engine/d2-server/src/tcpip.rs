@@ -200,6 +200,8 @@ pub enum SaveReason {
     Leave,
     /// The player died.
     Death,
+    /// Items moved between this player and another, who is saved at the same time.
+    Exchange,
     /// A quest asked for the save.
     Quest,
     /// The game ended.
@@ -2240,9 +2242,15 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         };
         let entered = world.frame(game_frame, room_output)?;
         let deaths = world.take_death_saves();
+        let exchanges = world.take_exchanges();
         // Save the player's state after death.
         for peer in deaths {
             self.save_to_buffer(peer, SaveReason::Death)?;
+        }
+        // Each player's own computer keeps the save, so the two cannot be stored in one step. Sent in the frame of
+        // the exchange, only a cut within one trip over the network can still separate them.
+        for peer in exchanges.players() {
+            self.save_to_buffer(peer, SaveReason::Exchange)?;
         }
         Ok(entered)
     }

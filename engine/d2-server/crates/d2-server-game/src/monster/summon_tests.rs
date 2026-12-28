@@ -575,8 +575,13 @@ fn pet_regeneration_reaches_only_viewers_hostile_to_the_final_owner() {
         assert!(area.st.drain_queue(&game, 1, pet).is_empty());
     }
 
+    area.with_ctx(|ctx| assert!(!ctx.check_if_can_attack(1, 2), "the pet of a peaceful player"));
     game.clients[1].player_list[0].relationship_flags = HOSTILE;
     area.sync_players_in(&game);
+    area.with_ctx(|ctx| {
+        assert!(ctx.check_if_can_attack(1, 2), "the pet of a hostile player");
+        assert!(!ctx.check_if_can_attack(CASTER, 2), "the own pet");
+    });
     for pet in &area.st.units[2..] {
         assert!(area.st.drain_queue(&game, 0, pet).is_empty());
         let packets = area.st.drain_queue(&game, 1, pet);

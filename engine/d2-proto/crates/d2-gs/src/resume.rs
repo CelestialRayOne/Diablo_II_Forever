@@ -132,11 +132,22 @@ pub fn client_stream_over(raw: impl Into<PeerStream>, dial: Dial) -> io::Result<
     ResumableStream::new(raw, Some(dial)).map(PeerStream::Resumable)
 }
 
+/// Asked at each return and while a session waits for its player.
+pub type Barred = Arc<dyn Fn() -> bool + Send + Sync>;
+
+impl Entry {
+    fn barred(&self) -> bool {
+        self.barred.as_ref().is_some_and(|barred| barred())
+    }
+}
+
 struct Entry {
     secret: Secret,
     keeper: Keeper,
     /// Where the player is; a line may end at a local bridge.
     address: IpAddr,
+    /// Whether the player may not return any more, for example after a ban.
+    barred: Option<Barred>,
     /// When the owner was first seen gone.
     alone: Option<Instant>,
 }
@@ -161,9 +172,9 @@ impl Sessions {
     }
 
     /// The server's stream of a session that may be returned to.
-    pub fn keep(&self, raw: impl Into<PeerStream>, address: IpAddr, secret: Secret) -> io::Result<PeerStream> {
+    pub fn keep(&self, raw: impl Into<PeerStream>, address: IpAddr, secret: Secret, barred: Option<Barred>) -> io::Result<PeerStream> {
         let stream = ResumableStream::new(raw, None)?;
-        self.lock().insert(secret.id, Entry { secret, keeper: stream.keeper(), address, alone: None });
+        self.lock().insert(secret.id, Entry { secret, keeper: stream.keeper(), address, barred, alone: None });
         Ok(PeerStream::Resumable(stream))
     }
 
@@ -177,7 +188,7 @@ impl Sessions {
         stream.flush()?;
         let received = u64::from_le_bytes(receive(stream)?);
         let proof = receive::<32>(stream)?;
-        let known = self.lock().get(&id).map(|entry| (entry.secret.clone(), entry.keeper.clone()));
+        let known = self.lock().get(&id).filter(|entry| !entry.barred()).map(|entry| (entry.secret.clone(), entry.keeper.clone()));
         let Some((secret, keeper)) = known.filter(|(secret, _)| secret.proof(b"client", &nonces, received, binding).verify_slice(&proof).is_ok()) else {
             stream.write_all(&[UNKNOWN])?;
             stream.flush()?;
@@ -220,6 +231,9 @@ impl Sessions {
         entries.retain(|_, entry| {
             if entry.keeper.owned() {
                 return true;
+            }
+            if entry.barred() {
+                return false;
             }
             let alone = *entry.alone.get_or_insert(now);
             !entry.keeper.deliver() && now < alone + KEEP_REST
@@ -300,7 +314,7 @@ mod tests {
                 }
                 raw.set_read_timeout(Some(DIAL)).unwrap();
                 match negotiate_server_opening(&mut raw, PROFILE, &ModManifest::default()) {
-                    Ok(Opening::Kept(secret)) => send.send(kept.keep(raw, HERE, secret).unwrap()).unwrap(),
+                    Ok(Opening::Kept(secret)) => send.send(kept.keep(raw, HERE, secret, None).unwrap()).unwrap(),
                     Ok(Opening::Return) => {
                         let again = raw.try_clone().unwrap();
                         let _ = kept.recognise(&mut raw, &[]).and_then(|player| kept.attach(player, again, HERE));

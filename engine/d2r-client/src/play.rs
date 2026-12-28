@@ -8433,14 +8433,13 @@ impl Network {
     /// (`crate::chain_targets`); presentation only, the server owns the hits.
     #[cfg(feature = "world")]
     fn publish_chain_targets(&self) {
-        let pets: std::collections::HashSet<u32> = self.world.pets.entries().iter().map(|p| p.pet).collect();
         let facts = self.world.monsters.units().map(|u| crate::chain_targets::ChainFacts {
             server_id: u.id.0,
             spawn: u.spawn,
             alive: u.alive(),
             size_x: u.class.size_x,
-            pet: pets.contains(&u.id.0),
-            owned: u.stored_owner.is_some(),
+            pet: crate::world_pointer::spared_pet(&self.world, u),
+            owned: u.stored_owner.is_some() && !crate::world_pointer::enemy_pet(&self.world, u.id.0),
             npc: u.class.entity_folder == Some(d2r_assets::monster_catalog::EntityFolder::Npc),
         });
         d2r_render::map_particles::castapi::units::set_connected_targets(Some(crate::chain_targets::targets(facts)));

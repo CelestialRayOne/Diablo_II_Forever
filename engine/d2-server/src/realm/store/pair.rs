@@ -6,8 +6,9 @@ use d2_bnet::mcp_client::char_flags;
 use d2_save::d2r::game_version;
 
 use super::{
-    BulkReply, LoadedStash, NATIVE_CHARACTER_LENGTH, PairSaveOutcome, SojSale, SojScope, Store,
-    character_keys, decimal, invalid_input, invalid_response, read_bulk, read_line,
+    BulkReply, CharacterSaveRequest, GroupedRevisions, GroupedSave, LoadedStash, NATIVE_CHARACTER_LENGTH,
+    PairSaveOutcome, SaveOutcome, SojSale, SojScope, Store, character_keys, decimal, invalid_input, invalid_response,
+    read_bulk, read_line, read_save_outcome,
 };
 
 #[cfg(test)]
@@ -89,6 +90,29 @@ impl Store {
         updated: &[u8],
         sale: Option<(SojScope, SojSale)>,
     ) -> io::Result<PairSaveOutcome> {
+        let pair = self.pair_request(account, character, revision, original, snapshot, stash, updated)?;
+        let mut args = pair.args();
+        let terms;
+        if let Some((scope, sale)) = sale {
+            let [id, weight, threshold] = sale.args()?;
+            terms = [self.soj_key(scope), id, weight, threshold];
+            args[0] = b"D2PAIR.SOJ1";
+            args.extend(terms.iter().map(String::as_bytes));
+        }
+        replayed(|| self.command(&args, |reader| pair.read_outcome(reader)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pair_request<'a>(
+        &self,
+        account: &[u8],
+        character: &'a [u8],
+        revision: u64,
+        original: &'a [u8],
+        snapshot: &'a [u8],
+        stash: &'a LoadedStash,
+        updated: &'a [u8],
+    ) -> io::Result<PairRequest<'a>> {
         let Some(expected_save_version) = self.native_save_version else {
             return Err(invalid_input("invalid native pair save"));
         };
@@ -103,57 +127,134 @@ impl Store {
         {
             return Err(invalid_input("invalid native pair save"));
         }
-        let [sv, blob] = stash_keys(account, partition);
-        let stamp = stash.version.to_string();
-        let mut args: Vec<&[u8]> = vec![
+        let [stash_revision_key, stash_key] = stash_keys(account, partition);
+        Ok(PairRequest { request, stash_key, stash_revision_key, stamp: stash.version.to_string(), stash, updated })
+    }
+
+    /// Several characters in one transaction. The announcement and the saves travel as one request, so a cut
+    /// anywhere in it stores none of them.
+    pub(in crate::realm) fn save_group(&mut self, saves: &[GroupedSave<'_>]) -> io::Result<Option<Vec<GroupedRevisions>>> {
+        let mut requests = Vec::with_capacity(saves.len());
+        for save in saves {
+            let GroupedSave { account, character, revision, original, snapshot, .. } = *save;
+            requests.push(match save.stash {
+                Some((stash, updated)) => {
+                    Grouped::Pair(self.pair_request(account, character, revision, original, snapshot, stash, updated)?)
+                }
+                None => Grouped::Character(self.save_request(account, character, revision, original, snapshot)?),
+            });
+        }
+        let count = saves.len().to_string();
+        let mut commands = vec![vec![b"D2GROUP.SAVE1".as_slice(), count.as_bytes()]];
+        if saves.len() == 1 {
+            commands.clear();
+        }
+        commands.extend(requests.iter().map(Grouped::args));
+        let commands: Vec<&[&[u8]]> = commands.iter().map(Vec::as_slice).collect();
+        replayed(|| self.pipeline(&commands, |reader| read_group(reader, &requests)))
+    }
+}
+
+/// A dropped reply can follow a commit. Replay the exact request once on a fresh connection so the gateway can
+/// verify the successors and any receipt.
+fn replayed<T>(mut exchange: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    match exchange() {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            exchange()
+        }
+        result => result,
+    }
+}
+
+struct PairRequest<'a> {
+    request: CharacterSaveRequest<'a>,
+    stash_key: Vec<u8>,
+    stash_revision_key: Vec<u8>,
+    stamp: String,
+    stash: &'a LoadedStash,
+    updated: &'a [u8],
+}
+
+impl PairRequest<'_> {
+    fn args(&self) -> Vec<&[u8]> {
+        let request = &self.request;
+        vec![
             b"D2PAIR.SAVE1",
             &request.blob_key,
             &request.revision_key,
             &request.character_index,
             b"realmd:dirty",
-            &blob,
-            &sv,
+            &self.stash_key,
+            &self.stash_revision_key,
             request.revision.as_bytes(),
-            character,
+            request.character,
             &request.dirty_member,
-            stamp.as_bytes(),
-            snapshot,
-            original,
-            updated,
-            &stash.bytes,
-        ];
-        let terms;
-        if let Some((scope, sale)) = sale {
-            let [id, weight, threshold] = sale.args()?;
-            terms = [self.soj_key(scope), id, weight, threshold];
-            args[0] = b"D2PAIR.SOJ1";
-            args.extend(terms.iter().map(String::as_bytes));
-        }
+            self.stamp.as_bytes(),
+            request.snapshot,
+            request.original,
+            self.updated,
+            &self.stash.bytes,
+        ]
+    }
 
-        // A dropped reply can follow a commit. Replay the exact request once on a
-        // fresh connection so the gateway can verify both successors and any receipt.
-        let mut exchange = || {
-            self.command(&args, |reader| {
-                read_outcome(reader, request.next_revision, stash.version + 1)
-            })
-        };
-        match exchange() {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::BrokenPipe
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                exchange()
-            }
-            result => result,
+    fn read_outcome(&self, reader: &mut dyn BufRead) -> io::Result<PairSaveOutcome> {
+        read_outcome(reader, self.request.next_revision, self.stash.version + 1)
+    }
+}
+
+enum Grouped<'a> {
+    Character(CharacterSaveRequest<'a>),
+    Pair(PairRequest<'a>),
+}
+
+impl Grouped<'_> {
+    fn args(&self) -> Vec<&[u8]> {
+        match self {
+            Self::Character(request) => request.args().to_vec(),
+            Self::Pair(pair) => pair.args(),
         }
     }
+
+    fn read(&self, reader: &mut dyn BufRead) -> io::Result<Option<GroupedRevisions>> {
+        Ok(match self {
+            Self::Character(request) => match read_save_outcome(reader, request.next_revision)? {
+                SaveOutcome::Stored(revision) => Some((revision, None)),
+                SaveOutcome::Stale => None,
+            },
+            Self::Pair(pair) => match pair.read_outcome(reader)? {
+                PairSaveOutcome::Stored { character, stash } => Some((character, Some(stash))),
+                PairSaveOutcome::Stale => None,
+            },
+        })
+    }
+}
+
+fn read_group(reader: &mut dyn BufRead, requests: &[Grouped<'_>]) -> io::Result<Option<Vec<GroupedRevisions>>> {
+    if let [only] = requests {
+        return Ok(only.read(reader)?.map(|revisions| vec![revisions]));
+    }
+    if reader.fill_buf()?.is_empty() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let line = read_line(reader)?;
+    if line == b"$-1" {
+        return Ok(None);
+    }
+    if line != format!("*{}", requests.len()).as_bytes() {
+        return Err(invalid_response());
+    }
+    // A stored group has no stale member.
+    requests.iter().map(|request| request.read(reader)?.ok_or_else(invalid_response)).collect::<io::Result<_>>().map(Some)
 }
 
 fn bulk(reader: &mut dyn BufRead, max: usize) -> io::Result<Option<Vec<u8>>> {

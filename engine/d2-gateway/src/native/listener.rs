@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Claims, Engine, FencingMode, LinkHandle, Namespace, Storage, resp};
+use super::{Claims, Engine, FencingMode, LinkHandle, MAX_GROUP, Namespace, SAVE_GROUP, Storage, resp};
 
 // Leave space for the game hosts and registry alongside the lobby sessions.
 const MAX_CONNECTIONS: usize = crate::realm::gateway::MAX_CONNECTIONS + 32;
@@ -235,6 +235,19 @@ impl Write for Connection<'_> {
     }
 }
 
+/// How many saves follow this request.
+fn group_size(args: &[super::Bytes]) -> io::Result<usize> {
+    let [name, count] = args else { return Ok(0) };
+    if name != SAVE_GROUP {
+        return Ok(0);
+    }
+    super::number(count)
+        .ok()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| (2..=MAX_GROUP).contains(n))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid save group"))
+}
+
 fn session(
     stream: TcpStream,
     engine: &Mutex<Engine>,
@@ -251,8 +264,16 @@ fn session(
     });
     while !stop.load(Ordering::Acquire) && !reader.fill_buf()?.is_empty() {
         reader.get_mut().deadline = Some(Instant::now() + FRAME_TIMEOUT);
-        let args = match resp::command(&mut reader, namespace) {
-            Ok(args) => args,
+        let request = resp::command(&mut reader, namespace).and_then(|args| {
+            // The saves of a group are requests of their own. All must arrive before the first is applied.
+            let mut group = Vec::new();
+            for _ in 0..group_size(&args)? {
+                group.push(resp::command(&mut reader, namespace)?);
+            }
+            Ok((args, group))
+        });
+        let (args, group) = match request {
+            Ok(request) => request,
             Err(e) => {
                 if !stop.load(Ordering::Acquire)
                     && matches!(
@@ -274,7 +295,11 @@ fn session(
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            engine.execute(&args)
+            if group.is_empty() {
+                engine.execute(&args)
+            } else {
+                engine.execute_group(&group)
+            }
         };
         // Keep socket writes outside the engine lock, even for large arrays.
         reader.get_mut().deadline = Some(Instant::now() + WRITE_TIMEOUT);

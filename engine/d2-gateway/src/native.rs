@@ -61,6 +61,12 @@ pub(crate) enum Reply {
     Array(Vec<Reply>),
 }
 
+/// Announces how many saves follow that belong together ([`Engine::execute_group`]).
+const SAVE_GROUP: &[u8] = b"D2GROUP.SAVE1";
+/// A game has at most eight players.
+const MAX_GROUP: usize = 8;
+const STALE_GROUP: &str = "stale save in a group";
+
 fn number(bytes: &[u8]) -> Result<i64> {
     const INVALID: &str = "invalid realm integer";
     if bytes.starts_with(b"+") || bytes.starts_with(b"-0") || (bytes.len() > 1 && bytes[0] == b'0')
@@ -524,44 +530,62 @@ impl Engine {
     }
 
     fn execute(&mut self, cmd: &[Bytes]) -> Result<Reply> {
-        self.run(cmd, None)
+        self.run(&[cmd], None)
+    }
+
+    /// Several character saves in one transaction: all of them are stored or none, and a single `Nil`
+    /// says that one of them was stale.
+    fn execute_group(&mut self, saves: &[Vec<Bytes>]) -> Result<Reply> {
+        if !(2..=MAX_GROUP).contains(&saves.len()) || !saves.iter().all(|cmd| dispatch::is_save(cmd)) {
+            return Err("invalid save group");
+        }
+        let saves: Vec<_> = saves.iter().map(Vec::as_slice).collect();
+        match self.run(&saves, None) {
+            Err(STALE_GROUP) => Ok(Reply::Nil),
+            result => result,
+        }
     }
 
     /// A request from an authorized fencing path carries its token.
     #[allow(dead_code)] // called by the link hub lane
     fn execute_fenced(&mut self, cmd: &[Bytes], token: &FenceToken) -> Result<Reply> {
-        self.run(cmd, Some(token))
+        self.run(&[cmd], Some(token))
     }
 
-    fn run(&mut self, cmd: &[Bytes], token: Option<&FenceToken>) -> Result<Reply> {
+    fn run(&mut self, cmds: &[&[Bytes]], token: Option<&FenceToken>) -> Result<Reply> {
         if self.failed {
             return Err(FAILED);
         }
-        let keys = dispatch::keys(cmd, self.namespace)?;
-        if keys
-            .clone()
-            .any(|key| !(key.starts_with(b"realmd:") || key.starts_with(b"gs-endpoint:")))
-        {
-            return Err("key outside realm namespace");
+        let mut all = Vec::new();
+        let mut scopes = None;
+        for &cmd in cmds {
+            let keys = dispatch::keys(cmd, self.namespace)?;
+            if keys
+                .clone()
+                .any(|key| !(key.starts_with(b"realmd:") || key.starts_with(b"gs-endpoint:")))
+            {
+                return Err("key outside realm namespace");
+            }
+            let eval_args = dispatch::eval_args(cmd)?;
+            let admission = fence::admit(
+                self.fencing,
+                token,
+                dispatch::access(cmd),
+                keys.clone(),
+                eval_args,
+            )?;
+            // Only a command alone is a gateway-class write.
+            if let fence::Admission::Gateway(of) = admission {
+                scopes = Some(of);
+            }
+            all.extend(keys);
         }
-        let eval_args = dispatch::eval_args(cmd)?;
-        let admission = fence::admit(
-            self.fencing,
-            token,
-            dispatch::access(cmd),
-            keys.clone(),
-            eval_args,
-        )?;
-        let scopes = match &admission {
-            fence::Admission::Gateway(scopes) => Some(scopes),
-            fence::Admission::Open => None,
-        };
         self.expire(Instant::now());
         let (durable, temporary): (BTreeSet<_>, BTreeSet<_>) =
-            keys.partition(|key| persistent(key));
+            all.into_iter().partition(|key| persistent(key));
         let mut pending = Db::new();
         let mut expiry = Expiry::new();
-        let result = self.storage.execute_guarded(&durable, scopes, |staged| {
+        let result = self.storage.execute_guarded(&durable, scopes.as_ref(), |staged| {
             for &key in &temporary {
                 if let Some(value) = self.temporary.get(key) {
                     staged.insert(key.clone(), value.clone());
@@ -570,13 +594,25 @@ impl Engine {
                     expiry.insert(key.clone(), deadline);
                 }
             }
-            let reply = dispatch::apply(
-                staged,
-                &mut expiry,
-                cmd,
-                self.namespace,
-                self.expected_save_version,
-            )?;
+            let mut replies = Vec::with_capacity(cmds.len());
+            for cmd in cmds {
+                let reply = dispatch::apply(
+                    staged,
+                    &mut expiry,
+                    cmd,
+                    self.namespace,
+                    self.expected_save_version,
+                )?;
+                // An error drops what the saves before this one staged.
+                if cmds.len() > 1 && reply == Reply::Nil {
+                    return Err(STALE_GROUP);
+                }
+                replies.push(reply);
+            }
+            let reply = match <[Reply; 1]>::try_from(replies) {
+                Ok([reply]) => reply,
+                Err(replies) => Reply::Array(replies),
+            };
             if expiry.keys().any(|key| persistent(key)) {
                 return Err("persistent realm key cannot expire");
             }

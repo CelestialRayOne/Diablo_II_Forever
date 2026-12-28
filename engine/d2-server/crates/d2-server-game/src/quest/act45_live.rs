@@ -779,6 +779,15 @@ pub(super) fn spawn_with_portal_return(
     }
 }
 
+/// Resurrected keeps Tyrael's exit from the Worldstone Chamber out of walls. The old game does not, and an exit in a
+/// wall cannot be entered.
+pub(crate) fn search_mask(d2r: bool, inner: &Spawn, mask: u16) -> u16 {
+    match inner {
+        Spawn::Object { class: crate::quest::a5q6::LAST_PORTAL, .. } if d2r => 0x1C09,
+        _ => mask,
+    }
+}
+
 /// Resolve the inner spawn of `Spawn::Found` at a clear position or return `None` if the search
 /// fails.
 fn resolve_found_spawn(
@@ -788,6 +797,7 @@ fn resolve_found_spawn(
     mask: u16,
     inner: &Spawn,
 ) -> Option<Spawn> {
+    let mask = search_mask(area.st.rules.uses_d2r34_rules(), inner, mask);
     let base = world.room_base;
     let count = world.rooms.len();
     let act = act_of_level(world.town_level);
@@ -887,7 +897,8 @@ pub(crate) fn find_spawnable_location(
                         && (y as u32) < ((y0 + height) as u32)
                     {
                         let out = [x + half, y + half];
-                        return map.find_better_nearby_room(Some(room), out[0], out[1]).map(|r| (r, out));
+                        let from = if map.room_from_place { candidate } else { room };
+                        return map.find_better_nearby_room(Some(from), out[0], out[1]).map(|r| (r, out));
                     }
                     x_step += 2;
                 }

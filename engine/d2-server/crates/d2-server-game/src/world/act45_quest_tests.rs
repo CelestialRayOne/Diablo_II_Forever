@@ -2690,6 +2690,23 @@ fn act45_quest_tcp_routes_are_open() {
     assert!(bfs_reachable(&map5, fh_wp, cage0, 2, 6), "Frigid Highlands WP -> CagedWussie pen open");
 }
 
+/// The player stands five subtiles west of a wall when Tyrael opens the exit.
+#[test]
+fn the_last_portal_stays_out_of_walls_in_resurrected() {
+    use crate::path::{CollisionMap, RoomGrid};
+    let mut map = CollisionMap::default();
+    let room = map.add_room(RoomGrid::new(0, 0, 80, 80, true));
+    map.add_vector(Some(room), 60, 40, 40, 80, 1);
+    let exit = |class| crate::quest::Spawn::Object { class, room: None, x: 43, y: 40, mode: 1 };
+    let place = |d2r, class| {
+        let mask = act45_live::search_mask(d2r, &exit(class), 0x400);
+        let (_, [x, y]) = act45_live::find_spawnable_location(&map, room, [43, 40], 5, mask, 100).unwrap();
+        map.cell_at(x, y).unwrap()
+    };
+    assert_eq!(place(true, 565), 0);
+    assert_eq!([place(false, 565), place(true, 0x236)], [1, 1], "the other searches allow walls");
+}
+
 /// In a clear 40×40 room the first candidate (18, 20) returns (19, 21). Blocking that cell
 /// invalidates every 7×7 square through radius 4. At radius 5 the first clear square starts at (14,
 /// 24) and returns (15, 25).
@@ -2705,4 +2722,25 @@ fn find_spawnable_location_walks_the_rings_in_order() {
     assert_eq!(act45_live::find_spawnable_location(&map, room, [20, 20], 3, 0x100, 100), Some((room, [19, 21])));
     // No ring fits: nothing found.
     assert_eq!(act45_live::find_spawnable_location(&map, room, [20, 20], 3, 0x400, 2), None);
+}
+
+/// The Infernal Seal at (7773, 5155) when the rooms south of it are not loaded: the point of its glow is in a wall, and
+/// the first free place lies at the border to a room that is not near the point's own.
+#[test]
+fn the_glow_of_a_seal_may_lie_in_a_room_beyond_the_near_ones() {
+    use crate::path::{CollisionMap, RoomGrid};
+    let mut map = CollisionMap::default();
+    let [point, south, seal, east] = [(7700, 5160), (7740, 5160), (7740, 5120), (7780, 5120)].map(|(x, y)| map.add_room(RoomGrid::new(x, y, 40, 40, false)));
+    for (room, x, y) in [(point, 7720, 5180), (south, 7760, 5180)] {
+        map.add_vector(Some(room), x, y, 40, 40, 1);
+    }
+    // The floor around the seal begins at y 5145, and the seal and what lies there leave only its east side.
+    map.add_vector(Some(seal), 7760, 5132, 40, 25, 1);
+    map.add_vector(Some(seal), 7758, 5152, 36, 15, 1);
+    map.adjacent = vec![vec![point, south, seal], vec![point, south, seal, east], vec![point, south, seal, east], vec![south, seal, east]];
+    let glow = |map: &CollisionMap| act45_live::find_spawnable_location(map, point, [7734, 5188], 3, 0x3F11, 100);
+    assert_eq!(glow(&map), None, "the old game leaves this seal closed");
+    map.room_from_place = true;
+    let (room, [x, y]) = glow(&map).unwrap();
+    assert_eq!((room, x), (east, 7780), "y {y}");
 }

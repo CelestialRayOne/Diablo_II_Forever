@@ -1293,6 +1293,12 @@ fn join_returning(
     Ok(Session::enter(stream, logon, upload, outcome.base_profile, outcome.manifest_accepted)?)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Stands for the prepared login, which only a token signed by Battle.net makes.
+    static TEST_LOGIN: std::cell::Cell<Option<fn() -> ProofPresentation>> = const { std::cell::Cell::new(None) };
+}
+
 /// [`join_returning`] with the login prepared at the start, or `None` when a session of `wire` ends with its line.
 fn join_prepared(
     address: SocketAddr,
@@ -1305,6 +1311,10 @@ fn join_prepared(
 ) -> Option<Result<Session, ModNegotiationError>> {
     if !wire.keepable() {
         return None;
+    }
+    #[cfg(test)]
+    if let Some(proof) = TEST_LOGIN.get() {
+        return Some(join_returning(address, config, logon, upload, timeout, wire, installed_mods, |_, _| Ok(proof())));
     }
     let Some(ready) = prepared_login() else {
         return Some(Err(proof_negotiation_error_to_io(no_login()).into()));

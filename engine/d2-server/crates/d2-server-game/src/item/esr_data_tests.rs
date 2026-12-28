@@ -770,3 +770,20 @@ fn esr_data_quest_rewards_are_used_up() {
         assert!(loot.unported.is_empty(), "{:?}", loot.unported);
     }
 }
+
+/// What a player takes from the corpse of a friend concerns the saves of both; his own corpse only his.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_the_corpse_of_another_player_is_an_exchange() {
+    let mut loot = Loot::new(DATA.clone(), 10);
+    let picker = super::item_save_replenish_tests::test_picker(vec![0; 48]);
+    let wearer = super::equip::Wearer { class_id: 1, level: 99, strength: 500, dexterity: 500, perks: 0, weapon_req_percent: 0, expansion: true };
+    for (owner_client, exchange) in [(0, vec![]), (1, vec![[1, 0]])] {
+        let mut inventory = Loot::new(DATA.clone(), 11).inventory(0).clone();
+        let guid = 900 + owner_client as u32;
+        inventory.items.push(make_item(&DATA.tables, guid + 100, b"cap ", mode::EQUIPMENT, 0xFF, 1));
+        loot.corpses.push(super::corpse::CorpseInventory { guid, owner_client, room: Some(1), inventory });
+        assert!(loot.equip_corpse_items(0, &picker, &wearer, guid), "the corpse is empty");
+        assert_eq!(loot.take_cross_player_pickups(), exchange);
+    }
+}

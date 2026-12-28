@@ -4574,6 +4574,11 @@ impl<'t> MoorPopulation<'t> {
         self.subtile_rect(room)
     }
 
+    /// As `CollisionMap::room_from_place`.
+    pub(super) fn room_from_place(&self) -> bool {
+        self.tables.data_profile().is_d2r_schema()
+    }
+
     /// Find the nearby room containing a quest position.
     pub(crate) fn better_room_at(&mut self, room: usize, at: [i32; 2]) -> Option<usize> {
         self.better(room, at)

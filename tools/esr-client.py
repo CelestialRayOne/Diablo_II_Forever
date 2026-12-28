@@ -1,5 +1,5 @@
 """Starts the ESR server and the graphical client on this PC, plays a scripted route and keeps screenshots.
-usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_CAP=seconds in the game] [ESR_SEED=game seed] [ESR_LAG=ping,jitter,loss%] [ESR_CUT=at,for in seconds] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
+usage: [ESR_SAVE=file] [ESR_WARP=level] [ESR_CAP=seconds in the game] [ESR_SEED=game seed] [ESR_SIZE=1280x720] [ESR_LAG=ping,jitter,loss%] [ESR_CUT=at,for in seconds] esr-client.py [class 0-7] [steps file]     output: run/esr-client/<class>/
 With ESR_MENU=1 nothing is hosted or joined: the steps file is played on the client's own window from the main menu on,
 "seconds click|right|move x y", "... wheel n", "... key name", "... type text" and "... shot name", in points of 1280x720.
 With ESR_HEADLESS=1 a player without a window plays a fixed route instead and writes D2R_HAND_LOG.
@@ -144,7 +144,7 @@ try:
     env=base_env({"LOCALAPPDATA":HOME,"APPDATA":HOME,"D2R_GAME":GAME,"D2R_STABLE_PATH":"0","D2R_NO_STAR_PROMPT":"1",
         "D2R_COOKIE_PATH":Path(os.environ["LOCALAPPDATA"])/"Blizzard Entertainment/ClientSdk/cookie.bin",
         "D2R_DXC_DIR":R/"run/dxc","D2R_TRANSLATOR":R/"engine/target/dxbc-shader-translator/x86_64-pc-windows-msvc/release/dxbc-shader-translator.exe",
-        "D2R_TCPIP_SERVER_EXE":exe("d2-server","d2-server"),"D2R_WINDOW_SIZE":"1280x720","RUST_BACKTRACE":"1"})
+        "D2R_TCPIP_SERVER_EXE":exe("d2-server","d2-server"),"D2R_WINDOW_SIZE":os.environ.get("ESR_SIZE","1280x720"),"RUST_BACKTRACE":"1"})
     if MENU: env["D2R_POSTED_MOUSE"]="1"
     if not MENU: env.update({k:str(v) for k,v in {"D2R_TCPIP_AUTO":f"join:{name}:127.0.0.1:{join}","D2R_TCPIP_AUTO_GAMES":"1",
         "D2R_CLIENT_MOVE_SCRIPT":"steps","D2R_MOVE_STEPS":steps,"D2R_CLIENT_MOVE_SCRIPT_DUMP":frames,"D2R_MOVE_TRACE":"1","D2R_HAND":"up:0.1",

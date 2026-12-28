@@ -3585,6 +3585,8 @@ pub(super) mod tests {
             frames: AnnouncedRealmFrames::every(LINK_PERIODIC_SAVE_FRAMES),
             live: None,
             soj: None,
+            exchanged: Vec::new(),
+            exchanges: Vec::new(),
             link: Some(link_game),
         };
         let peer = Peer { identity: SEAT_IDENTITIES[0], connection: ConnectionId(1) };

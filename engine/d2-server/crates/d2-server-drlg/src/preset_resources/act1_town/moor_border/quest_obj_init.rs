@@ -312,7 +312,8 @@ pub(crate) fn find_spawnable_location(
                                     let y_hi = r_origin[1].wrapping_add(r_size[1]) as u32;
                                     if col == 0 && ux >= x_lo && ux < x_hi && uy >= y_lo && uy < y_hi {
                                         let out = [x.wrapping_add(half), y.wrapping_add(half)];
-                                        let final_room = pop.better(orig_room, out);
+                                        let from = if pop.room_from_place() { cr } else { orig_room };
+                                        let final_room = pop.better(from, out);
                                         return final_room.map(|r| (r, out));
                                     }
                                 }

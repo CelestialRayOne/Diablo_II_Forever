@@ -474,8 +474,10 @@ impl RotatingLog {
                 break;
             }
         }
+        // A writer that is only late opens the file soon, and the lines wait for it.
+        let late = st.applied_gen < target_gen;
         self.enabled
-            .store(st.desired_open && st.actual_open, Ordering::Release);
+            .store(st.desired_open && (st.actual_open || late), Ordering::Release);
     }
 
     pub fn write_line(&self, line: String) {
@@ -673,6 +675,22 @@ mod tests {
         assert_eq!(body.matches("Header: session=two\n").count(), 1, "{body}");
         assert!(body.contains("line-1\nHeader: session=one\nline-2\n"), "{body}");
         assert!(body.contains("Header: session=two\nline-3\n"), "{body}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A busy PC may hold the writer back for longer than the switch waits.
+    #[test]
+    fn a_late_writer_does_not_leave_the_log_off() {
+        let dir = temp_dir("late");
+        let log = RotatingLog::new("diag-mod-late", "late-log", 64 * 1024);
+        let release = log.pause_worker_for_test();
+        log.set_enabled_in(true, &dir);
+        assert!(log.is_enabled());
+        log.write_line("early".to_owned());
+        release.send(()).unwrap();
+        log.flush();
+        log.set_enabled(false);
+        assert_eq!(fs::read_to_string(dir.join("late-log.txt")).unwrap(), "early\n");
         let _ = fs::remove_dir_all(&dir);
     }
 
