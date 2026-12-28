@@ -577,7 +577,7 @@ impl ProducerInputs {
         let assembly_of = || -> Result<AssemblyShared> {
             Ok(AssemblyShared {
                 catalog: match gf {
-                    Some(g) => InstalledCatalog::from_paths(g.paths().map(str::to_owned)),
+                    Some(g) => InstalledCatalog::from_game(g),
                     None => InstalledCatalog::from_catalog_json(&read(&repo.join(".local/catalog.json"))?).map_err(fail)?,
                 },
                 presets: PresetFiles::from_lvlprest_txt(&String::from_utf8_lossy(&match gf {
