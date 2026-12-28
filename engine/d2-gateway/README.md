@@ -93,6 +93,10 @@ subset of RESP2 used by the realm. Known transactions run as Rust operations.
 Unknown script bodies are rejected. Adding or changing a game-host transaction
 requires a corresponding gateway update.
 
+The saves of players who traded are stored together or not at all (`D2GROUP.SAVE1`).
+Update the gateway together with the game hosts: an older one refuses such saves,
+and both players then go back to their last stored state.
+
 Realm saves live in the selected store. Do not supply personal character or
 stash files. Switching stores creates a separate realm unless the target
 already contains one. For each changed save, both

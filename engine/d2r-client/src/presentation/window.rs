@@ -1015,10 +1015,7 @@ fn monster_attackable(
     pointer: &crate::world_pointer::PointerSnapshot,
     key: crate::monster_view::ActorKey,
 ) -> bool {
-    pointer
-        .units
-        .iter()
-        .any(|u| u.key == key && u.hoverable && !u.interact && !u.allied_pet && !u.pet && !u.corpse)
+    pointer.attackable(key, false)
 }
 
 fn hold_target_live(

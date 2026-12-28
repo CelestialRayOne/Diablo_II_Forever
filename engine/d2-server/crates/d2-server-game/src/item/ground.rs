@@ -281,8 +281,8 @@ pub(crate) struct Loot {
     pub(crate) hirelings: Vec<super::hireling::HirelingInventory>,
     /// Pending pickup and drop events for quest handlers.
     pub(crate) quest_item_events: Vec<QuestItemEvent>,
-    /// Ground pickups by a client other than the dropper since the last drain.
-    pub(crate) cross_player_pickups: u32,
+    /// Whoever gave and whoever took each item that another client picked up, or took from a corpse, since the last drain.
+    pub(crate) cross_player_pickups: Vec<[usize; 2]>,
     /// Durability and quantity regeneration timers keyed by item ID with due frames.
     pub(crate) replenish_timers: std::collections::BTreeMap<u32, u32>,
     /// ESR: the item in use right now is not used up.
@@ -421,7 +421,7 @@ impl Loot {
             corpses: Vec::new(),
             hirelings: Vec::new(),
             quest_item_events: Vec::new(),
-            cross_player_pickups: 0,
+            cross_player_pickups: Vec::new(),
             replenish_timers: std::collections::BTreeMap::new(),
             keep_used: false,
             discoveries: Vec::new(),
