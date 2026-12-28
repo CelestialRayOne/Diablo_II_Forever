@@ -103,14 +103,52 @@ impl ShaderMark {
 #[serde(deny_unknown_fields)]
 pub struct PreparedShader {
     identity: CacheIdentity,
-    caller_contract: Value,
-    linked_interface: Value,
-    target_capabilities: Value,
-    manifest: Value,
+    caller_contract: PackedJson,
+    linked_interface: PackedJson,
+    target_capabilities: PackedJson,
+    manifest: PackedJson,
     payload: crate::shader_payload::ShaderPayload,
     /// See [`ShaderMark`].
     #[serde(skip)]
     mark: ShaderMark,
+}
+/// A JSON value kept as packed text and shared by its clones. A pipeline is made from these once; as trees of small
+/// blocks the contracts and manifests of one fight's shaders took 70 MB.
+#[derive(Clone)]
+struct PackedJson {
+    text: std::sync::Arc<[u8]>,
+    /// Its `entry_point`, lent out by [`PreparedShader::entry_point`].
+    entry_point: Option<std::sync::Arc<str>>,
+}
+impl PackedJson {
+    fn of(value: &Value) -> Self {
+        let text = serde_json::to_vec(value).expect("a JSON value");
+        Self { text: lz4_flex::compress_prepend_size(&text).into(), entry_point: value["entry_point"].as_str().map(Into::into) }
+    }
+    fn value(&self) -> Value {
+        serde_json::from_slice(&lz4_flex::decompress_size_prepended(&self.text).expect("packed in this process")).expect("packed from JSON")
+    }
+}
+impl PartialEq for PackedJson {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text || self.value() == other.value()
+    }
+}
+impl Eq for PackedJson {}
+impl std::fmt::Debug for PackedJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.value().fmt(f)
+    }
+}
+impl Serialize for PackedJson {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        self.value().serialize(s)
+    }
+}
+impl<'de> Deserialize<'de> for PackedJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Ok(Self::of(&Value::deserialize(d)?))
+    }
 }
 /// Same output as the derived form (the mark is not printed).
 impl std::fmt::Debug for PreparedShader {
@@ -140,39 +178,40 @@ impl PreparedShader {
     pub fn payload(&self) -> &crate::shader_payload::ShaderPayload { &self.payload }
     pub fn wgsl(&self) -> Result<&str> { self.payload.wgsl() }
     pub fn wgsl_sha256(&self) -> Result<String> { Ok(sha256(self.wgsl()?.as_bytes())) }
-    pub fn manifest(&self) -> &Value {
-        &self.manifest
+    pub fn manifest(&self) -> Value {
+        self.manifest.value()
     }
-    pub fn caller_contract(&self) -> &Value {
-        &self.caller_contract
+    pub fn caller_contract(&self) -> Value {
+        self.caller_contract.value()
     }
-    pub fn linked_interface(&self) -> &Value {
-        &self.linked_interface
+    pub fn linked_interface(&self) -> Value {
+        self.linked_interface.value()
     }
-    pub fn target_capabilities(&self) -> &Value {
-        &self.target_capabilities
+    pub fn target_capabilities(&self) -> Value {
+        self.target_capabilities.value()
     }
     pub fn stage(&self) -> crate::Stage {
         self.identity.source.stage
     }
     pub fn entry_point(&self) -> Result<&str> {
-        self.manifest["entry_point"]
-            .as_str()
+        self.manifest
+            .entry_point
+            .as_deref()
             .ok_or_else(|| Error::Invalid("prepared entry point".into()))
     }
     pub fn binding_layout(&self) -> Result<crate::resource_contract::BindingManifest> {
-        Ok(serde_json::from_value(self.manifest["bindings"].clone())?)
+        Ok(serde_json::from_value(self.manifest()["bindings"].clone())?)
     }
     pub fn resource_contract(&self) -> Result<crate::resource_contract::CallerContract> {
         Ok(serde_json::from_value(
-            self.caller_contract["resources"].clone(),
+            self.caller_contract()["resources"].clone(),
         )?)
     }
     pub fn draw_transport(&self) -> Result<Option<crate::stage_link::DrawManifest>> {
-        Ok(serde_json::from_value(self.manifest["draw"].clone())?)
+        Ok(serde_json::from_value(self.manifest()["draw"].clone())?)
     }
     pub fn target_contract(&self) -> Result<crate::TargetContract> {
-        Ok(serde_json::from_value(self.target_capabilities.clone())?)
+        Ok(serde_json::from_value(self.target_capabilities())?)
     }
     /// Revalidate a decoded prepared artifact; this does not attest actual GPU
     /// resource presence or execution.
@@ -289,5 +328,21 @@ impl PreparedGraphics {
             ));
         }
         self.validate_artifact()
+    }
+}
+
+#[cfg(test)]
+mod packed_tests {
+    use super::*;
+
+    #[test]
+    fn a_packed_value_reads_and_writes_as_the_value() {
+        let rows: Vec<_> = (0..300).map(|i| serde_json::json!({"class": "ConstantBuffer", "register": i, "scale": 0.1 * f64::from(i)})).collect();
+        let value = serde_json::json!({"entry_point": "main", "bindings": rows, "draw": null});
+        let packed: PackedJson = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(packed.value(), value);
+        assert_eq!(serde_json::to_string(&packed).unwrap(), serde_json::to_string(&value).unwrap());
+        assert!(packed.entry_point.as_deref() == Some("main") && packed.text.len() * 3 < value.to_string().len());
+        assert!(packed == packed.clone() && packed != PackedJson::of(&Value::Null));
     }
 }

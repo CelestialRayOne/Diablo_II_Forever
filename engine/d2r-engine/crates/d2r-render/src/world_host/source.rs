@@ -717,7 +717,7 @@ impl Source {
     /// `payload_drops` (bank_template P3: every domain of the window bound, CPU payload dropped).
     fn bind_gate(&mut self, frame: u64) {
         if let Some(g) = &self.generated {
-            g.set_small(crate::world_limits::small_card_windows());
+            g.set_small(crate::world_limits::small_card_windows(), crate::world_limits::card_full());
         }
         // ramp: productions in flight bounded until the near set is bound (lifted at most
         // RAMP_LIFT_SECS after the first frame; start-set windows exempt while priming).

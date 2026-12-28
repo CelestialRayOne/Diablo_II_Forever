@@ -1314,6 +1314,37 @@ pub fn bindings_from_module(module: &naga::Module) -> Result<Vec<ReceiptBinding>
     Ok(out)
 }
 
+/// What tells one naga-IR module of a device from another. The digest is of the stage's words or text.
+#[cfg(feature = "iridia-adapter")]
+#[derive(Clone, PartialEq, Debug)]
+struct ModuleKey {
+    stage: PreciseStageKind,
+    entry: String,
+    payload_sha256: String,
+    precise: bool,
+    controls: usize,
+}
+/// The naga-IR modules made so far. Every kind of monster with fur made its own of the same few shaders, 130 MB in one
+/// fight. They hold the device, so [`release_modules`] has to run when it closes.
+#[cfg(feature = "iridia-adapter")]
+static MODULES: std::sync::Mutex<Vec<(wgpu::Device, ModuleKey, wgpu::ShaderModule)>> = std::sync::Mutex::new(Vec::new());
+/// The module of `key`, made at its first use. Two threads that ask at once both make it, so neither waits.
+#[cfg(feature = "iridia-adapter")]
+fn made_once<D: PartialEq + Clone, K: PartialEq, M: Clone>(made: &std::sync::Mutex<Vec<(D, K, M)>>, device: &D, key: K, make: impl FnOnce() -> Result<M>) -> Result<M> {
+    let find = |made: &[(D, K, M)]| made.iter().find(|(d, k, _)| d == device && *k == key).map(|(.., m)| m.clone());
+    if let Some(module) = find(&made.lock().unwrap_or_else(|e| e.into_inner())) {
+        return Ok(module);
+    }
+    let module = make()?;
+    made.lock().unwrap_or_else(|e| e.into_inner()).push((device.clone(), key, module.clone()));
+    Ok(module)
+}
+/// Forgets the shared modules, as `map_hair::release_mips`.
+pub fn release_modules() {
+    #[cfg(feature = "iridia-adapter")]
+    MODULES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// A created stage module and its evidence.
 pub struct PreciseStageModule {
     pub module: wgpu::ShaderModule,
@@ -1468,13 +1499,17 @@ impl PreciseOwner {
             return Err(PreciseError::Refused(format!("{:?} plan on a {:?} owner (routes never mix)", plan.route, self.mode())));
         }
         #[cfg(feature = "iridia-adapter")]
-        if let PreciseModuleSource::Naga { module, .. } = &plan.source {
-            let label = format!("precise naga-IR {:?} {}", plan.stage, &plan.payload_sha256[..16]);
-            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let module = crate::shader_checks::module(&device, wgpu::ShaderModuleDescriptor { label: Some(&label), source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned((**module).clone())) });
-            if let Some(e) = crate::block_on(scope.pop()) {
-                return Err(PreciseError::Device(format!("naga-IR module refused: {e}")));
-            }
+        if let PreciseModuleSource::Naga { module, controls } = &plan.source {
+            let key = ModuleKey { stage: plan.stage, entry: plan.entry.clone(), payload_sha256: plan.payload_sha256.clone(), precise: plan.precise, controls: *controls };
+            let module = made_once(&MODULES, device, key, || {
+                let label = format!("precise naga-IR {:?} {}", plan.stage, &plan.payload_sha256[..16]);
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let module = crate::shader_checks::module(&device, wgpu::ShaderModuleDescriptor { label: Some(&label), source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned((**module).clone())) });
+                match crate::block_on(scope.pop()) {
+                    Some(e) => Err(PreciseError::Device(format!("naga-IR module refused: {e}"))),
+                    None => Ok(module),
+                }
+            })?;
             return Ok(PreciseStageModule { module, entry: plan.entry.clone(), plan, driver_received_sha256: None });
         }
         if !device.features().contains(wgpu::Features::PASSTHROUGH_SHADERS) {

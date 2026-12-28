@@ -1177,7 +1177,7 @@ fn build_main_pipeline(device: &wgpu::Device, kind: usize, key: u32, translated:
         // v1..v4 (v1..v5 key 1), while the emitted WGSL numbers them @location(ATTR index).
         // The pipeline attribute goes to the ATTR index, not the D3D register (GPU hold P4:
         // "Location[0] Float32x4 is not provided" with the register mapping).
-        vertex_locations: g::vertex_locations(pair.prepared.vertex.manifest()).map_err(bad)?.into_iter().map(|(index, _register)| (index, index)).collect(),
+        vertex_locations: g::vertex_locations(&pair.prepared.vertex.manifest()).map_err(bad)?.into_iter().map(|(index, _register)| (index, index)).collect(),
         draw,
     };
     let mut entries = g::layout_entries(&pair.vertex, &pair.pixel, draw).map_err(bad)?;
@@ -1324,7 +1324,7 @@ fn make_extra_pipeline(device: &wgpu::Device, kind: usize, depth_write: bool, ve
     let mut entries = g::layout_entries(&pair.vertex, &pixel, draw).map_err(bad)?;
     let tblend = tblend_layout(&mut entries, &pixel);
     let layout = g::LayoutParts::build(device, &entries);
-    let locations = g::vertex_locations(pair.prepared.vertex.manifest()).map_err(bad)?;
+    let locations = g::vertex_locations(&pair.prepared.vertex.manifest()).map_err(bad)?;
     let state = if kind == 0 { crate::map_foliage::pipeline_state20() } else { crate::map_foliage::pipeline_state() }.reversed_depth();
     let attributes: Vec<wgpu::VertexAttribute> = state.vertex.iter()
         .filter(|(semantic, _, _)| locations.iter().any(|(index, _)| semantic == index))

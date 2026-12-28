@@ -146,6 +146,14 @@ pub fn set_window_cap(cap: usize) {
 pub fn far_preview_fits() -> bool {
     WINDOW_CAP.load(Ordering::Relaxed) >= FAR_PREVIEW_WINDOWS
 }
+static CARD_FULL: AtomicBool = AtomicBool::new(false);
+/// The card has no room for one more window, so only windows on screen are uploaded.
+pub fn set_card_full(full: bool) {
+    CARD_FULL.store(full, Ordering::Relaxed);
+}
+pub fn card_full() -> bool {
+    CARD_FULL.load(Ordering::Relaxed)
+}
 /// The most windows a small card's client holds, finished and in production together; two more than it can bind, so
 /// that the next one is ready when one leaves. `None`: the card is large enough for the usual limits.
 pub fn small_card_windows() -> Option<usize> {

@@ -326,19 +326,13 @@ impl Renderer {
         }
         // the glyph atlas texture is owned per renderer (its bind group uses the shared layout and sampler)
         if list.quads.iter().any(|q| matches!(q.tex, Tex::Glyphs)) {
-            let need_recreate = self.glyphs.as_ref().is_none_or(|(t, _, _)| t.size != [glyphs.w as f32, glyphs.h as f32]);
+            let need_recreate = self.glyphs.as_ref().is_none_or(|(t, id, _)| !holds_atlas(t.size, *id, glyphs));
             if need_recreate {
                 let tex = new_texture(device, &tc.tex_layout, &tc.sampler, glyphs.w, glyphs.h, None);
                 self.glyphs = Some((tex, glyphs.id(), 0));
             }
-            if let Some((t, atlas_id, synced)) = self.glyphs.as_mut() {
-                if *atlas_id != glyphs.id() {
-                    if let Some(plan) = atlas_upload_rect(glyphs, [0, 0, glyphs.w, glyphs.h]) {
-                        write_atlas_upload(queue, &t._tex, glyphs, plan);
-                    }
-                    *atlas_id = glyphs.id();
-                    *synced = glyphs.version;
-                } else if *synced != glyphs.version {
+            if let Some((t, _, synced)) = self.glyphs.as_mut() {
+                if *synced != glyphs.version {
                     if let Some(plan) = atlas_upload_plan(glyphs, *synced) {
                         write_atlas_upload(queue, &t._tex, glyphs, plan);
                     }
@@ -522,6 +516,11 @@ impl AtlasUpload {
     fn texel_bytes(&self) -> usize {
         self.extent[0] as usize * self.extent[1] as usize * 4
     }
+}
+
+/// Another atlas gets a new, blank texture: only written glyphs are uploaded, so the old ones would stay between them.
+fn holds_atlas(size: [f32; 2], id: u64, atlas: &Atlas) -> bool {
+    size == [atlas.w as f32, atlas.h as f32] && id == atlas.id()
 }
 
 /// Computes the `queue.write_texture` source slice and layout for `rect = [x, y, w, h]` within `atlas`.
@@ -712,7 +711,7 @@ mod tests {
         assert_eq!(init_a.offset, 0);
         assert_eq!(init_a.bytes_per_row, atlas.w * 4);
         apply_upload(&mut tex_a, &atlas, init_a);
-        assert_eq!(tex_a, atlas.rgba);
+        assert_eq!(tex_a[..atlas.rgba.len()], atlas.rgba);
         let mut ver_a = atlas.version;
         assert_eq!(atlas_upload_plan(&atlas, ver_a), None);
 
@@ -720,7 +719,7 @@ mod tests {
         let mut tex_b = vec![0u8; full_bytes];
         let init_b = atlas_upload_plan(&atlas, 0).expect("renderer B bootstrap");
         apply_upload(&mut tex_b, &atlas, init_b);
-        assert_eq!(tex_b, atlas.rgba);
+        assert_eq!(tex_b[..atlas.rgba.len()], atlas.rgba);
         let mut ver_b = atlas.version;
 
         // Add glyph 1: Renderer A uploads only the tight sub-rect
@@ -734,7 +733,7 @@ mod tests {
         assert_eq!(plan_a1.texel_bytes(), 14 * 18 * 4);
         assert!(plan_a1.texel_bytes() * 1000 < full_bytes);
         apply_upload(&mut tex_a, &atlas, plan_a1);
-        assert_eq!(tex_a, atlas.rgba);
+        assert_eq!(tex_a[..atlas.rgba.len()], atlas.rgba);
         ver_a = atlas.version;
 
         // Add glyph 2 after filling to the right edge so it wraps onto row 2
@@ -744,7 +743,7 @@ mod tests {
         assert_eq!(plan_a2.origin, [g2[0], g2[1]]);
         assert_eq!(plan_a2.extent, [g2[2], g2[3]]);
         apply_upload(&mut tex_a, &atlas, plan_a2);
-        assert_eq!(tex_a, atlas.rgba);
+        assert_eq!(tex_a[..atlas.rgba.len()], atlas.rgba);
         ver_a = atlas.version;
 
         // Renderer B catches up over both g1 and g2 in one union sub-rect upload
@@ -753,21 +752,20 @@ mod tests {
         assert_eq!(plan_b.extent, [2020, 33]);
         assert!(plan_b.texel_bytes() < full_bytes / 40);
         apply_upload(&mut tex_b, &atlas, plan_b);
-        assert_eq!(tex_b, atlas.rgba);
+        assert_eq!(tex_b[..atlas.rgba.len()], atlas.rgba);
         ver_b = atlas.version;
         assert_eq!(atlas_upload_plan(&atlas, ver_a), None);
         assert_eq!(atlas_upload_plan(&atlas, ver_b), None);
 
-        // Switching to a different Atlas instance does a clean full-atlas upload that clears stale texels
+        // A different Atlas instance starts with a blank texture, so no stale texels stay
         let mut atlas2 = Atlas::new();
         assert_ne!(atlas.id(), atlas2.id());
         atlas2.alloc_and_fill_for_test(10, 10, [255, 255, 255, 77]).unwrap();
-        let full_plan = atlas_upload_rect(&atlas2, [0, 0, atlas2.w, atlas2.h]).expect("full upload");
-        assert_eq!(full_plan.origin, [0, 0]);
-        assert_eq!(full_plan.extent, [atlas2.w, atlas2.h]);
-        assert_eq!(full_plan.offset, 0);
-        assert_eq!(full_plan.texel_bytes(), full_bytes);
-        apply_upload(&mut tex_a, &atlas2, full_plan);
-        assert_eq!(tex_a, atlas2.rgba);
+        let size = [atlas.w as f32, atlas.h as f32];
+        assert!(holds_atlas(size, atlas.id(), &atlas) && !holds_atlas(size, atlas.id(), &atlas2));
+        let mut tex_2 = vec![0u8; full_bytes];
+        apply_upload(&mut tex_2, &atlas2, atlas_upload_plan(&atlas2, 0).expect("a new texture is filled"));
+        assert_eq!(tex_2[..atlas2.rgba.len()], atlas2.rgba);
+        assert!(tex_2[atlas2.rgba.len()..].iter().all(|b| *b == 0));
     }
 }

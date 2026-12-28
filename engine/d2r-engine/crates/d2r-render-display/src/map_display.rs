@@ -357,7 +357,7 @@ impl DisplayPrograms {
             p.validate_for_profile(&profile, vertex.identity(), pixel.identity()).map_err(bad)?;
             for stage in [&p.vertex, &p.fragment] {
                 spirv(stage)?;
-                need(stage.target_capabilities() == &serde_json::to_value(&graphics_target)?, "display885 foreign target capabilities")?;
+                need(stage.target_capabilities() == serde_json::to_value(&graphics_target)?, "display885 foreign target capabilities")?;
             }
             pairs.push((s, p));
         }
@@ -379,7 +379,7 @@ impl DisplayPrograms {
             p.validate_for_profile(&profile.identity, vertex.identity(), pixel.identity()).map_err(bad)?;
             for stage in [&p.vertex, &p.fragment] {
                 spirv(stage)?;
-                need(stage.target_capabilities() == &serde_json::to_value(&graphics_target)?, "display885 foreign target capabilities")?;
+                need(stage.target_capabilities() == serde_json::to_value(&graphics_target)?, "display885 foreign target capabilities")?;
             }
             finals.push((s, p));
         }

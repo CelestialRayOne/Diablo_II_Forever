@@ -292,6 +292,11 @@ impl Line {
         self.login.as_ref().is_some_and(|login| login.wanted() || login.banned()) && self.dead()
     }
 
+    /// The player was banned while he plays.
+    pub(super) fn banned(&self) -> bool {
+        self.login.as_ref().is_some_and(|login| login.banned())
+    }
+
     /// True once after each return.
     pub(super) fn returned(&mut self) -> bool {
         std::mem::replace(&mut self.returns, self.watch.returns()) != self.watch.returns()

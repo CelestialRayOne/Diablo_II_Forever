@@ -788,7 +788,7 @@ fn probe_once(address: std::net::SocketAddrV4) -> Result<(), d2_gs::d2r::ModNego
 fn notices(report: &SinkReport, expansion: bool) -> Vec<String> {
     let mut out = Vec::new();
     match &report.join_failed {
-        Some((Some(code), text)) => out.push(refusals::encode(d2_gs::system_error::system_error_key(*code, expansion), &[], text)),
+        Some((Some(code), text)) => out.push(refusals::system_error(*code, expansion, text)),
         Some((None, text)) => out.push(connection_notice(crate::ruleset::d2r(), text)),
         None => {}
     }

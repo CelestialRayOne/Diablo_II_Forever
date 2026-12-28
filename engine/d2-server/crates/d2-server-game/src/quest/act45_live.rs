@@ -897,7 +897,8 @@ pub(crate) fn find_spawnable_location(
                         && (y as u32) < ((y0 + height) as u32)
                     {
                         let out = [x + half, y + half];
-                        return map.find_better_nearby_room(Some(room), out[0], out[1]).map(|r| (r, out));
+                        let from = if map.room_from_place { candidate } else { room };
+                        return map.find_better_nearby_room(Some(from), out[0], out[1]).map(|r| (r, out));
                     }
                     x_step += 2;
                 }

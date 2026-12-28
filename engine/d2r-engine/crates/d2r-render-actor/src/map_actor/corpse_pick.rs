@@ -39,9 +39,9 @@ fn build_mesh_bounds(mesh: &SourceMesh) -> PickMeshBounds {
                 continue;
             }
             visited[vi] = true;
-            let v = &mesh.vertices[vi];
+            let v = mesh.vertices.at(vi);
             let mut sum_w = 0.0f32;
-            for (&bone, &w) in v.skin.iter().zip(&v.weights) {
+            for (&bone, &w) in v.joints().iter().zip(&v.weights) {
                 if w < 0.0 {
                     weights_unit = false;
                 }
@@ -89,7 +89,7 @@ impl ActorSet {
                     .iter()
                     .map(|v| {
                         let mut p = [0.; 3];
-                        for (bone, w) in v.skin.into_iter().zip(v.weights) {
+                        for (bone, w) in v.joints().into_iter().zip(v.weights) {
                             if w != 0. {
                                 let q = point(&skin[bone as usize], v.position);
                                 for i in 0..3 {
@@ -229,7 +229,7 @@ fn pick_meshes_fast(
                 points.clear();
                 points.reserve(mesh.vertices.len());
                 if mb.weights_unit {
-                    for v in &mesh.vertices {
+                    for v in mesh.vertices.iter() {
                         let [vx, vy, vz] = v.position;
                         let mut p = [0.0f32; 3];
                         for k in 0..4 {
@@ -244,9 +244,9 @@ fn pick_meshes_fast(
                         points.push(p);
                     }
                 } else {
-                    for v in &mesh.vertices {
+                    for v in mesh.vertices.iter() {
                         let mut pos = [0.0f32; 3];
-                        for (bone, w) in v.skin.into_iter().zip(v.weights) {
+                        for (bone, w) in v.joints().into_iter().zip(v.weights) {
                             if w != 0.0 {
                                 let q = point(&skin[bone as usize], v.position);
                                 pos[0] += w * q[0];
@@ -359,14 +359,12 @@ fn corpse_triangle_depth_and_ground_in_projected_bounds() {
 
 #[test]
 fn fast_cursor_pick_matches_legacy_depth_and_hits() {
-    use super::{ActorGroup, SourceVertex};
+    use super::{ActorGroup, SourceVertex, Vertices};
     // Build a synthetic two-mesh, two-bone skinned actor with non-trivial bone transforms and perspective VP.
-    let v = |position: [f32; 3], skin: [u32; 4], weights: [f32; 4]| SourceVertex {
+    let v = |position: [f32; 3], skin: [u16; 4], weights: [f32; 4]| SourceVertex {
         position,
-        normal: [0., 1., 0.],
-        normal_w: 0,
-        tangent: [1., 0., 0.],
-        tangent_w: 0,
+        normal: [0, 127, 0, 0],
+        tangent: [127, 0, 0, 0],
         uv: [0; 4],
         skin,
         weights,
@@ -374,11 +372,11 @@ fn fast_cursor_pick_matches_legacy_depth_and_hits() {
     let mesh0 = SourceMesh {
         name: "torso".into(),
         render_layer: 0,
-        vertices: vec![
+        vertices: Vertices::Own(vec![
             v([-1.0, -1.0, 0.0], [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
             v([1.0, -1.0, 0.0], [0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]),
             v([0.0, 1.5, 0.2], [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
-        ],
+        ]),
         indices: [0, 1, 2].into(),
         groups: vec![ActorGroup {
             first_index: 0,
@@ -395,11 +393,11 @@ fn fast_cursor_pick_matches_legacy_depth_and_hits() {
     let mesh1 = SourceMesh {
         name: "shield".into(),
         render_layer: 0,
-        vertices: vec![
+        vertices: Vertices::Own(vec![
             v([2.0, -0.5, -0.3], [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
             v([3.2, -0.5, -0.3], [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
             v([2.6, 0.9, -0.1], [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
-        ],
+        ]),
         indices: [0, 1, 2].into(),
         groups: vec![ActorGroup {
             first_index: 0,
@@ -427,7 +425,7 @@ fn fast_cursor_pick_matches_legacy_depth_and_hits() {
                 .iter()
                 .map(|v| {
                     let mut p = [0.; 3];
-                    for (bone, w) in v.skin.into_iter().zip(v.weights) {
+                    for (bone, w) in v.joints().into_iter().zip(v.weights) {
                         if w != 0. {
                             let q = point(&skin[bone as usize], v.position);
                             for i in 0..3 {

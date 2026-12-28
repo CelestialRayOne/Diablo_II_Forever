@@ -145,7 +145,7 @@ fn items_installed_tables() {
     for p in [UNIQUEITEMS_TXT, SETITEMS_TXT] {
         let f = tsv(p);
         assert_eq!(f.rows.iter().filter(|r| f.get(r, "index") == SEPARATOR_ROW).count(), 1, "{p}: one separator row");
-        let items: Vec<&Vec<String>> = f.rows.iter().filter(|r| f.get(r, "index") != SEPARATOR_ROW).collect();
+        let items: Vec<&crate::tables::Row> = f.rows.iter().filter(|r| f.get(r, "index") != SEPARATOR_ROW).collect();
         let mut empty = Vec::new();
         for (i, r) in items.iter().enumerate() {
             if f.get(r, "*ID").is_empty() {

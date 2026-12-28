@@ -13,5 +13,6 @@ d2r-shader = { path = "../d2r-shader", default-features = false }
 naga = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
+lz4_flex = "0.12.3"
 sha2.workspace = true
 structured-zstd.workspace = true

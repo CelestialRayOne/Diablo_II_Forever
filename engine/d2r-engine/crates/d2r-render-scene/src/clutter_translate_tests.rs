@@ -50,7 +50,7 @@ fn installed_draw_pairs_translate() {
         // The draw module binds each vertex attribute at its ATTR index (GPU hold P4): the WGSL
         // must declare exactly that location, although the D3D register is one higher (v0 = SV_InstanceID).
         let wgsl = p.prepared.vertex.wgsl().unwrap();
-        let attrs = crate::map_foliage_gpu::vertex_locations(p.prepared.vertex.manifest()).unwrap();
+        let attrs = crate::map_foliage_gpu::vertex_locations(&p.prepared.vertex.manifest()).unwrap();
         assert_eq!(attrs.len(), if key == VS_KEY_COLOUR { 5 } else { 4 });
         for (index, register) in attrs {
             assert_eq!(register, index + 1, "VS key {key} ATTR{index}");

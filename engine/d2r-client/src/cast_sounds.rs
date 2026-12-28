@@ -550,7 +550,7 @@ impl CastSounds {
                 return Err(format!("{SKILLS_TXT}: no {col} column"));
             }
         }
-        let cell = |r: &[String], c: &str| Some(t.get(r, c).trim().to_owned()).filter(|s| !s.is_empty());
+        let cell = |r: &d2r_audio::tables::Row, c: &str| Some(t.get(r, c).trim().to_owned()).filter(|s| !s.is_empty());
         let mut rows = BTreeMap::new();
         for r in &t.rows {
             let Ok(id) = t.get(r, "*Id").trim().parse::<u32>() else { continue };

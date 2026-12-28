@@ -352,7 +352,7 @@ With the D2RLoader data profile a player whose connection dies returns to the ru
 TLS and QUIC alike. Only a secret that both ends agreed on at the join leads back; it never crosses the
 line again, and over TLS and QUIC its proof holds for that one connection alone. A return needs no new
 login proof and no join ticket. A new login of the same account replaces a session only when its line is dead.
-A player banned meanwhile does not return, and his waiting session ends with a save.
+A ban during play ends the session with a save, and the player reads why. He does not return to it either.
 
 ## Native Warlock
 
@@ -595,7 +595,7 @@ switches, stock 1.14d and standard native connections remain byte-identical.
 | --- | --- |
 | `--realm-proof-cert PATH` | PEM certificate chain for the TLS 1.3 listener (paired with `--realm-proof-key`). |
 | `--realm-proof-key PATH` | PEM private key for the TLS 1.3 listener. |
-| `--realm-proof-bans PATH` | Optional text file of 64-hex-character `user_hash` entries (one per line, `#` comments allowed) refused at login and at the return after a lost connection. Changes of the file count within a second, without a restart. |
+| `--realm-proof-bans PATH` | Optional text file of 64-hex-character `user_hash` entries (one per line, `#` comments allowed) refused at login and at the return after a lost connection, and players of the game leave it. Changes of the file count within a second, without a restart; a file with a mistake changes nothing. |
 | `--realm-proof-ttl SECS` | Challenge lifetime in seconds (default `30`). |
 | `--realm-proof-login-limit N` | Maximum concurrent in-flight proof handshakes (default `16`). |
 | `--realm-proof-require-rotw` | (`serve-realm` only) Reject logins lacking the `ROTW_DLC` entitlement at the `0xED` handshake. |

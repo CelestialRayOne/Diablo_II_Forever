@@ -490,7 +490,7 @@ impl MonsterSoundTables {
         if let Some(bytes) = skills_bytes {
             let sk = d2r_audio::tables::Tsv::parse(bytes);
             if sk.has("*Id") {
-                let opt = |r: &Vec<String>, col: &str, lower: bool| {
+                let opt = |r: &d2r_audio::tables::Row, col: &str, lower: bool| {
                     if !sk.has(col) {
                         return None;
                     }

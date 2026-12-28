@@ -1256,6 +1256,8 @@ pub(super) fn release_device_caches() -> Result<(), String> {
     crate::map_actor::gpuskin::release();
     #[cfg(feature = "map-shadow")]
     crate::map_hair::release_mips();
+    #[cfg(feature = "map-shadow")]
+    crate::precise_stage::release_modules();
     crate::dynoff::release();
     // The hero hair looks prepared beside the scene build (realm fur_shared).
     #[cfg(feature = "map-shadow")]
