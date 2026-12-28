@@ -927,6 +927,21 @@ impl Flight {
         row.flags & 1 != 0 && self.last_contact == Some(unit)
     }
 
+    /// Where it is, its width, its radius of effect and the way it still has, for the debug drawing.
+    pub(super) fn reach(&self, rules: &CombatRules) -> ((i32, i32), i32, i32, Vec<(i32, i32)>) {
+        let at = cell(self.fixed);
+        let size = rules.missiles.get(self.missile).map_or(0, |row| row.size);
+        let way = match &self.path {
+            Some((points, next)) => points[(*next).min(points.len())..].to_vec(),
+            None => {
+                let (dx, dy) = frame_step(self.direction, self.velocity);
+                let end = |at: u32, step: i32| ((i64::from(at) + i64::from(step) * i64::from(self.remaining.max(0))) >> 16) as i32;
+                vec![(end(self.fixed.0, dx), end(self.fixed.1, dy))]
+            }
+        };
+        (at, size, self.radius, way)
+    }
+
     /// Only a valid direct path can arm room transfers from SP1. The path stores both
     /// coordinates as unsigned words, even when a skill supplies signed offsets.
     fn record_direct_path(&mut self, map: &crate::path::CollisionMap) -> bool {

@@ -1241,16 +1241,38 @@ fn log_what_the_mods_ask_for(packages: &[(ModManifest, PathBuf)]) {
     }
 }
 
+/// What two mods decide both: the later one in the load order counts.
+fn tell_overlaps(packages: &[(ModManifest, PathBuf)]) {
+    for rule in d2_tables::decided::decisions().iter().filter(|rule| rule.by.len() > 1) {
+        record_startup_warning(format!("{} is set by {}. It is {}.", rule.rule, rule.by.join(", then by "), rule.here));
+    }
+    let Ok(overlays) = d2_mod::resolve_asset_overlays(packages.iter().map(|(manifest, dir)| (dir.as_path(), manifest))) else { return };
+    let mut shared = BTreeMap::<Vec<usize>, Vec<String>>::new();
+    for (path, mods) in d2_mod::overlay_overlaps(&overlays) {
+        shared.entry(mods).or_default().push(path);
+    }
+    for (mods, files) in shared {
+        let names: Vec<_> = mods.iter().map(|&at| packages[at].0.name.as_str()).collect();
+        let more = if files.len() > 3 { format!(" and {} more", files.len() - 3) } else { String::new() };
+        record_startup_warning(format!("{} replace the same files, the last one counts: {}{more}.", names.join(", then "), files[..files.len().min(3)].join(", ")));
+    }
+}
+
 /// Mounts the enabled mods' asset overlays onto the game files, opening them first, so every later reader sees them.
 fn mount_asset_overlays(manager: &ModManager) -> ModResult<()> {
     use std::sync::atomic::Ordering;
     let packages = directory_manifests(manager, true);
-    // Before the profile: it hands the gold limits to the panels.
-    for (_, dir) in &packages {
-        for problem in d2_tables::settings::install_from(dir).map_err(ModError::Asset)? {
-            record_startup_warning(format!("mod settings: {problem}"));
-        }
+    for (id, host) in manager.kept_out() {
+        record_startup_warning(format!("{id} stays off: {host} plays without other mods."));
     }
+    // Before the profile: it hands the gold limits to the panels.
+    let named = |(manifest, dir): &(ModManifest, PathBuf)| d2_tables::settings::Package { name: manifest.name.clone(), dir: dir.clone() };
+    let with_settings: Vec<_> = packages.iter().map(named).collect();
+    for problem in d2_tables::settings::install_packages(&with_settings).map_err(ModError::Asset)? {
+        record_startup_warning(format!("mod settings: {problem}"));
+    }
+    crate::notices::watch_settings(with_settings);
+    tell_overlaps(&packages);
     let mut dirs: Vec<PathBuf> = packages.iter().map(|(_, dir)| dir.clone()).collect();
     dirs.sort(); // As the server reads them.
     d2_tables::environment::set_packages(dirs);

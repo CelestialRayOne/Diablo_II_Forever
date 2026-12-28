@@ -47,6 +47,8 @@ struct ManagedMod {
     mod_dir: Option<PathBuf>,
     wanted_enabled: bool,
     active: bool,
+    /// It keeps the mods out that it does not name as its own.
+    alone: bool,
     layers: Vec<Box<dyn ModPlugin>>,
 }
 
@@ -190,6 +192,10 @@ impl ModManager {
             .filter(|p| p.is_dir())
             .collect();
         subdirs.sort();
+        let chosen = crate::mods_state::load_state(mods_root).unwrap_or_else(|why| {
+            self.logger.log("mods", LogLevel::Warn, &why);
+            Default::default()
+        });
 
         let mut discovered = Vec::new();
         for dir in subdirs {
@@ -197,8 +203,10 @@ impl ModManager {
             if !manifest_path.is_file() {
                 continue;
             }
-            let manifest = ModManifest::load_from_file(&manifest_path)?;
-            if self.should_skip_client_only(&manifest) {
+            let mut manifest = ModManifest::load_from_file(&manifest_path)?;
+            manifest.enabled = chosen.enabled.get(&manifest.id).copied().unwrap_or(manifest.enabled);
+            manifest.load_order = chosen.load_order.get(&manifest.id).copied().unwrap_or(manifest.load_order);
+            if self.should_skip_client_only(&manifest, &dir) {
                 self.logger.log(
                     &manifest.id,
                     LogLevel::Info,
@@ -212,11 +220,13 @@ impl ModManager {
         Ok(discovered)
     }
 
-    fn should_skip_client_only(&self, manifest: &ModManifest) -> bool {
+    fn should_skip_client_only(&self, manifest: &ModManifest, dir: &Path) -> bool {
         if !self.server_mode {
             return false;
         }
-        if !manifest.has_server_content() {
+        // Settings change the rules, so a mod may consist of them alone.
+        let settings = !manifest.is_client_only() && d2_tables::settings::config_dir(dir).is_dir();
+        if !manifest.has_server_content() && !settings {
             return true;
         }
         // If a manifest only declares an unregistered built-in plugin (for example a client-side
@@ -305,6 +315,7 @@ impl ModManager {
             }
         }
 
+        let alone = mod_dir.as_deref().is_some_and(d2_tables::settings::plays_alone);
         let source = match &mod_dir {
             Some(dir) => ModSource::Directory(dir.clone()),
             None => ModSource::Manifest,
@@ -318,6 +329,7 @@ impl ModManager {
                 mod_dir,
                 wanted_enabled: manifest.enabled,
                 active: false,
+                alone,
                 layers,
             },
         );
@@ -340,10 +352,32 @@ impl ModManager {
                 mod_dir: None,
                 wanted_enabled: true,
                 active: false,
+                alone: false,
                 layers: vec![plugin],
             },
         );
         Ok(id)
+    }
+
+    /// The mod that keeps this one out: the first in load order that plays alone and does not need it. What the engine
+    /// brings itself stays.
+    pub fn kept_out_by(&self, id: &str) -> Option<&str> {
+        let one = self.mods.get(&PluginId::from(id)).filter(|one| matches!(one.source, ModSource::Directory(_)))?;
+        let alone = self.mods.values().filter(|m| m.alone && (m.wanted_enabled || m.active));
+        let host = alone.min_by_key(|m| (m.metadata.load_order, m.metadata.id.clone()))?;
+        let mut own = vec![&host.metadata.id];
+        let mut at = 0;
+        while let Some(next) = own.get(at).and_then(|id| self.mods.get(*id)) {
+            own.extend(next.metadata.dependencies.iter().filter(|dep| !own.contains(dep)).collect::<Vec<_>>());
+            at += 1;
+        }
+        (!own.contains(&&one.metadata.id)).then_some(host.metadata.id.as_str())
+    }
+
+    /// The mods a player wants that another one keeps out, each with that one.
+    pub fn kept_out(&self) -> Vec<(String, String)> {
+        let wanted = self.mods.iter().filter(|(_, m)| m.wanted_enabled);
+        wanted.filter_map(|(id, _)| Some((id.as_str().to_owned(), self.kept_out_by(id.as_str())?.to_owned()))).collect()
     }
 
     /// Resolves dependencies, detects conflicts and cycles, and enables all wanted mods in
@@ -352,7 +386,7 @@ impl ModManager {
         let wanted: Vec<PluginId> = self
             .mods
             .iter()
-            .filter(|(_, m)| m.wanted_enabled)
+            .filter(|(id, m)| m.wanted_enabled && self.kept_out_by(id.as_str()).is_none())
             .map(|(id, _)| id.clone())
             .collect();
         let order = self.resolve_order(&wanted)?;
@@ -388,6 +422,9 @@ impl ModManager {
             (entry.metadata.dependencies.clone(), entry.metadata.conflicts.clone())
         };
 
+        if let Some(host) = self.kept_out_by(id) {
+            return Err(ModError::Conflict { mod_id: id.to_owned(), conflicts_with: host.to_owned() });
+        }
         for dep in &deps {
             if !self.is_enabled(dep.as_str()) {
                 return Err(ModError::MissingDependency {
@@ -881,6 +918,39 @@ mod tests {
             .register_manifest(manifest("side = 'client'\nbuiltin_plugin = 'missing'"), None)
             .unwrap_err();
         assert!(matches!(err, ModError::UnknownBuiltinPlugin(_)));
+    }
+
+    #[test]
+    fn a_mod_that_plays_alone_keeps_the_others_out() {
+        let root = std::env::temp_dir().join(format!("d2-mod-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |id: &str, more: &str| {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            std::fs::write(root.join(id).join("mod.toml"), format!("id = '{id}'\nname = '{id}'\n{more}")).unwrap();
+        };
+        write("big", "dependencies = ['part']\n");
+        write("part", "side = 'server'\n");
+        write("other", "side = 'server'\n");
+        let enabled = |m: &mut ModManager| {
+            m.discover_dir(&root).unwrap();
+            let mut on: Vec<_> = m.enable_all().unwrap().iter().map(|id| id.as_str().to_owned()).collect();
+            on.sort();
+            on
+        };
+        assert_eq!(enabled(&mut manager(true)), ["other", "part"], "the third has nothing for the server");
+        let config = d2_tables::settings::config_dir(&root.join("big"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("d2rloader.toml"), "[d2rloader.advanced]\nsuppress_global_extensions = true\n").unwrap();
+        let mut m = manager(true);
+        assert_eq!(enabled(&mut m), ["big", "part"]);
+        assert_eq!(m.kept_out(), [("other".to_owned(), "big".to_owned())]);
+        assert!(matches!(m.enable_mod("other"), Err(ModError::Conflict { .. })));
+        // A player who turns that mod off has the others again. The server reads the same choice.
+        std::fs::write(root.join("mods-state.json"), r#"{"version":1,"enabled":{"big":false},"load_order":{"other":-5}}"#).unwrap();
+        let mut m = manager(true);
+        assert_eq!(enabled(&mut m), ["other", "part"]);
+        assert_eq!(m.enabled_mods()[0].as_str(), "other");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -727,8 +727,12 @@ mod tests {
         out
     }
 
+    /// The switch is one for the whole program: a plugin that ends would turn it off for the test beside it.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
     #[test]
     fn vortex_exclusive_grab_prevents_steal_releases_with_grab_release_and_fallback_lands() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let world = Arc::new(MockWorld {
             units: Mutex::new(vec![corpse(777, 102, 101)]),
         });
@@ -869,6 +873,7 @@ mod tests {
 
     #[test]
     fn vortex_release_early_settlement_allows_second_tornado_regrab_without_teleport() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let world = Arc::new(MockWorld {
             units: Mutex::new(vec![corpse(888, 100, 100)]),
         });
@@ -992,6 +997,7 @@ mod tests {
 
     #[test]
     fn corpse_explosion_launches_with_skill_throw_dist_and_early_settlement_enables_chain_relaunch() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let world = Arc::new(MockWorld {
             units: Mutex::new(vec![
                 corpse(500, 200, 200),

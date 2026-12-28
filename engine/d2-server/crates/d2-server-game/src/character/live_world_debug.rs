@@ -204,7 +204,7 @@ impl LiveWorld {
         }
     }
 
-    fn debug_level(&self, index: usize) -> Result<i32, String> {
+    pub(super) fn debug_level(&self, index: usize) -> Result<i32, String> {
         let (_, _, room) = self.debug_player_unit(index)?;
         self.room_level(room as usize).ok_or_else(|| "the player is in no level".to_owned())
     }

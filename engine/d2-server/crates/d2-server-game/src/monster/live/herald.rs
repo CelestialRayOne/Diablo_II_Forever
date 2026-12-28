@@ -66,6 +66,12 @@ impl State {
         (complete / total * 100.0).max(0.0)
     }
 
+    /// A group's completion, and how much of it came since its last Herald was called.
+    fn herald_progress(&self, zone: &ActiveZone, group: &str) -> (f64, f64) {
+        let completion = self.group_completion(zone, group);
+        (completion, (completion - self.heralds.before.get(group).copied().unwrap_or(0.0)).max(0.0))
+    }
+
     /// The last seal kills the whole Chaos Sanctuary at once. Its Heralds then come to the newest player there.
     fn player_after_the_seals(&self, level: u32) -> Option<(i32, i32)> {
         if level != CHAOS_SANCTUARY || !self.quests.as_ref().is_some_and(|q| crate::quest::a4q2::all_seals_activated(q)) {
@@ -116,8 +122,7 @@ impl Ctx<'_> {
         let Some(level) = self.st.ai.rooms.get(&room).filter(|r| !r.town && r.level > 0).map(|r| r.level as u32) else { return };
         let Some(group) = zone.herald_level(level).map(|l| l.zone_data_id.clone()) else { return };
         let tier = self.st.heralds.next_tier().min(zone.herald_tiers_at(level).len());
-        let completion = self.st.group_completion(&zone, &group);
-        let since = (completion - self.st.heralds.before.get(&group).copied().unwrap_or(0.0)).max(0.0);
+        let (completion, since) = self.st.herald_progress(&zone, &group);
         let Some(chance) = zone.herald_chance_at(level, tier, since) else { return };
         if chance <= 0.0 || f64::from(self.um(victim).seed.draw()) > chance * 4_294_967_296.0 {
             return;
@@ -280,6 +285,43 @@ impl Ctx<'_> {
 }
 
 impl Area {
+    /// Whether the active zone sends Heralds to this level.
+    pub(crate) fn heralds_come_to(&self, level: i32) -> bool {
+        self.st.terror_zone.as_ref().is_some_and(|(zone, _)| !zone.herald_tiers_at(level as u32).is_empty())
+    }
+
+    /// Where the next Herald stands, for a test command.
+    pub(crate) fn herald_report(&self, player: UnitId) -> Result<String, String> {
+        let level = self.st.units[player as usize].room.and_then(|room| room_level(&self.st, room)).ok_or("the player is in no level")?;
+        let none = "no Herald comes to this level";
+        let (zone, _) = self.st.terror_zone.as_ref().ok_or(none)?;
+        let group = zone.herald_level(level as u32).filter(|_| self.heralds_come_to(level)).ok_or(none)?;
+        let tiers = zone.herald_tiers_at(level as u32).len();
+        let tier = self.st.heralds.next_tier().min(tiers);
+        let since = self.st.herald_progress(zone, &group.zone_data_id).1;
+        let chance = zone.herald_chance_at(level as u32, tier, since).unwrap_or(0.0) * 100.0;
+        Ok(format!("The next Herald has tier {tier} of {tiers}. {since:.1}% of the zone is cleared since the last one, so a kill calls it with {chance:.3}%."))
+    }
+
+    /// Puts a Herald beside the player at once. The tier and the chance of the next one stay as they are.
+    pub(crate) fn herald_trial(&mut self, player: UnitId, tier: usize) -> Result<(), String> {
+        let unit = &self.st.units[player as usize];
+        let (pos, room) = (unit.pos, unit.room.ok_or("the player is in no room")?);
+        let level = self.st.ai.rooms.get(&room).filter(|r| !r.town && r.level > 0).ok_or("no Herald comes to a town")?.level;
+        let tiers = self.st.terror_zone.as_ref().map_or(0, |(zone, _)| zone.herald_tiers_at(level as u32).len());
+        if !(1..=tiers).contains(&tier) {
+            return Err(format!("the tiers here are 1 to {tiers}"));
+        }
+        let fields = self.st.level_regions.get(&level).ok_or("the level has no monsters")?.fields.clone();
+        let previous = self.st.map.active_act.replace(self.st.map.room_act(room as usize));
+        // The first monster of the level that can be one.
+        let made = fields.iter().map(|field| i32::from(field.class_id)).any(|class| self.with_ctx(|ctx| {
+            ctx.ensure_class(class) && ctx.spawn_herald(player, room, pos, Coming { level: level as u32, class, tier, missile: None }).is_some()
+        }));
+        self.st.map.active_act = previous;
+        made.then_some(()).ok_or_else(|| "no monster of this level can be a Herald here".to_owned())
+    }
+
     pub(super) fn step_heralds(&mut self) {
         if self.st.heralds.coming.is_empty() && self.st.terror_zone.is_none() {
             return;

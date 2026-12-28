@@ -54,28 +54,11 @@ pub(super) fn entries_from_bytes(bytes: &[u8]) -> io::Result<Vec<ChronicleEntry>
     }).collect())
 }
 
-pub(super) fn record_discovery_bytes(bytes: &mut Vec<u8>, entry: ChronicleEntry) -> io::Result<bool> {
+fn edit(bytes: &mut Vec<u8>, change: impl FnOnce(&mut Chronicle) -> io::Result<bool>) -> io::Result<bool> {
     let mut section = D2rStash::decode(bytes).map_err(invalid)?;
-    let c = section.chronicle.as_mut().ok_or_else(|| invalid("missing Chronicle"))?;
-    let (count, rows) = match entry.kind {
-        ChronicleKind::Set => (&mut c.sets, &mut c.set_entries),
-        ChronicleKind::Unique => (&mut c.uniques, &mut c.unique_entries),
-        ChronicleKind::Runeword => (&mut c.runewords, &mut c.runeword_entries),
-    };
-    if rows.iter().any(|d| d.id == entry.id) {
+    if !change(section.chronicle.as_mut().ok_or_else(|| invalid("missing Chronicle"))?)? {
         return Ok(false);
     }
-    let source = match (entry.kind, entry.source) {
-        (ChronicleKind::Runeword, 0) => 0,
-        (ChronicleKind::Runeword, _) => return Err(invalid("runeword discovery has a drop source")),
-        (_, 0) => 0x6a5d,
-        (_, source) => source,
-    };
-    if entry.id > u32::from(u16::MAX) {
-        return Err(invalid("Chronicle ID does not fit the discovery event"));
-    }
-    *count = count.checked_add(1).ok_or_else(|| invalid("too many Chronicle entries"))?;
-    rows.push(Discovery { id: entry.id, source, minutes: entry.minutes });
     section.header.length = u16::try_from(section.encode().len()).map_err(invalid)?;
     let updated = section.encode();
     if D2rStash::decode(&updated).map_err(invalid)? != section {
@@ -83,6 +66,39 @@ pub(super) fn record_discovery_bytes(bytes: &mut Vec<u8>, entry: ChronicleEntry)
     }
     *bytes = updated;
     Ok(true)
+}
+
+fn group(c: &mut Chronicle, kind: ChronicleKind) -> (&mut u16, &mut Vec<Discovery>) {
+    match kind {
+        ChronicleKind::Set => (&mut c.sets, &mut c.set_entries),
+        ChronicleKind::Unique => (&mut c.uniques, &mut c.unique_entries),
+        ChronicleKind::Runeword => (&mut c.runewords, &mut c.runeword_entries),
+    }
+}
+
+pub(super) fn record_discoveries_bytes(bytes: &mut Vec<u8>, entries: &[ChronicleEntry]) -> io::Result<bool> {
+    edit(bytes, |c| {
+        let mut changed = false;
+        for entry in entries {
+            let (count, rows) = group(c, entry.kind);
+            if rows.iter().any(|d| d.id == entry.id) {
+                continue;
+            }
+            let source = match (entry.kind, entry.source) {
+                (ChronicleKind::Runeword, 0) => 0,
+                (ChronicleKind::Runeword, _) => return Err(invalid("runeword discovery has a drop source")),
+                (_, 0) => 0x6a5d,
+                (_, source) => source,
+            };
+            if entry.id > u32::from(u16::MAX) {
+                return Err(invalid("Chronicle ID does not fit the discovery event"));
+            }
+            *count = count.checked_add(1).ok_or_else(|| invalid("too many Chronicle entries"))?;
+            rows.push(Discovery { id: entry.id, source, minutes: entry.minutes });
+            changed = true;
+        }
+        Ok(changed)
+    })
 }
 
 impl Stash {
@@ -95,7 +111,27 @@ impl Stash {
     /// Append to just one group. An entry already in that group keeps its first
     /// source and minute. A rejected edit leaves the entire section untouched.
     pub fn record_discovery(&mut self, entry: ChronicleEntry) -> io::Result<bool> {
-        record_discovery_bytes(&mut self.chronicle, entry)
+        self.record_discoveries(&[entry])
+    }
+
+    /// As [`Self::record_discovery`] for many entries at once. True when one was new.
+    pub fn record_discoveries(&mut self, entries: &[ChronicleEntry]) -> io::Result<bool> {
+        record_discoveries_bytes(&mut self.chronicle, entries)
+    }
+
+    /// Takes entries out again: one, or all without `which`. True when there was one.
+    pub fn forget_discoveries(&mut self, which: Option<(ChronicleKind, u32)>) -> io::Result<bool> {
+        edit(&mut self.chronicle, |c| {
+            let mut changed = false;
+            for kind in [ChronicleKind::Set, ChronicleKind::Unique, ChronicleKind::Runeword] {
+                let (count, rows) = group(c, kind);
+                let before = rows.len();
+                rows.retain(|d| which.is_some_and(|which| which != (kind, d.id)));
+                *count -= (before - rows.len()) as u16;
+                changed |= before != rows.len();
+            }
+            Ok(changed)
+        })
     }
 }
 
@@ -142,6 +178,11 @@ mod tests {
             assert_eq!(loaded.encode_native(&tables).unwrap(), bytes);
             loaded.pages[2].gold = 734;
             assert_eq!(loaded.chronicle(), stash.chronicle());
+            assert!(!loaded.forget_discoveries(Some((ChronicleKind::Set, 0x8234))).unwrap());
+            assert!(loaded.forget_discoveries(Some((ChronicleKind::Unique, 8))).unwrap());
+            assert_eq!(loaded.chronicle_entries().unwrap(), [expected[0], expected[2]]);
+            assert!(loaded.forget_discoveries(None).unwrap());
+            assert_eq!(loaded.chronicle_entries().unwrap(), []);
         }
     }
 

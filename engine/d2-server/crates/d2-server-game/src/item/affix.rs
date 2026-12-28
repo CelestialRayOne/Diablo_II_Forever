@@ -118,7 +118,7 @@ pub(crate) fn find_list(item: &Item, state: u16, flags: u32) -> Option<usize> {
 }
 
 /// Reuse a matching list or append an empty one.
-fn list_mut(item: &mut Item, state: u16, flags: u32) -> &mut ModList {
+pub(super) fn list_mut(item: &mut Item, state: u16, flags: u32) -> &mut ModList {
     let index = match find_list(item, state, flags) {
         Some(i) => i,
         None => {

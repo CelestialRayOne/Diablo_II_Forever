@@ -34,8 +34,12 @@ fn entry(tables: &ItemTables, item: &Item) -> Option<ChronicleEntry> {
         }
         (kind, row as u32)
     };
+    Some(ChronicleEntry { kind, id, source: 0, minutes: minutes_now() })
+}
+
+fn minutes_now() -> u32 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    Some(ChronicleEntry { kind, id, source: 0, minutes: (now.as_secs() / 60) as u32 })
+    (now.as_secs() / 60) as u32
 }
 
 impl Loot {
@@ -46,6 +50,20 @@ impl Loot {
         {
             self.discoveries.push((client, entry));
         }
+    }
+
+    /// Enters one item the Chronicle lists, or all of them. Returns how many.
+    pub(crate) fn find_for_chronicle(&mut self, client: usize, which: Option<(ChronicleKind, u32)>) -> usize {
+        let data = std::sync::Arc::clone(&self.data);
+        let Some(rules) = data.tables.native_drops.as_ref() else { return 0 };
+        let listed = |rows: &[bool]| rows.iter().enumerate().filter(|(_, unlisted)| !**unlisted).map(|(row, _)| row as u32).collect::<Vec<_>>();
+        let words = data.tables.runes.iter().filter(|word| word.complete && word.string_id != 0).map(|word| u32::from(word.string_id)).collect();
+        let groups = [(ChronicleKind::Set, listed(&rules.unlisted_sets)), (ChronicleKind::Unique, listed(&rules.unlisted_uniques)), (ChronicleKind::Runeword, words)];
+        let all = groups.into_iter().flat_map(|(kind, ids)| ids.into_iter().map(move |id| (kind, id)));
+        let before = self.discoveries.len();
+        let minutes = minutes_now();
+        self.discoveries.extend(all.filter(|entry| which.is_none_or(|which| which == *entry)).map(|(kind, id)| (client, ChronicleEntry { kind, id, source: 0, minutes })));
+        self.discoveries.len() - before
     }
 
     /// The player picked this item up or got it from the cube. In ESR that alone counts for an identified item.
@@ -91,6 +109,12 @@ mod tests {
         let mut unknown = named(b"rin ", quality::UNIQUE, listed);
         unknown.flags &= !flag::IDENTIFIED;
         assert_eq!(of(&unknown), None);
+
+        // The test command knows the same rows.
+        let mut loot = Loot::new(std::sync::Arc::clone(&DATA), 1);
+        assert_eq!(loot.find_for_chronicle(0, Some((ChronicleKind::Unique, hidden as u32))), 0);
+        assert_eq!(loot.find_for_chronicle(0, Some((ChronicleKind::Unique, listed as u32))), 1);
+        assert!(loot.find_for_chronicle(1, None) > 1000);
 
         // Twice the same item is one discovery.
         let mut loot = Loot::new(std::sync::Arc::clone(&DATA), 1);

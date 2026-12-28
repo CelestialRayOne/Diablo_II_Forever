@@ -33,8 +33,8 @@ pub struct Notice {
     pub unread: bool,
 }
 
-/// A rule, its value in the plain game and its value here.
-pub type Rule = (String, String, String);
+/// A rule, its value in the plain game, its value here and who set it.
+pub type Rule = (String, String, String, String);
 
 const SIZE: [f32; 2] = [1500., 1200.];
 const HEAD: f32 = 190.;
@@ -153,7 +153,7 @@ impl NoticeCenter {
         let wide = Self::style(26., TEXT, HAlign::Left);
         let mut lines: Vec<([f32; 4], String, String)> = Vec::new();
         if self.rules {
-            lines.extend(rules.iter().map(|(rule, plain, here)| (TEXT, rule.clone(), format!("{here}   (plain game: {plain})"))));
+            lines.extend(rules.iter().map(|(rule, plain, here, by)| (TEXT, rule.clone(), format!("{here}   (plain game: {plain})   {by}"))));
             if rules.is_empty() {
                 lines.push((QUIET, "The rules are those of the plain game.".into(), String::new()));
             }
@@ -197,7 +197,7 @@ mod tests {
             notice(Level::Warning, "The router did not renew port 4000: no answer.", 3),
             notice(Level::Error, "The hero could not be copied to the backups: the disk is full.", 1),
         ];
-        let rules = [("Highest chance to hit".to_owned(), "95 %".to_owned(), "100 %".to_owned())];
+        let rules = [("Highest chance to hit".to_owned(), "95 %".to_owned(), "100 %".to_owned(), "set by A".to_owned())];
         let (mut center, mut st) = (NoticeCenter::default(), UiState::default());
         let mut frame = |center: &mut NoticeCenter, cursor: [f32; 2], [down, pressed, released]: [bool; 3], file: &str| {
             let input = Input { cursor, down, pressed, released, ..Default::default() };
