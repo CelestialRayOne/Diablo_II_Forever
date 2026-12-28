@@ -10,6 +10,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use d2r_ui::frontend::CharacterRow;
+use d2r_ui::mods_panel::shorten_middle_chars;
 
 /// Files that hold no hero this game can read: those the player was told of, and those a screen still has to show.
 #[derive(Default)]
@@ -49,12 +50,15 @@ pub(super) fn unreadable_message() -> Option<String> {
 fn message(files: &[(PathBuf, String)]) -> String {
     /// More would not fit the window.
     const NAMED: usize = 4;
-    let mut lines: Vec<_> = files.iter().take(NAMED).map(|(path, why)| format!("{}\n{why}", path.display())).collect();
+    let name = |path: &Path| shorten_middle_chars(&path.file_name().unwrap_or(path.as_os_str()).to_string_lossy(), 40);
+    let mut lines: Vec<_> = files.iter().take(NAMED).map(|(path, why)| format!("{}: {why}", name(path))).collect();
     if files.len() > NAMED {
         lines.push(format!("and {} more, see the notices", files.len() - NAMED));
     }
+    let folder = files.first().and_then(|(path, _)| path.parent()).unwrap_or(Path::new(""));
+    let folder = shorten_middle_chars(&folder.display().to_string(), 80);
     format!(
-        "These heroes are missing from the list, because their files cannot be read:\n\n{}\n\nThe files were left as they are. New heroes can be made once they are moved out of the folder.",
+        "These heroes are missing from the list, because their files cannot be read:\n\n{}\n\nThe files were left as they are. New heroes can be made once they are moved out of the folder.\n{folder}",
         lines.join("\n")
     )
 }
@@ -260,6 +264,11 @@ pub(super) fn plain_save_path(path: &Path) -> bool {
 /// candidate, even when both save directories are absent.
 pub(super) fn nearby_saves() -> Vec<LocalCharacter> {
     Roster::current().nearby_in(nearby_roots())
+}
+
+/// The folders the heroes of this list lie in.
+pub(super) fn save_folders() -> Vec<PathBuf> {
+    Roster::current().nearby_dirs(nearby_roots()).into_iter().collect()
 }
 
 fn nearby_roots() -> impl Iterator<Item = PathBuf> {

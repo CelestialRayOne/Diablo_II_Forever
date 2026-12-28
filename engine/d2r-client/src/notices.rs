@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 pub use d2r_ui::notice_center::Level;
-use d2r_ui::notice_center::{CenterEvent, Notice, NoticeCenter, Rule};
+use d2r_ui::notice_center::{CenterEvent, Notice, NoticeCenter, Rule, SavedFile};
 use d2r_ui::ui::Ui;
 
 /// The oldest notices make room.
@@ -87,14 +87,16 @@ fn settings_read(read: Result<d2_tables::settings::Reread, String>) -> Vec<(Leve
     said
 }
 
-/// The tab and, once open, its window.
-pub fn draw(center: &mut NoticeCenter, ui: &mut Ui<'_>) {
+/// The tab and, once open, its window. Backups can be put back only where `saves` is given. Returns what to do with one.
+pub fn draw(center: &mut NoticeCenter, ui: &mut Ui<'_>, saves: Option<&[SavedFile]>) -> Option<CenterEvent> {
     let all = all();
     ui.with_pointer_blocked(center.is_open(), |ui| center.draw_tab(ui, &all));
     let rules = if center.is_open() { rules() } else { Vec::new() };
-    if center.draw(ui, &all, &rules) == Some(CenterEvent::Read) {
+    let event = center.draw(ui, &all, &rules, saves);
+    if event == Some(CenterEvent::Read) {
         mark_read();
     }
+    event
 }
 
 /// Closes the window; what it showed is read. True when it was open.

@@ -2092,7 +2092,7 @@ pub(super) fn open(o: Options) -> Result<bool, Box<dyn std::error::Error>> {
     let sounds = Some(crate::item_sounds::ItemSounds::open());
     let event_loop = EventLoop::<Wake>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { intro: crate::ui::intro::start_intro(&overlay.options.store), server, login_policy, worker, overlay, layouts, front, gfx: None, notices: Default::default(), input: Pointer::default(), keys: Vec::new(), shift: false, last: Instant::now(), next_frame: None, error: None, ui_tx, ui_rx, sounds, character_scene_audio: Default::default(), class_select_audio: Default::default(), cinema: Default::default(), pad: Default::default(), diag_logs,
+    let mut app = App { intro: crate::ui::intro::start_intro(&overlay.options.store), server, login_policy, worker, overlay, layouts, front, gfx: None, notices: Default::default(), backups: Default::default(), input: Pointer::default(), keys: Vec::new(), shift: false, last: Instant::now(), next_frame: None, error: None, ui_tx, ui_rx, sounds, character_scene_audio: Default::default(), class_select_audio: Default::default(), cinema: Default::default(), pad: Default::default(), diag_logs,
         #[cfg(d2r_world_host)]
         stage: stage::StageState::new(),
         #[cfg(d2r_world_host)]
@@ -2510,6 +2510,7 @@ struct App {
     worker: Worker,
     overlay: Overlay,
     notices: d2r_ui::notice_center::NoticeCenter,
+    backups: crate::own_games::backups::Shelf,
     layouts: Layouts,
     front: Frontend,
     gfx: Option<Gfx>,
@@ -3131,6 +3132,14 @@ impl App {
         let fullscreen = self.cinema.covers_screen();
         let cinema_keys = self.cinema.frame_keys();
         let mut cinema_event = None;
+        // No game runs on this screen, so the files are free.
+        let saves = if front.screen == Screen::Select && !front.busy {
+            self.backups.look(notices.shows_backups(), offline_roster::save_folders);
+            Some(self.backups.shown())
+        } else {
+            None
+        };
+        let mut backup_event = None;
         let mut out = self.overlay.custom(&screen_input, w, h, |ui| {
             if let Some(screen) = &mut self.cinema.screen {
                 if !fullscreen {
@@ -3142,10 +3151,21 @@ impl App {
                 ui.with_pointer_blocked(notices.is_open(), |ui| front.draw(ui, layouts, &screen_keys));
                 if with_notices {
                     notices.draw_new(ui, &crate::notices::all());
-                    crate::notices::draw(notices, ui);
+                    backup_event = crate::notices::draw(notices, ui, saves);
                 }
             }
         });
+        use d2r_ui::notice_center::CenterEvent;
+        match backup_event {
+            Some(CenterEvent::Restore { file, copy }) => {
+                self.backups.restore(&file, &copy);
+                self.front.refresh_warlocks();
+            }
+            Some(CenterEvent::Delete { file, copy }) => {
+                self.backups.delete(&file, &copy);
+            }
+            Some(CenterEvent::Read) | None => {}
+        }
         #[cfg(d2r_world_host)]
         if was_create && self.front.screen != Screen::Create {
             self.stage.leave_class_menu();
@@ -3489,6 +3509,9 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if matches!(event, WindowEvent::CursorLeft { .. }) && crate::play::posted_mouse() {
+            return;
+        }
         #[cfg(d2r_world_host)]
         if let Some(mut host) = self.embedded.take() {
             if !host.owns(id) {

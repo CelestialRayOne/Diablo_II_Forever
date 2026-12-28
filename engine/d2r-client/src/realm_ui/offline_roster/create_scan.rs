@@ -18,6 +18,12 @@ type Images = BTreeMap<PathBuf, Vec<u8>>;
 const CHANGED: &str = "The 3.4 roster changed during creation. Refresh the roster.";
 const UNSAFE: &str = "A local save or its directory has an unsafe path.";
 
+/// A damaged file may hold the very name the new hero wants.
+fn damaged(path: &Path) -> String {
+    let name = d2r_ui::mods_panel::shorten_middle_chars(&path.file_name().unwrap_or_default().to_string_lossy(), 40);
+    format!("No new hero can be made yet: the file {name} is damaged, and it may hold a hero of the same name.\nMove the file to another folder, press F5 and try again. The file was left as it is.")
+}
+
 fn io_error(error: io::Error) -> String {
     // Do not surface the path, a candidate name or the saved image.
     format!("Cannot complete the local roster scan ({:?}).", error.kind())
@@ -255,11 +261,11 @@ impl Roots {
                 }
                 let c = LocalCharacter::native(path.clone(), &bytes).ok_or_else(|| {
                     eprintln!("tcpip-ui: create_scan rejected {}: invalid 3.4 save header", path.display());
-                    "Invalid 3.4 save header.".to_owned()
+                    damaged(&path)
                 })?;
                 (self.validate)(&bytes, &c.row.name, c.row.class, c.native_edition).map_err(|why| {
                     eprintln!("tcpip-ui: create_scan rejected {}: {why}", path.display());
-                    "Cannot validate a complete 3.4 save.".to_owned()
+                    damaged(&path)
                 })?;
                 // Consume each old image during comparison. The submission
                 // retains one bounded image per save, never two entire rosters.

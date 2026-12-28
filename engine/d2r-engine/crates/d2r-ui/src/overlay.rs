@@ -6,6 +6,7 @@
 //! returns to the pause menu.
 use crate::assets::{Assets, Files};
 use crate::draw::DrawList;
+use crate::frontend::{modal::{self, Modal}, tree::Tree};
 use crate::options::{self, Options};
 use crate::pause;
 use crate::text::Fonts;
@@ -48,6 +49,8 @@ pub struct Overlay {
     /// the left press of this frame was taken by a key capture (widgets must not see it)
     swallow: bool,
     pub options: Options,
+    /// The question about changes that were not applied, asked when the options window closes
+    leaving: Option<(Modal, Tree)>,
     /// The Bestiary page state (tables load on first open)
     pub bestiary: crate::bestiary::Bestiary,
     bestiary_serial: u64, // Lifetime of the audio preview
@@ -64,7 +67,7 @@ impl Overlay {
         let _ = assets.prefetch_sheets(crate::bestiary::PREFETCH_SHEETS);
         let fonts = Fonts::new(&assets)?;
         let options = store.map(Options::new).unwrap_or_else(Options::in_memory);
-        Ok(Overlay { assets, fonts, st: UiState::default(), custom_st: None, screen: Screen::Closed, focus: 0, focus_init: false, keys: Vec::new(), quit: false, time: 0., swallow: false, options, bestiary: Default::default(), bestiary_serial: 0 })
+        Ok(Overlay { assets, fonts, st: UiState::default(), custom_st: None, screen: Screen::Closed, focus: 0, focus_init: false, keys: Vec::new(), quit: false, time: 0., swallow: false, options, leaving: None, bestiary: Default::default(), bestiary_serial: 0 })
     }
 
     /// The game is frozen while any panel is open (as the single-player game's pause menu).
@@ -126,6 +129,7 @@ impl Overlay {
         if s == Screen::Options {
             self.options.begin_edit();
         }
+        self.leaving = None;
         let was_bestiary = self.screen == Screen::Bestiary;
         let opens_bestiary = s == Screen::Bestiary;
         if was_bestiary != opens_bestiary {
@@ -156,6 +160,14 @@ impl Overlay {
     pub fn key(&mut self, vk: usize) -> bool {
         if self.screen == Screen::Options && self.options.capturing() {
             self.options.capture_key(crate::bindings::Input::Key(vk as u16));
+            return true;
+        }
+        if self.leaving.is_some() {
+            match vk {
+                VK_ESCAPE => self.leaving = None, // back to the options
+                VK_RETURN => self.leave_options(true),
+                _ => {}
+            }
             return true;
         }
         match (self.screen, vk) {
@@ -217,7 +229,28 @@ impl Overlay {
     }
 
     fn close_options(&mut self) {
-        self.options.discard();
+        match Tree::load(&self.assets, modal::CONFIRM_FILE) {
+            Ok(tree) if self.options.dirty() => {
+                self.options.cancel_capture();
+                self.st.clear_overlay_interaction();
+                let question = Modal::new("@SettingsChangedPrompt", "@SettingsChangedConfirmationApply", Some("@SettingsChangedConfirmationDiscard"));
+                self.leaving = Some((question, tree));
+            }
+            _ => self.leave_options(false),
+        }
+    }
+
+    /// A failed save keeps the window open, which shows why.
+    fn leave_options(&mut self, apply: bool) {
+        self.leaving = None;
+        if apply {
+            self.options.apply();
+            if self.options.last_error.is_some() {
+                return;
+            }
+        } else {
+            self.options.discard();
+        }
         self.open(Screen::Pause);
     }
 
@@ -285,6 +318,7 @@ impl Overlay {
             crate::hud::clock(&mut ui, c);
         }
         let mut next = self.screen;
+        let mut answer = None;
         match self.screen {
             Screen::Pause => {
                 if !self.focus_init {
@@ -318,10 +352,15 @@ impl Overlay {
                     pause::Action::None => {}
                 }
             }
-            Screen::Options => match options::draw(&mut ui, &mut self.options, &keys) {
-                options::Action::Close => next = Screen::Pause,
-                options::Action::None => {}
-            },
+            Screen::Options => {
+                let asked = self.leaving.is_some();
+                if ui.with_pointer_blocked(asked, |ui| options::draw(ui, &mut self.options, &keys)) == options::Action::Close {
+                    next = Screen::Pause;
+                }
+                if let Some((question, tree)) = &mut self.leaving {
+                    answer = question.draw(&mut ui, tree, false, false);
+                }
+            }
             // The Bestiary page
             Screen::Bestiary => {
                 if crate::bestiary::draw(&mut ui, &mut self.bestiary, &keys) == crate::bestiary::Action::Close {
@@ -331,10 +370,11 @@ impl Overlay {
             Screen::Closed => {}
         }
         let (list, sounds, consumed) = ui.finish();
-        if next != self.screen {
-            if next == Screen::Pause && self.screen == Screen::Options {
-                self.options.discard();
-            }
+        if let Some(apply) = answer {
+            self.leave_options(apply);
+        } else if next == Screen::Pause && self.screen == Screen::Options {
+            self.close_options();
+        } else if next != self.screen {
             self.open(next); // Share the Bestiary lifecycle with keyboard and script actions
         }
         // any open panel takes the cursor: the game sees no clicks while paused
