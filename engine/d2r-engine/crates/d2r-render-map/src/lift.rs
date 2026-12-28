@@ -98,10 +98,10 @@ pub fn accept_stored(bytes: &[u8], marked: bool, source: &SourceIdentity, contra
     if &p.identity().source != source {
         return Err("source identity differs".into());
     }
-    if p.caller_contract() != contract {
+    if p.caller_contract() != *contract {
         return Err("caller contract differs".into());
     }
-    if p.target_capabilities() != target {
+    if p.target_capabilities() != *target {
         return Err("target differs".into());
     }
     Ok(p)

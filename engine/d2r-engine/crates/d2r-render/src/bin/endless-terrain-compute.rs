@@ -47,7 +47,7 @@ mod imp {
             #[allow(unreachable_patterns)]
             _ => return Err("unexpected compute payload".into()),
         };
-        std::fs::write(out.join("terrain-cache-cs-908.manifest.json"), serde_json::to_vec_pretty(p.manifest())?)?;
+        std::fs::write(out.join("terrain-cache-cs-908.manifest.json"), serde_json::to_vec_pretty(&p.manifest())?)?;
         std::fs::write(out.join("terrain-cache-cs-908.caller.json"), serde_json::to_vec_pretty(&contract())?)?;
         Ok(json!({"payload":kind,"bindings":p.manifest()["bindings"],"compute_contract":p.manifest()["compute_contract"]}))
     }

@@ -13,10 +13,34 @@ pub enum ShaderPayload {
     /// Internal Naga coordinates; final backend conversion is still required.
     ControlledSpirv { words:Arc<[u32]>, evidence:PrecisionEvidence },
 }
+/// A long text kept packed and shared by its clones. The two of a payload take five times the room of its words and are
+/// read only when it is stored again or hashed; the shaders of one fight held 60 MB of them.
+#[derive(Clone,PartialEq,Eq)]
+struct PackedText(Arc<[u8]>);
+impl PackedText {
+    fn text(&self)->String{
+        String::from_utf8(lz4_flex::decompress_size_prepended(&self.0).expect("packed in this process")).expect("packed from a text")
+    }
+    fn is_empty(&self)->bool{self.0.starts_with(&[0;4])}
+}
+impl From<&str> for PackedText {
+    fn from(text:&str)->Self{Self(lz4_flex::compress_prepend_size(text.as_bytes()).into())}
+}
+impl std::fmt::Debug for PackedText {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{self.text().fmt(f)}
+}
+impl Serialize for PackedText {
+    fn serialize<S:serde::Serializer>(&self,s:S)->std::result::Result<S::Ok,S::Error>{s.serialize_str(&self.text())}
+}
+impl<'de> Deserialize<'de> for PackedText {
+    fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error>{
+        Ok(Self::from(std::borrow::Cow::<str>::deserialize(d)?.as_ref()))
+    }
+}
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrecisionEvidence {
-    source_sha256:Option<String>, receipt:String, correspondence:String, qualification:String,
+    source_sha256:Option<String>, receipt:PackedText, correspondence:PackedText, qualification:String,
     primase_package:String, stock_package:String, final_module:String,
     /// R2 (carrier rule 4) integer NoContraction targets the writer dropped from these words
     /// (result ids, this writer execution's record). Every re-import restores exactly these controls, so
@@ -142,6 +166,20 @@ mod digest_memo_tests {
 
     fn words(n: u32) -> Arc<[u32]> {
         (0..n).map(|i| i.wrapping_mul(2654435761)).collect::<Vec<_>>().into()
+    }
+
+    #[test]
+    fn a_packed_evidence_reads_and_writes_as_its_text() {
+        let long = "{\"instruction\":12,\"source\":\"mad r0\"},".repeat(200);
+        let json = serde_json::json!({"kind":"ControlledSpirv","words":[1,2],"evidence":{"source_sha256":null,"receipt":long,"correspondence":"",
+            "qualification":"q","primase_package":"p","stock_package":"s","final_module":"f"}});
+        let p: ShaderPayload = serde_json::from_value(json.clone()).unwrap();
+        let read: ShaderPayload = serde_json::from_str(&json.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap(), json);
+        assert!(p == read);
+        let ShaderPayload::ControlledSpirv { evidence, .. } = &p else { unreachable!() };
+        assert!(evidence.receipt.0.len() * 10 < long.len() && !evidence.receipt.is_empty() && evidence.correspondence.is_empty());
+        assert!(format!("{evidence:?}").contains("mad r0"));
     }
 
     /// The memoised digests equal a fresh computation, for the original and its clones, on every call.

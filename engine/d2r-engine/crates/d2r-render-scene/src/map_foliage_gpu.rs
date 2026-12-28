@@ -1615,7 +1615,7 @@ impl ResolveGpu {
             immediate_size: 0,
         });
         let mut attributes = Vec::new();
-        for (semantic, location) in vertex_locations(prepared.vertex.manifest())? {
+        for (semantic, location) in vertex_locations(&prepared.vertex.manifest())? {
             // Source host input layout: ATTR0 R32G32B32 at 0, ATTR3 R32G32 at 12.
             let (format, offset) = match semantic {
                 0 => (wgpu::VertexFormat::Float32x3, 0),

@@ -898,6 +898,7 @@ name = "d2r-shader-client"
 version = "0.1.0"
 dependencies = [
  "d2r-shader",
+ "lz4_flex",
  "naga",
  "serde",
  "serde_json",
