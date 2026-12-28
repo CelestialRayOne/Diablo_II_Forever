@@ -498,3 +498,17 @@ fn callee() { let ctl_r = input.a.x * input.a.y; p_out = ctl_r; }
         assert_eq!((helpers(&text), noinline(&text), rules.len()), (1, 1, 1), "{case}: {text}");
     }
 }
+
+#[cfg(feature = "iridia-adapter")]
+#[test]
+fn kinds_with_the_same_shader_share_its_module() {
+    let made = std::sync::Mutex::new(Vec::new());
+    let key = |sha: &str, precise| ModuleKey { stage: PreciseStageKind::Vertex, entry: "main".into(), payload_sha256: sha.into(), precise, controls: 1 };
+    assert_eq!(made_once(&made, &0, key("a", true), || Ok(1)).unwrap(), 1);
+    assert_eq!(made_once(&made, &0, key("a", true), || Ok(2)).unwrap(), 1);
+    assert_eq!(made_once(&made, &0, key("b", true), || Ok(3)).unwrap(), 3);
+    assert_eq!(made_once(&made, &0, key("a", false), || Ok(4)).unwrap(), 4);
+    assert_eq!(made_once(&made, &1, key("a", true), || Ok(5)).unwrap(), 5, "another device");
+    assert!(made_once(&made, &1, key("c", true), || Err(PreciseError::Refused("x".into()))).is_err());
+    assert_eq!(made_once(&made, &1, key("c", true), || Ok(6)).unwrap(), 6, "a refusal is not kept");
+}
