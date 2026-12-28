@@ -131,8 +131,8 @@ pub(super) struct PairedTrade {
     departure: Vec<PeerReply>,
     /// The host refreshes Classic completion status before each handler.
     pub(super) classic_completed: bool,
-    /// Exchanges completed since the last drain.
-    completed: u32,
+    /// The two seats of each exchange completed since the last drain.
+    completed: Vec<[usize; 2]>,
     audit_enabled: bool,
     audit_trades: Vec<AuditTrade>,
 }
@@ -271,7 +271,7 @@ impl PairedTrade {
             frame: 0,
             departure: Vec::new(),
             classic_completed: false,
-            completed: 0,
+            completed: Vec::new(),
             audit_enabled: false,
             audit_trades: Vec::new(),
         }
@@ -288,8 +288,8 @@ impl PairedTrade {
         std::mem::take(&mut self.audit_trades)
     }
 
-    /// Drain the count of trades that completed an exchange.
-    pub(super) fn take_completed(&mut self) -> u32 {
+    /// Drain the seats of the trades that completed an exchange.
+    pub(super) fn take_completed(&mut self) -> Vec<[usize; 2]> {
         std::mem::take(&mut self.completed)
     }
 
@@ -946,7 +946,7 @@ impl PairedTrade {
         out.rebuild_books(unit2, unit);
         out.action(unit2, 0x0d);
         out.action(unit, 0x0d);
-        self.completed += 1;
+        self.completed.push([unit2, unit]);
         if self.audit_enabled && self.audit_trades.len() < MAX_PENDING_AUDIT_TRADES {
             self.audit_trades.push(AuditTrade {
                 seat_a: unit2,
@@ -1439,8 +1439,8 @@ mod tests {
         assert_eq!(actions(&replies, 10), [0x0d]);
         assert_eq!(actions(&replies, 11), [0x0d]);
         assert_eq!(calls.0, vec![("free", 0, 0), ("free", 1, 0), ("rebuild", 0, before), ("rebuild", 1, before)]);
-        assert_eq!(trade.take_completed(), 1);
-        assert_eq!(trade.take_completed(), 0, "the count drains");
+        assert_eq!(trade.take_completed().len(), 1);
+        assert!(trade.take_completed().is_empty(), "the list drains");
     }
 
     #[test]
@@ -1456,7 +1456,7 @@ mod tests {
         let mut replies = Vec::new();
         let mut out = Out { traders: &traders, replies: &mut replies, items: &mut NoItems };
         trade.execute(1, 0, 0, &mut out);
-        assert_eq!(trade.take_completed(), 0);
+        assert!(trade.take_completed().is_empty());
     }
 
     #[test]
@@ -1512,7 +1512,7 @@ mod tests {
             let mut out = Out { traders: &traders, replies: &mut replies, items: &mut items };
             trade.execute(1, 0, 0, &mut out);
         }
-        assert_eq!(trade.take_completed(), 1);
+        assert_eq!(trade.take_completed().len(), 1);
         assert!(trade.take_audit_trades().is_empty());
 
         trade.set_audit_enabled(true);

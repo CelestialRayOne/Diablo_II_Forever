@@ -561,6 +561,8 @@ impl<'scope, 'env> LivePool<'scope, 'env> {
                         frames: AnnouncedRealmFrames::every(periodic_save_frames),
                         live: Some(live),
                         soj: participant,
+                        exchanged: Vec::new(),
+                        exchanges: Vec::new(),
                         #[cfg(feature = "quic")]
                         link: link_state.map(|(backend, game_uid, shared, shared_stash)| {
                             link_mode::LinkGame::new(backend, game_uid, tables, settings, shared_stash, shared)

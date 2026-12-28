@@ -32,6 +32,19 @@ pub(in crate::realm) enum PairSaveOutcome {
     Stale,
 }
 
+/// One character of a group that is stored together, with its account stash if the realm shares it.
+pub(in crate::realm) struct GroupedSave<'a> {
+    pub account: &'a [u8],
+    pub character: &'a [u8],
+    pub revision: u64,
+    pub original: &'a [u8],
+    pub snapshot: &'a [u8],
+    pub stash: Option<(&'a LoadedStash, &'a [u8])>,
+}
+
+/// The new revisions of a [`GroupedSave`]: of the character, and of its account stash.
+pub(in crate::realm) type GroupedRevisions = (u64, Option<u64>);
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(in crate::realm) struct SojScope {
     pub expansion: bool,
@@ -141,6 +154,11 @@ pub(super) trait RealmBackend: Send {
         updated: &[u8],
         sale: Option<(SojScope, SojSale)>,
     ) -> io::Result<PairSaveOutcome>;
+
+    /// Commits all of these characters, or none of them. `None`: one of them was stale.
+    fn save_group(&mut self, _saves: &[GroupedSave<'_>]) -> io::Result<Option<Vec<GroupedRevisions>>> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "a save of several characters"))
+    }
 
     /// The current head of the sale ledger of `scope`.
     fn soj_enroll(&mut self, scope: SojScope) -> io::Result<SojCursor>;
@@ -271,6 +289,10 @@ impl RealmBackend for RespRealmBackend {
         self.store.save_pair(
             account, character, revision, original, snapshot, stash, updated, sale,
         )
+    }
+
+    fn save_group(&mut self, saves: &[GroupedSave<'_>]) -> io::Result<Option<Vec<GroupedRevisions>>> {
+        self.store.save_group(saves)
     }
 
     fn soj_enroll(&mut self, scope: SojScope) -> io::Result<SojCursor> {

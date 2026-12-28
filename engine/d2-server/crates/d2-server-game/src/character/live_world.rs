@@ -281,6 +281,23 @@ pub(crate) fn saved_expansion_items(sections: &ItemSectionRecords) -> (Vec<Saved
 }
 
 pub use crate::character::paired_trade::AuditTrade;
+
+/// See [`LiveWorld::take_exchanges`].
+#[derive(Debug, Default)]
+pub struct Exchanges {
+    pub traded: Vec<Peer>,
+    pub moved: Vec<Peer>,
+}
+
+impl Exchanges {
+    /// Each player once.
+    pub fn players(&self) -> Vec<Peer> {
+        let mut all = self.traded.clone();
+        all.extend(self.moved.iter().filter(|peer| !self.traded.contains(peer)));
+        all
+    }
+}
+
 pub use crate::item::ground::AuditItemDrop;
 pub use crate::monster::live::AuditBossKill;
 
@@ -4914,11 +4931,22 @@ impl LiveWorld {
         std::mem::take(&mut self.death_saves)
     }
 
-    /// Whether a trade completed and whether a ground item moved between players since the last call, for event saves.
-    pub fn take_link_capture_triggers(&mut self) -> (bool, bool) {
-        let traded = self.trade.take_completed() > 0;
-        let moved = self.area.st.loot.as_mut().is_some_and(|loot| loot.take_cross_player_pickups() > 0);
-        (traded, moved)
+    /// The players between whom a trade, and those between whom a ground item, moved since the last call. Their
+    /// saves belong together.
+    pub fn take_exchanges(&mut self) -> Exchanges {
+        let traded = self.trade.take_completed();
+        let moved = self.area.st.loot.as_mut().map(|loot| loot.take_cross_player_pickups()).unwrap_or_default();
+        let peers = |pairs: Vec<[usize; 2]>| {
+            let mut peers: Vec<Peer> = Vec::new();
+            for seat in pairs.into_iter().flatten() {
+                // A dropper who left has saved without the item.
+                if let Some(slot) = self.slots.get(seat).and_then(Option::as_ref) && !peers.contains(&slot.peer) {
+                    peers.push(slot.peer);
+                }
+            }
+            peers
+        };
+        Exchanges { traded: peers(traded), moved: peers(moved) }
     }
 
     /// Drain command-triggered disconnects with their departure event types.

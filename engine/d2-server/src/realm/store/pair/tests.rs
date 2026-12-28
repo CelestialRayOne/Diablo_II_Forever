@@ -448,3 +448,99 @@ fn cross_version_mismatches_and_legacy_store_fail_before_connecting() {
         );
     }
 }
+
+/// A line to `store` that breaks after so many bytes of a request, or of the answer.
+fn breaking_line(store: std::net::SocketAddr, request: usize, answer: usize) -> std::net::SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let pass = |mut from: std::net::TcpStream, mut to: std::net::TcpStream, mut left: usize| {
+        let mut bytes = [0; 4096];
+        while let Ok(read @ 1..) = std::io::Read::read(&mut from, &mut bytes) {
+            let kept = read.min(left);
+            left -= kept;
+            if to.write_all(&bytes[..kept]).is_err() || left == 0 {
+                break;
+            }
+        }
+        let _ = to.shutdown(std::net::Shutdown::Write);
+        if left == 0 {
+            let _ = from.shutdown(std::net::Shutdown::Both);
+        }
+    };
+    thread::spawn(move || {
+        // The request, and its replay.
+        for near in listener.incoming().take(2).map_while(Result::ok) {
+            let far = std::net::TcpStream::connect(store).unwrap();
+            let (up, down) = (near.try_clone().unwrap(), far.try_clone().unwrap());
+            thread::spawn(move || pass(up, down, request));
+            pass(far, near, answer);
+        }
+    });
+    address
+}
+
+#[test]
+fn a_trade_cut_at_any_step_leaves_both_players_old_or_both_new() {
+    use crate::realm::store::test_store::TestStore;
+    let service = TestStore::start();
+    let mut direct = Store::new_native(service.address(), DEFAULT_VERSION);
+    let old = image();
+    let mut new = old.clone();
+    new[40] = 1;
+    let none = LoadedStash { version: 0, bytes: Vec::new() };
+    let heroes: [(&[u8], &[u8]); 2] = [(b"Alice", b"Iris"), (b"Bob", b"Lily")];
+    let reset = |direct: &mut Store| {
+        for (account, character) in heroes {
+            let [revision, blob] = character_keys(account, character).unwrap();
+            let [stash_revision, stash] = stash_keys(account, b"hcl");
+            direct.command(&[b"MSET", &blob, &old, &revision, b"5"], |r| r.skip_until(b'\n').map(drop)).unwrap();
+            direct.command(&[b"DEL", &stash, &stash_revision], |r| r.skip_until(b'\n').map(drop)).unwrap();
+        }
+    };
+    let saves = heroes.map(|(account, character)| GroupedSave {
+        account, character, revision: 5, original: &old, snapshot: &new, stash: Some((&none, b"stash")),
+    });
+    let states = |direct: &mut Store| heroes.map(|(account, character)| {
+        let done = direct.load_pair(account, character, 6, &new).unwrap();
+        let before = direct.load_pair(account, character, 5, &old).unwrap();
+        match (done, before) {
+            (Some(stash), None) => { assert_eq!(stash, LoadedStash { version: 1, bytes: b"stash".to_vec() }); true }
+            (None, Some(stash)) => { assert_eq!(stash, none); false }
+            other => panic!("{other:?}"),
+        }
+    });
+    reset(&mut direct);
+    let answer = direct.save_group(&saves).unwrap();
+    assert_eq!(answer, Some(vec![(6, Some(1)), (6, Some(1))]));
+    assert_eq!(states(&mut direct), [true, true]);
+    // The exact request again, as after a lost answer.
+    assert_eq!(direct.save_group(&saves).unwrap(), answer);
+
+    let requests: Vec<usize> = saves.iter().map(|save| {
+        let (stash, updated) = save.stash.unwrap();
+        encode(&direct.pair_request(save.account, save.character, 5, save.original, save.snapshot, stash, updated).unwrap().args()).len()
+    }).collect();
+    let head = encode(&[b"D2GROUP.SAVE1", b"2"]).len();
+    let whole = head + requests.iter().sum::<usize>();
+    let between = head + requests[0];
+    for cut in (0..whole).step_by(173).chain([head, between - 1, between, between + 1, whole - 1]) {
+        reset(&mut direct);
+        let mut store = Store::new_native(breaking_line(service.address(), cut, usize::MAX), DEFAULT_VERSION);
+        assert!(!matches!(store.save_group(&saves), Ok(Some(_))), "cut at {cut}");
+        assert_eq!(states(&mut direct), [false, false], "cut at {cut}");
+    }
+    for cut in [0, 1, 5, 20] {
+        reset(&mut direct);
+        let mut store = Store::new_native(breaking_line(service.address(), usize::MAX, cut), DEFAULT_VERSION);
+        assert!(store.save_group(&saves).is_err(), "answer cut at {cut}");
+        assert_eq!(states(&mut direct), [true, true], "answer cut at {cut}");
+    }
+    // One of the two was replaced meanwhile.
+    reset(&mut direct);
+    let [_, blob] = character_keys(b"Bob", b"Lily").unwrap();
+    let mut other = old.clone();
+    other[41] = 9;
+    direct.command(&[b"SET", &blob, &other], |r| r.skip_until(b'\n').map(drop)).unwrap();
+    assert_eq!(direct.save_group(&saves).unwrap(), None);
+    assert!(direct.load_pair(b"Alice", b"Iris", 5, &old).unwrap().is_some());
+}

@@ -247,6 +247,13 @@ fn esr_a_lost_connection_keeps_the_trade() {
     press(&giver, 4);
     giver.settle(Duration::from_millis(1500));
     taker.settle(Duration::from_millis(200));
+    // Both got the save of after the trade at once, long before the next periodic one.
+    let [given, taken] = [&giver, &taker].map(|wire| {
+        let mut assembler = ReturnAssembler::new_d2r();
+        let parts = wire.seen.iter().filter_map(|m| match m { Msg::Server(ServerMessage::SavePart(part)) => Some(part), _ => None });
+        parts.filter_map(|part| assembler.push(part).unwrap()).last().expect("a save after the trade")
+    });
+    assert_eq!((count(&given, &tables, "cap"), count(&taken, &tables, "cap")), (0, 1));
     let (given, taken) = (giver.leave(), taker.leave());
     assert_eq!((count(&given, &tables, "cap"), count(&taken, &tables, "cap")), (0, 1));
 }

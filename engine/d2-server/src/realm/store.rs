@@ -9,7 +9,8 @@ use d2_realm::control::{GS_ENDPOINT_MAX_BYTES, gs_endpoint_key};
 
 use super::{
     backend::{
-        LoadedCharacter, LoadedStash, PairSaveOutcome, SaveOutcome, SojCursor, SojSale, SojScope,
+        GroupedRevisions, GroupedSave, LoadedCharacter, LoadedStash, PairSaveOutcome, SaveOutcome, SojCursor,
+        SojSale, SojScope,
     },
     wire::valid_identity,
 };
