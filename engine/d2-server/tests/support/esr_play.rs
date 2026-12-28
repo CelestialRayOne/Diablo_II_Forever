@@ -359,8 +359,8 @@ fn use_every_skill(class: usize) {
         }
         if skill.text("skill") == "Call of the Ancients" {
             // Its bolts fall in a pattern that turns with the target, and may miss everybody in one direction.
-            for (dx, dy) in [(4, 4), (0, 4), (-4, 4), (-4, 0), (0, -4), (4, -4)] {
-                player.cast(skill.id, CastTarget::Point { x: x + dx, y: y + dy }, 1200);
+            for (dx, dy) in [(8, 8), (4, 8), (0, 8), (0, 4), (4, 0), (8, 0)] {
+                player.cast(skill.id, CastTarget::Point { x: x + dx - 4, y: y + dy - 4 }, 1200);
                 player.wait(1300);
                 steps.extend(player.steps());
             }
