@@ -4068,7 +4068,10 @@ impl Scene {
         }
         // The models and clips of a burst of loads are done with their files.
         if d2r_assets::gr2::shared_idle(std::time::Duration::from_secs(5)) {
-            let _ = crate::host_jobs::Builder::new().name("gr2-trim".into()).spawn(d2r_assets::gr2::release_shared);
+            let _ = crate::host_jobs::Builder::new().name("gr2-trim".into()).spawn(|| {
+                d2r_assets::gr2::release_shared();
+                d2r_assets::gamefiles::trim_mem_cache(16 << 20);
+            });
         }
         { let _h = d2r_assets::hitch::span("upload pump_first"); self.uploads.pump_first(&mut budget, &first)?; } // Span
         if loading {
