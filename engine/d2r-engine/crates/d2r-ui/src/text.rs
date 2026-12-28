@@ -40,6 +40,7 @@ pub fn ft_height_px(units: i64, upem: i64, em: f32) -> f32 {
 }
 pub const ATLAS_W: u32 = 2048;
 pub const ATLAS_H: u32 = 2048;
+const ROWS_STEP: u32 = 128;
 
 /// Cap on retained per-glyph dirty-rect entries before compacting the oldest half.
 const MAX_EDIT_HISTORY: usize = 16_384;
@@ -66,6 +67,8 @@ struct GlyphSlot {
 pub struct Atlas {
     pub w: u32,
     pub h: u32,
+    /// The rows a glyph has reached, in steps of [`ROWS_STEP`]; the rest is blank. Every window has its own atlas, and
+    /// one whole is 16 MB.
     pub rgba: Vec<u8>,
     /// bumped on every inked glyph write; the GPU side uploads the dirty sub-rect since its last version
     pub version: u64,
@@ -85,7 +88,7 @@ impl Atlas {
         Atlas {
             w: ATLAS_W,
             h: ATLAS_H,
-            rgba: vec![0; (ATLAS_W * ATLAS_H * 4) as usize],
+            rgba: Vec::new(),
             version: 1,
             id: next_atlas_id(),
             slots: HashMap::new(),
@@ -202,6 +205,12 @@ impl Atlas {
         if self.pen[1] + h + 1 > self.h {
             self.full = true;
             return None;
+        }
+        let rows = (self.pen[1] + h + 1).next_multiple_of(ROWS_STEP).min(self.h);
+        let bytes = (rows * self.w * 4) as usize;
+        if bytes > self.rgba.len() {
+            self.rgba.reserve_exact(bytes - self.rgba.len());
+            self.rgba.resize(bytes, 0);
         }
         let at = self.pen;
         self.pen[0] += w + 1;
@@ -531,7 +540,7 @@ mod point_size_tests {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{em_px, face_of, ATLAS_H, ATLAS_W, Atlas, Fonts, HAlign, Style, VAlign};
+    use super::{em_px, face_of, ATLAS_H, ATLAS_W, Atlas, Fonts, HAlign, ROWS_STEP, Style, VAlign};
     use crate::assets::Face;
     use crate::draw::{raster, DrawList, Rect, Tex};
     use ab_glyph::{Font, FontArc, GlyphId, ScaleFont};
@@ -886,6 +895,7 @@ pub(crate) mod tests {
         let full_bytes = (ATLAS_W * ATLAS_H * 4) as usize;
         let dirty_bytes = (dirty[2] * dirty[3] * 4) as usize;
         assert_eq!(dirty_bytes, 1280);
+        assert_eq!(atlas.rgba.len(), (ATLAS_W * ROWS_STEP * 4) as usize, "only the rows in use are held");
         assert!(dirty_bytes * 1000 < full_bytes, "expected tight dirty rect, got {dirty_bytes} vs {full_bytes}");
         assert_eq!(atlas.dirty_rect_since(atlas.version), None);
     }
