@@ -294,6 +294,8 @@ impl Embedded {
         } else {
             None
         };
+        // A join from the command line arrives before the start-up movie ends: unwatched, it would keep its frames.
+        app.intro.stop();
         app.retire_character_audio();
         let game = witness_game(start.id, key);
         let fault = app.witness.as_mut().is_some_and(|trace| trace.ticket(self.window(), game, request, &start.ticket.game_name));
