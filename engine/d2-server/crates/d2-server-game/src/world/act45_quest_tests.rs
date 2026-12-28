@@ -2723,3 +2723,24 @@ fn find_spawnable_location_walks_the_rings_in_order() {
     // No ring fits: nothing found.
     assert_eq!(act45_live::find_spawnable_location(&map, room, [20, 20], 3, 0x400, 2), None);
 }
+
+/// The Infernal Seal at (7773, 5155) when the rooms south of it are not loaded: the point of its glow is in a wall, and
+/// the first free place lies at the border to a room that is not near the point's own.
+#[test]
+fn the_glow_of_a_seal_may_lie_in_a_room_beyond_the_near_ones() {
+    use crate::path::{CollisionMap, RoomGrid};
+    let mut map = CollisionMap::default();
+    let [point, south, seal, east] = [(7700, 5160), (7740, 5160), (7740, 5120), (7780, 5120)].map(|(x, y)| map.add_room(RoomGrid::new(x, y, 40, 40, false)));
+    for (room, x, y) in [(point, 7720, 5180), (south, 7760, 5180)] {
+        map.add_vector(Some(room), x, y, 40, 40, 1);
+    }
+    // The floor around the seal begins at y 5145, and the seal and what lies there leave only its east side.
+    map.add_vector(Some(seal), 7760, 5132, 40, 25, 1);
+    map.add_vector(Some(seal), 7758, 5152, 36, 15, 1);
+    map.adjacent = vec![vec![point, south, seal], vec![point, south, seal, east], vec![point, south, seal, east], vec![south, seal, east]];
+    let glow = |map: &CollisionMap| act45_live::find_spawnable_location(map, point, [7734, 5188], 3, 0x3F11, 100);
+    assert_eq!(glow(&map), None, "the old game leaves this seal closed");
+    map.room_from_place = true;
+    let (room, [x, y]) = glow(&map).unwrap();
+    assert_eq!((room, x), (east, 7780), "y {y}");
+}

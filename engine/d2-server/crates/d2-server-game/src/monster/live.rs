@@ -2168,6 +2168,7 @@ impl Area {
             Some(map) => {
                 st.map = map;
                 st.map.void_targets = st.rules.data_profile().is_d2rloader();
+                st.map.room_from_place = st.rules.uses_d2r34_rules();
             }
             None => {
                 st.map.add_room(RoomGrid::new(x0, y0, x1 + AREA_MARGIN - x0, y1 + AREA_MARGIN - y0, false));

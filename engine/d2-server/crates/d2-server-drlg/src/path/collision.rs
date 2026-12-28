@@ -78,6 +78,9 @@ pub struct CollisionMap {
     pub active_act: Option<u8>,
     /// ESR: a clicked walk may aim at a point in no room; it ends at the wall.
     pub void_targets: bool,
+    /// Resurrected: a search for a free place looks for the room of its result from the place it found, not from its
+    /// start. The result can lie in a room that is not near the start.
+    pub room_from_place: bool,
 }
 
 impl CollisionMap {
@@ -175,6 +178,7 @@ impl CollisionMap {
             room_acts: Vec::new(),
             active_act: None,
             void_targets: self.void_targets,
+            room_from_place: self.room_from_place,
         };
         let res = f(&mut local);
         for (dst, src) in self.rooms[base..end].iter_mut().zip(local.rooms) {
