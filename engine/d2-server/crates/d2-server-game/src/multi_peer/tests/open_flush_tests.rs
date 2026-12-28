@@ -269,6 +269,8 @@ fn a_burst_has_time_to_arrive_before_refusals_count() {
         session.io.end_burst_time_for_test();
         for _ in 0..3 {
             assert!(session.active());
+            // The real writer may meanwhile have got its bytes through.
+            session.io.set_flush_pressure_for_test(1, true);
             session.flush_egress(&mut game, &mut app);
         }
         assert!(!session.active(), "a client that takes nothing is dropped as before");
