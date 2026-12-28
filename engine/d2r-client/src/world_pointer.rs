@@ -140,6 +140,8 @@ pub struct PointerSnapshot {
     pub corpse_revisions: HashMap<ActorKey, u64>,
     /// The pets whose hover shows the monster panel instead of a bare name ([`pet_panel`]).
     pub panel_pets: std::collections::HashSet<ActorKey>,
+    /// The pets a click attacks like a monster ([`enemy_pet`]).
+    pub enemy_pets: std::collections::HashSet<ActorKey>,
     pub warlock_minions: HashMap<ActorKey, crate::world::SkillOwner>,
     pub objects: Vec<PickableObject>,
     /// Offered assignments allowed to use a verified hidden doorway this frame (record, shown mode).
@@ -171,6 +173,13 @@ pub fn name_only_npc(npc: bool, interact: bool, town_npc: bool, corpse: bool) ->
 }
 
 impl PointerSnapshot {
+    /// Whether a click with an attack takes the unit `key`, alive or, with `corpse`, dead.
+    pub fn attackable(&self, key: ActorKey, corpse: bool) -> bool {
+        self.units.iter().any(|u| {
+            u.key == key && u.hoverable && !u.interact && !u.allied_pet && (!u.pet || self.enemy_pets.contains(&key)) && u.corpse == corpse
+        })
+    }
+
     /// From the live actors and the stash binding. A class without a monstats2 row is not offered (as
     /// `monster_view::snapshot`); a dying unit is not offered.
     pub fn build(player: Option<Position>, actors: &ActorSync, selection: &HashMap<String, SelectionFlags>, npcs: &TownNpcList, stash: &StashBinding, facts: WorldFacts, now_ms: u64) -> Self {
@@ -533,7 +542,7 @@ impl PointerProducer {
         }
         self.feed.sync(&world.monsters, now_ms);
         #[cfg(feature = "world")]
-        d2r_render::shapeshift::set_multi_hit_exempt(multi_hit_exempt(&world.monsters, world.pets.entries()));
+        d2r_render::shapeshift::set_multi_hit_exempt(multi_hit_exempt(world));
         let mut commands = self.feed.take_commands();
         // presentation-client: the stash object's host commands ride in the same session inbox
         // (`world_feed::UnitCommand::Object`), after this loop's unit commands and in one append, so the window takes
@@ -586,7 +595,11 @@ impl PointerProducer {
                 if world.pets.entries().iter().any(|pet| pet.pet == unit.key.id.0 && pet_panel(pet.pet_type, pet.monster_class, esr)) {
                     now.panel_pets.insert(unit.key);
                 }
-                unit.hoverable &= pet_hover(hands, Some(owner) == world.player_id, same_party(world, owner), world.in_town() != Some(true) && hostile_to(world, owner));
+                let enemy = enemy_pet(world, unit.key.id.0);
+                if enemy {
+                    now.enemy_pets.insert(unit.key);
+                }
+                unit.hoverable &= pet_hover(hands, Some(owner) == world.player_id, same_party(world, owner), enemy);
             } else if summoned {
                 unit.pet = true;
                 now.panel_pets.insert(unit.key);
@@ -848,6 +861,18 @@ fn hostile_to(world: &ClientWorld, owner: u32) -> bool {
     world.player_id.and_then(|me| world.party.flags(me, owner)).is_some_and(|flags| flags & d2_gs::party_roster::relation::HOSTILE != 0)
 }
 
+/// Whether pet `id` is an enemy: outside town, the pet of a player whom the local one has declared hostile
+/// (0x1400971e0).
+pub(crate) fn enemy_pet(world: &ClientWorld, id: u32) -> bool {
+    pet_owner(world, id).is_some_and(|owner| Some(owner) != world.player_id && world.in_town() != Some(true) && hostile_to(world, owner))
+}
+
+/// Whether an attack leaves `unit` alone because it is a pet or a hireling.
+pub(crate) fn spared_pet(world: &ClientWorld, unit: &crate::monsters::MonsterUnit) -> bool {
+    let pet = pet_owner(world, unit.id.0).is_some() || unit.unique_info().is_some_and(|i| i.hireling_owner.is_some());
+    pet && !enemy_pet(world, unit.id.0)
+}
+
 /// skills.txt `TargetAlly` / `TargetPet` from the active installed tables (empty on a failed read: no pet is hovered).
 fn active_friendly() -> crate::casts::FriendlyTargets {
     let read = || -> Result<String, String> {
@@ -939,7 +964,7 @@ pub fn cursor_picks(picks: &mut WorldPicks, cursor: [f32; 2], hits: &[ActorKey])
 pub fn cast_target(snapshot: &PointerSnapshot, picks: &WorldPicks, cursor: [f32; 2], corpse: bool) -> Option<ActorKey> {
     let monsters = picks.monsters.iter().copied().filter(|c| {
         (!corpse || snapshot.corpse_revisions.contains_key(&c.key))
-            && snapshot.units.iter().any(|u| u.key == c.key && u.hoverable && !u.interact && !u.allied_pet && !u.pet && u.corpse == corpse)
+            && snapshot.attackable(c.key, corpse)
     });
     match pick_world(monsters, picks.objects.iter().copied(), cursor)? {
         WorldPick::Monster(key) => Some(key),
@@ -1291,15 +1316,15 @@ pub fn object_target(key: ObjectKey, stash: &StashBinding, facts: WorldFacts, he
     Ok(object)
 }
 
-/// The monsters a multi-hit melee strike (Fury) never takes as its next target: NPCs, pets and hirelings. The draw
+/// The monsters a multi-hit melee strike (Fury) never takes as its next target: NPCs, and the pets and
+/// hirelings that are no enemies. The draw
 /// stops the strikes early when no other server monster is in reach (`shapeshift::multi_hit_target`).
 #[cfg_attr(not(feature = "world"), allow(dead_code))]
-fn multi_hit_exempt(monsters: &crate::monsters::MonsterRegistry, pets: &[d2_gs::hirelings::PetEntry]) -> std::collections::BTreeSet<u32> {
-    monsters
+fn multi_hit_exempt(world: &ClientWorld) -> std::collections::BTreeSet<u32> {
+    world
+        .monsters
         .units()
-        .filter(|u| {
-            u.class.npc || pets.iter().any(|p| p.pet == u.id.0) || u.unique_info().is_some_and(|i| i.hireling_owner.is_some())
-        })
+        .filter(|u| u.class.npc || spared_pet(world, u))
         .map(|u| u.id.0)
         .collect()
 }
@@ -1510,10 +1535,61 @@ mod tests {
         feed(&mut r, &assign(1, 19, 5000, 5000, 128, mode::NEUTRAL));
         feed(&mut r, &assign(2, 148, 5002, 5000, 128, mode::NEUTRAL));
         feed(&mut r, &assign(3, 19, 5004, 5000, 128, mode::NEUTRAL));
-        let pet = d2_gs::hirelings::PetEntry { pet: 3, owner: 9, pet_type: 1, monster_class: 19, name: None };
-        let ex = multi_hit_exempt(&r, &[pet]);
-        assert_eq!(ex.into_iter().collect::<Vec<_>>(), vec![2, 3], "Akara (npc) and the pet; the Fallen is a target");
-        assert!(multi_hit_exempt(&r, &[]).contains(&2) && !multi_hit_exempt(&r, &[]).contains(&3));
+        let mut world = ClientWorld::new("Sage");
+        world.player_id = Some(2);
+        world.monsters = r;
+        let exempt = |world: &ClientWorld| multi_hit_exempt(world).into_iter().collect::<Vec<_>>();
+        assert_eq!(exempt(&world), [2], "Akara; both Fallen are targets");
+        world.apply(&WorldEvent::Pet(pet_of(9, 3)));
+        assert_eq!(exempt(&world), [2, 3]);
+        declare(&mut world, 9, d2_gs::party_roster::relation::HOSTILE);
+        assert_eq!(exempt(&world), [2], "a hostile player's pet is a target");
+    }
+
+    fn pet_of(owner: u32, pet: u32) -> d2_gs::hirelings::PetPacket {
+        d2_gs::hirelings::PetPacket::Update { added: true, pet_type: 1, monster_class: 19, owner, pet }
+    }
+
+    /// The local player (2) sets its relation to `other`.
+    fn declare(world: &mut ClientWorld, other: u32, flags: u16) {
+        world.party.apply(&d2_gs::party_roster::RosterPacket::Relation { from: 2, to: other, flags });
+    }
+
+    #[test]
+    fn a_click_attacks_the_pet_of_a_hostile_player_outside_town_only() {
+        use d2_gs::party_roster::relation::HOSTILE;
+        let mut world = ClientWorld::new("Sage");
+        world.player_id = Some(2);
+        world.monsters = registry();
+        let selection = d2r_ui::monster_target::selection_table(MONSTATS, MONSTATS2);
+        let mut pointer = PointerProducer::new(selection, StashBinding::new(None), None);
+        let town = Arc::new(TownNpcList::default());
+        step(&mut world, &mut pointer, WorldEvent::ActLoaded { act: 0, area: 2, seed: 3101 });
+        step(&mut world, &mut pointer, WorldEvent::WalkVerified { position: Position { x: 5000, y: 5100 }, stamina: 1, target_offset: [0, 0] });
+        for (pet, owner) in [(27, 9), (28, 2)] {
+            step(&mut world, &mut pointer, WorldEvent::Pet(pet_of(owner, pet)));
+            step(&mut world, &mut pointer, monster(&assign(pet, 19, 5004, 5102, 128, mode::NEUTRAL)));
+        }
+        // The click, and the swing that looks for a target of its own.
+        let mut attacked = |world: &ClientWorld| {
+            pointer.dirty = true;
+            let snap = pointer.publish(world, &town, 1);
+            [27, 28].map(|id| {
+                let monsters = vec![PickCandidate { key: key(id, 1), rect: Rect::new(400., 300., 80., 80.), depth: 1., selectable: true }];
+                let clicked = cast_target(&snap, &WorldPicks { monsters, objects: Vec::new() }, [440., 340.], false).is_some();
+                let unit = world.monsters.get(d2_gs::monsters::ServerUnitId(id)).unwrap();
+                assert_eq!(clicked, !spared_pet(world, unit), "{id}");
+                clicked
+            })
+        };
+        assert_eq!(attacked(&world), [false, false], "nobody is hostile");
+        for id in [9, 2] {
+            declare(&mut world, id, HOSTILE);
+        }
+        assert_eq!(attacked(&world), [true, false], "never the own pet");
+        world.towns = Some(Arc::new(d2_gs::area_state::TownLevels::from_tables(b"act\ttown\n0\tTown\n", b"Name\tId\nTown\t2\n").unwrap()));
+        world.apply(&WorldEvent::Room(d2_gs::area_state::RoomMessage::parse(&[0x07, 10, 0, 7, 0, 2]).unwrap()));
+        assert_eq!(attacked(&world), [false, false], "town");
     }
 
     #[test]

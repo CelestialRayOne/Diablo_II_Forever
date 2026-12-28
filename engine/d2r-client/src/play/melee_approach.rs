@@ -411,7 +411,7 @@ fn pick_best_melee_target(candidates: impl IntoIterator<Item = MeleeCandidate>, 
 
 fn is_attackable_hostile_monster(
     unit: &crate::monsters::MonsterUnit,
-    pets: &[d2_gs::hirelings::PetEntry],
+    spared_pet: bool,
     npc_interactable: bool,
     pointer_eligible: bool,
 ) -> bool {
@@ -423,8 +423,7 @@ fn is_attackable_hostile_monster(
         && unit.class.selectable
         && !npc_interactable
         && pointer_eligible
-        && !pets.iter().any(|p| p.pet == unit.id.0)
-        && unit.unique_info().is_none_or(|i| i.hireling_owner.is_none())
+        && !spared_pet
 }
 
 #[derive(Debug)]
@@ -743,12 +742,11 @@ impl Network {
         {
             return None;
         }
-        let pets = self.world.pets.entries();
         let candidates = self.world.monsters.units().filter_map(|unit| {
             let key = crate::monster_view::ActorKey { id: unit.id, spawn: unit.spawn };
             let npc_interactable = crate::npc_pick::interact_target(&self.world, key).is_some();
             let pointer_eligible = self.pointer.cast_position(&self.world, key, false).is_some();
-            if !is_attackable_hostile_monster(unit, pets, npc_interactable, pointer_eligible) {
+            if !is_attackable_hostile_monster(unit, crate::world_pointer::spared_pet(&self.world, unit), npc_interactable, pointer_eligible) {
                 return None;
             }
             let (m, _) = self.melee_measure(unit.id.0, now)?;
@@ -1330,7 +1328,6 @@ mod tests {
 
     #[test]
     fn hostile_melee_candidate_excludes_dead_corpse_npc_pet_hireling_and_unselectable() {
-        use d2_gs::hirelings::PetEntry;
         use d2_gs::monsters::{MonsterPacket, OP_ASSIGN, decode};
         use d2r_assets::monster_catalog::{self as cat, EntityFolder, MonsterCatalog, MonsterFiles};
         use std::collections::HashSet;
@@ -1384,23 +1381,17 @@ mod tests {
         reg.apply(&assign(5, 537, 100, mode::NEUTRAL));
         reg.apply(&assign(6, 200, 100, mode::NEUTRAL));
         reg.apply(&assign(7, 19, 100, mode::NEUTRAL));
-        reg.apply(&assign(8, 19, 100, mode::NEUTRAL));
 
-        let pets = [
-            PetEntry { pet_type: 7, monster_class: 19, pet: 7, owner: 1, name: None },
-            PetEntry { pet_type: 1, monster_class: 19, pet: 8, owner: 99, name: None },
-        ];
 
-        assert!(is_attackable_hostile_monster(reg.get(ServerUnitId(1)).unwrap(), &pets, false, true));
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(1)).unwrap(), &pets, true, true), "town/side NPC interactable excluded");
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(1)).unwrap(), &pets, false, false), "pointer-ineligible excluded");
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(2)).unwrap(), &pets, false, true), "dead corpse excluded");
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(3)).unwrap(), &pets, false, true), "dying monster excluded");
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(4)).unwrap(), &pets, false, true), "NPC excluded");
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(5)).unwrap(), &pets, false, true), "interactable statue excluded");
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(6)).unwrap(), &pets, false, true), "unkillable/unselectable excluded");
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(7)).unwrap(), &pets, false, true), "own pet/hireling excluded");
-        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(8)).unwrap(), &pets, false, true), "party pet/minion excluded");
+        assert!(is_attackable_hostile_monster(reg.get(ServerUnitId(1)).unwrap(), false, false, true));
+        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(1)).unwrap(), false, true, true), "town/side NPC interactable excluded");
+        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(1)).unwrap(), false, false, false), "pointer-ineligible excluded");
+        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(2)).unwrap(), false, false, true), "dead corpse excluded");
+        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(3)).unwrap(), false, false, true), "dying monster excluded");
+        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(4)).unwrap(), false, false, true), "NPC excluded");
+        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(5)).unwrap(), false, false, true), "interactable statue excluded");
+        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(6)).unwrap(), false, false, true), "unkillable/unselectable excluded");
+        assert!(!is_attackable_hostile_monster(reg.get(ServerUnitId(7)).unwrap(), true, false, true), "a pet that is no enemy excluded");
     }
 
     #[test]

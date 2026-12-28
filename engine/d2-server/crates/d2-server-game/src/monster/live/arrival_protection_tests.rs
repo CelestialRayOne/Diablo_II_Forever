@@ -175,6 +175,8 @@ fn arrival_protection_expires_automatically_and_clears_immediately() {
         assert!(ctx.check_if_can_attack(PLAYER, MONSTER));
         assert!(ctx.check_if_can_attack(MONSTER, PET));
         assert!(ctx.check_if_can_attack(PET, MONSTER));
+        assert!(ctx.check_if_can_attack(OTHER_PLAYER, PET), "the pet of a hostile player");
+        assert!(!ctx.check_if_can_attack(PLAYER, PET), "the own pet");
         assert!(monster_can_target(ctx, PLAYER));
         assert!(monster_can_target(ctx, PET));
 

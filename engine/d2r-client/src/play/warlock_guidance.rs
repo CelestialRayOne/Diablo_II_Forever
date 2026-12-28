@@ -125,11 +125,9 @@ fn eligible(
         ) => {
             if (crate::fixed_skills::base(skill) != 382 && !roster.present)
                 || (crate::fixed_skills::base(skill) == 382 && hand != CastHand::Right)
-                || world.pets.entries().iter().any(|p| p.pet == unit_id)
-                || native
-                    .warlock_state
-                    .values()
-                    .any(|state| state.minions.iter().any(|m| m.unit_id == unit_id))
+                || (world.pets.entries().iter().any(|p| p.pet == unit_id)
+                    || native.warlock_state.values().any(|state| state.minions.iter().any(|m| m.unit_id == unit_id)))
+                    && (crate::fixed_skills::base(skill) == 382 || !crate::world_pointer::enemy_pet(world, unit_id))
             {
                 return false;
             }
