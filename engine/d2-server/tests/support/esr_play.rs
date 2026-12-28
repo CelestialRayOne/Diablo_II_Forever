@@ -66,6 +66,8 @@ pub(super) struct Player {
     pub(super) name: &'static str,
     pub(super) owner: u32,
     pub(super) address: SocketAddr,
+    /// 0 to 2, for Normal to Hell.
+    pub(super) difficulty: usize,
     /// The items in the hands.
     worn: BTreeMap<u32, u32>,
     /// The states that began and did not end, by their ids.
@@ -166,7 +168,7 @@ pub(super) fn veteran_with(class: usize, difficulty: &str, edit: impl FnOnce(&mu
     let (control, address) = Control::spawn_game(&required("D2_SERVER_TEST_DATA_D2R"), &required("D2_SERVER_ESR_MODS_DIR"), difficulty);
     let name = CLASSES[class];
     let (wire, owner) = join_veteran(address, name, class, edit);
-    Player { control, wire, name, owner, address, worn: BTreeMap::new(), states: BTreeSet::new() }
+    Player { control, wire, name, owner, address, difficulty: 0, worn: BTreeMap::new(), states: BTreeSet::new() }
 }
 
 /// Such a character joins the game at `address`.

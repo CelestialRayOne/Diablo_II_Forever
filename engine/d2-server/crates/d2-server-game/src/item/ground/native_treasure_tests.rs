@@ -199,3 +199,22 @@ fn native_treasure_installed_upgrades_and_find_item() {
         assert!(loot.decide_drops_with(&mut map, &game, &champion, None, &mut seed, find).is_empty());
     }
 }
+
+/// ESR also upgrades the class of a monster to its level in Normal, and counts every player of the game.
+#[test]
+fn esr_drops_follow_level_and_players_in_normal() {
+    use crate::item::permanent_consumable_tests::{fixture, row};
+    let victim = Victim { monstats_flags: [0; 4], ..victim(Normal) };
+    let game = DropGame { expansion: true, difficulty: 0, player_count: 6, party_in_level: 2, closed_non_ladder: false };
+    let killer = Killer { is_player: true, magic_find: 0, gold_bonus: 0, perks: 0, gold_found: 0, quest_record: None };
+    for (esr, band, players) in [(false, 0, 2), (true, 50, 6)] {
+        let mut data = fixture(|_| vec![row(b"abc ", &[])]);
+        data.tcs.esr = esr;
+        let loot = Loot::new(Arc::new(data), 1);
+        let ctx = loot.drop_context(&game, &victim, Some(&killer), DropConditions::default());
+        assert_eq!(ctx.nearby_players, players);
+        assert_eq!(victim.treasure_and_level(&loot.data.tcs, &ctx, Some(&killer)), (1, band));
+        let boss = Victim { monstats_flags: [4, 0, 0, 0], ..victim };
+        assert_eq!(boss.treasure_and_level(&loot.data.tcs, &ctx, None).1, 0, "a boss keeps its class");
+    }
+}

@@ -911,7 +911,7 @@ impl Ctx<'_> {
     }
 
     /// Start 61 resurrects the monster and clears its target flags. In ESR it can be hit while it rises.
-    fn self_resurrect_start(&mut self, unit: UnitId) -> bool {
+    pub(super) fn self_resurrect_start(&mut self, unit: UnitId) -> bool {
         if self.u(unit).kind != UNIT_MONSTER {
             return false;
         }

@@ -1561,7 +1561,7 @@ fn an_aura_on_the_left_button_runs_beside_the_right_one() {
 #[test]
 fn the_left_aura_reads_its_level_and_button_at_every_tick() {
     with_auras(ESR, LEFT_AURA, 0).with_ctx(|ctx| {
-        let mut tick = |ctx: &mut Ctx<'_>| {
+        let tick = |ctx: &mut Ctx<'_>| {
             ctx.periodic_skills_callback(PLAYER, esr_left_aura::LEFT_TIMER, 0);
             ctx.st.combat.left_aura.get(&PLAYER).copied()
         };
@@ -1583,7 +1583,7 @@ fn the_left_aura_reads_its_level_and_button_at_every_tick() {
 #[test]
 fn the_same_aura_on_both_buttons_emanates_once() {
     with_auras(ESR, LEFT_AURA, LEFT_AURA).with_ctx(|ctx| {
-        let mut pulses = |ctx: &mut Ctx<'_>, timer| {
+        let pulses = |ctx: &mut Ctx<'_>, timer| {
             let before = ctx.st.combat.pal.log.len();
             ctx.periodic_skills_callback(PLAYER, timer, 0);
             ctx.st.combat.pal.log.len() > before
@@ -1633,6 +1633,179 @@ fn a_stronger_copy_of_an_aura_keeps_the_bonuses() {
             assert_eq!(apply(ctx, PLAYER, 2), Some((2, true, [20, kept, kept])), "{profile}: the passives stay with their owner");
             assert_eq!(apply(ctx, ZOMBIE, 3), Some((3, false, [30, 0, kept])), "{profile}");
             assert_eq!(apply(ctx, PLAYER, 2), None, "a lower level is refused");
+        });
+    }
+}
+
+/// Fly one missile of the player's from `from` to `to`.
+fn launch(ctx: &mut Ctx<'_>, missile: i32, from: (i32, i32), to: (i32, i32)) -> u32 {
+    let args = skill_sor::missile_args(missile, 0, 1, Some(from), to);
+    ctx.creating_missile(PLAYER, &args).unwrap()
+}
+
+/// The skill row of Mirrored Blades, for a test to change. Its `calc[7]` answers 16.
+fn plain_skill(area: &mut Area) -> &mut SkillRow {
+    let rules = area.st.combat.rules.as_mut().unwrap();
+    let row = &mut std::sync::Arc::make_mut(&mut rules.skills)[super::warlock_weapon::MIRROR as usize];
+    row.aurastat = [-1; 6];
+    row.passivestat = [-1; 5];
+    row
+}
+
+#[test]
+fn monsters_take_the_level_of_their_area_in_normal_too() {
+    use crate::monster::live::expansion_area_level;
+    for (profile, level) in [(VANILLA, None), (ESR, Some(40))] {
+        let mut area = area(profile);
+        area.st.rules.expansion = true;
+        area.st.combat.rules.as_mut().unwrap().sorc.level_mon_lvl = vec![[[0; 3]; 2], [[1, 2, 3], [40, 50, 60]]];
+        let mut rules = area.st.rules.clone();
+        assert_eq!(expansion_area_level(&area.st, &rules, Some(1)), level, "{profile}");
+        rules.class.flags[0] = 0xFF;
+        assert_eq!(expansion_area_level(&area.st, &rules, Some(1)), None, "a boss keeps its own");
+    }
+}
+
+#[test]
+fn a_summon_gets_no_defense_or_accuracy_from_its_level() {
+    for (profile, gain) in [(VANILLA, [7, 9]), (ESR, [0, 0])] {
+        let mut area = area(profile);
+        summon(&mut area, 0);
+        area.st.rules.monlvl = vec![crate::monster::tables::MonLvl { ac: [7; 6], th: [9; 6], ..Default::default() }; 4];
+        area.with_ctx(|ctx| {
+            let read = |ctx: &Ctx<'_>| [stat::ARMORCLASS, stat::TOHIT, stat::LEVEL].map(|id| ctx.u(OTHER).stat(id));
+            let before = read(ctx);
+            assert!(ctx.set_summon_base_stats(PLAYER, OTHER, 2, 0));
+            let after = read(ctx);
+            assert_eq!([after[0] - before[0], after[1] - before[1], after[2]], [gain[0], gain[1], 2], "{profile}");
+        });
+    }
+}
+
+#[test]
+fn multiple_shots_side_arrows_can_hit_at_once() {
+    use super::warlock_weapon::MIRROR;
+    for (profile, wait) in [(VANILLA, 16), (ESR, 0)] {
+        let mut area = area(profile);
+        let row = plain_skill(&mut area);
+        row.srvmissile = [-1, 0, -1, -1];
+        (row.calc[0], row.calc[1], row.calc[2]) = (row.calc[7], row.calc[7], -1);
+        area.with_ctx(|ctx| assert!(ctx.dispatch_srvdofunc(PLAYER, MIRROR, 1, 8)));
+        let waits: Vec<_> = area.st.combat.flights.values().map(|flight| flight.remaining - flight.activation).collect();
+        assert_eq!(waits, vec![wait; 16], "{profile}");
+    }
+}
+
+/// `CollisionOverlap`: a missile that starts on a monster hits it before it flies away.
+#[test]
+fn a_missile_hits_the_monster_it_starts_on() {
+    for (profile, overlap, struck) in [(VANILLA, true, false), (ESR, false, false), (ESR, true, true)] {
+        let mut area = area(profile);
+        area.st.combat.rules.as_mut().unwrap().missiles[0].collision_overlap = overlap;
+        area.with_ctx(|ctx| {
+            let at = ctx.u(ZOMBIE).pos;
+            let guid = launch(ctx, 0, at, (at.0, at.1 - 20));
+            let flight = ctx.st.combat.flights[&guid].clone();
+            let row = ctx.missile_row(0).unwrap();
+            ctx.hit_at_start(guid, &flight, &row);
+            let hits = ctx.st.events.iter().filter(|event| matches!(event, Event::Hit { victim: ZOMBIE, .. })).count();
+            assert_eq!(hits == 1, struck, "{profile} {overlap}");
+        });
+    }
+}
+
+#[test]
+fn a_missile_without_a_target_flies_ahead() {
+    for (profile, ahead) in [(VANILLA, None), (ESR, Some((0, 1)))] {
+        let mut area = area(profile);
+        let player = &mut area.st.units[PLAYER as usize];
+        let at = player.pos;
+        player.direction = crate::monster::live::direction_to(at, (at.0, at.1 + 1));
+        area.st.combat.sorc.cursor.remove(&PLAYER);
+        let aim = area.with_ctx(|ctx| ctx.missile_aim(PLAYER));
+        assert_eq!(aim, ahead.map_or((0, 0), |step| (at.0 + step.0, at.1 + step.1)), "{profile}");
+    }
+}
+
+#[test]
+fn a_skills_missile_carries_the_weapons_stun() {
+    let stat = |id| if id == cstat::STUNLENGTH { 20 } else { 0 };
+    for (esr, stun) in [(false, 0), (true, 20)] {
+        let skill = Some(SkillDamage { esr, src: 128, ..Default::default() });
+        let owner = Owner { stat: &stat, class: 0, weapon: None, other: None, bonus: [0; 3], skill, merc: false };
+        let row = MissileRow { native: true, ..Default::default() };
+        let damage = evaluate_missile_formula_with(&row, 1, &owner, &mut Seed::from_words(1, 2), None, None, None);
+        assert_eq!(damage.stun_len, stun);
+    }
+}
+
+#[test]
+fn a_guided_arrow_outlives_its_archer() {
+    for (profile, flies) in [(VANILLA, false), (ESR, true)] {
+        area(profile).with_ctx(|ctx| {
+            let guid = launch(ctx, 0, (100, 100), (110, 100));
+            let row = ctx.missile_row(0).unwrap();
+            ctx.guided_missile(guid, &row);
+            assert!(ctx.st.combat.flights.contains_key(&guid), "its archer lives");
+            ctx.um(PLAYER).mode = pmode::DEATH;
+            ctx.guided_missile(guid, &row);
+            assert_eq!(ctx.st.combat.flights.contains_key(&guid), flies, "{profile}");
+        });
+    }
+}
+
+#[test]
+fn an_empty_energy_shield_waits_for_new_mana() {
+    for (profile, stays) in [(VANILLA, false), (ESR, true)] {
+        shield_area(profile).with_ctx(|ctx| {
+            let event = shielded(ctx, 160);
+            let mut damage = Damage { phys: 1000, dmg_total: 1000, ..Default::default() };
+            assert_eq!(ctx.sor_aura_mana_absorb(PLAYER, Other::Unit(ZOMBIE), Some(&mut damage), event), 1);
+            assert_eq!((ctx.u(PLAYER).stat(cstat::MANA), ctx.u(PLAYER).state(26)), (0, stays), "{profile}");
+        });
+    }
+}
+
+/// An aura that costs all the mana there is, or nothing with none left, still gives its passive stats.
+#[test]
+fn an_aura_at_its_exact_cost_gives_its_passive_stats() {
+    use super::warlock_weapon::MIRROR;
+    const PASSIVE: u32 = 2;
+    for (profile, spare, value) in [(VANILLA, 0, 0), (VANILLA, 1, 16), (ESR, 0, 16), (ESR, -1, 0)] {
+        let mut area = area(profile);
+        let row = plain_skill(&mut area);
+        (row.srvdofunc, row.aurastate, row.auratargetstate) = (65, 25, -1);
+        (row.passivestat[0], row.passivecalc[0]) = (PASSIVE as _, row.calc[7]);
+        let cost = skills::mana_cost(row, 1);
+        area.with_ctx(|ctx| {
+            ctx.um(PLAYER).set(cstat::MANA, cost + spare);
+            assert!(ctx.dispatch_srvdofunc(PLAYER, MIRROR, 1, 65));
+            let index = ctx.u(PLAYER).states.by_state(25).unwrap();
+            assert_eq!(ctx.u(PLAYER).states.lists[index].base(PASSIVE), value, "{profile} {spare}");
+        });
+    }
+}
+
+/// ESR's undead that rise again wait the seventh AI value, not ten times the first.
+#[test]
+fn a_corpse_rises_after_its_own_time() {
+    let mut rules = area(ESR).st.rules.clone();
+    rules.ai.aip[0] = [3, 4, 5];
+    rules.ai.aip[6] = [50, 60, 70];
+    for (difficulty, vanilla, esr) in [(0, 30, 50), (2, 50, 70)] {
+        rules.difficulty = difficulty;
+        assert_eq!([false, true].map(|mode| umod::revive_wait(&rules, mode)), [vanilla, esr]);
+    }
+}
+
+#[test]
+fn a_rising_monster_can_be_hit() {
+    use crate::monster::live::ai_view::unit_flags;
+    const TARGET_BITS: u32 = 2 | 4 | 8;
+    for (profile, bits) in [(VANILLA, 0), (ESR, TARGET_BITS)] {
+        area(profile).with_ctx(|ctx| {
+            assert!(ctx.self_resurrect_start(ZOMBIE));
+            assert_eq!(unit_flags(ctx, ZOMBIE) & TARGET_BITS, bits, "{profile}");
         });
     }
 }
