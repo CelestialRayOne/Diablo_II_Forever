@@ -11217,6 +11217,12 @@ fn observe_save_frame(native_realm: bool, frame: &[u8]) -> io::Result<()> {
 /// without the flag it arms none.
 pub static REALM_TEST_DRIVERS: AtomicBool = AtomicBool::new(false);
 
+/// A test script posts its mouse to the window (`tools/esr-client.py`, ESR_MENU). Windows then reports after every move
+/// that the pointer has left, because the real mouse is elsewhere.
+pub fn posted_mouse() -> bool {
+    REALM_TEST_DRIVERS.load(Ordering::Relaxed) && std::env::var_os("D2R_POSTED_MOUSE").is_some()
+}
+
 /// True only for a presented game closed by the player after both sides succeeded.
 pub fn run(session: Session, world: ClientWorld, test_drivers: bool) -> Result<bool, Box<dyn std::error::Error>> {
     let (network, presenter, config) = PlayNetwork::prepare(&session)?;

@@ -3509,6 +3509,9 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if matches!(event, WindowEvent::CursorLeft { .. }) && crate::play::posted_mouse() {
+            return;
+        }
         #[cfg(d2r_world_host)]
         if let Some(mut host) = self.embedded.take() {
             if !host.owns(id) {

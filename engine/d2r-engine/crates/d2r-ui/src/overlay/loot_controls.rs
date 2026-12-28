@@ -1,5 +1,5 @@
 //! Exercise the hosted Controls panel through the overlay, without a window or a disk-backed settings store.
-use super::{Overlay, Screen, VK_ESCAPE};
+use super::{Overlay, Screen, VK_ESCAPE, VK_RETURN};
 use crate::assets::GameReader;
 use crate::bindings::{self, Bindings, COMMANDS, Input as Binding, KeyRow};
 use crate::jsonc::{num, rect_of, xy_of};
@@ -157,4 +157,44 @@ fn installed_loot_controls_keyboard_mouse_apply_and_cancel() {
     reopened.set_host(host);
     assert_eq!(reopened.last_error, None);
     assert_eq!(reopened.bindings(), &expected);
+}
+
+#[test]
+#[ignore = "requires installed game files for the options window and its question"]
+fn installed_options_ask_before_changes_are_lost() {
+    use crate::options::store::ids::MUSIC;
+    d2r_assets::gamefiles::require();
+    let mut menu = Overlay::new(Box::new(GameReader::new().unwrap()), None).unwrap();
+    let store = menu.options.store.clone();
+    let change = |menu: &mut Overlay, value: i64| {
+        menu.open(Screen::Options);
+        store.write().unwrap().set(MUSIC, value.into());
+        menu.key(VK_ESCAPE);
+        assert_eq!(menu.screen, Screen::Options, "the question comes first");
+    };
+    change(&mut menu, 31);
+    menu.key(VK_ESCAPE);
+    assert!(menu.leaving.is_none() && menu.options.dirty(), "Escape goes back to the options");
+    menu.key(VK_ESCAPE);
+    menu.key(VK_RETURN);
+    assert_eq!((menu.screen, menu.options.volume(MUSIC)), (Screen::Pause, 31));
+
+    change(&mut menu, 62);
+    let discard = {
+        let (_, tree) = menu.leaving.as_ref().unwrap();
+        let mut state = UiState::default();
+        let idle = Input::default();
+        let ui = Ui::new(&menu.assets, &mut menu.fonts, &idle, &mut state, W, H);
+        let [x, y] = crate::frontend::tree::origin(&ui, tree.get("Dismiss").unwrap(), [0., 0.]);
+        [x + ui.px(40.), y + ui.px(40.)]
+    };
+    menu.frame(&Input::default(), W, H); // the window drops the press it was opened with
+    for down in [true, false] {
+        menu.frame(&Input { cursor: discard, pressed: down, down, released: !down, dt: 1. / 60., ..Default::default() }, W, H);
+    }
+    assert_eq!((menu.screen, menu.options.volume(MUSIC)), (Screen::Pause, 31), "Discard returns to the applied value");
+
+    menu.open(Screen::Options);
+    menu.key(VK_ESCAPE);
+    assert_eq!(menu.screen, Screen::Pause, "nothing changed, nothing to ask");
 }

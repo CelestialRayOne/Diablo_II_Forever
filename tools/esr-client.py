@@ -103,9 +103,12 @@ def play_menu(client):
         _,_,w,hh=win32gui.GetClientRect(h)
         if what in("click","right","move"):
             x,y=(int(float(v)*k) for v,k in zip(arg.split(),(w/1280,hh/720))); at=win32api.MAKELONG(x,y)
-            post(0x200,0,at); time.sleep(0.25)
-            down={"click":0x201,"right":0x204}.get(what)
-            if down: post(down,1 if what=="click" else 2,at); time.sleep(0.12); post(down+1,0,at)
+            def stay(seconds):
+                """Windows puts the place of the real mouse in between, above all after a button."""
+                end=time.time()+seconds
+                while time.time()<end: post(0x200,0,at); time.sleep(0.01)
+            stay(0.25); down={"click":0x201,"right":0x204}.get(what)
+            if down: post(down,1 if what=="click" else 2,at); stay(0.12); post(down+1,0,at); stay(0.1)
         elif what=="wheel":
             sx,sy=win32gui.ClientToScreen(h,(w//2,hh//2)); post(0x20A,win32api.MAKELONG(0,int(arg)*120),win32api.MAKELONG(sx,sy))
         elif what=="key": post(0x100,KEYS[arg],1); time.sleep(0.05); post(0x101,KEYS[arg],0xC0000001-(1<<32))
@@ -142,6 +145,7 @@ try:
         "D2R_COOKIE_PATH":Path(os.environ["LOCALAPPDATA"])/"Blizzard Entertainment/ClientSdk/cookie.bin",
         "D2R_DXC_DIR":R/"run/dxc","D2R_TRANSLATOR":R/"engine/target/dxbc-shader-translator/x86_64-pc-windows-msvc/release/dxbc-shader-translator.exe",
         "D2R_TCPIP_SERVER_EXE":exe("d2-server","d2-server"),"D2R_WINDOW_SIZE":"1280x720","RUST_BACKTRACE":"1"})
+    if MENU: env["D2R_POSTED_MOUSE"]="1"
     if not MENU: env.update({k:str(v) for k,v in {"D2R_TCPIP_AUTO":f"join:{name}:127.0.0.1:{join}","D2R_TCPIP_AUTO_GAMES":"1",
         "D2R_CLIENT_MOVE_SCRIPT":"steps","D2R_MOVE_STEPS":steps,"D2R_CLIENT_MOVE_SCRIPT_DUMP":frames,"D2R_MOVE_TRACE":"1","D2R_HAND":"up:0.1",
         "D2R_MOVE_STEP_TIMEOUT_MS":"20000","D2R_MOVE_DEADLINE_MS":"150000","D2R_CLIENT_EXIT_AFTER_WORLD_S":cap}.items()})
