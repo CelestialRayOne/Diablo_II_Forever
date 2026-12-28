@@ -280,7 +280,8 @@ mod platform {
         } else {
             format!("SEH UNKNOWN (null exception pointers) tid={tid}")
         };
-        let _ = crash::write_crash_report(Some("seh"), &headline, None, false);
+        let report = crash::write_crash_report(Some("seh"), &headline, None, false);
+        crate::diag::fatal::tell(&headline, report.as_deref());
         EXCEPTION_CONTINUE_SEARCH
     }
 

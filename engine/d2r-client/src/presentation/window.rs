@@ -561,6 +561,11 @@ fn panel_focus_shift_in_mode(mode: d2r_ui::assets::UiMode, left_open: bool, righ
 /// [`panel_focus_shift_in_mode`] from an unzoomed offset already taken this frame (`last_panel_shift`).
 /// Classic 2D has a fixed isometric pixel scale (no HD camera zoom), so zoom division applies to HD only.
 fn panel_focus_from_base_in_mode(mode: d2r_ui::assets::UiMode, base: [f32; 2]) -> [f32; 2] {
+    let (panel, away) = (panel_focus_from_base_zoomed(mode, base), super::debug_view::away());
+    [panel[0] + away[0], panel[1] + away[1]]
+}
+
+fn panel_focus_from_base_zoomed(mode: d2r_ui::assets::UiMode, base: [f32; 2]) -> [f32; 2] {
     if mode.is_classic() {
         return base;
     }
@@ -1312,6 +1317,7 @@ struct UiState {
     /// The chat input box (`super::chat_box` note).
     chat_box: super::chat_box::ChatBox,
     console: super::console::Console,
+    debug_view: super::debug_view::DebugView,
     notices: d2r_ui::notice_center::NoticeCenter,
     /// The in-game chat window and friends panel (`super::chat_window` note).
     chat_window: super::chat_window::ChatWindow,
@@ -3047,6 +3053,7 @@ impl UiState {
         self.legacy_menu_keys = LegacyMenuKeys::default();
         self.legacy_quit_requested = false;
         self.new_game_noted = false;
+        self.debug_view.reset();
         self.legacy_viewport = None;
         self.legacy_vendor_tab = 0;
         self.legacy_stash_tab = 0;
@@ -4747,6 +4754,7 @@ impl App {
             message_log,
             chat_box,
             console: Default::default(),
+            debug_view: Default::default(),
             notices: Default::default(),
             chat_window,
             trade,
@@ -5978,6 +5986,7 @@ impl App {
         let gold_keys = std::mem::take(&mut ui.gold_keys);
         ui.follow_stash();
         ui.sync_mods(input.dt, move_focus, [w, h]);
+        ui.debug_view.step(may_cheat(ui), Instant::now());
         // The hireling panel closes when the snapshot drops the hireling; a confirmed server open shows the waypoint
         // list and takes the left place.
         ui.hireling.follow(ui.snapshot.hireling.as_deref());
@@ -7183,6 +7192,12 @@ impl App {
                 let now = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let labels = overhead::visible_labels(overhead_rows, &frame.overhead_points, now);
                 message_log.draw_overheads(u, labels, [w as f32, h as f32]);
+            }
+            let debug_lines = wire_view.as_deref().map(|wire| &wire.native.debug_lines).filter(|lines| !lines.is_empty());
+            if let (Some(lines), Some(hero)) = (debug_lines, move_focus)
+                && let Some(view) = crate::mods::view_of([hero[0] + label_panel_shift[0], hero[1] + label_panel_shift[1]], [w as f32, h as f32])
+            {
+                super::debug_view::draw(u, lines.values(), &view);
             }
             let labels_under = u.list.quads.len();
             // The level entry title (HUDLevelNames priority -100) under the message lines.
@@ -14362,9 +14377,20 @@ impl App {
                 self.redraw();
                 return true;
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => event,
+            WindowEvent::KeyboardInput { event, .. } => event,
             _ => return false,
         };
+        if !ui.console.is_open() && let PhysicalKey::Code(code) = event.physical_key && let Some(key) = number_pad(code) && !text_input_owns_keys(ui) {
+            let Some(command) = ui.debug_view.key(key, event.state == ElementState::Pressed, event.repeat) else { return false };
+            if let Some(command) = command {
+                let _ = self.actions.send(Action::Wire(command));
+            }
+            self.redraw();
+            return true;
+        }
+        if event.state != ElementState::Pressed {
+            return false;
+        }
         let key = if event.physical_key == PhysicalKey::Code(KeyCode::Backquote) && ui.ctrl && !ui.alt {
             if event.repeat || !(ui.console.is_open() || console_on()) {
                 return false;
@@ -17872,6 +17898,10 @@ fn console_on() -> bool {
     crate::native_profile::data_profile().settings().console && extras::on(extras::ids::CONSOLE)
 }
 
+fn may_cheat(ui: &UiState) -> bool {
+    ui.snapshot.wire.as_deref().is_some_and(|wire| wire.native.may_cheat)
+}
+
 fn console_toggle(ui: &mut UiState) {
     // A key held while the console opens is released into it.
     ui.moves.clear();
@@ -17887,7 +17917,7 @@ fn console_key(ui: &mut UiState, actions: &ActionSender, key: super::chat_box::C
     let effect = {
         let Ok(options) = ui.overlay.options.store.read() else { return };
         let tables = &ui.tables;
-        let facts = Facts { options: &options, areas: &|id| tables.level_name(id), game_id: crate::own_games::game_id() };
+        let facts = Facts { options: &options, areas: &|id| tables.level_name(id), game_id: crate::own_games::game_id(), ask_map: &crate::own_games::maps::ask, may_cheat: may_cheat(ui) };
         if key == ChatKey::Text("\t".into()) {
             ui.console.complete(&facts);
             Effect::None
@@ -17904,6 +17934,10 @@ fn console_key(ui: &mut UiState, actions: &ActionSender, key: super::chat_box::C
             let said = run_client_command(ui, actions, command);
             ui.console.print(&said, Voice::Answer);
         }
+        Effect::Debug(order) => {
+            let said = ui.debug_view.run(order);
+            ui.console.print(&said, Voice::Answer);
+        }
         Effect::Set { id, value } => {
             if let Ok(mut store) = ui.overlay.options.store.write() {
                 store.set(id, value);
@@ -17913,6 +17947,24 @@ fn console_key(ui: &mut UiState, actions: &ActionSender, key: super::chat_box::C
             }
         }
     }
+}
+
+/// The key of the number pad by what is printed on it.
+fn number_pad(code: winit::keyboard::KeyCode) -> Option<char> {
+    use winit::keyboard::KeyCode::*;
+    Some(match code {
+        Numpad2 => '2',
+        Numpad4 => '4',
+        Numpad5 => '5',
+        Numpad6 => '6',
+        Numpad8 => '8',
+        NumpadAdd => '+',
+        NumpadSubtract => '-',
+        NumpadMultiply => '*',
+        NumpadDivide => '/',
+        NumpadDecimal => '.',
+        _ => return None,
+    })
 }
 
 /// The lines of `/details`.

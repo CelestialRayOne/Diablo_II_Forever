@@ -137,6 +137,19 @@ impl Rotation {
         Ok(change)
     }
 
+    /// The zone with this level, if Heralds come to it, and what the clients are told. The next regular zone replaces it.
+    pub(super) fn with_level(&mut self, level: i32, reference: i32, difficulty: u8, ladder: bool) -> Option<(ActiveZone, Vec<u8>)> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+        let zone = self.calendar.as_ref()?.with_level(now, self.edition, difficulty, ladder, u32::try_from(level).ok()?)?;
+        // Heralds are what a player calls the zone for.
+        if zone.herald_tiers_at(level as u32).is_empty() {
+            return None;
+        }
+        let selection = Selection { zone: Some(zone), level: reference };
+        self.packet = selection.encode().ok()?;
+        Some((selection.zone?, self.packet.clone()))
+    }
+
     fn advance<'a>(
         &mut self,
         now: i64,

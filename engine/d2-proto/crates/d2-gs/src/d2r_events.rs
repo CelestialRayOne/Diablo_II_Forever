@@ -4,7 +4,7 @@ use std::io::{self, Error, ErrorKind};
 
 use crate::d2r_mods::{MAX_MOD_MESSAGE_PAYLOAD, MOD_MESSAGE};
 use crate::layout::{
-    d2r_difficulty_scaling as difficulty_scaling, d2r_hireling_speeds as hireling_speeds,
+    d2r_cheat_right as cheat_right, d2r_debug_lines as debug_lines, d2r_difficulty_scaling as difficulty_scaling, d2r_hireling_speeds as hireling_speeds,
     d2r_mod_message as mod_message, d2r_monster_details as details, d2r_monster_status as status, d2r_new_game as new_game, d2r_sheet_hands as hands,
     d2r_terror_zone as zone,
     d2r_warlock_skill_success as success, d2r_warlock_state as warlock,
@@ -23,6 +23,25 @@ pub const DIFFICULTY_SCALING: u8 = 0xe8;
 pub const SHEET_HANDS: u8 = 0xee;
 /// Only on a session with [`crate::d2r::CAP_D2RLOADER`].
 pub const NEW_GAME: u8 = 0xf2;
+/// Only on a session with [`crate::d2r::CAP_D2RLOADER`].
+pub const CHEAT_RIGHT: u8 = 0xf3;
+/// Only on a session with [`crate::d2r::CAP_D2RLOADER`].
+pub const DEBUG_LINES: u8 = 0xf4;
+
+/// One kind of debug drawing around a place. The lines go from point to point, in half subtiles from `at`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DebugLines {
+    pub kind: u8,
+    pub at: [u16; 2],
+    pub lines: Vec<[i8; 4]>,
+}
+
+impl DebugLines {
+    /// The kinds, by the word a player types. The number is the place in this list.
+    pub const KINDS: [&str; 6] = ["rooms", "tiles", "blocked", "paths", "units", "missiles"];
+    /// The most lines of one frame.
+    pub const MOST: usize = 4096;
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -50,6 +69,9 @@ pub enum Event {
     SheetHands(SheetHands),
     /// The host starts another game with the same players; `yours`: the recipient is the host.
     NewGame { yours: bool },
+    /// Whether the recipient may cheat, sent on join and when it changes.
+    CheatRight { allowed: bool },
+    DebugLines(DebugLines),
     /// Base hireling animation speeds (base + equipped items, excluding buffs) sent after
     /// assignment and whenever either value changes.
     HirelingSpeeds {
@@ -194,6 +216,12 @@ fn scan(data: &[u8]) -> Result<usize, d2_bits::Error> {
         NEW_GAME => {
             new_game::D2rNewGame::read(&mut reader, &new_game::Params::default())?;
         }
+        CHEAT_RIGHT => {
+            cheat_right::D2rCheatRight::read(&mut reader, &cheat_right::Params::default())?;
+        }
+        DEBUG_LINES => {
+            debug_lines::D2rDebugLines::read(&mut reader, &debug_lines::Params::default())?;
+        }
         HIRELING_SPEEDS => {
             hireling_speeds::D2rHirelingSpeeds::read(&mut reader, &hireling_speeds::Params::default())?;
         }
@@ -292,6 +320,16 @@ impl Event {
                 }))
             }
             NEW_GAME => Ok(Self::NewGame { yours: new_game::D2rNewGame::decode(data).map_err(invalid)?.yours != 0 }),
+            CHEAT_RIGHT => Ok(Self::CheatRight { allowed: cheat_right::D2rCheatRight::decode(data).map_err(invalid)?.allowed != 0 }),
+            DEBUG_LINES => {
+                let wire = debug_lines::D2rDebugLines::decode(data).map_err(invalid)?;
+                let (lines, rest) = wire.lines.as_chunks::<4>();
+                if !rest.is_empty() {
+                    return Err(Error::new(ErrorKind::InvalidData, "a debug line has four bytes"));
+                }
+                let lines = lines.iter().map(|line| line.map(|byte| byte as i8)).collect();
+                Ok(Self::DebugLines(DebugLines { kind: wire.header.kind, at: [wire.header.x, wire.header.y], lines }))
+            }
             HIRELING_SPEEDS => {
                 let wire = hireling_speeds::D2rHirelingSpeeds::decode(data).map_err(invalid)?;
                 Ok(Self::HirelingSpeeds {
@@ -416,6 +454,12 @@ impl Event {
                 }.encode())
             }
             Self::NewGame { yours } => Ok(new_game::D2rNewGame { yours: u8::from(*yours), trailing: Vec::new() }.encode()),
+            Self::CheatRight { allowed } => Ok(cheat_right::D2rCheatRight { allowed: u8::from(*allowed), trailing: Vec::new() }.encode()),
+            Self::DebugLines(DebugLines { kind, at, lines }) => {
+                let lines: Vec<u8> = lines.iter().take(DebugLines::MOST).flatten().map(|&byte| byte as u8).collect();
+                let header = debug_lines::Header { kind: *kind, length: lines.len() as u16, x: at[0], y: at[1] };
+                Ok(debug_lines::D2rDebugLines { header, lines, trailing: Vec::new() }.encode())
+            }
             Self::HirelingSpeeds { unit_id, attack_speed, cast_speed } => {
                 Ok(hireling_speeds::D2rHirelingSpeeds {
                     unit_id: *unit_id,
@@ -665,6 +709,12 @@ mod tests {
     fn a_new_game_is_announced_to_its_host_and_to_the_others() {
         check_frame(Event::NewGame { yours: true }, &[0xf2, 1]);
         check_frame(Event::NewGame { yours: false }, &[0xf2, 0]);
+        check_frame(Event::CheatRight { allowed: true }, &[0xf3, 1]);
+        check_frame(Event::CheatRight { allowed: false }, &[0xf3, 0]);
+        let lines = DebugLines { kind: 2, at: [5000, 6001], lines: vec![[-1, 0, 127, -128]] };
+        check_frame(Event::DebugLines(lines), &[0xf4, 2, 4, 0, 0x88, 0x13, 0x71, 0x17, 0xff, 0, 0x7f, 0x80]);
+        let many = DebugLines { lines: vec![[1; 4]; DebugLines::MOST + 1], ..Default::default() };
+        assert_eq!(Event::DebugLines(many).encode().unwrap().len(), 8 + 4 * DebugLines::MOST);
     }
 
     #[test]

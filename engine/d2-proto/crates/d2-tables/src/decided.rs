@@ -8,6 +8,8 @@ pub struct Decision {
     /// In the plain game.
     pub plain: String,
     pub here: String,
+    /// The mods that decided it, the last with the last word. Empty: every such mod has it.
+    pub by: Vec<String>,
 }
 
 type Rule = (&'static str, fn(&GameSettings) -> String);
@@ -68,14 +70,56 @@ const RULES: &[Rule] = &[
     ("Cheats in own games", |s| if s.cheats { "allowed" } else { "forbidden" }.into()),
 ];
 
+/// What the player sees. The rules of the game are above.
+const DISPLAY: &[Rule] = &[
+    ("Area name on the map", |s| on(s.automap.area)),
+    ("Version on the map", |s| on(s.automap.version)),
+    ("Difficulty on the map", |s| on(s.automap.difficulty)),
+    ("Address on the map", |s| on(s.automap.address)),
+    ("Kind of game on the map", |s| on(s.automap.game_type)),
+    ("Code of the game on the map", |s| on(s.automap.game_id)),
+    ("Sockets in the names on the ground", |s| on(s.items.ground_sockets)),
+    ("Names on the ground at once", |s| s.items.ground_labels.to_string()),
+    ("Possible rolls of an item", |s| if s.items.stat_ranges_always { "always".into() } else { on(s.items.stat_ranges) }),
+    ("Details on the health bar of monsters", |s| on(s.monster_hud)),
+    ("Console", |s| on(s.console)),
+];
+
+/// The rules that differ from the plain game, with the mods that decided them.
+pub fn decisions() -> Vec<Decision> {
+    let Some(installed) = crate::settings::whole() else { return Vec::new() };
+    let mut decisions = installed.settings.decisions();
+    for decision in &mut decisions {
+        let (_, value) = RULES.iter().find(|(rule, _)| *rule == decision.rule).expect("a listed rule");
+        let mut before = value(&GameSettings::D2RLOADER);
+        for (name, settings) in &installed.after {
+            let after = value(settings);
+            if after != before {
+                decision.by.push(name.clone());
+                before = after;
+            }
+        }
+    }
+    decisions
+}
+
+fn differences(rules: &[&Rule], old: &GameSettings, new: &GameSettings) -> Vec<Decision> {
+    let differs = |(rule, value): &&Rule| {
+        let (plain, here) = (value(old), value(new));
+        (plain != here).then_some(Decision { rule, plain, here, by: Vec::new() })
+    };
+    rules.iter().filter_map(differs).collect()
+}
+
 impl GameSettings {
+    /// What differs from `old`, whose values stand for the plain game's.
+    pub(crate) fn changes_from(&self, old: &Self) -> Vec<Decision> {
+        differences(&RULES.iter().chain(DISPLAY).collect::<Vec<_>>(), old, self)
+    }
+
     /// The rules that differ from the plain game.
     pub fn decisions(&self) -> Vec<Decision> {
-        let differs = |&(rule, value): &Rule| {
-            let (plain, here) = (value(&Self::VANILLA), value(self));
-            (plain != here).then_some(Decision { rule, plain, here })
-        };
-        RULES.iter().filter_map(differs).collect()
+        differences(&RULES.iter().collect::<Vec<_>>(), &Self::VANILLA, self)
     }
 }
 

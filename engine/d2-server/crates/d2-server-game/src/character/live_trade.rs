@@ -436,15 +436,18 @@ impl LiveWorld {
 
     /// Transmute with button 0x18. Apply portal and quest results before the room update.
     pub(super) fn cube_transmute(&mut self, index: usize) {
+        let _ = self.cube_work(index, None);
+    }
+
+    /// `recipe`: the results of this one without its ingredients.
+    pub(super) fn cube_work(&mut self, index: usize, recipe: Option<usize>) -> Result<crate::item::cube::Transmute, String> {
         let act = self.client_act(index);
         let mut portal_spawns = Vec::new();
-        let Some(result) = ({
+        let result = {
             let world = &mut self.acts[usize::from(act)].as_mut().expect("client act loaded").world;
-            self.area.cube_transmute_with(&mut self.game, index, &mut |output, area, game| {
+            self.area.cube_work(&mut self.game, index, &mut |output, area, game| {
                 crate::world::object_effects::cube_portal_output(world, area, game, index, output, &mut portal_spawns)
-            })
-        }) else {
-            return;
+            }, recipe)?
         };
         if !portal_spawns.is_empty() {
             let player_count = self.slots.iter().flatten().count();
@@ -473,6 +476,7 @@ impl LiveWorld {
             eprintln!("live world: cube quest hooks failed: {error}");
         }
         crate::world::host::flush_object_updates(world, &mut self.game);
+        Ok(result)
     }
 
     /// Run this frame's player event 13 timers using the current frame time.

@@ -3,6 +3,8 @@
 //! The layout specs of this crate as Rust: one module per spec, plain structs with exact readers and writers.
 
 pub mod client_command;
+pub mod d2r_cheat_right;
+pub mod d2r_debug_lines;
 pub mod d2r_difficulty_scaling;
 pub mod d2r_door;
 pub mod d2r_door_key;

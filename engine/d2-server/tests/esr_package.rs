@@ -87,7 +87,7 @@ fn read_frame(inbound: &mut Inbound<PeerStream>) -> Result<Msg, String> {
             }
             continue;
         }
-        if matches!(buffer[0], d2r::TERROR_ZONE | d2r::WARLOCK_STATE | d2r::WARLOCK_SKILL_SUCCESS | d2r::MONSTER_STATUS | d2r::HIRELING_SPEEDS | d2r::DIFFICULTY_SCALING | d2r::MONSTER_DETAILS | d2r::SHEET_HANDS | d2r::MOD_MESSAGE) {
+        if matches!(buffer[0], d2r::TERROR_ZONE | d2r::WARLOCK_STATE | d2r::WARLOCK_SKILL_SUCCESS | d2r::MONSTER_STATUS | d2r::HIRELING_SPEEDS | d2r::DIFFICULTY_SCALING | d2r::MONSTER_DETAILS | d2r::SHEET_HANDS | d2r::CHEAT_RIGHT | d2r::DEBUG_LINES | d2r::MOD_MESSAGE) {
             if d2r::frame_len(&buffer).map_err(|e| e.to_string())?.is_some() {
                 return d2r::Event::decode(&buffer).map(|_| Msg::Raw(buffer)).map_err(|e| e.to_string());
             }
@@ -897,6 +897,19 @@ fn hero_in(mods: &Path, name: &str, class: u8, edit: impl FnOnce(&mut D2rSave), 
 impl Wire {
     fn say(&self, text: &str) {
         self.send(ClientMessage::Chat(c2s::Chat { chat_type: 1, message: text.as_bytes().to_vec(), ..Default::default() }));
+    }
+
+    /// What the host answers to a command in the chat.
+    fn command(&mut self, text: &str) -> String {
+        let is_answer = |m: &Msg| matches!(m, Msg::Server(ServerMessage::Chat(_)));
+        self.seen.retain(|m| !is_answer(m));
+        self.say(text);
+        self.settle(Duration::from_millis(500));
+        let answers = self.seen.iter().filter_map(|m| match m {
+            Msg::Server(ServerMessage::Chat(chat)) => Some(String::from_utf8_lossy(&chat.message).trim_end_matches('\0').to_owned()),
+            _ => None,
+        });
+        answers.collect::<Vec<_>>().join("\n")
     }
 
     /// The host may close the connection before it has read everything.
@@ -2101,7 +2114,7 @@ fn esr_a_hoarder_leaves_amid_saves_and_comes_back_at_once() {
 #[ignore = "needs the retail install and the ESR package"]
 #[cfg(windows)]
 fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
-    use d2_gs::stash::{Action, Request, Tab, upload_frames};
+    use d2_gs::stash::{Action, Request, Slot, Tab, upload_frames};
     use d2_save::stash::Stash;
     let pages = hoard();
     let (mods, tables) = mods_with_pages("hoarder-stash", &pages);
@@ -2115,17 +2128,20 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
     let mut hero = hero.encode_extended(t).unwrap();
     let mut stash = Stash::empty_for(D2RLOADER_VERSION);
     stash.pages[0].gold = 5000;
+    let mut ring = amulet("rin", 0, 1);
+    ring.page = 5;
+    stash.pages[0].items.push(Record { item: d2r_from_item(&ring, &D2rItemData::default(), 0, D2RLOADER_VERSION, t).unwrap(), socketed: Vec::new() });
     let mut stash = stash.encode_native(t).unwrap();
     let check = |snapshot: &Snapshot| {
         let hero = D2rSave::parse_extended(&snapshot.character, t).unwrap();
         let stash = Stash::parse_native(&snapshot.stash, t).unwrap();
         let carried = hero.stats.stats.iter().find(|s| s.id == 14).and_then(|s| s.value).unwrap_or(0);
         assert_eq!(carried + u64::from(stash.pages[0].gold), 5000, "the gold is there once");
-        assert_eq!(cells_in_use(&snapshot.character, &tables), pages.len() * 256);
+        assert_eq!(cells_in_use(&snapshot.character, &tables) + stash.pages[0].items.len(), pages.len() * 256 + 1, "the ring is there once");
         carried
     };
     let mut carried = 0;
-    for _ in 0..2 {
+    for first_game in [true, false] {
         let (_control, address) = Control::spawn_with(&game, &mods, &["--d2r", "--shared-stash"]);
         let mut wire = Wire::connect_with(address, d2r::STASH_CAPABILITIES);
         let owner = wire.join_with("Hoarder", 1, upload_frames(&hero, &stash, 0).unwrap(), true);
@@ -2148,7 +2164,25 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
             assert_eq!(check(&snapshot), carried);
             generation = snapshot.generation;
         }
-        wire.raw(&Request { nonce: 3, generation, action: Action::Gold { tab: Tab::Shared(0), amount: -100 } }.encode().unwrap());
+        let (chest, bag) = (Slot { tab: Tab::Shared(0), x: 5, y: 2 }, Slot { tab: Tab::Backpack, x: 0, y: 0 });
+        for (nonce, from, to) in [(3, chest, bag), (4, bag, chest)] {
+            let asked = Instant::now();
+            wire.raw(&Request { nonce, generation, action: Action::Move { from, to, count: 0 } }.encode().unwrap());
+            let (accepted, snapshot, _) = next_stash(&mut wire, &mut inbox);
+            eprintln!("ESR DATA the ring moved in {:?}", asked.elapsed());
+            assert_eq!(accepted, Some(true));
+            assert_eq!(check(&snapshot), carried);
+            generation = snapshot.generation;
+        }
+        wire.command("/cheats on");
+        assert!(wire.command(if first_game { "/chronicle find unique 5" } else { "/chronicle forget unique 5" }).contains("Chronicle"));
+        // The discovery is a change of its own.
+        for update in stash_updates(&mut wire, &mut inbox).0 {
+            if let Update::Snapshot(snapshot) = update {
+                generation = snapshot.generation;
+            }
+        }
+        wire.raw(&Request { nonce: 5, generation, action: Action::Gold { tab: Tab::Shared(0), amount: -100 } }.encode().unwrap());
         wire.leave_until_closed();
         let mut last = None;
         for update in stash_updates(&mut wire, &mut inbox).0 {
@@ -2160,10 +2194,75 @@ fn esr_a_hoarder_and_the_shared_stash_are_saved_together() {
             }
         }
         let last = last.filter(|last| last.final_save).expect("the save of the departure comes last");
+        let found = Stash::parse_native(&last.stash, t).unwrap().chronicle_entries().unwrap();
+        assert_eq!(found.iter().any(|entry| entry.id == 5), first_game, "{found:?}");
         (hero, stash) = (last.character, last.stash);
     }
     assert!(carried >= 400);
     let _ = std::fs::remove_dir_all(&mods);
+}
+
+/// The commands of the console that try the rules of the mod, and the debug drawings, as a client sees them.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_console_commands_do_what_they_say() {
+    // Heralds come only in Hell.
+    let play::Player { control: _control, mut wire, .. } = quests::hero("hell", 0);
+    let right = |wire: &Wire| {
+        wire.seen.iter().rev().find_map(|m| match m {
+            Msg::Raw(frame) if frame[0] == d2r::CHEAT_RIGHT => Some(frame[1] == 1),
+            _ => None,
+        })
+    };
+    assert_eq!(right(&wire), Some(true), "the host has the debug views of the client");
+    let refused = wire.command("/seed");
+    assert!(!refused.contains("This map"), "{refused}");
+    wire.command("/cheats on");
+    let done = |wire: &mut Wire, command: &str, wanted: &str| {
+        let answer = wire.command(command);
+        eprintln!("ESR DATA {command}: {answer}");
+        assert!(answer.contains(wanted), "{command}: {answer}");
+    };
+    done(&mut wire, "/god", "");
+    done(&mut wire, "/seed", "This map has the number");
+    done(&mut wire, "/recipe 1", "Recipe 1 takes");
+    done(&mut wire, "/recipe 999999", "Not done");
+    done(&mut wire, "/chronicle find unique 5", "brought no Chronicle");
+    done(&mut wire, "/hireling 40", "Not done");
+    done(&mut wire, "/warp 2", "Now in level 2.");
+    done(&mut wire, "/drops 156 50", "50 kills of 156 drop");
+    done(&mut wire, "/shrine 6", "Shrine 6 is here.");
+    done(&mut wire, "/monster 19 3", "Made 3");
+    done(&mut wire, "/herald 1", "A Herald of tier 1 is here.");
+    done(&mut wire, "/killall", "");
+    wire.settle(Duration::from_millis(1500));
+    done(&mut wire, "/remove corpses", "corpses are gone.");
+    done(&mut wire, "/remove items", "items are gone.");
+    let lines_of = |wire: &mut Wire, kind: usize| {
+        wire.seen.clear();
+        wire.settle(Duration::from_millis(600));
+        wire.seen.iter().rev().find_map(|m| match m {
+            Msg::Raw(frame) => match d2r::Event::decode(frame) {
+                Ok(d2r::Event::DebugLines(lines)) if usize::from(lines.kind) == kind => Some(lines.lines.len()),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    for (kind, name) in d2r::DebugLines::KINDS.iter().enumerate() {
+        done(&mut wire, &format!("/draw {name}"), name);
+        let lines = lines_of(&mut wire, kind);
+        eprintln!("ESR DATA {name}: {lines:?} lines");
+        assert!(lines.is_some_and(|lines| lines > 0 || ["paths", "missiles"].contains(name)), "{name}: {lines:?}");
+    }
+    done(&mut wire, "/frames stop", "stands still");
+    wire.settle(Duration::from_millis(300));
+    done(&mut wire, "/frames 10", "10 frames");
+    done(&mut wire, "/frames go", "runs");
+    wire.settle(Duration::from_millis(500));
+    done(&mut wire, "/draw off", "Nothing is drawn.");
+    wire.command("/cheats off");
+    assert!(!wire.command("/seed").contains("This map"));
 }
 
 /// 249 extra pages of 16 x 16 cells beside ESR's charm page, all full: the hero joins, plays, moves an item and is saved.

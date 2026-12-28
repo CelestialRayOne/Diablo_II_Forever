@@ -472,7 +472,7 @@ impl Player {
 const DIFFICULTIES: [&str; 3] = ["normal", "nightmare", "hell"];
 
 /// A level 99 Sorceress in `difficulty` whose first `words` quests of it are done.
-fn hero(difficulty: &str, words: usize) -> Player {
+pub(super) fn hero(difficulty: &str, words: usize) -> Player {
     hero_of(SORCERESS, difficulty, words)
 }
 

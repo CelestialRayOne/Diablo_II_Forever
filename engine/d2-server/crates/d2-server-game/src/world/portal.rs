@@ -457,6 +457,18 @@ impl World<'_> {
         Ok(None)
     }
 
+    /// Puts a shrine of this row at the free place nearest to `at`.
+    pub(crate) fn place_shrine(&mut self, map: &mut CollisionMap, room: usize, at: [i32; 2], row: u8) -> io::Result<Option<u32>> {
+        /// A plain shrine that takes any row.
+        const SHRINE: i32 = 2;
+        let Some((room, point)) = self.portal_location(map, room, at, true)? else { return Ok(None) };
+        let guid = self.create_object(map, SHRINE, point, room, 0)?;
+        let code = self.population.shrine_row(row).map_or(0, |row| row.code);
+        let object = self.object_mut(guid).expect("the new shrine");
+        (object.shrine, object.shrine_code) = (row, code);
+        Ok(Some(guid))
+    }
+
     /// Queue deletion, free the object and release the portal's hold on the room.
     pub(crate) fn free_object(&mut self, map: &mut CollisionMap, guid: u32) {
         if let Some(index) = self.inactive_portals.iter().position(|portal| portal.guid == guid) {

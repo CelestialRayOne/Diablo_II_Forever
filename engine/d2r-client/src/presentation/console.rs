@@ -10,6 +10,7 @@ use d2r_ui::ui::Ui;
 use serde_json::Value;
 
 use super::chat_box::{ChatBox, ChatKey};
+use super::debug_view::{Order, TIMES};
 use crate::notices;
 use crate::wire::chat_input::{ClientCommand, mod_commands, parse_client_command, server_command};
 use crate::wire::chat_view::MessageLine;
@@ -44,6 +45,10 @@ const HERE: &[(&str, &str, &str)] = &[
     ("model", "<name>|off", "gives your hero another model, or lists them"),
     ("players", "<1-8 or auto>", "monsters as strong as for this many players"),
     ("say", "<text>", "says the text in the game"),
+    ("debugkeys", "<on or off>", "lets the number pad move the camera, zoom, and stop the time"),
+    ("zoom", "<0.25 to 6, or off>", "holds the camera near or far"),
+    ("time", "<sunrise, morning, day, evening, sunset, night or off>", "holds the time of day"),
+    ("camera", "[<right> <down>]", "moves the camera away from the hero, or back with the game's zoom and time"),
 ];
 const SERVER: &[(&str, &str, &str)] = &[
     ("cheats", "<on or off>", "allows the commands below in an own game"),
@@ -61,6 +66,18 @@ const SERVER: &[(&str, &str, &str)] = &[
     ("killall", "", "kills the monsters around"),
     ("dummy", "[monster number]", "makes a monster that stands still and lives on, then tells what your hits did"),
     ("hits", "", "tells what hit your hero since you last asked"),
+    ("op", "<player>", "the host lets another player use these commands until the game ends"),
+    ("deop", "<player>", "takes that right back"),
+    ("recipe", "<number> [made]", "gives what a recipe of the cube takes, or puts what it makes into the cube"),
+    ("herald", "[tier]", "tells when the next Herald comes, or puts one beside you"),
+    ("chronicle", "<find or forget> <all, or unique, set or runeword and a number>", "edits your Chronicle"),
+    ("drops", "<monster number> [kills]", "counts what so many kills of a monster would drop for you"),
+    ("seed", "[number]", "shows the number of this map, or the host starts again on the map of that number"),
+    ("remove", "<items or corpses>", "takes them off the ground of this area"),
+    ("shrine", "<number>", "puts a shrine beside you"),
+    ("hireling", "<level>", "gives your hireling another level"),
+    ("draw", "<rooms, tiles, blocked, paths, units, missiles or off>", "draws on the ground what the server knows of the places around"),
+    ("frames", "<stop, go or a number>", "stops the time of a game you play alone, or lets so many frames pass"),
     ("newgame", "", "the host starts again on a new map and asks the others to follow"),
 ];
 
@@ -71,6 +88,7 @@ pub enum Effect {
     Send(WireCommand),
     Client(ClientCommand),
     Set { id: &'static str, value: Value },
+    Debug(Order),
 }
 
 /// What the console can look up while it runs a command.
@@ -78,6 +96,10 @@ pub struct Facts<'a> {
     pub options: &'a Store,
     pub areas: &'a dyn Fn(u16) -> Option<&'a str>,
     pub game_id: Option<String>,
+    /// Keeps the map for the next own game. False: no map has this number.
+    pub ask_map: &'a dyn Fn(u32) -> bool,
+    /// The server lets this player cheat.
+    pub may_cheat: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +204,14 @@ impl Console {
             ["get" | "set" | "options"] => facts.options.defs().iter().map(|d| d.id.to_owned()).collect(),
             ["set", id] => facts.options.defs().iter().find(|d| d.id == id).map(values).unwrap_or_default(),
             ["cheats"] => vec!["on".into(), "off".into()],
+            ["remove"] => vec!["items".into(), "corpses".into()],
+            ["draw"] => d2_gs::d2r::DebugLines::KINDS.iter().chain(&["off"]).map(|kind| (*kind).to_owned()).collect(),
+            ["time"] => TIMES.iter().chain(&["off"]).map(|time| (*time).to_owned()).collect(),
+            ["frames"] => vec!["stop".into(), "go".into()],
+            ["debugkeys"] => vec!["on".into(), "off".into()],
+            ["recipe", _] => vec!["made".into()],
+            ["chronicle"] => vec!["find".into(), "forget".into()],
+            ["chronicle", _] => ["all", "unique", "set", "runeword"].map(String::from).to_vec(),
             _ => Vec::new(),
         };
         let fits: Vec<&String> = all.iter().filter(|w| w.starts_with(word.trim_start_matches('/'))).collect();
@@ -237,12 +267,21 @@ impl Console {
             "rules" => {
                 let rest = rest.to_lowercase();
                 let rules = notices::rules().into_iter().filter(|(rule, ..)| rule.to_lowercase().contains(&rest));
-                Ok(listed(rules.map(|(rule, plain, here)| format!("{rule}: {here} (plain game: {plain})")), "The mod changes no such rule."))
+                Ok(listed(rules.map(|(rule, plain, here, by)| format!("{rule}: {here} (plain game: {plain}) {by}").trim_end().to_owned()), "The mod changes no such rule."))
             }
+            "debugkeys" | "zoom" | "time" | "camera" if !facts.may_cheat => Err("Only in your own game, or when the host lets you cheat.".into()),
+            "debugkeys" | "zoom" | "time" | "camera" => match Order::parse(&command, rest) {
+                Some(order) => return Effect::Debug(order),
+                None => Err(usage(&command)),
+            },
             "say" if !rest.is_empty() => return self.send(rest),
             "fps" | "details" | "nopickup" | "players" | "model" => match parse_client_command(&format!("/{command} {rest}").trim_end().to_owned()) {
                 Some(done @ (ClientCommand::ToggleFps | ClientCommand::ToggleDetails | ClientCommand::ToggleNoPickup | ClientCommand::SetPlayers(_) | ClientCommand::HeroModel(_))) => return Effect::Client(done),
                 _ => Err(usage(&command)),
+            },
+            "seed" if !rest.is_empty() => match rest.parse() {
+                Ok(map) if (facts.ask_map)(map) => return self.send("/newgame"),
+                _ => Err("A map has a number from 1 to 4294967294.".into()),
             },
             _ if SERVER.iter().any(|c| c.0 == command) => return self.send(&format!("/{command} {rest}").trim_end().to_owned()),
             _ if mod_commands().iter().any(|(name, _)| name.eq_ignore_ascii_case(&command)) => return self.send(format!("/{command} {rest}").trim_end()),
@@ -379,7 +418,7 @@ mod tests {
     fn commands_change_options_ask_the_server_and_say_what_is_wrong() {
         let options = Store::load(Box::new(MemBackend::default()), |_| None);
         let areas = |id: u16| [(1, "Rogue Encampment"), (40, "Lut Gholein")].into_iter().find(|a| a.0 == id).map(|a| a.1);
-        let facts = Facts { options: &options, areas: &areas, game_id: Some("ABCD-EFGH".into()) };
+        let facts = Facts { options: &options, areas: &areas, game_id: Some("ABCD-EFGH".into()), ask_map: &|map| map != 0, may_cheat: false };
         let mut c = Console::default();
         c.toggle(&[]);
         assert!(c.is_open());
@@ -395,10 +434,20 @@ mod tests {
         assert_eq!(typed(&mut c, &facts, "Warp 40").0, Effect::Send(server_command("/warp 40").unwrap()));
         assert_eq!(typed(&mut c, &facts, "/killall").0, Effect::Send(server_command("/killall").unwrap()));
         assert_eq!(typed(&mut c, &facts, "say hello").0, Effect::Send(server_command("hello").unwrap()));
+        assert_eq!(typed(&mut c, &facts, "seed").0, Effect::Send(server_command("/seed").unwrap()));
+        assert_eq!(typed(&mut c, &facts, "seed 0").1, ["A map has a number from 1 to 4294967294."]);
+        assert_eq!(typed(&mut c, &facts, "seed 77").0, Effect::Send(server_command("/newgame").unwrap()));
+        for (command, ..) in SERVER {
+            assert_eq!(typed(&mut c, &facts, command).0, Effect::Send(server_command(&format!("/{command}")).unwrap()));
+        }
         assert_eq!(typed(&mut c, &facts, "fps").0, Effect::Client(ClientCommand::ToggleFps));
         assert_eq!(typed(&mut c, &facts, "details").0, Effect::Client(ClientCommand::ToggleDetails));
         assert_eq!(typed(&mut c, &facts, "players 99").1, ["Write: players <1-8 or auto>"]);
         assert_eq!(typed(&mut c, &facts, "fly").1, ["There is no command fly. Type help."]);
+        assert_eq!(typed(&mut c, &facts, "help warp").1, ["warp <area number>: goes to an area"]);
+        assert_eq!(typed(&mut c, &facts, "zoom 2").1, ["Only in your own game, or when the host lets you cheat."]);
+        let facts = Facts { may_cheat: true, ..facts };
+        assert_eq!(typed(&mut c, &facts, "zoom 2").0, Effect::Debug(Order::Zoom(Some(2.))));
         assert_eq!(typed(&mut c, &facts, "help warp").1, ["warp <area number>: goes to an area"]);
         // The typed lines come back with the up key.
         c.key(ChatKey::Up, &facts);
@@ -410,7 +459,7 @@ mod tests {
     #[test]
     fn tab_completes_commands_options_and_values() {
         let options = Store::load(Box::new(MemBackend::default()), |_| None);
-        let facts = Facts { options: &options, areas: &|_| None, game_id: None };
+        let facts = Facts { options: &options, areas: &|_| None, game_id: None, ask_map: &|_| false, may_cheat: true };
         let mut c = Console::default();
         c.toggle(&[]);
         let mut tab = |text: &str| {

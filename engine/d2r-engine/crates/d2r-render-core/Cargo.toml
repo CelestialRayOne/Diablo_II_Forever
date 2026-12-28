@@ -111,3 +111,7 @@ map-audio = ["map-viewer", "dep:d2r-audio", "d2r-audio/device", "d2r-audio/steam
 # viewer's retail tables). OFF by default: ES builds and the connected client must not enable it (guard test
 # d2r-es/tests/retail_boundary.rs). Opt-in only for the retained retail reference viewer.
 retail-display = []
+
+[[test]]
+name = "held_zoom"
+path = "tests/held_zoom.rs"

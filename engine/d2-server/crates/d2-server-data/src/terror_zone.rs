@@ -294,6 +294,13 @@ impl Calendar {
         Some(slot.activate(zone))
     }
 
+    /// The first zone with this level that could be active now.
+    pub fn with_level(&self, now: i64, edition: &str, difficulty: u8, ladder: bool, level_id: u32) -> Option<ActiveZone> {
+        let slot = self.window(now, edition, difficulty, ladder).0?;
+        let zones = slot.schedule.zones.iter().chain(slot.schedule.manual.iter().flat_map(|group| &group.zones));
+        zones.filter(|zone| zone.levels.iter().any(|level| level.level_id == level_id)).map(|zone| slot.activate(zone)).next()
+    }
+
     /// Look up an explicit manual selection within the same eligible time window.
     /// Manual zones never participate in the scheduled draw. The caller owns activation.
     pub fn manual(&self, now: i64, edition: &str, difficulty: u8, ladder: bool, id: &str) -> Option<ActiveZone> {

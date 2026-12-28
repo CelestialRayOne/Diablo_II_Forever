@@ -914,8 +914,10 @@ pub mod zoom {
             state: ZoomState,
             last_s: Option<f32>,
             origin: Option<Instant>,
+            /// A debug tool's own value. The game's zoom goes on below it.
+            held: Option<f32>,
         }
-        static V: Mutex<V> = Mutex::new(V { state: ZoomState { t: 0., target: 0., level: super::TRANSITION_S, adjusted: false, press_s: None }, last_s: None, origin: None });
+        static V: Mutex<V> = Mutex::new(V { state: ZoomState { t: 0., target: 0., level: super::TRANSITION_S, adjusted: false, press_s: None }, last_s: None, origin: None, held: None });
 
         pub fn enabled() -> bool {
             static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -946,11 +948,20 @@ pub mod zoom {
             let mut v = V.lock().unwrap_or_else(|e| e.into_inner());
             let dt = v.last_s.map_or(0., |l| (seconds - l).max(0.));
             v.last_s = Some(seconds);
-            v.state.step(dt)
+            let zoom = v.state.step(dt);
+            v.held.unwrap_or(zoom)
         }
         /// The current zoom value without stepping.
         pub fn zoom() -> f32 {
-            V.lock().unwrap_or_else(|e| e.into_inner()).state.zoom()
+            let v = V.lock().unwrap_or_else(|e| e.into_inner());
+            v.held.unwrap_or_else(|| v.state.zoom())
+        }
+        /// Holds the camera at a zoom from outside the game's range, or gives it back.
+        pub fn hold(zoom: Option<f32>) {
+            V.lock().unwrap_or_else(|e| e.into_inner()).held = zoom;
+        }
+        pub fn held() -> Option<f32> {
+            V.lock().unwrap_or_else(|e| e.into_inner()).held
         }
         /// Reset zoom cleanly to 1.0x on Save & Exit / rejoin so zoom never leaks across games.
         pub fn reset() {

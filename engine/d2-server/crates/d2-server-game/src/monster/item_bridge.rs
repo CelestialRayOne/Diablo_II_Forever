@@ -1206,9 +1206,12 @@ impl Area {
         client: usize,
         special: &mut dyn FnMut(crate::item::cube::SpecialOutput, &mut Area, &mut Game) -> bool,
     ) -> Option<crate::item::cube::Transmute> {
-        let (unit, before, before_charges) = self.begin_item_op(game, client)?;
+        self.cube_work(game, client, special, None).ok()
+    }
+
+    pub(crate) fn cube_player(&self, unit: UnitId) -> crate::item::cube::CubePlayer {
         let u = &self.st.units[unit as usize];
-        let player = crate::item::cube::CubePlayer {
+        crate::item::cube::CubePlayer {
             guid: u.guid,
             class_id: u.class_id,
             level: u.stat(stat::LEVEL),
@@ -1218,8 +1221,20 @@ impl Area {
             // Exclude ladder-only recipes only in closed non-ladder realm games.
             ladder_excluded: self.st.closed_non_ladder(),
             perks: crate::item::equip::perks(self.st.rules.data_profile(), |id| u.base_stats().get(&id.into()).copied().unwrap_or(0)),
-        };
-        let mut loot = self.st.loot.take()?;
+        }
+    }
+
+    /// The cube with what is in it, or the results of `recipe` without its ingredients.
+    pub(crate) fn cube_work(
+        &mut self,
+        game: &mut Game,
+        client: usize,
+        special: &mut dyn FnMut(crate::item::cube::SpecialOutput, &mut Area, &mut Game) -> bool,
+        recipe: Option<usize>,
+    ) -> Result<crate::item::cube::Transmute, String> {
+        let (unit, before, before_charges) = self.begin_item_op(game, client).ok_or("the player has no items")?;
+        let player = self.cube_player(unit);
+        let mut loot = self.st.loot.take().ok_or("the game has no items")?;
         // A portal quest can replace an earlier sound while the inventory is
         // detached. Keep its listener on the player until the recipe resolves.
         if !self.st.rules.uses_d2r34_rules() {
@@ -1231,8 +1246,13 @@ impl Area {
         }
         let result = {
             let mut host = CubeArea { area: self, game, unit, special };
-            loot.transmute(client, &player, &mut host)
+            match recipe {
+                Some(recipe) => loot.recipe_results(client, &player, &mut host, recipe),
+                None => Ok(loot.transmute(client, &player, &mut host)),
+            }
         };
+        let failed = result.as_ref().err().cloned();
+        let result = result.unwrap_or_default();
         // The transmute sound links the player before the next command can link
         // another object. A portal from this recipe is already linked at this point.
         if result.special.iter().any(|&(_, opened)| opened)
@@ -1245,6 +1265,6 @@ impl Area {
         }
         self.st.loot = Some(loot);
         self.end_item_op(game, client, unit, &before, &before_charges);
-        Some(result)
+        failed.map_or(Ok(result), Err)
     }
 }
