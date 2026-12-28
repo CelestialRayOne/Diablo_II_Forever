@@ -119,6 +119,28 @@ impl Player {
         self.wait(200);
     }
 
+    /// Clicks an item on the ground, and again after three seconds without it, as a player does. Prints what kept him.
+    fn click_until_held(&mut self, item: u32, code: &str) {
+        self.wire.seen.clear();
+        for _ in 0..10 {
+            self.wire.send(ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 1 }));
+            for _ in 0..20 {
+                self.wait(150);
+                if self.wire.seen.iter().any(|m| match m {
+                    Msg::Server(ServerMessage::ItemWorld(i)) => i.item_id == item,
+                    Msg::Server(ServerMessage::ItemOwned(i)) => i.item_id == item,
+                    _ => false,
+                }) {
+                    return self.wait(200);
+                }
+            }
+            let hero = self.debug(json!({"op": "player"}));
+            let around: Vec<_> = self.units().into_iter().filter(|unit| unit.guid == item || unit.kind == 1).collect();
+            eprintln!("ESR DATA {code} ({item}) was not lifted by one click; hero {hero}; around {around:?}");
+        }
+        panic!("{code} ({item}) stays on the ground");
+    }
+
     fn hold(&mut self, codes: [&str; 2]) {
         for (body_loc, item) in std::mem::take(&mut self.worn) {
             self.move_item(item, "lift from the hand", ClientMessage::PickupBodyItem(c2s::PickupBodyItem { body_loc: body_loc as u16 }));
@@ -127,7 +149,7 @@ impl Player {
         for (code, body_loc) in codes.into_iter().zip(HANDS).filter(|(code, _)| !code.is_empty()) {
             let item = self.guid(json!({"op": "spawn-item", "code": code, "quality": "normal", "level": 1}));
             self.wait(150);
-            self.move_item(item, "lift from the ground", ClientMessage::PickupItem(c2s::PickupItem { unit_type: 4, unit_id: item, to_cursor: 1 }));
+            self.click_until_held(item, code);
             self.move_item(item, "wear", ClientMessage::ItemToBody(c2s::ItemToBody { item_id: item, body_loc }));
             self.worn.insert(body_loc, item);
         }

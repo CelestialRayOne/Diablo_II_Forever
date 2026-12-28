@@ -20,14 +20,14 @@ const NEW_SKILLS: u32 = 5;
 const SORCERESS: usize = 1;
 
 #[derive(Clone, Debug)]
-struct Unit {
-    kind: u32,
+pub(super) struct Unit {
+    pub(super) kind: u32,
     /// The class, or an item's code.
-    class: String,
-    guid: u32,
-    at: (u16, u16),
+    pub(super) class: String,
+    pub(super) guid: u32,
+    pub(super) at: (u16, u16),
     /// The mode, an item's quality or a portal's level.
-    mode: u32,
+    pub(super) mode: u32,
 }
 
 impl Player {
@@ -36,7 +36,7 @@ impl Player {
         reply["lines"].as_str().unwrap().lines().map(|line| line.split(' ').map(String::from).collect()).collect()
     }
 
-    fn units(&mut self) -> Vec<Unit> {
+    pub(super) fn units(&mut self) -> Vec<Unit> {
         self.lines("units").into_iter().map(|line| {
             let number = |at: usize| line[at].parse().unwrap();
             Unit { kind: number(0), class: line[1].clone(), guid: number(2), at: (number(3) as u16, number(4) as u16), mode: number(5) }
