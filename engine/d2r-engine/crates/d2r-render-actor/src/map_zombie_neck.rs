@@ -50,8 +50,8 @@ impl Surface {
             }
             for (v, i, j) in [(a, b, c), (b, c, a), (c, a, b)] {
                 *counts.entry(edge(v, i)).or_insert(0usize) += 1;
-                let x = pos(&mesh.vertices[i]) - pos(&mesh.vertices[v]);
-                let y = pos(&mesh.vertices[j]) - pos(&mesh.vertices[v]);
+                let x = pos(&mesh.vertices.at(i)) - pos(&mesh.vertices.at(v));
+                let y = pos(&mesh.vertices.at(j)) - pos(&mesh.vertices.at(v));
                 let denom = x.length() * y.length() + x.dot(y);
                 if denom > 0. {
                     let tan_half = x.cross(y).length() / denom;
@@ -94,25 +94,25 @@ fn matched_ring(
         .boundary
         .iter()
         .filter(|(i, _)| {
-            let v = &torso.vertices[**i];
+            let v = &torso.vertices.at(**i);
             v.joints().iter().zip(v.weights).any(|(&j, w)| j == neck_joint && w > 0.)
         })
         .collect();
     let mut pairs = BTreeMap::new();
     for (&i, edges) in &h.boundary {
-        if !rigid(&head.vertices[i], head_joint) || edges.len() != 2 {
+        if !rigid(&head.vertices.at(i), head_joint) || edges.len() != 2 {
             continue;
         }
-        let p = pos(&head.vertices[i]);
+        let p = pos(&head.vertices.at(i));
         let (&j, other) = *lower.iter().min_by(|(a, _), (b, _)| {
-            p.distance_squared(pos(&torso.vertices[**a]))
-                .total_cmp(&p.distance_squared(pos(&torso.vertices[**b])))
+            p.distance_squared(pos(&torso.vertices.at(**a)))
+                .total_cmp(&p.distance_squared(pos(&torso.vertices.at(**b))))
         })?;
-        let q = pos(&torso.vertices[j]);
+        let q = pos(&torso.vertices.at(j));
         let diameter = 2. * p.distance(q);
         if other.len() == 2
-            && edges.iter().all(|&k| p.distance(pos(&head.vertices[k])) > diameter)
-            && other.iter().all(|&k| q.distance(pos(&torso.vertices[k])) > diameter)
+            && edges.iter().all(|&k| p.distance(pos(&head.vertices.at(k))) > diameter)
+            && other.iter().all(|&k| q.distance(pos(&torso.vertices.at(k))) > diameter)
         {
             pairs.insert(i, j);
         }
@@ -201,7 +201,7 @@ fn bindings(
         return Ok(None);
     };
     let mut palette = Vec::new();
-    for v in head.vertices.iter().chain(ring.values().map(|&i| &torso.vertices[i])) {
+    for v in head.vertices.iter().chain(ring.values().map(|&i| torso.vertices.at(i))) {
         for (j, w) in v.joints().into_iter().zip(v.weights) {
             if w > 0. && !palette.contains(&j) {
                 palette.push(j);
@@ -216,7 +216,7 @@ fn bindings(
     let mut free = BTreeSet::new();
     while let Some(i) = fringe.pop() {
         for &j in h.neighbors[i].keys() {
-            let vertex = &head.vertices[j];
+            let vertex = &head.vertices.at(j);
             if !ring.contains_key(&j)
                 && rigid(vertex, head_joint)
                 && (pos(vertex) - head_origin).dot(axis) < 0.
@@ -236,12 +236,12 @@ fn bindings(
             }
         }
     };
-    for (row, vertex) in field.chunks_exact_mut(n).zip(&head.vertices) {
-        copy_weights(row, vertex);
+    for (row, vertex) in field.chunks_exact_mut(n).zip(head.vertices.iter()) {
+        copy_weights(row, &vertex);
     }
     let mut edits = vec![None; head.vertices.len()];
     for (&i, &j) in &ring {
-        let vertex = &torso.vertices[j];
+        let vertex = &torso.vertices.at(j);
         let raw = &rows[28 * j..28 * j + 28];
         let row = &mut field[n * i..n * i + n];
         copy_weights(row, vertex);
@@ -363,9 +363,9 @@ pub(super) fn stitch(
                 .iter()
                 .map(|v| {
                     let i = by_uv.get(&v.uv)?.iter().min_by(|&&i, &&j| {
-                        let p = pos(v);
-                        p.distance_squared(pos(&head.vertices[i]))
-                            .total_cmp(&p.distance_squared(pos(&head.vertices[j])))
+                        let p = pos(&v);
+                        p.distance_squared(pos(&head.vertices.at(i)))
+                            .total_cmp(&p.distance_squared(pos(&head.vertices.at(j))))
                     })?;
                     Some(edits[*i].clone())
                 })
@@ -387,7 +387,7 @@ pub(super) fn stitch(
         for s in skin.iter_mut().filter(|s| s.body_mesh == idx) {
             packed(std::sync::Arc::make_mut(&mut s.raw28), &mut s.palette, &edits)?;
         }
-        for (v, e) in m.vertices.iter_mut().zip(edits) {
+        for (v, e) in m.vertices.own().iter_mut().zip(edits) {
             let Some(e) = e else {
                 continue;
             };
@@ -512,9 +512,9 @@ mod tests {
                 for (v, (before, after)) in original.chunks_exact(28).zip(corrected.chunks_exact(28)).enumerate() {
                     assert_eq!(before[16..], after[16..], "source normals, tangents and UVs");
                     if before != after {
-                        assert!(rigid(&a.vertices[v], hj), "{code}: edited jaw skin");
+                        assert!(rigid(&a.vertices.at(v), hj), "{code}: edited jaw skin");
                         assert!(
-                            (pos(&a.vertices[v]) - skull).dot(neck_axis) < 0.001,
+                            (pos(&a.vertices.at(v)) - skull).dot(neck_axis) < 0.001,
                             "{code}: edited skull"
                         );
                         if i == hi {

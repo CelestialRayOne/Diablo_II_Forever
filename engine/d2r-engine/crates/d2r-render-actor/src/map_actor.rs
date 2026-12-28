@@ -181,7 +181,7 @@ fn skin_mesh_scalar(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut 
     posed.clear();
     posed.reserve(n);
     let mut max_abs = 0f32;
-    for v in &m.vertices {
+    for v in m.vertices.iter() {
         let mut blend = [0f32; 16];
         for k in 0..4 {
             if v.weights[k] == 0. {
@@ -205,7 +205,7 @@ fn skin_mesh_scalar(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut 
     raw20.clear();
     raw20.reserve(n * 20);
     let mut bounds = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
-    for ((pp, nn, tt), v) in posed.iter().zip(&m.vertices) {
+    for ((pp, nn, tt), v) in posed.iter().zip(m.vertices.iter()) {
         for c in 0..3 {
             raw20.extend_from_slice(&(((pp[c] / k) * 32767.).round().clamp(-32767., 32767.) as i16).to_le_bytes());
             bounds[c] = bounds[c].min(pp[c]);
@@ -224,7 +224,7 @@ fn skin_mesh_fast(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut Ve
     posed.clear();
     posed.reserve(n);
     let mut max_abs = 0f32;
-    for v in &m.vertices {
+    for v in m.vertices.iter() {
         let w0 = v.weights[0];
         let w1 = v.weights[1];
         let w2 = v.weights[2];
@@ -281,7 +281,7 @@ fn skin_mesh_fast(m: &SourceMesh, skin: &[d2r_animation::Matrix], posed: &mut Ve
     raw20.reserve(n * 20);
     let w_le = w.to_le_bytes();
     let mut bounds = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
-    for ((pp, nn, tt), v) in posed.iter().zip(&m.vertices) {
+    for ((pp, nn, tt), v) in posed.iter().zip(m.vertices.iter()) {
         let p0 = (((pp[0] / k) * 32767.).round().clamp(-32767., 32767.) as i16).to_le_bytes();
         let p1 = (((pp[1] / k) * 32767.).round().clamp(-32767., 32767.) as i16).to_le_bytes();
         let p2 = (((pp[2] / k) * 32767.).round().clamp(-32767., 32767.) as i16).to_le_bytes();
@@ -770,7 +770,7 @@ pub fn diablo_skill_clip(states: &Value, skill: Option<u64>, step: u64, mode_nam
 
 /// One original vertex of a drawn mesh, decoded once (model space) with its skin
 /// matrix indices already mapped through the original mesh palette.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct SourceVertex {
     position: [f32; 3],
     /// The bytes of the original row, as [`SourceVertex::tangent`]. The kinds of one fight hold millions of vertices,
@@ -794,10 +794,94 @@ impl SourceVertex {
         self.skin.map(u32::from)
     }
 }
+/// The vertices of a mesh: read from its raw28 rows on every use, else a list of their own (another declaration, or edited
+/// ones). The graphics card poses a raw28 mesh, so the kinds of a fight kept 90 MB of vertices nearly nobody reads.
+enum Vertices {
+    Own(Vec<SourceVertex>),
+    Rows { rows: std::sync::Arc<[u8]>, palette: Vec<u16> },
+}
+impl Vertices {
+    /// `list` as the raw28 `rows` it was read from, when they give back every value of it.
+    fn of(list: Vec<SourceVertex>, rows: Option<&std::sync::Arc<[u8]>>, palette: &[u32]) -> Self {
+        let palette: Option<Vec<u16>> = palette.iter().map(|&bone| u16::try_from(bone).ok()).collect();
+        if let (Some(rows), Some(palette)) = (rows, palette) {
+            let read = Self::Rows { rows: rows.clone(), palette };
+            if read.len() == list.len() && read.iter().zip(&list).all(|(a, b)| a == *b) {
+                return read;
+            }
+        }
+        Self::Own(list)
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Own(list) => list.len(),
+            Self::Rows { rows, .. } => rows.len() / 28,
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn iter(&self) -> VertexIter<'_> {
+        VertexIter { vertices: self, at: 0, scale: (0, 1.) }
+    }
+    fn at(&self, i: usize) -> SourceVertex {
+        VertexIter { vertices: self, at: i, scale: (0, 1.) }.next().expect("a vertex of the mesh")
+    }
+    /// The vertices to change them.
+    fn own(&mut self) -> &mut Vec<SourceVertex> {
+        if let Self::Rows { .. } = self {
+            *self = Self::Own(self.iter().collect());
+        }
+        match self {
+            Self::Own(list) => list,
+            Self::Rows { .. } => unreachable!("just made a list"),
+        }
+    }
+}
+struct VertexIter<'a> {
+    vertices: &'a Vertices,
+    at: usize,
+    /// The last position exponent and its scale; a mesh has one.
+    scale: (i16, f32),
+}
+impl Iterator for VertexIter<'_> {
+    type Item = SourceVertex;
+    #[inline]
+    fn next(&mut self) -> Option<SourceVertex> {
+        let i = self.at;
+        self.at += 1;
+        let (rows, palette) = match self.vertices {
+            Vertices::Own(list) => return list.get(i).cloned(),
+            Vertices::Rows { rows, palette } => (rows, palette),
+        };
+        let row: &[u8; 28] = rows.get(i * 28..i * 28 + 28)?.try_into().ok()?;
+        let exponent = i16::from_le_bytes([row[6], row[7]]);
+        if exponent != self.scale.0 {
+            self.scale = (exponent, (13. * snorm16(row, 3)).exp2());
+        }
+        let k = self.scale.1;
+        let four = |at: usize| [row[at], row[at + 1], row[at + 2], row[at + 3]];
+        let weights = four(8);
+        Some(SourceVertex {
+            position: [snorm16(row, 0) * k, snorm16(row, 1) * k, snorm16(row, 2) * k],
+            normal: four(16),
+            tangent: four(20),
+            uv: four(24),
+            // A joint outside the palette differs from every bone, so `Vertices::of` keeps the list.
+            skin: std::array::from_fn(|j| if weights[j] == 0 { 0 } else { palette.get(row[12 + j] as usize).copied().unwrap_or(u16::MAX) }),
+            weights: weights.map(|w| f32::from(w) / 255.),
+        })
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.vertices.len().saturating_sub(self.at);
+        (left, Some(left))
+    }
+}
+
 struct SourceMesh {
     name: String,
     render_layer: u32,
-    vertices: Vec<SourceVertex>,
+    vertices: Vertices,
     /// One copy, shared by the hair, skin and shadow meshes made from this source mesh; the same for `raw28`.
     indices: std::sync::Arc<[u32]>,
     groups: Vec<ActorGroup>,
@@ -1689,6 +1773,7 @@ impl ActorSet {
                     if connected_ghost_materials && raw28.is_none() {
                         for group in &groups { ghost_materials.remove(&(meshes.len(), group.first_index)); }
                     }
+                    let vertices = Vertices::of(vertices, raw28.as_ref(), &palette);
                     meshes.push(SourceMesh { name: m.name.clone(), render_layer: m.render_layer, vertices, indices: indices.clone(), groups, raw28, palette: palette.clone(), base_layers: component.visible_layers });
                     sources.meshes.push((component.part.clone(), component.variant.clone()));
                 }
@@ -7450,7 +7535,7 @@ mod tests {
         let mesh = SourceMesh {
             name: "test".into(),
             render_layer: 1,
-            vertices,
+            vertices: Vertices::Own(vertices),
             indices: [].into(),
             groups: vec![],
             raw28: None,
@@ -7464,6 +7549,35 @@ mod tests {
         assert_eq!(out_fast.1, out_ref.1, "exponent bit-equal");
         assert_eq!(out_fast.0.map(f32::to_bits), out_ref.0.map(f32::to_bits), "bounds bit-equal");
         assert_eq!(r_fast, r_ref, "raw20 vertex bytes bit-equal");
+    }
+
+    #[test]
+    fn raw_rows_give_back_the_vertices_of_the_mesh() {
+        let mut rows = vec![];
+        let mut list = vec![];
+        let palette = [3u32, 700, 9];
+        for i in 0..50u8 {
+            let (x, y, z, e) = (i as i16 * 600, -(i as i16) * 300, 77i16, if i < 25 { 5000i16 } else { -5000 });
+            let weights = [200 - i, 55 + i, 0, 0];
+            let row: Vec<u8> = [x, y, z, e].iter().flat_map(|v| v.to_le_bytes())
+                .chain(weights).chain([1, 2, 77, 0]).chain([i, 1, 2, 3]).chain([4, i, 6, 7]).chain([8, 9, i, 11]).collect();
+            let k = (13. * snorm16(&row, 3)).exp2();
+            list.push(SourceVertex {
+                position: [0, 1, 2].map(|c| snorm16(&row, c) * k),
+                normal: [i, 1, 2, 3], tangent: [4, i, 6, 7], uv: [8, 9, i, 11],
+                skin: [700, 9, 0, 0],
+                weights: weights.map(|w| f32::from(w) / 255.),
+            });
+            rows.extend(row);
+        }
+        let rows: std::sync::Arc<[u8]> = rows.into();
+        let mut read = Vertices::of(list.clone(), Some(&rows), &palette);
+        assert!(matches!(read, Vertices::Rows { .. }), "the rows hold the same vertices, no second copy");
+        assert!(read.len() == 50 && read.at(49) == list[49] && read.iter().nth(50).is_none());
+        read.own()[7].skin[0] = 3;
+        assert!(read.at(7).skin[0] == 3 && read.at(8) == list[8]);
+        list[7].position[0] += 1.;
+        assert!(matches!(Vertices::of(list, Some(&rows), &palette), Vertices::Own(_)), "edited vertices stay their own");
     }
 
     /// Act V tiki_torch_2 jagged dark foliage polygons:
