@@ -1772,6 +1772,8 @@ pub struct TerrorNames {
     pub group_key: Vec<String>,
     /// By levelgroups.txt row: the row of `ParentLevelGroupId` (0 = none) and `CompleteThreshold`.
     pub group_rule: Vec<(u32, i32)>,
+    /// By levelgroups.txt row: `Effect`, 1 for a group announced with a sound.
+    pub group_effect: Vec<i32>,
     /// By level id: `LevelName`.
     pub level_key: Vec<String>,
 }
@@ -1785,6 +1787,7 @@ impl TerrorNames {
             let parent = group_index.get(field(r, "ParentLevelGroupId")).copied().unwrap_or(0);
             (parent, field(r, "CompleteThreshold").trim().parse().unwrap_or(0).clamp(0, 100))
         }).collect();
+        let group_effect = groups.rows.iter().map(|r| field(r, "Effect").trim().parse().unwrap_or(0)).collect();
         let levels = ExcelTable::parse(levels_txt)?;
         let (mut group_of, mut level_key) = (Vec::new(), Vec::new());
         for r in &levels.rows {
@@ -1797,7 +1800,7 @@ impl TerrorNames {
             group_of[id] = if g.is_empty() { 0 } else { group_index.get(g).copied().unwrap_or(0) };
             level_key[id] = field(r, "LevelName").to_string();
         }
-        Ok(Self { group_of, group_key, group_rule, level_key })
+        Ok(Self { group_of, group_key, group_rule, group_effect, level_key })
     }
 
     /// The list entries of a zone's levels. They form a tree of their groups and the parents of those, in the order
@@ -1854,6 +1857,11 @@ impl TerrorNames {
             }
             _ => out.push(e),
         }
+    }
+
+    /// A group announced with a sound of its own.
+    pub fn special(&self, e: TerrorEntry) -> bool {
+        matches!(e, TerrorEntry::Group(g) if self.group_effect.get(g as usize) == Some(&1))
     }
 
     /// The string key of an entry (levels.json lookup by the host).

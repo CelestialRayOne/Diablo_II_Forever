@@ -1011,7 +1011,10 @@ fn connect_candidates_skip_a_blackholed_candidate_within_the_connect_timeout() {
     listener.accept().unwrap().0.read_exact(&mut [0; 1]).unwrap();
 }
 
+/// Windows gives a dual-stack socket at one IPv4 address none of the IPv4 options that quinn needs (error 10022). The
+/// client never does this there: after a change of network it binds the wildcard address again.
 #[test]
+#[cfg_attr(windows, ignore = "Windows cannot do this, and the client does not need it")]
 fn dual_stack_client_migrates_to_a_specific_ipv4_address() {
     if UdpSocket::bind("[::]:0").is_err() || UdpSocket::bind("127.0.0.2:0").is_err() {
         return;

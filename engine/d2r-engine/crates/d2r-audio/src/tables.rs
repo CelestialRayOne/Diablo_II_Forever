@@ -596,6 +596,8 @@ pub struct MissileSounds {
     pub clt_do_func: i64,
     /// `CltParam1` (meteorcenter: the fall's "Missile Frames"); None when empty or not a number.
     pub clt_param1: Option<i64>,
+    /// Whether it flies, so that a hit can end it before its Range.
+    pub flies: bool,
 }
 
 /// The game's classic footstep id (classic path): for the base step ids 2720 / 2768 / 2816 (light / medium / heavy
@@ -712,6 +714,7 @@ pub fn missile_sounds(missiles: &Tsv, missile: &str) -> Result<MissileSounds, St
         hit_class: if missiles.has("HitClass") { missiles.int(r, "HitClass") } else { 0 },
         clt_do_func: if missiles.has("pCltDoFunc") { missiles.int(r, "pCltDoFunc") } else { 0 },
         clt_param1: if missiles.has("CltParam1") { missiles.get(r, "CltParam1").trim().parse().ok() } else { None },
+        flies: missiles.has("Vel") && missiles.int(r, "Vel") > 0,
     })
 }
 

@@ -49,6 +49,37 @@ class Lag:
         for f in(read,write): threading.Thread(target=f,daemon=True).start()
     def close(s): s.sock.close()
 
+class Cut:
+    """A line that is cut `at` seconds after the first connection; for `length` seconds nobody gets through."""
+    def __init__(s,listen,target,at,length):
+        s.target,s.at,s.length,s.start,s.open=target,at,length,None,[]
+        s.sock=socket.socket(); s.sock.bind(("127.0.0.1",listen)); s.sock.listen(8)
+        for f in(s.accept,s.cut): threading.Thread(target=f,daemon=True).start()
+    def dark(s): return s.start and s.at<=time.time()-s.start<s.at+s.length
+    def accept(s):
+        while True:
+            try: a,_=s.sock.accept()
+            except OSError: return
+            if s.dark(): a.close(); continue
+            b=socket.create_connection(("127.0.0.1",s.target)); s.start=s.start or time.time(); s.open+=[a,b]
+            print("line up",flush=True)
+            for x,y in((a,b),(b,a)):
+                x.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1); threading.Thread(target=s.pipe,args=(x,y),daemon=True).start()
+    def pipe(s,a,b):
+        try:
+            while d:=a.recv(65536): b.sendall(d)
+        except OSError: pass
+        for x in(a,b):
+            try: x.shutdown(2)
+            except OSError: pass
+    def cut(s):
+        while not s.dark(): time.sleep(.05)
+        print("line cut",flush=True)
+        for x in s.open:
+            try: x.shutdown(2)
+            except OSError: pass
+    def close(s): s.sock.close()
+
 if __name__=="__main__":
     n=[float(x) for x in sys.argv[1:]]; Lag(int(n[0]),int(n[1]),*n[2:6],*map(int,n[6:]))
     while True: time.sleep(3600)

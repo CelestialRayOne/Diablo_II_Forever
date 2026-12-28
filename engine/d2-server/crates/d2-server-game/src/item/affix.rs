@@ -1747,6 +1747,19 @@ mod forced_row_tests {
     const STAT_OSKILL: u32 = 97;
     const PROP_OSKILL: i32 = 1;
 
+    /// A stat for the item itself never lands in an active set bonus or runeword (set-items-statlist-fix).
+    #[test]
+    fn an_items_own_stats_do_not_join_a_set_bonus() {
+        use crate::item::{item_save_replenish_tests::make_item, permanent_consumable_tests::{fixture, row}};
+        let data = fixture(|_| vec![row(b"abc ", &[])]);
+        let mut item = make_item(&data.tables, 1, b"abc ", 0, 0xFF, 0);
+        item.mods = vec![ModList { state: 0, flags: 0x40, stats: Vec::new() }, ModList { state: 165, flags: 0x40, stats: Vec::new() }];
+        assert_eq!(find_list(&item, 0, 0x40), Some(0));
+        item.mods.remove(0);
+        assert_eq!(find_list(&item, 0, 0x40), None);
+        assert_eq!(find_list(&item, 165, 0x40), Some(0));
+    }
+
     struct Units(u32);
 
     impl ItemUnits for Units {

@@ -857,9 +857,10 @@ impl Games {
             return Err(result::LOGON_FAILED);
         }
         game.authorize(selected, &request.password)?;
-        let owner = selected.identity();
-        self.check_seat(id, &owner)?;
         let (gsid, ip) = (game.gsid, game.ip);
+        let owner = selected.identity();
+        self.ask_for_release(&owner);
+        self.check_seat(id, &owner)?;
         let host = self
             .heartbeat(gsid)
             .map_err(|_| DOWN)?
@@ -916,6 +917,17 @@ impl Games {
             .contains_key(&id)
             .then_some((id, ip, endpoint))
             .ok_or(result::JOIN_NO_SUCH_GAME)
+    }
+
+    /// The player's own hero is still in a game, perhaps since the client crashed. Its server refuses this join, and
+    /// lets the hero go when the old connection is dead, so that the next try succeeds.
+    fn ask_for_release(&mut self, owner: &RealmIdentity) {
+        let held = self.games.iter().find(|(_, game)| game.members.iter().any(|member| member.owner == *owner));
+        if let Some((id, gsid)) = held.map(|(&id, game)| (id, game.gsid))
+            && let Ok(Some(host)) = self.heartbeat(gsid)
+        {
+            let _ = self.exchange(gsid, &host, join_request(id, owner), None);
+        }
     }
 
     fn check_seat(&self, id: u16, owner: &RealmIdentity) -> Decision<()> {
@@ -1649,6 +1661,40 @@ mod tests {
         assert!(games.busy_accounts().is_empty());
         assert!(!games.name_busy("hero")?);
         assert_eq!(games.check_seat(13, &hero.identity()), Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_player_who_starts_anew_asks_the_host_for_the_hero_left_in_the_game() -> io::Result<()> {
+        let store = crate::native::test_service();
+        let mut backend = Store::new(store.address());
+        let mut record = host();
+        record.live = 1;
+        backend.put_heartbeat(1, &encode_gs_record(&record))?;
+        let mut games = Games::new(store.address(), record.game_port);
+        let hero = selected();
+        games.games.insert(12, Game::new(1, Ipv4Addr::LOCALHOST, &hero, &create(), 1));
+        games.event(&wire::encode_game_info(1, 12, Membership::Enter, 1, "Hero", "Example", 48, 1));
+        let join = mc::JoinGame { game_name: "Round".into(), ..Default::default() };
+        let mut other = hero.clone();
+        other.account = "Other".into();
+        assert_eq!(games.join(&other, &join).result, result::LOGON_FAILED);
+        assert_eq!(backend.pop_request(1)?, None, "nobody else can ask for the hero");
+        // The request lives only as long as the gateway waits for the answer.
+        let host = std::thread::spawn(move || {
+            let until = Instant::now() + CONTROL_TIMEOUT;
+            while Instant::now() < until {
+                if let Some(asked) = backend.pop_request(1).unwrap() {
+                    return Some(asked);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None
+        });
+        assert_eq!(games.join(&hero, &join).result, result::LOGON_FAILED);
+        let asked = host.join().unwrap().expect("the host is asked");
+        let packet = decode_gs_control(&asked, true, Dialect::Realmd).unwrap();
+        assert_eq!(packet.body, join_request(12, &hero.identity()));
         Ok(())
     }
 

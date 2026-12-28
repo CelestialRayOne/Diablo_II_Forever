@@ -784,11 +784,6 @@ impl LiveWorld {
         transition::update_player_path_visibility(&mut self.game, Some(&self.area), &unit_players, index, path);
         // Observers see the player arrive before followers join in pet-type order.
         let pets_moved = self.area.teleport_player_pets(Some(&mut self.game), index, (at[0], at[1]), global_room as u32);
-        if !self.area.map().room_in_town(Some(global_room)) {
-            self.area.arm_arrival_protection(index);
-        } else {
-            self.area.clear_arrival_protection(index);
-        }
         // The player's quest level and room follow the destination act; all loaded acts keep
         // their room levels in `quests.room_levels`.
         let dest_level = self.act_slot(dest_act).world.rooms[local_room].level;
@@ -999,6 +994,19 @@ impl LiveWorld {
             };
             if announce && let Ok(packet) = crate::egress::writers::system_message(&event) {
                 self.game.clients[index].queue_packet(&packet);
+            }
+        }
+    }
+
+    /// Tell everybody in the game that a Herald comes for them, and where (exe event 0x19).
+    pub(super) fn announce_heralds(&mut self) {
+        for level in self.area.take_called_heralds() {
+            let event = d2_gs::d2gs_send::EventMessage {
+                message_type: d2_gs::d2gs_events::HERALD_COMES, arg: level, ..Default::default()
+            };
+            let Ok(packet) = crate::egress::writers::system_message(&event) else { continue };
+            for client in self.game.clients.iter_mut().filter(|c| c.connection_state == crate::egress::frame::STATE_IN_GAME) {
+                client.queue_packet(&packet);
             }
         }
     }

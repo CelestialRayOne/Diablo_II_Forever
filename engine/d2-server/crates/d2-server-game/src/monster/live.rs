@@ -73,9 +73,6 @@ mod elemental_tests;
 mod damage_town_tests;
 
 #[cfg(test)]
-mod arrival_protection_tests;
-
-#[cfg(test)]
 mod walk_timer_tests;
 
 #[cfg(test)]
@@ -1022,10 +1019,13 @@ pub(crate) struct Unit {
     pub(crate) level: Option<i32>,
     /// The original inputs to MonLvl scaling, retained across zone rotations.
     terror: Option<TerrorStats>,
-    pub(crate) arrival_protect_until: Option<u32>,
 }
 
 impl Unit {
+    pub(crate) fn is_herald(&self) -> bool {
+        self.terror.and_then(|terror| terror.herald).is_some_and(|herald| !herald.follower)
+    }
+
     pub(crate) fn desecrated(&self) -> bool {
         self.terror.is_some()
     }
@@ -1441,27 +1441,12 @@ fn pick_rules<'r>(rules: &'r Rules, classes: &'r [Rules], class_id: i32) -> &'r 
     classes.iter().find(|r| r.class.id == class_id).unwrap_or(rules)
 }
 
-pub(crate) const ARRIVAL_GRACE_FRAMES: u32 = 300;
-
-pub(crate) fn arrival_grace_frames() -> u32 {
-    std::env::var("D2_SERVER_ARRIVAL_GRACE_FRAMES")
-        .ok()
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(ARRIVAL_GRACE_FRAMES)
-}
-
 impl State {
     pub(crate) fn take_audit_boss_kills(&mut self) -> Vec<AuditBossKill> {
         if !self.audit_enabled {
             return Vec::new();
         }
         std::mem::take(&mut self.audit_boss_kills)
-    }
-
-    pub(crate) fn is_arrival_protected(&self, unit: UnitId) -> bool {
-        self.units
-            .get(unit as usize)
-            .is_some_and(|u| u.kind == UNIT_PLAYER && u.arrival_protect_until.is_some_and(|until| self.frame < until))
     }
 
     /// Whether this game is a closed non-ladder realm game.
@@ -2249,9 +2234,6 @@ impl Area {
             }
             let monster = push_monster_with_region(&mut self.st, spawn, player_count, true, record);
             let id = monster.id;
-            if record.is_none() && self.st.rules.runs_d2r_added_content() {
-                self.st.register_herald_population(id, spawn);
-            }
             attach_monster_path(&mut self.st, id as usize);
             self.with_ctx(|ctx| {
                 ctx.finish_monster_init(monster);
@@ -2460,20 +2442,6 @@ impl Area {
     pub(crate) fn record_player_step(&mut self, client: usize, at: [u16; 2]) {
         if let Some(unit) = self.st.units.iter().find(|u| u.client == Some(client) && u.kind == UNIT_PLAYER) {
             self.st.ai.record_player_history(unit.id, (i32::from(at[0]), i32::from(at[1])));
-        }
-    }
-
-    pub(crate) fn arm_arrival_protection(&mut self, client: usize) {
-        let grace = arrival_grace_frames();
-        let until = (grace > 0).then(|| self.st.frame.saturating_add(grace));
-        if let Some(unit) = self.st.units.iter_mut().find(|u| u.client == Some(client) && u.kind == UNIT_PLAYER) {
-            unit.arrival_protect_until = until;
-        }
-    }
-
-    pub(crate) fn clear_arrival_protection(&mut self, client: usize) {
-        if let Some(unit) = self.st.units.iter_mut().find(|u| u.client == Some(client) && u.kind == UNIT_PLAYER) {
-            unit.arrival_protect_until = None;
         }
     }
 
@@ -3552,7 +3520,7 @@ impl Area {
         self.dispatch_player_timers_with_objects(frame, game, &ticks, player_objects, rescue);
         self.dispatch_timers_with_recovery(frame, &[TimerFamily::Monster], Some(game), &PlayerTicks::default(), &mut |_, _, _, _| {}, rescue);
         self.leash_pets(game);
-        self.deliver_herald();
+        self.step_heralds();
         // Flush player relocations and vitals (teleport, knockback, skill movement, damage) to
         // `game.clients` before object timers run: object event handlers (`object_effects.rs`)
         // call `sync_players_in` and would otherwise overwrite `unit.pos` with pre-timer coords.
@@ -5085,7 +5053,6 @@ fn blank_unit(id: UnitId, kind: u32, guid: u32, class_id: i32, seed: Seed) -> Un
         terror: None,
         send_enchants: false,
         airborne: false,
-        arrival_protect_until: None,
         god_mode: false,
         training: None,
     }
@@ -7015,12 +6982,6 @@ impl Ctx<'_> {
             damage.result_flags &= !3;
             return;
         }
-        if self.st.is_arrival_protected(self.st.attack_target_owner(victim))
-            || self.st.is_arrival_protected(self.st.attack_target_owner(attacker))
-        {
-            damage.result_flags &= !3;
-            return;
-        }
         // Only monsters allowed in town can deal damage there.
         if self.unit_in_town(victim) && (self.u(attacker).kind != UNIT_MONSTER || !self.st.class_rules(attacker).class.flag(flag::IN_TOWN)) {
             damage.result_flags &= !2;
@@ -7293,8 +7254,8 @@ impl Ctx<'_> {
             if self.st.audit_enabled {
                 self.record_audit_boss_kill(victim, attacker);
             }
-            if let Some(attacker) = attacker && self.st.terror_zone.is_some() {
-                self.herald_kill(victim, attacker);
+            if attacker.is_some() && self.st.terror_zone.is_some() {
+                self.herald_kill(victim);
             }
             quest_hooks::on_monster_killed(self, victim, attacker);
         }
@@ -7605,7 +7566,7 @@ impl Ctx<'_> {
             extra_items: if one_item || rules.class.flag(flag::PRIME_EVIL) { 0 } else { attacker.map_or(0, |k| self.esr_extra_items(k)) },
             boss_row,
             desecrated: native && u.desecrated(),
-            herald: native && u.terror.and_then(|terror| terror.herald).is_some_and(|h| !h.follower),
+            herald: native && u.is_herald(),
             herald_tier: if native { u.stat(crate::item::tc::native::HERALD_TIER) } else { 0 },
             herald_treasure_level: u.terror.and_then(|terror| terror.herald).map_or(0, |h| h.treasure_level),
             open_host: self.st.quests.as_ref().is_some_and(|quests| quests.open_host),
@@ -7754,7 +7715,6 @@ impl Ctx<'_> {
                 _ => false,
             };
             if approach {
-                self.um(player).arrival_protect_until = None;
                 return Some(WalkRequest { client, unit_type: unit_type as u8, guid, action: WalkAction::Skill { id: skill_id, left } });
             }
         }
@@ -7782,7 +7742,6 @@ impl Ctx<'_> {
         if !self.can_start_skill_command(player, skill_id) {
             return;
         }
-        self.um(player).arrival_protect_until = None;
         if !self.bow_attack_with_hand(player, target, left, skill_id) {
             self.melee_attack1(player, target);
         }
@@ -8058,6 +8017,9 @@ impl AiHost for Ctx<'_> {
         let Some(lists) = self.st.combat.summon.pets.get(&owner) else { return Vec::new() };
         lists.iter().flat_map(|l| l.pets.iter()).filter_map(|&g| AiHost::find_unit(self, UNIT_MONSTER, g)).collect()
     }
+    fn party(&self, player: UnitId) -> Vec<UnitId> {
+        self.st.combat.party_lists.values().find(|members| members.contains(&player)).cloned().unwrap_or_default()
+    }
     fn player_pet_type(&self, owner: UnitId, guid: u32) -> Option<i32> {
         // Loaded hireling ID or zero for summons without a hireling record.
         let lists = self.st.combat.summon.pets.get(&owner)?;
@@ -8235,7 +8197,7 @@ impl Ctx<'_> {
     }
 
     pub(crate) fn herald_leader(&self, unit: UnitId) -> bool {
-        self.u(unit).terror.and_then(|terror| terror.herald).is_some_and(|herald| !herald.follower)
+        self.u(unit).is_herald()
     }
 }
 

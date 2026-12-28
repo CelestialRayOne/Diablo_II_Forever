@@ -2,19 +2,21 @@
 
 use std::{io, net::SocketAddr, sync::Arc, time::Instant};
 
-use d2_gs::d2r::Profile;
+use d2_gs::{d2r::Profile, resume::{Returning, Secret}};
 #[cfg(feature = "quic")]
 use d2_gs::d2gs_messages::c2s::JoinGame;
 use d2_transport::{PeerListener, PeerStream};
 
 #[cfg(feature = "quic")]
-use crate::realm_proof::{QuicAdmission, RealmProofGate};
+use crate::realm_proof::{QuicAdmission, QuicEntry, RealmProofGate};
 use crate::{
     host::StopHandle,
     realm_proof::{ActiveSessionGuard, ConnectionCaps, ConnectionSlot, VerifiedLogin},
 };
 
 use super::Catalogue;
+#[cfg(feature = "quic")]
+use super::negotiation::Served;
 
 /// Closes a connection whose GS preface was invalid, oversize, malformed or late (`"PREF"`).
 pub const PREFACE_REJECTED_CODE: u32 = 0x5052_4546;
@@ -128,7 +130,15 @@ pub(super) struct Established {
     pub ticket: Option<TicketSeat>,
 }
 
-/// Admits one QUIC peer up to its greeting; a refusal closes the connection before the stream drops with code 0.
+/// Who a QUIC stream brought.
+pub(super) enum Entry {
+    /// A new session, with the secret of one its player can return to.
+    Join(Established, Option<Secret>),
+    Return(Returning),
+}
+
+/// Admits one QUIC peer up to its greeting; a refusal closes the connection before the stream drops with code 0. `None`
+/// also when a session took the stream over.
 pub(super) fn admit_quic(
     mut socket: PeerStream,
     quic: Option<&QuicHandle>,
@@ -139,10 +149,38 @@ pub(super) fn admit_quic(
     catalogue: &Catalogue<'_>,
 ) -> Option<(PeerStream, Established)> {
     let conn = quic?;
+    let address = socket.peer_addr().ok()?.ip().to_canonical();
     match establish(&mut socket, conn, slot, profile, stop, deadline, catalogue) {
-        Some(established) => Some((socket, established)),
-        None => {
-            conn.close(ADMISSION_REJECTED_CODE, b"admission closed");
+        Some(Entry::Join(established, secret)) => {
+            let kept = crate::realm_proof::keep(socket, secret, established.guard.as_ref(), address, &catalogue.returns);
+            return kept.ok().map(|socket| (socket, established));
+        }
+        Some(Entry::Return(player)) => {
+            if catalogue.returns.attach(player, socket, address).is_ok() {
+                return None;
+            }
+        }
+        None => {}
+    }
+    conn.close(ADMISSION_REJECTED_CODE, b"admission closed");
+    None
+}
+
+/// Serves a player who returns on a stream that brought nothing else that would admit him.
+#[cfg(feature = "quic")]
+fn take_back(
+    socket: &mut PeerStream,
+    conn: &QuicHandle,
+    profile: Profile,
+    stop: &StopHandle,
+    deadline: Instant,
+    catalogue: &Catalogue<'_>,
+) -> Option<Entry> {
+    let binding = conn.channel_binding().ok()?;
+    match super::negotiation::take_back(socket, profile, &binding, &catalogue.returns, stop, deadline) {
+        Ok(player) => Some(Entry::Return(player)),
+        Err(error) => {
+            crate::realm_proof::drain_rejection(socket, &error, deadline);
             None
         }
     }
@@ -158,16 +196,25 @@ fn establish(
     stop: &StopHandle,
     deadline: Instant,
     catalogue: &Catalogue<'_>,
-) -> Option<Established> {
+) -> Option<Entry> {
     let preface = read_preface(socket, conn, deadline.saturating_duration_since(Instant::now())).ok()?;
     if let Some(ticket_gate) = &catalogue.ticket_gate {
         let (gate, profile) = (catalogue.realm_proof.as_deref()?, profile?);
+        // The seat of a player who returns was taken long ago, and a ticket serves only once.
+        if preface.ticket.is_empty() && profile.keepable() {
+            let returning = take_back(socket, conn, profile, stop, deadline, catalogue);
+            if returning.is_none() {
+                conn.close(TICKET_REJECTED_CODE, b"ticket refused");
+            }
+            return returning;
+        }
         let Ok(seat) = ticket_gate.stage_a_claim(&preface.ticket) else {
             conn.close(TICKET_REJECTED_CODE, b"ticket refused");
             return None;
         };
         let mut claim = ClaimGuard::new(ticket_gate, seat);
-        let Ok(admission) = negotiate_after_preface(socket, conn, gate, profile, slot, stop, deadline) else {
+        let entry = negotiate_after_preface(socket, conn, gate, profile, slot, &catalogue.returns, stop, deadline);
+        let Ok(QuicEntry::Join(admission)) = entry else {
             claim.fail(SEAT_ABORT_PROOF);
             return None;
         };
@@ -176,34 +223,34 @@ fn establish(
             conn.close(TICKET_REJECTED_CODE, b"ticket refused");
             return None;
         }
-        let QuicAdmission { login, session_guard, manifest_digest, .. } = admission;
-        return Some(Established {
-            login: Some(login),
-            guard: Some(session_guard),
-            slot: None,
-            ticket: Some(TicketSeat { claim, manifest_digest }),
-        });
+        let QuicAdmission { login, session_guard, manifest_digest, secret, .. } = admission;
+        let ticket = Some(TicketSeat { claim, manifest_digest });
+        return Some(Entry::Join(Established { login: Some(login), guard: Some(session_guard), slot: None, ticket }, secret));
     }
     if !preface.ticket.is_empty() {
         conn.close(PREFACE_REJECTED_CODE, b"GS preface rejected");
         return None;
     }
     if let Some(gate) = catalogue.realm_proof.as_deref() {
-        let admission = negotiate_after_preface(socket, conn, gate, profile?, slot, stop, deadline).ok()?;
-        return Some(Established {
-            login: Some(admission.login),
-            guard: Some(admission.session_guard),
-            slot: None,
-            ticket: None,
+        let entry = negotiate_after_preface(socket, conn, gate, profile?, slot, &catalogue.returns, stop, deadline).ok()?;
+        return Some(match entry {
+            QuicEntry::Join(QuicAdmission { login, session_guard, secret, .. }) => {
+                Entry::Join(Established { login: Some(login), guard: Some(session_guard), slot: None, ticket: None }, secret)
+            }
+            QuicEntry::Return(player) => Entry::Return(player),
         });
     }
-    if let Some(profile) = profile
-        && let Err(error) = super::negotiation::negotiate(socket, profile, stop, deadline)
-    {
-        crate::realm_proof::drain_rejection(socket, &error, deadline);
-        return None;
+    let established = Established { login: None, guard: None, slot, ticket: None };
+    let Some(profile) = profile else { return Some(Entry::Join(established, None)) };
+    let binding = conn.channel_binding().ok()?;
+    match super::negotiation::serve(socket, profile, &binding, &catalogue.returns, stop, deadline) {
+        Ok(Served::Join(secret)) => Some(Entry::Join(established, secret)),
+        Ok(Served::Return(player)) => Some(Entry::Return(player)),
+        Err(error) => {
+            crate::realm_proof::drain_rejection(socket, &error, deadline);
+            None
+        }
     }
-    Some(Established { login: None, guard: None, slot, ticket: None })
 }
 
 /// Without the `quic` feature no peer is a QUIC peer.
@@ -216,24 +263,31 @@ fn establish(
     _stop: &StopHandle,
     _deadline: Instant,
     _catalogue: &Catalogue<'_>,
-) -> Option<Established> {
+) -> Option<Entry> {
     None
 }
 
 /// Runs the native realm proof and mod negotiation on a QUIC stream whose preface was already read; the session guard also holds the prefix slot.
 #[cfg(feature = "quic")]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn negotiate_after_preface(
     stream: &mut PeerStream,
     conn: &QuicHandle,
     gate: &RealmProofGate,
     profile: Profile,
     slot: Option<ConnectionSlot>,
+    returns: &d2_gs::resume::Sessions,
     stop: &StopHandle,
     deadline: Instant,
-) -> io::Result<QuicAdmission> {
+) -> io::Result<QuicEntry> {
     let manifest = crate::mods::active_mod_manifest();
-    let admission = gate.authenticate_quic(stream, conn, profile, &manifest, stop, deadline)?;
-    Ok(QuicAdmission { session_guard: admission.session_guard.holding(slot), ..admission })
+    Ok(match gate.authenticate_quic(stream, conn, profile, &manifest, returns, stop, deadline)? {
+        QuicEntry::Join(admission) => {
+            QuicEntry::Join(QuicAdmission { session_guard: admission.session_guard.holding(slot), ..admission })
+        }
+        // The session holds the slot it came with.
+        returning => returning,
+    })
 }
 
 /// Reads the client's GS preface once, within the lesser of `budget` and the preface deadline; any failure closes the connection.

@@ -65,6 +65,9 @@ pub(super) struct Player {
     pub(super) wire: Wire,
     pub(super) name: &'static str,
     pub(super) owner: u32,
+    pub(super) address: SocketAddr,
+    /// 0 to 2, for Normal to Hell.
+    pub(super) difficulty: usize,
     /// The items in the hands.
     worn: BTreeMap<u32, u32>,
     /// The states that began and did not end, by their ids.
@@ -130,6 +133,34 @@ impl Player {
         }
     }
 
+    /// Whether missiles fly freely wherever the enemies of a skill stand and its ground is.
+    fn in_the_open(&mut self, (x, y): (u16, u16)) -> bool {
+        let asked = json!({"op": "walls", "name": self.name, "x": x + 6, "y": y + 1, "width": 21, "height": 11});
+        self.control.debug_quietly(asked).is_some_and(|found| found["walls"] == 0)
+    }
+
+    /// Goes to open ground of the level: most missiles do not start beside a wall, and the maps are random.
+    fn seek_the_open(&mut self) {
+        let at = self.at();
+        if self.in_the_open(at) {
+            return;
+        }
+        let rooms = self.debug(json!({"op": "rooms"}));
+        let sides: Vec<u16> = rooms["rooms"].as_array().unwrap().iter().map(|value| value.as_i64().unwrap() as u16).collect();
+        for room in sides.chunks(4) {
+            for (dx, dy) in [(1, 2), (1, 1), (1, 3), (2, 2), (2, 1), (2, 3)] {
+                let place = (room[0] + room[2] * dx / 4, room[1] + room[3] * dy / 4);
+                let went = self.control.debug_quietly(json!({"op": "go", "name": self.name, "x": place.0, "y": place.1})).is_some();
+                let at = self.at();
+                if went && self.in_the_open(at) {
+                    self.wait(600);
+                    return;
+                }
+            }
+        }
+        panic!("no open ground in this level");
+    }
+
     /// A zombie that nothing kills.
     fn enemy(&mut self, dx: i32, dy: i32) -> Option<u32> {
         let spawned = self.control.debug_quietly(json!({"op": "spawn-monster", "name": self.name, "class": ZOMBIE, "dx": dx, "dy": dy, "life": LIFE}))?;
@@ -137,7 +168,7 @@ impl Player {
     }
 
     /// Holds the right button on `target` for a while, as a player does.
-    fn cast(&mut self, skill: u16, target: CastTarget, held: u64) {
+    pub(super) fn cast(&mut self, skill: u16, target: CastTarget, held: u64) {
         self.wire.send(ClientMessage::SelectSkill(c2s::SelectSkill { skill, hand: 0, source: NOT_IN_A_HAND }));
         self.wait(120);
         self.wire.send(ClientMessage::Cast(CastCommand { hand: CastHand::Right, repeat: CastRepeat::Press, stand: false, target }));
@@ -162,9 +193,15 @@ fn veteran(class: usize, difficulty: &str) -> Player {
 
 /// The same with changes to its save.
 pub(super) fn veteran_with(class: usize, difficulty: &str, edit: impl FnOnce(&mut D2rSave)) -> Player {
+    let (control, address) = Control::spawn_game(&required("D2_SERVER_TEST_DATA_D2R"), &required("D2_SERVER_ESR_MODS_DIR"), difficulty);
     let name = CLASSES[class];
+    let (wire, owner) = join_veteran(address, name, class, edit);
+    Player { control, wire, name, owner, address, difficulty: 0, worn: BTreeMap::new(), states: BTreeSet::new() }
+}
+
+/// Such a character joins the game at `address`.
+pub(super) fn join_veteran(address: SocketAddr, name: &str, class: usize, edit: impl FnOnce(&mut D2rSave)) -> (Wire, u32) {
     let (game, mods) = (required("D2_SERVER_TEST_DATA_D2R"), required("D2_SERVER_ESR_MODS_DIR"));
-    let (control, address) = Control::spawn_game(&game, &mods, difficulty);
     let _server_mods = init_server_mods(Some(&mods), false, None).unwrap();
     let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     let tables = NativeTables::read(&mut source).unwrap();
@@ -186,7 +223,7 @@ pub(super) fn veteran_with(class: usize, difficulty: &str, edit: impl FnOnce(&mu
     let mut wire = Wire::connect(address);
     let owner = wire.join(name, class as u8, &save.encode_extended(tables.save_tables()).unwrap(), false);
     wire.settle(Duration::from_millis(500));
-    Player { control, wire, name, owner, worn: BTreeMap::new(), states: BTreeSet::new() }
+    (wire, owner)
 }
 
 /// Uses every active skill of `class` and writes what happened below `D2_ESR_PLAY_OUT`.
@@ -245,6 +282,7 @@ fn use_every_skill(class: usize) {
             }
             assert_eq!(player.states.contains(state), on, "{} changes the form", change);
         }
+        player.seek_the_open();
         let mut demon = None;
         if skill.is("requirespettype") || skill.text("srvdofunc") == "155" {
             let (x, y) = player.at();
@@ -260,7 +298,9 @@ fn use_every_skill(class: usize) {
         }
         // Only the units of this skill are near.
         let mut enemies = Vec::new();
-        for (dx, dy) in [(4, 0), (6, 1), (5, -2)] {
+        // Charge on somebody within reach is a plain attack, so its enemies stand off.
+        let charges = skill.text("srvdofunc") == "67";
+        for (dx, dy) in if charges { [(10, 0), (12, 3), (11, -3)] } else { [(4, 0), (6, 1), (5, -2)] } {
             enemies.push(player.enemy(dx, dy).expect("no room for an enemy"));
         }
         // Some skills hit only a ring around the player.

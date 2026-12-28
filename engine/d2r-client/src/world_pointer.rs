@@ -586,7 +586,7 @@ impl PointerProducer {
                 if world.pets.entries().iter().any(|pet| pet.pet == unit.key.id.0 && pet_panel(pet.pet_type, pet.monster_class, esr)) {
                     now.panel_pets.insert(unit.key);
                 }
-                unit.hoverable &= pet_hover(hands, Some(owner) == world.player_id, same_party(world, owner));
+                unit.hoverable &= pet_hover(hands, Some(owner) == world.player_id, same_party(world, owner), world.in_town() != Some(true) && hostile_to(world, owner));
             } else if summoned {
                 unit.pet = true;
                 now.panel_pets.insert(unit.key);
@@ -835,11 +835,17 @@ fn pet_panel(pet_type: u8, monster_class: u16, esr: bool) -> bool {
     pet_type != d2_gs::hirelings::PET_TYPE_HIREABLE && (esr || !matches!(monster_class, 417 | 418))
 }
 
-/// Pet hover and pick rules (D2R parity unverified). Either selected skill can allow targeting.
-/// `hands` records (any `TargetAlly`, any `TargetPet`) from skills.txt. Require `TargetPet` for
-/// owned pets and `TargetAlly` for party pets. Reject other pets. The monstats2 `isSel` flag still applies.
-pub fn pet_hover(hands: (bool, bool), own: bool, party: bool) -> bool {
-    if own { hands.1 } else { party && hands.0 }
+/// Whether a pet can be hovered and picked, as D2R decides it (0x14009b840). `hands`: a selected skill has
+/// (`TargetAlly`, `TargetPet`). `TargetPet` opens the own pets (0x140097040), `TargetAlly` those of the own party, the
+/// own included (0x140096e80), and a hostile player's pet is an enemy outside town (0x1400971e0). The monstats2 `isSel`
+/// flag still applies.
+pub fn pet_hover(hands: (bool, bool), own: bool, party: bool, hostile: bool) -> bool {
+    own && hands.1 || party && hands.0 || hostile && !own
+}
+
+/// Whether the local player has declared `owner` hostile.
+fn hostile_to(world: &ClientWorld, owner: u32) -> bool {
+    world.player_id.and_then(|me| world.party.flags(me, owner)).is_some_and(|flags| flags & d2_gs::party_roster::relation::HOSTILE != 0)
 }
 
 /// skills.txt `TargetAlly` / `TargetPet` from the active installed tables (empty on a failed read: no pet is hovered).
@@ -1324,15 +1330,17 @@ Pet	2		1
         assert_eq!(t.hands([Some(0), Some(0)]), (false, false));
         assert_eq!(t.hands([Some(1), None]), (true, false));
         assert_eq!(t.hands([Some(0), Some(2)]), (false, true));
-        // own hireling: only a TargetPet hand
-        assert!(!pet_hover((false, false), true, false));
-        assert!(!pet_hover((true, false), true, true));
-        assert!(pet_hover((false, true), true, false));
-        // a party member's pet: only a TargetAlly hand
-        assert!(pet_hover((true, false), false, true));
-        assert!(!pet_hover((false, true), false, true));
-        // another player's pet outside the party: never
-        assert!(!pet_hover((true, true), false, false));
+        // The own pet: a TargetPet hand, or in a party a TargetAlly hand.
+        assert!(!pet_hover((false, false), true, false, false));
+        assert!(!pet_hover((true, false), true, false, false));
+        assert!(pet_hover((true, false), true, true, false));
+        assert!(pet_hover((false, true), true, false, false));
+        // A party member's pet: only a TargetAlly hand.
+        assert!(pet_hover((true, false), false, true, false));
+        assert!(!pet_hover((false, true), false, true, false));
+        // Any other player's pet: only as an enemy, and then with every skill.
+        assert!(!pet_hover((true, true), false, false, false));
+        assert!(pet_hover((false, false), false, false, true));
     }
 }
 
@@ -1353,7 +1361,7 @@ mod tests {
 
         d2r_assets::gamefiles::require();
         let mut binding = PortalBinding::new(Tables::from_active().unwrap());
-        binding.on_event(&WorldEvent::UnloadComplete, Some(2));
+        binding.on_event(&WorldEvent::ActLoaded { act: 0, area: 2, seed: 0 }, Some(2));
         assert!(binding.on_frame(&[0x09, 5, 77, 0, 0, 0, 3, 0xf6, 1, 0x57, 2]));
         let mut input = ObjectInput::default();
         input.rotate();
@@ -1387,10 +1395,10 @@ mod tests {
         warp_light::lights(&mut sources, focus, &floor, door_anim::now());
         assert_eq!(at.get(), None);
 
-        // Sample at frame start so scheduling delays cannot consume the hover hold.
-        let now = door_anim::now();
         let label = hover_label_from(&input, Some(&snap), size, None, winner).unwrap();
         assert_eq!(label.0, "To The Den of Evil");
+        // The host draws after the pointer of the frame. A report from later than `now` does not count.
+        let now = door_anim::now();
         warp_light::lights(&mut sources, focus, &floor, now);
         assert_eq!(at.get(), Some([844., 588.]), "focus plus twice the signed subtile delta");
 

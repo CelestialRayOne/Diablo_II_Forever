@@ -46,10 +46,13 @@ use d2_server::{
     mods::init_server_mods,
 };
 use d2_tables::table::Table;
+use d2_transport::PeerStream;
 use serde_json::{Value, json};
 
 #[path = "support/esr_play.rs"]
 mod play;
+#[path = "support/esr_reconnect.rs"]
+mod reconnect;
 #[path = "support/esr_quests.rs"]
 mod quests;
 
@@ -72,7 +75,7 @@ enum Msg {
     Closed(String),
 }
 
-fn read_frame(inbound: &mut Inbound<TcpStream>) -> Result<Msg, String> {
+fn read_frame(inbound: &mut Inbound<PeerStream>) -> Result<Msg, String> {
     let mut buffer = Vec::new();
     loop {
         let mut byte = [0];
@@ -101,7 +104,7 @@ fn read_frame(inbound: &mut Inbound<TcpStream>) -> Result<Msg, String> {
 }
 
 struct Wire {
-    writer: Arc<Mutex<TcpStream>>,
+    writer: Arc<Mutex<PeerStream>>,
     inbox: Receiver<Msg>,
     seen: VecDeque<Msg>,
     pinging: Arc<AtomicBool>,
@@ -121,6 +124,10 @@ impl Wire {
             refusal_reason: None,
         };
         d2r::exchange_client_mods(&mut socket, Profile::for_data_profile(BUILD, capabilities, PROFILE), accept).unwrap();
+        Self::over(socket.into())
+    }
+
+    fn over(socket: PeerStream) -> Self {
         let writer = Arc::new(Mutex::new(socket.try_clone().unwrap()));
         let mut inbound = Inbound::new(socket);
         let mut greeting = [0; 2];
@@ -844,13 +851,21 @@ fn sorceress_with(name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Control, Wire
 }
 
 fn sorceress_in(mods: &Path, name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Control, Wire, NativeTables) {
+    hero_in(mods, name, 1, edit, Wire::connect)
+}
+
+fn hero_over(name: &str, class: u8, edit: impl FnOnce(&mut D2rSave), open: impl FnOnce(SocketAddr) -> Wire) -> (Control, Wire, NativeTables) {
+    hero_in(&required("D2_SERVER_ESR_MODS_DIR"), name, class, edit, open)
+}
+
+fn hero_in(mods: &Path, name: &str, class: u8, edit: impl FnOnce(&mut D2rSave), open: impl FnOnce(SocketAddr) -> Wire) -> (Control, Wire, NativeTables) {
     let game = required("D2_SERVER_TEST_DATA_D2R");
     let (control, address) = Control::spawn(&game, mods);
     let _server_mods = init_server_mods(Some(mods), false, None).unwrap();
     let mut source = DataRoot::native_d2r(&game).with_data_profile(PROFILE).unwrap().open(true).unwrap();
     let tables = NativeTables::read(&mut source).unwrap();
     let _ = d2_tables::settings::install_from(&mods.join("esr"));
-    let bytes = native_starter::create(&mut source, name, 1, false, false, 7, 1_700_000_000).unwrap();
+    let bytes = native_starter::create(&mut source, name, class, false, false, 7, 1_700_000_000).unwrap();
     let mut save = D2rSave::parse_extended(&bytes, tables.save_tables()).unwrap();
     for stat in &mut save.stats.stats {
         match stat.id {
@@ -873,8 +888,8 @@ fn sorceress_in(mods: &Path, name: &str, edit: impl FnOnce(&mut D2rSave)) -> (Co
     if let Some(out) = std::env::var_os("D2_SERVER_ESR_SAVE_OUT") {
         std::fs::write(out, &save).unwrap();
     }
-    let mut wire = Wire::connect(address);
-    wire.join(name, 1, &save, true);
+    let mut wire = open(address);
+    wire.join(name, class, &save, true);
     wire.settle(Duration::from_millis(500));
     (control, wire, tables)
 }

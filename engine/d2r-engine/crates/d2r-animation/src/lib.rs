@@ -1,6 +1,6 @@
 //! Original source curves and row-vector skeleton poses. No looping or clock policy.
 //! Packing derives from the MIT Norbyte/lslib layouts retained by source.
-pub use d2r_assets::skeleton::{Bone, Skeleton, Transform};
+pub use d2r_assets::skeleton::{Bone, MovedBone, Skeleton, Transform};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod decode;
@@ -212,7 +212,25 @@ impl Pose {
             |i| s.bones[i].parent,
             |i| &s.bones[i].inverse,
             self,
-        )
+        )?;
+        self.move_parts(s);
+        Ok(())
+    }
+
+    /// The pose of `local`, one matrix for each bone.
+    pub fn from_locals(s: &Skeleton, local: Vec<Matrix>) -> Result<Self> {
+        let mut pose = Pose { local, ..Pose::default() };
+        pose.build_from_locals(s)?;
+        Ok(pose)
+    }
+
+    /// Adds the skin matrices of the unit's moved parts behind those of the bones.
+    pub fn move_parts(&mut self, s: &Skeleton) {
+        self.skin.truncate(s.bones.len());
+        for moved in &s.moved {
+            let bone = moved.bone.and_then(|b| self.skin.get(b as usize).copied());
+            self.skin.push(bone.map_or(moved.part, |bone| multiply(&bone, &moved.part)));
+        }
     }
 }
 

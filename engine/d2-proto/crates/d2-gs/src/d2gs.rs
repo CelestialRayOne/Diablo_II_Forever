@@ -275,6 +275,30 @@ impl<W: Write> PacketHeaders<W> {
 #[cfg(feature = "client")]
 mod combat_attribution;
 
+/// What a player brings into a game.
+#[cfg(feature = "client")]
+#[derive(Clone, Copy)]
+pub enum Upload<'a> {
+    /// The realm has the character.
+    None,
+    Character(&'a [u8]),
+    Paired { save: &'a [u8], stash: &'a [u8], generation: u64 },
+}
+
+#[cfg(feature = "client")]
+impl Upload<'_> {
+    fn frames(self, native: bool) -> io::Result<Vec<Vec<u8>>> {
+        let parts = match self {
+            Self::None => return Ok(Vec::new()),
+            Self::Paired { save, stash, generation } => return crate::stash::upload_frames(save, stash, generation),
+            Self::Character(save) if native => crate::open_game::upload_parts_d2r(save),
+            Self::Character(save) => crate::open_game::upload_parts(save),
+        }
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        Ok(parts.into_iter().map(|part| crate::d2gs_messages::ClientMessage::SaveUpload(part).encode()).collect())
+    }
+}
+
 #[cfg(feature = "client")]
 pub struct Session {
     profile: Option<crate::d2r::Profile>,
@@ -415,7 +439,7 @@ impl Session {
             )
             .into());
         }
-        let frames = crate::stash::upload_frames(save, stash, generation)?;
+        let frames = Upload::Paired { save, stash, generation }.frames(true)?;
         Self::connect_uploading_with_mods(
             address,
             logon,
@@ -518,9 +542,21 @@ impl Session {
         logon: &GameLogon<'_>,
         outcome: crate::d2r::ProofOutcome,
     ) -> io::Result<Self> {
-        let profile = (outcome.base_profile.capabilities != 0).then_some(outcome.base_profile);
+        Self::enter(stream, logon, Upload::None, outcome.base_profile, outcome.manifest_accepted)
+    }
+
+    /// Joins on a stream whose whole negotiation of `profile` the caller ran, with the character of an open game.
+    pub fn enter(
+        stream: PeerStream,
+        logon: &GameLogon<'_>,
+        upload: Upload<'_>,
+        profile: crate::d2r::Profile,
+        mod_manifest: Option<crate::d2r::ModManifest>,
+    ) -> io::Result<Self> {
+        let profile = (profile.capabilities != 0).then_some(profile);
         let request = logon.encode_for(profile)?;
-        Self::join_uploading(stream, &request, logon.character_name, &[], profile, outcome.manifest_accepted)
+        let frames = upload.frames(profile.is_some())?;
+        Self::join_uploading(stream, &request, logon.character_name, &frames, profile, mod_manifest)
             .map_err(mod_negotiation_to_io)
     }
 
@@ -552,16 +588,7 @@ impl Session {
         profile: Option<crate::d2r::Profile>,
         installed_mods: &[crate::d2r::ClientModEntry],
     ) -> Result<Self, crate::d2r::ModNegotiationError> {
-        let parts = if profile.is_some() {
-            crate::open_game::upload_parts_d2r(save)
-        } else {
-            crate::open_game::upload_parts(save)
-        }
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        let frames: Vec<Vec<u8>> = parts
-            .into_iter()
-            .map(|part| crate::d2gs_messages::ClientMessage::SaveUpload(part).encode())
-            .collect();
+        let frames = Upload::Character(save).frames(profile.is_some())?;
         Self::connect_uploading_with_mods(address, logon, &frames, timeout, profile, installed_mods)
     }
 
@@ -648,7 +675,7 @@ impl Session {
 
     /// True when this session runs over a QUIC stream.
     pub fn is_quic(&self) -> bool {
-        self.stream.is_quic()
+        self.stream.over_quic()
     }
 
     /// Finishes the send side and waits up to `timeout` for the peer to acknowledge queued bytes
@@ -878,6 +905,11 @@ impl Session {
     /// Whether the server compresses its messages (greeting or a later 0xAF with a nonzero mode).
     pub fn is_compressed(&self) -> bool {
         self.stream.is_compressed()
+    }
+
+    /// The line to a server that takes this player back over a new connection.
+    pub fn link_watch(&self) -> Option<d2_transport::resume::LinkWatch> {
+        self.stream.link_watch()
     }
 
     /// Poll before dispatch when a window request is already queued, retaining partial packet bytes.
@@ -1801,7 +1833,7 @@ fn require_native_realm_profile(
 ) -> Result<(), crate::d2r::ModNegotiationError> {
     if !matches!(
         profile.capabilities,
-        crate::d2r::ALL_CAPABILITIES | crate::d2r::EXTENDED_CAPABILITIES
+        crate::d2r::ALL_CAPABILITIES | crate::d2r::EXTENDED_CAPABILITIES | crate::d2r::D2RLOADER_CAPABILITIES
     ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1829,7 +1861,8 @@ fn connect_socket(
     timeout: Duration,
     profile: Option<crate::d2r::Profile>,
 ) -> io::Result<PeerStream> {
-    connect_socket_with_mods(address, timeout, profile, &[])
+    // A look at the greeting is no session to return to.
+    negotiate_stream_with_mods(TcpStream::connect_timeout(&address, timeout)?.into(), timeout, profile, &[])
         .map(|(stream, _)| stream)
         .map_err(mod_negotiation_to_io)
 }
@@ -1844,8 +1877,18 @@ fn connect_socket_with_mods(
     if let Some(profile) = profile {
         profile.validate()?;
     }
-    let tcp = TcpStream::connect_timeout(&address, timeout)?;
-    negotiate_stream_with_mods(tcp.into(), timeout, profile, installed_mods)
+    let mut tcp = TcpStream::connect_timeout(&address, timeout)?;
+    let Some(profile) = profile.filter(|p| p.keepable() && !p.supports(crate::d2r::CAP_REALM_PROOF)) else {
+        return negotiate_stream_with_mods(tcp.into(), timeout, profile, installed_mods);
+    };
+    tcp.set_read_timeout(Some(timeout))?;
+    tcp.set_write_timeout(Some(timeout))?;
+    tcp.set_nodelay(true)?;
+    let (manifest, secret) = crate::d2r::negotiate_client_kept(&mut tcp, profile, installed_mods)?;
+    let stream = crate::resume::client_stream(tcp, address, secret, profile)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    Ok((stream, profile.supports(crate::d2r::CAP_MOD_PROTOCOL).then_some(manifest)))
 }
 
 /// Apply the join timeouts, write the QUIC preface and run the optional profile and mod negotiation.
@@ -3191,6 +3234,7 @@ fn native_realm_profile_check_accepts_vanilla_and_extended_and_rejects_others() 
             Profile::new(build, EXTENDED_CAPABILITIES),
             Profile::for_data_profile(build, ALL_CAPABILITIES, DataProfile::D2r34Vanilla),
             Profile::for_data_profile(build, ALL_CAPABILITIES, DataProfile::D2r34Extended),
+            Profile::for_data_profile(build, ALL_CAPABILITIES, DataProfile::D2rLoader),
         ] {
             require_native_realm_profile(profile).unwrap();
         }
@@ -3208,7 +3252,7 @@ fn native_realm_profile_check_accepts_vanilla_and_extended_and_rejects_others() 
         Profile::new(95032, ALL_CAPABILITIES).with_realm_proof(),
         Profile::new(95032, EXTENDED_CAPABILITIES).with_realm_proof(),
         Profile::new(95032, ALL_CAPABILITIES | 0x20),
-        Profile::new(95032, EXTENDED_CAPABILITIES | (1 << 12)),
+        Profile::new(95032, EXTENDED_CAPABILITIES | (1 << 20)),
         Profile::new(95032, u32::MAX),
         Profile::new(95031, EXTENDED_CAPABILITIES),
     ] {

@@ -1,44 +1,44 @@
-//! Game-wide Herald progression. A warning reserves a location independently
-//! of the corpse, which can disappear before placement.
+//! Heralds (missile hit function 49). The way through a zone's levels gives every kill a growing chance that a
+//! Herald of the victim's kind comes: a spawner missile stands where the victim fell, and at its end the Herald steps
+//! out. One that finds no way in waits for a player to change rooms in its level.
 
 use super::*;
 use crate::terror_zone::{HeraldMinions, HeraldTier};
 use combat::{summon::{montype, uflag}, umod::UmodInit};
 
-const DELAY: u32 = 5 * 25;
 const MAX_TIER: usize = 5;
+/// The missiles.txt server hit function of the Herald's spawner.
+const HIT_SPAWN_HERALD: i32 = 49;
 /// The modifiers every unique monster starts with.
 const BASE_UMODS: [u8; 4] = [1, 2, 3, 4];
+const CHAOS_SANCTUARY: u32 = 0x6C;
 
-#[derive(Default)]
-struct Progress {
-    registered: u32,
-    kills: u32,
-}
-
-#[derive(Clone, Copy)]
-struct Pending {
-    start: u32,
-    room: u32,
+/// A Herald on its way, in the class and tier of the kill that called it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Coming {
     level: u32,
-    pos: (i32, i32),
     class: i32,
-    killer: UnitId,
+    tier: usize,
+    /// Its spawner; `None` while it waits.
+    missile: Option<u32>,
 }
 
 #[derive(Default)]
 pub(super) struct Encounters {
-    levels: BTreeMap<u32, Progress>,
-    pending: Option<Pending>,
+    coming: Vec<Coming>,
     last_tier: usize,
+    /// A group's completion when its last Herald was called.
+    before: BTreeMap<String, f64>,
+    /// The room every player was in at the last step.
+    rooms: BTreeMap<UnitId, u32>,
+    /// Levels of the Heralds called since the last frame.
+    called: Vec<u32>,
 }
 
 impl Encounters {
+    /// Another zone starts its groups anew.
     pub(super) fn rotate(&mut self) {
-        self.pending = None;
-        for progress in self.levels.values_mut() {
-            progress.kills = 0;
-        }
+        self.before.clear();
     }
 
     fn next_tier(&self) -> usize {
@@ -47,36 +47,13 @@ impl Encounters {
 }
 
 impl State {
-    /// Count fresh handoffs once, even before a rotation. Live summons and
-    /// reloaded records never increase this fallback population.
-    pub(super) fn register_herald_population(&mut self, unit: UnitId, spawn: &SpawnSpec) {
-        let rules = self.class_rules(unit);
-        let class = &rules.class;
-        if !rules.expansion || rules.difficulty != 2 || class.align != 0
-            || !class.flag(flag::KILLABLE) || class.flag(flag::NEVER_COUNT)
-        {
-            return;
-        }
-        let level = spawn.creation_level.map(|origin| origin.id).or_else(|| room_level(self, spawn.room));
-        if let Some(level) = level.filter(|&level| level > 0) {
-            let progress = self.heralds.levels.entry(level as u32).or_default();
-            progress.registered = progress.registered.saturating_add(1);
-        }
-    }
-
+    /// How far the players are through a level: its rooms reached times its monsters killed.
     fn completion(&self, level: u32) -> f64 {
-        let Some(progress) = self.heralds.levels.get(&level) else { return 0.0 };
-        // Estimate total population by extrapolating the current density over
-        // rooms not yet checked. Partial hosts may only know registered spawns.
         let region = self.quests.as_ref().and_then(|q| q.regions.get(&(level as i32)));
-        let mut population = f64::from(progress.registered.max(1));
-        if let Some(region) = region.filter(|r| r.spawn > 0) {
-            population = f64::from(region.spawn);
-            if region.rooms_count > 0 && region.level_rooms > region.rooms_count {
-                population *= f64::from(region.level_rooms) / f64::from(region.rooms_count);
-            }
-        }
-        (f64::from(progress.kills) / population).min(1.0)
+        let part = |done: f64, all: f64| if all > 0.0 { done / all } else { 1.0 };
+        region.filter(|r| r.rooms_count > 0).map_or(0.0, |r| {
+            part(f64::from(r.rooms_count.min(r.level_rooms)), f64::from(r.level_rooms)) * part(f64::from(r.kill), f64::from(r.spawn))
+        })
     }
 
     fn group_completion(&self, zone: &ActiveZone, group: &str) -> f64 {
@@ -86,34 +63,26 @@ impl State {
             total += level.zone_completion_weight;
             complete += level.zone_completion_weight * self.completion(level.level_id);
         }
-        (complete / total * 100.0).clamp(0.0, 100.0)
+        (complete / total * 100.0).max(0.0)
     }
 
-    fn may_be_herald(&self, class: &MonClass) -> bool {
-        class.align == 0 && !class.cannot_desecrate && !class.cannot_herald
-            && class.flag(flag::KILLABLE) && !class.flag(flag::NEVER_COUNT)
-            && !class.flag(flag::NPC) && !class.flag(flag::BOSS) && !class.flag(flag::PRIME_EVIL)
-            && !ai_view::monster_interacts(self, class.id)
+    /// A group's completion, and how much of it came since its last Herald was called.
+    fn herald_progress(&self, zone: &ActiveZone, group: &str) -> (f64, f64) {
+        let completion = self.group_completion(zone, group);
+        (completion, (completion - self.heralds.before.get(group).copied().unwrap_or(0.0)).max(0.0))
     }
 
-    fn herald_kind(&self, id: i32) -> bool {
-        let row = &pick_rules(&self.rules, &self.classes, id).class;
-        row.id == id && self.may_be_herald(row)
-    }
-
-    fn herald_class(&self, victim: UnitId, level: i32) -> Option<i32> {
-        let class = &self.class_rules(victim).class;
-        let special = self.combat.summon.mon_type.get(&victim).copied().unwrap_or(0) & montype::SUPERUNIQUE != 0
-            || self.combat.monskill.boss_no.contains_key(&victim);
-        if !special && self.may_be_herald(class) {
-            return Some(class.id);
+    /// The last seal kills the whole Chaos Sanctuary at once. Its Heralds then come to the newest player there.
+    fn player_after_the_seals(&self, level: u32) -> Option<(i32, i32)> {
+        if level != CHAOS_SANCTUARY || !self.quests.as_ref().is_some_and(|q| crate::quest::a4q2::all_seals_activated(q)) {
+            return None;
         }
-        // A quest actor can contribute a kill. Substitute an ordinary loaded
-        // class from this level's random roster without copying any quest data.
-        self.level_regions.get(&level)?.fields.iter().find_map(|field| {
-            let id = i32::from(field.class_id);
-            (field.rarity > 0 && id != class.id && self.herald_kind(id)).then_some(id)
-        })
+        let here = |u: &&Unit| u.room.and_then(|room| self.ai.rooms.get(&room)).is_some_and(|r| r.level as u32 == level);
+        self.units.iter().rev().filter(|u| u.kind == UNIT_PLAYER && u.client.is_some()).find(here).map(|u| u.pos)
+    }
+
+    fn herald_spawner(&self) -> Option<usize> {
+        self.combat.rules.as_ref()?.missiles.iter().position(|row| row.srv_hit_func == HIT_SPAWN_HERALD)
     }
 }
 
@@ -136,44 +105,89 @@ fn pick_group(seed: &mut Seed, groups: &[HeraldMinions], state: &[(i32, usize)])
 }
 
 impl Ctx<'_> {
-    pub(super) fn herald_kill(&mut self, victim: UnitId, attacker: UnitId) {
+    pub(super) fn herald_kill(&mut self, victim: UnitId) {
         let Some((zone, _)) = &self.st.terror_zone else { return };
+        let zone = zone.clone();
         let rules = self.st.class_rules(victim);
         let unit = self.u(victim);
-        if !rules.runs_d2r_added_content() || !rules.expansion || rules.difficulty != 2
-            || unit.kind != UNIT_MONSTER || unit.summoner || unit.terror.is_some_and(|t| t.herald.is_some())
-            || self.st.combat.summon.summoned.contains(&victim) || self.st.combat.summon.has_flag(victim, uflag::NOXP)
+        if !rules.runs_d2r_added_content() || !rules.expansion || rules.class.cannot_herald
+            || unit.kind != UNIT_MONSTER || unit.summoner || unit.terror.is_none_or(|t| t.herald.is_some())
+            || self.st.combat.summon.has_flag(victim, uflag::NOXP) || self.st.combat.summon.has_flag(victim, uflag::NOTC)
             || quest_hooks::alignment(self.st, victim) != 0
         {
             return;
         }
-        let Some(killer) = self.kill_experience_owner(attacker, victim) else { return };
+        let (class, pos) = (unit.class_id, unit.pos);
         let Some(room) = unit.room else { return };
-        let Some(live) = self.st.ai.rooms.get(&room).filter(|r| r.populated && !r.town && r.level > 0) else { return };
-        let level = live.level as u32;
-        let Some(group) = zone.herald_level(level).filter(|_| !zone.herald_tiers_at(level).is_empty()) else { return };
-        let pos = unit.pos;
-        let progress = self.st.heralds.levels.entry(level).or_default();
-        progress.kills = progress.kills.saturating_add(1);
-        if self.st.heralds.pending.is_some() {
+        let Some(level) = self.st.ai.rooms.get(&room).filter(|r| !r.town && r.level > 0).map(|r| r.level as u32) else { return };
+        let Some(group) = zone.herald_level(level).map(|l| l.zone_data_id.clone()) else { return };
+        let tier = self.st.heralds.next_tier().min(zone.herald_tiers_at(level).len());
+        let (completion, since) = self.st.herald_progress(&zone, &group);
+        let Some(chance) = zone.herald_chance_at(level, tier, since) else { return };
+        if chance <= 0.0 || f64::from(self.um(victim).seed.draw()) > chance * 4_294_967_296.0 {
             return;
         }
-        let completion = self.st.group_completion(zone, &group.zone_data_id);
-        let Some(chance) = zone.herald_chance_at(level, self.st.heralds.next_tier(), completion) else { return };
-        if chance <= 0.0 || f64::from(self.st.combat.game_seed.draw()) >= chance * 4_294_967_296.0 {
-            return;
-        }
-        let Some(class) = self.st.herald_class(victim, live.level) else { return };
-        self.st.heralds.pending = Some(Pending { start: self.now(), room, level, pos, class, killer });
+        let at = self.st.player_after_the_seals(level).unwrap_or(pos);
+        let missile = self.create_herald_spawner(victim, at, tier);
+        let heralds = &mut self.st.heralds;
+        heralds.coming.push(Coming { level, class, tier, missile });
+        heralds.called.push(level);
+        heralds.last_tier = tier;
+        heralds.before.insert(group, completion);
     }
 
-    fn spawn_herald(&mut self, pending: Pending, tier: usize) -> Option<UnitId> {
-        let Pending { room, pos, class, killer, level, .. } = pending;
+    fn create_herald_spawner(&mut self, owner: UnitId, at: (i32, i32), tier: usize) -> Option<u32> {
+        let id = self.st.herald_spawner()?;
+        // Its level tells the clients the tier.
+        let guid = self.creating_missile(owner, &combat::skill_sor::missile_args(id as i32, 0, tier as i32, Some(at), at))?;
+        // Only those in sight now are told, as in the original: its row has no ClientSend for newcomers.
+        self.show_bolt(guid, at);
+        Some(guid)
+    }
+
+    /// Hit 49, the end of the spawner `guid`.
+    pub(super) fn herald_arrives(&mut self, guid: u32) {
+        let Some(index) = self.st.heralds.coming.iter().position(|c| c.missile == Some(guid)) else { return };
+        let Some((owner, room, pos)) = self.st.combat.flights.get(&guid).map(|f| (f.owner, f.room, combat::cell(f.fixed))) else { return };
+        let coming = self.st.heralds.coming[index];
+        let previous = self.st.map.active_act;
+        if let Some(room) = room {
+            self.st.map.active_act = Some(self.st.map.room_act(room));
+        }
+        let created = room.and_then(|room| self.spawn_herald(owner, room as u32, pos, coming));
+        self.st.map.active_act = previous;
+        if created.is_some() {
+            self.st.heralds.coming.remove(index);
+        } else {
+            self.st.heralds.coming[index].missile = None;
+        }
+    }
+
+    /// A Herald that waits comes to a player who changes rooms in its level.
+    fn bring_waiting_heralds(&mut self) {
+        let players: Vec<(UnitId, u32, (i32, i32))> = self.st.units.iter().enumerate()
+            .filter(|(_, u)| u.kind == UNIT_PLAYER && u.client.is_some())
+            .filter_map(|(id, u)| Some((id as UnitId, u.room?, u.pos)))
+            .collect();
+        for (id, room, pos) in players {
+            let Some(from) = self.st.heralds.rooms.insert(id, room).filter(|&from| from != room) else { continue };
+            let level = |room| self.st.ai.rooms.get(&room).map(|r| r.level as u32);
+            let Some(level) = level(room).filter(|&l| level(from) == Some(l)) else { continue };
+            let flights = &self.st.combat.flights;
+            let waits = |c: &Coming| c.level == level && c.missile.is_none_or(|guid| !flights.contains_key(&guid));
+            let Some(index) = self.st.heralds.coming.iter().position(waits) else { continue };
+            let tier = self.st.heralds.coming[index].tier;
+            self.st.heralds.coming[index].missile = self.create_herald_spawner(id, pos, tier);
+        }
+    }
+
+    fn spawn_herald(&mut self, owner: UnitId, room: u32, pos: (i32, i32), coming: Coming) -> Option<UnitId> {
+        let Coming { class, tier, level, .. } = coming;
         let (zone, _) = self.st.terror_zone.clone()?;
         let bonus = zone.herald_tiers_at(level).get(tier - 1)?;
         // Flag 8 keeps a bonus encounter out of quest spawn and kill counts.
-        let id = self.spawn_monster_at_room_pos(killer, room, pos, class, mode::NEUTRAL, -1, 8)
-            .or_else(|| self.spawn_monster_at_room_pos(killer, room, pos, class, mode::NEUTRAL, 3, 8))?;
+        let id = self.spawn_monster_at_room_pos(owner, room, pos, class, mode::NEUTRAL, -1, 8)
+            .or_else(|| self.spawn_monster_at_room_pos(owner, room, pos, class, mode::NEUTRAL, 3, 8))?;
         if self.u(id).terror.is_none() || self.st.class_rules(id).class.cannot_herald {
             self.free_server_unit(id);
             return None;
@@ -282,64 +296,42 @@ impl Area {
         let none = "no Herald comes to this level";
         let (zone, _) = self.st.terror_zone.as_ref().ok_or(none)?;
         let group = zone.herald_level(level as u32).filter(|_| self.heralds_come_to(level)).ok_or(none)?;
-        let tier = self.st.heralds.next_tier();
-        let done = self.st.group_completion(zone, &group.zone_data_id);
-        let chance = zone.herald_chance_at(level as u32, tier, done).unwrap_or(0.0) * 100.0;
-        Ok(format!("The next Herald has tier {tier} of {MAX_TIER}. {done:.1}% of the zone is cleared, so a kill calls it with {chance:.3}%."))
+        let tiers = zone.herald_tiers_at(level as u32).len();
+        let tier = self.st.heralds.next_tier().min(tiers);
+        let since = self.st.herald_progress(zone, &group.zone_data_id).1;
+        let chance = zone.herald_chance_at(level as u32, tier, since).unwrap_or(0.0) * 100.0;
+        Ok(format!("The next Herald has tier {tier} of {tiers}. {since:.1}% of the zone is cleared since the last one, so a kill calls it with {chance:.3}%."))
     }
 
-    /// Puts a Herald beside the player. The count of the tiers stays as it is.
+    /// Puts a Herald beside the player at once. The tier and the chance of the next one stay as they are.
     pub(crate) fn herald_trial(&mut self, player: UnitId, tier: usize) -> Result<(), String> {
         let unit = &self.st.units[player as usize];
         let (pos, room) = (unit.pos, unit.room.ok_or("the player is in no room")?);
-        // A kill calls none to a room at an entrance, but the player asked for one here.
-        let live = self.st.ai.rooms.get(&room).filter(|r| !r.town && r.level > 0).ok_or("no Herald comes to a town")?;
-        let level = live.level;
+        let level = self.st.ai.rooms.get(&room).filter(|r| !r.town && r.level > 0).ok_or("no Herald comes to a town")?.level;
         let tiers = self.st.terror_zone.as_ref().map_or(0, |(zone, _)| zone.herald_tiers_at(level as u32).len());
         if !(1..=tiers).contains(&tier) {
             return Err(format!("the tiers here are 1 to {tiers}"));
         }
         let fields = self.st.level_regions.get(&level).ok_or("the level has no monsters")?.fields.clone();
-        let class = fields.iter().map(|field| i32::from(field.class_id)).find(|&id| {
-            self.with_ctx(|ctx| ctx.ensure_class(id)) && self.st.herald_kind(id)
-        });
-        let class = class.ok_or("no monster of this level can be a Herald")?;
-        let pending = Pending { start: 0, room, level: level as u32, pos, class, killer: player };
         let previous = self.st.map.active_act.replace(self.st.map.room_act(room as usize));
-        let made = self.with_ctx(|ctx| ctx.spawn_herald(pending, tier));
+        // The first monster of the level that can be one.
+        let made = fields.iter().map(|field| i32::from(field.class_id)).any(|class| self.with_ctx(|ctx| {
+            ctx.ensure_class(class) && ctx.spawn_herald(player, room, pos, Coming { level: level as u32, class, tier, missile: None }).is_some()
+        }));
         self.st.map.active_act = previous;
-        made.map(|_| ()).ok_or_else(|| "it found no place here".to_owned())
+        made.then_some(()).ok_or_else(|| "no monster of this level can be a Herald here".to_owned())
     }
 
-    pub(super) fn deliver_herald(&mut self) {
-        let Some(pending) = self.st.heralds.pending else { return };
-        if self.st.frame.wrapping_sub(pending.start) < DELAY {
+    pub(super) fn step_heralds(&mut self) {
+        if self.st.heralds.coming.is_empty() && self.st.terror_zone.is_none() {
             return;
         }
-        self.st.heralds.pending = None;
-        let room = pending.room;
-        if !self.st.occupied_rooms.contains(&room)
-            || !self.st.ai.rooms.get(&room).is_some_and(|r| r.populated && !r.town && r.level == pending.level as i32)
-            || !self.st.map.rooms.get(room as usize).is_some_and(|grid| grid.contains(pending.pos.0, pending.pos.1))
-        {
-            return;
-        }
-        let tier = self.st.heralds.next_tier();
-        let previous = self.st.map.active_act;
-        self.st.map.active_act = Some(self.st.map.room_act(room as usize));
-        let created = self.with_ctx(|ctx| ctx.spawn_herald(pending, tier));
-        self.st.map.active_act = previous;
-        if created.is_none() {
-            return;
-        }
-        self.st.heralds.last_tier = tier;
-        let Some((zone, _)) = &self.st.terror_zone else { return };
-        let Some(group) = zone.herald_level(pending.level) else { return };
-        for level in zone.herald_levels.iter().filter(|l| l.zone_data_id == group.zone_data_id) {
-            if let Some(progress) = self.st.heralds.levels.get_mut(&level.level_id) {
-                progress.kills = 0;
-            }
-        }
+        self.with_ctx(|ctx| ctx.bring_waiting_heralds());
+    }
+
+    /// The levels of the Heralds called since the last time, for the game's message.
+    pub fn take_called_heralds(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.st.heralds.called)
     }
 }
 

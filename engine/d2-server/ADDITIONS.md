@@ -82,6 +82,10 @@ A rejected request returns a nonzero exit code. Diagnostics go to stderr.
   hardcore, death, expansion and ladder. The gateway combines progression with the
   flags for the character list and separately authenticates the account.
 
+`realm-characters` does both for many requests in one process, so the tables are read once. A request
+is a line `create SIZE` or `inspect SIZE` followed by that many bytes, the reply a line with its size
+and the bytes. Size 0 refuses the request.
+
 A valid creation request looks like this.
 
 ```json
@@ -337,6 +341,17 @@ without sending a stale replacement or the normal exit byte (`0x06`). Other play
 even if the failed connection created the game. In that case the game ends when the last player
 leaves. Keep the last complete, validated save if a return is interrupted. A control-channel
 `save` event reports a queued return and cannot confirm that the client stored it.
+
+The original host takes any valid save, so a player could give an item away, pull the plug and come
+back with the save from before. Here the host remembers fingerprints of the native saves each hero
+brought and got during the game. Who brings an older one continues with the newest state, with a
+shared stash both files together, also when the line broke before that state was sent. A save the host
+has not seen is accepted as before. Neither the name nor the address of a player matters for this.
+
+With the D2RLoader data profile a player whose connection dies returns to the running session, over TCP,
+TLS and QUIC alike. Only a secret that both ends agreed on at the join leads back; it never crosses the
+line again, and over TLS and QUIC its proof holds for that one connection alone. A return needs no new
+login proof and no join ticket. A new login of the same account replaces a session only when its line is dead.
 
 ## Native Warlock
 

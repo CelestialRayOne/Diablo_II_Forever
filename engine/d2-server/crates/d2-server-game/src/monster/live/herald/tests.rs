@@ -3,9 +3,11 @@ use crate::{
     egress::vitals::PlayerVitals,
     item::tc::native::HERALD_TIER,
     monster::live_tests::fixture_rules,
-    seed::streams::GameStream,
     terror_zone::{Calendar, HeraldCurve, HeraldLevel, HeraldTier, Rules as ZoneRules},
 };
+
+/// The spawner's frames until the Herald comes.
+const DELAY: i32 = 125;
 
 fn zone() -> ActiveZone {
     let tier = HeraldTier {
@@ -49,15 +51,20 @@ fn encounter(rules: Rules, active: &ActiveZone, level: i32) -> (Area, Game) {
 }
 
 fn fixture() -> (Area, Game) {
+    fixture_at(&zone(), 2)
+}
+
+fn fixture_at(active: &ActiveZone, level: i32) -> (Area, Game) {
     let mut rules = fixture_rules();
     rules.runtime_profile = crate::RuntimeProfile::d2r34_vanilla();
     rules.difficulty = 2;
     rules.class.spawn_col = Some(0);
     rules.states.flags.resize(HERALD as usize + 1, 0);
     rules.monlvl.resize(100, rules.monlvl[1]);
-    let (mut area, game) = encounter(rules, &zone(), 2);
+    let (mut area, game) = encounter(rules, active, level);
     let mut combat = combat::CombatRules::default();
     combat.summon.monstats_count = 100;
+    combat.missiles = vec![combat::MissileRow { srv_hit_func: HIT_SPAWN_HERALD, range: DELAY, always_explode: true, ..Default::default() }];
     area.st.combat.rules = Some(combat);
     (area, game)
 }
@@ -66,87 +73,146 @@ fn spawn(guid: u32) -> SpawnSpec {
     SpawnSpec { guid, x: 110 + (guid % 8) as i32 * 4, y: 110, seed: (17, 666), room: 0, class: None, creation_level: None }
 }
 
-fn deliver(area: &mut Area) {
-    area.st.frame = area.st.frame.wrapping_add(DELAY);
-    area.deliver_herald();
+/// The level's monsters and rooms, half of the rooms reached.
+fn populate(area: &mut Area, level: i32, spawn: u32, kill: u32) {
+    let quests = area.st.quests.get_or_insert_with(|| Box::new(crate::quest::Quests::new(0, true, 2)));
+    quests.regions.insert(level, crate::quest::Region { spawn, kill, rooms_count: 2, level_rooms: 4, ..Default::default() });
+}
+
+fn wait(area: &mut Area, game: &mut Game, frames: i32) {
+    for _ in 0..frames {
+        area.game_loop(game).unwrap();
+    }
+}
+
+fn heralds(area: &Area) -> Vec<&Unit> {
+    area.st.units.iter().filter(|u| u.kind == UNIT_MONSTER && u.state(HERALD)).collect()
 }
 
 #[test]
-fn weighted_progress_counts_unvisited_levels_and_partial_room_population() {
-    let (mut area, game) = fixture();
-    area.add_spawns(&game, &[spawn(1), spawn(2)], 1);
+fn a_level_counts_by_its_rooms_and_its_kills_and_its_weight() {
+    let (mut area, _) = fixture();
     let active = zone();
-    assert!(area.kill_scripted(1, 0));
-    assert_eq!(area.st.group_completion(&active, "a"), 12.5);
-    assert_eq!(area.st.group_completion(&active, "b"), 0.0);
-    let mut quests = crate::quest::Quests::new(0, true, 2);
-    quests.regions.insert(2, crate::quest::Region { spawn: 2, rooms_count: 1, level_rooms: 4, ..Default::default() });
-    area.st.quests = Some(Box::new(quests));
-    assert_eq!(area.st.group_completion(&active, "a"), 3.125);
-    area.st.heralds.levels.entry(3).or_default().kills = 9;
-    area.st.heralds.levels.entry(4).or_default().kills = 2;
-    assert_eq!(area.st.group_completion(&active, "a"), 78.125);
-    deliver(&mut area);
-    assert_eq!(area.st.group_completion(&active, "a"), 0.0);
-    assert_eq!(area.st.group_completion(&active, "b"), 100.0);
-    assert_eq!(area.st.quests.as_ref().unwrap().regions[&2].spawn, 2);
+    populate(&mut area, 2, 4, 2);
+    assert_eq!(area.st.group_completion(&active, "a"), 6.25, "half the rooms, half the kills, a quarter of the weight");
+    populate(&mut area, 3, 10, 10);
+    assert_eq!(area.st.group_completion(&active, "a"), 43.75);
+    assert_eq!(area.st.group_completion(&active, "b"), 0.0, "not reached");
+    populate(&mut area, 4, 0, 0);
+    assert_eq!(area.st.group_completion(&active, "b"), 50.0, "a level without monsters counts by its rooms");
 }
 
 #[test]
-fn losing_the_roll_keeps_progress_for_the_next_kill() {
+fn only_the_progress_since_the_last_herald_counts() {
     let (mut area, game) = fixture();
     let mut active = zone();
-    active.herald_tiers[0].curve = Some(HeraldCurve {
-        asymptote: 100.0, slope: 0.2, midpoint: 12.5, vertical_shift: 0.0,
+    // No chance below 5 percent, always above.
+    active.herald_tiers.iter_mut().for_each(|tier| {
+        tier.curve = Some(HeraldCurve { asymptote: 400.0, slope: 50.0, midpoint: 5.0, vertical_shift: -200.0 });
     });
     area.set_terror_zone(Some(&active), 79);
-    area.add_spawns(&game, &[spawn(1), spawn(2)], 1);
-    // Both rolls are 75%. The first kill puts the group at the midpoint,
-    // the second brings it to 25% completion and passes the same roll.
-    for guid in [1, 2] {
-        area.st.combat.game_seed = GameStream::new(Seed::from_words(0, 0xc000_0000));
+    area.add_spawns(&game, &[spawn(1), spawn(2), spawn(3), spawn(4)], 1);
+    let mut called = |guid, kill: u32| {
+        // The death itself adds one more.
+        populate(&mut area, 2, 40, kill - 1);
         assert!(area.kill_scripted(guid, 0));
-        assert_eq!(area.st.heralds.levels[&2].kills, guid);
-        assert_eq!(area.st.heralds.pending.is_some(), guid == 2);
+        area.take_called_heralds()
+    };
+    assert_eq!(called(1, 10), [] as [u32; 0], "3.1 percent");
+    assert_eq!(called(2, 20), [2], "6.25 percent");
+    assert_eq!(called(3, 30), [] as [u32; 0], "3.1 percent more");
+    assert_eq!(called(4, 40), [2]);
+}
+
+#[test]
+fn every_kill_calls_its_own_herald_where_it_fell() {
+    let (mut area, mut game) = fixture();
+    populate(&mut area, 2, 9, 0);
+    area.add_spawns(&game, &[spawn(1), spawn(2)], 1);
+    let fell: Vec<_> = [1, 2].map(|id| area.st.units[id].pos).into();
+    assert!(area.kill_scripted(1, 0) && area.kill_scripted(2, 0));
+    assert_eq!(area.take_called_heralds(), [2, 2]);
+    assert_eq!(area.st.combat.flights.len(), 2);
+    wait(&mut area, &mut game, DELAY - 2);
+    assert!(heralds(&area).is_empty());
+    wait(&mut area, &mut game, 4);
+    let mut came = heralds(&area);
+    came.sort_by_key(|u| u.stat(HERALD_TIER));
+    assert_eq!(came.iter().map(|u| u.stat(HERALD_TIER)).collect::<Vec<_>>(), [1, 2], "the tier rises with the call");
+    assert!(came.iter().zip(&fell).all(|(u, at)| (u.pos.0 - at.0).abs() < 8 && u.state(DESECRATED)), "{fell:?}");
+    assert_eq!(came[0].stat(stat::LEVEL), 84);
+    let guid = came[0].guid;
+    assert!(area.kill_scripted(guid, 0));
+    assert!(area.take_called_heralds().is_empty(), "a Herald calls no other");
+    assert!(area.st.heralds.coming.is_empty());
+}
+
+#[test]
+fn the_players_in_sight_see_where_a_herald_will_come() {
+    use d2_gs::d2gs_messages::ServerMessage;
+    let (mut area, mut game) = fixture();
+    populate(&mut area, 2, 9, 1);
+    area.add_spawns(&game, &[spawn(1)], 1);
+    let fell = area.st.units[1].pos;
+    area.with_game_ctx(Some(&mut game), |ctx| ctx.herald_kill(1));
+    let shown = game.clients[0].queue.chain().iter().find_map(|packet| match ServerMessage::decode(packet.as_ref()) {
+        Ok(ServerMessage::Missile(m)) => Some(m),
+        _ => None,
+    }).unwrap();
+    assert_eq!((shown.zero_01, shown.missile, shown.level, shown.current_frame), (1, 0, 1, DELAY as i16));
+    assert_eq!(((shown.x, shown.y), (shown.first_x, shown.first_y)), (fell, fell));
+}
+
+/// D2RCore c0de538a326.
+#[test]
+fn after_the_seals_the_heralds_of_the_chaos_sanctuary_come_to_a_player() {
+    use crate::quest::{Quests, int};
+    for (level, seals, to_player) in [(108, true, true), (108, false, false), (2, true, false)] {
+        let mut active = zone();
+        active.levels.push(108);
+        active.herald_levels.push(HeraldLevel { level_id: 108, zone_data_id: "c".into(), zone_completion_weight: 1.0 });
+        let (mut area, game) = fixture_at(&active, level);
+        let mut quests = Quests::new(0, true, 2);
+        let index = quests.find(int::TERRORS_END).unwrap();
+        quests.list[index].sp.a4q2.all_seals_activated = seals;
+        area.st.quests = Some(Box::new(quests));
+        populate(&mut area, level, 9, 0);
+        area.add_spawns(&game, &[spawn(1)], 1);
+        let fell = area.st.units[1].pos;
+        assert!(area.kill_scripted(1, 0));
+        let at = area.st.combat.flights.values().map(|f| combat::cell(f.fixed)).next().unwrap();
+        assert_eq!(at, if to_player { (100, 100) } else { fell }, "level {level}, seals {seals}");
     }
 }
 
 #[test]
-fn simultaneous_kills_reserve_one_location_and_the_leader_cannot_retrigger() {
-    let (mut area, game) = fixture();
-    area.add_spawns(&game, &[spawn(1), spawn(2)], 1);
-    area.st.combat.game_seed = GameStream::new(Seed::from_initial(42));
+fn a_herald_without_a_way_in_waits_for_a_player_to_change_rooms() {
+    let (mut area, mut game) = fixture();
+    populate(&mut area, 2, 9, 0);
+    area.add_spawns(&game, &[spawn(1)], 1);
     assert!(area.kill_scripted(1, 0));
-    let pending = area.st.heralds.pending.unwrap();
-    let seed = area.st.combat.game_seed.words();
-    assert!(area.kill_scripted(2, 0));
-    assert_eq!(area.st.heralds.levels[&2].kills, 2);
-    assert_eq!(area.st.combat.game_seed.words(), seed);
-    assert_eq!(area.st.heralds.pending.unwrap().pos, pending.pos);
-    assert_eq!(area.st.heralds.last_tier, 0);
-    area.free_server_unit(1);
-    deliver(&mut area);
-    area.deliver_herald();
-    assert_eq!(area.st.units.len(), 4);
-    let leader = &area.st.units[3];
-    assert_eq!(leader.pos, pending.pos);
-    assert!(leader.state(HERALD) && leader.state(DESECRATED));
-    assert_eq!(leader.stat(HERALD_TIER), 1);
-    assert_eq!(leader.stat(stat::LEVEL), 84);
-    assert_ne!(area.monster_type_flags(3) & montype::UNIQUE, 0);
-    let guid = leader.guid;
-    assert!(area.kill_scripted(guid, 0));
-    assert_eq!(area.st.heralds.last_tier, 1);
-    assert_eq!(area.st.heralds.levels[&2].kills, 0);
-    assert!(area.st.heralds.pending.is_none());
+    // Its spawner goes away with its room.
+    area.st.combat.flights.clear();
+    wait(&mut area, &mut game, 5);
+    assert_eq!((area.st.combat.flights.len(), area.st.heralds.coming.len()), (0, 1));
+    // The player was next door until now.
+    let next = ai_view::LiveRoom { rect: [0, 80, 80, 80], ..area.st.ai.rooms[&0].clone() };
+    area.st.ai.rooms.insert(1, next);
+    area.st.heralds.rooms.insert(0, 1);
+    wait(&mut area, &mut game, 1);
+    assert_eq!(area.st.combat.flights.len(), 1);
+    wait(&mut area, &mut game, DELAY + 1);
+    assert_eq!(heralds(&area).len(), 1);
+    assert!(area.st.heralds.coming.is_empty());
 }
 
 #[test]
 fn restored_leader_retains_its_name_and_stays_out_of_population_counts() {
-    let (mut area, game) = fixture();
+    let (mut area, mut game) = fixture();
+    populate(&mut area, 2, 9, 0);
     area.add_spawns(&game, &[spawn(1)], 1);
     assert!(area.kill_scripted(1, 0));
-    deliver(&mut area);
+    wait(&mut area, &mut game, DELAY + 1);
     let name = area.st.combat.monskill.name_seed[&2];
     let save = inactive::SaveRules { save_monsters: true, restore: 1 };
     let record = area.save_or_free_monster(2, &save, &mut || 0).unwrap();
@@ -155,7 +221,6 @@ fn restored_leader_retains_its_name_and_stays_out_of_population_counts() {
     let spec = SpawnSpec { x: record.pos.0, y: record.pos.1, ..spawn(record.guid) };
     area.add_spawns_with_restores(&game, &[spec], 1, std::slice::from_ref(&record));
     area.restore_monster(&record, &|_| true);
-    assert_eq!(area.st.heralds.levels[&2].registered, 1);
     let leader = &area.st.units[3];
     assert!(leader.summoner && leader.state(HERALD));
     assert_eq!(leader.stat(stat::MAXHP), record.max_hp);
@@ -189,129 +254,63 @@ fn a_heralds_minion_keeps_its_boost_when_the_room_comes_back() {
 }
 
 #[test]
-fn global_tier_survives_rotation_and_caps_at_five_even_with_living_leaders() {
-    let (mut area, game) = fixture();
+fn the_tier_of_the_game_survives_rotation_and_caps_at_five() {
+    let (mut area, mut game) = fixture();
     for index in 1..=6 {
         let mut active = zone();
         active.expires_at += i64::from(index);
         area.set_terror_zone(Some(&active), 79);
-        area.st.ai.rooms.get_mut(&0).unwrap().level = if index % 2 == 1 { 2 } else { 4 };
+        let level = if index % 2 == 1 { 2 } else { 4 };
+        area.st.ai.rooms.get_mut(&0).unwrap().level = level;
+        populate(&mut area, level, 9, 0);
         let guid = index * 10;
         area.add_spawns(&game, &[spawn(guid)], 1);
         assert!(area.kill_scripted(guid, 0));
-        deliver(&mut area);
-        let leader = area.st.units.last().unwrap();
-        assert_eq!(leader.stat(HERALD_TIER), index.min(5) as i32);
-        assert!(!leader.dead());
+        wait(&mut area, &mut game, DELAY + 1);
+        assert_eq!(heralds(&area).last().unwrap().stat(HERALD_TIER), index.min(5) as i32);
     }
 }
 
 #[test]
-fn inactive_or_blocked_rooms_and_zone_expiry_never_consume_a_tier() {
-    for case in 0..4 {
-        let (mut area, game) = fixture();
+fn a_herald_that_cannot_come_stays_called() {
+    for case in 0..2 {
+        let (mut area, mut game) = fixture();
+        populate(&mut area, 2, 9, 0);
         area.add_spawns(&game, &[spawn(1)], 1);
         assert!(area.kill_scripted(1, 0));
-        assert!(area.st.heralds.pending.is_some());
         match case {
-            0 => area.st.occupied_rooms.clear(),
-            1 => area.st.ai.rooms.get_mut(&0).unwrap().populated = false,
-            2 => area.st.map.rooms[0].cells.fill(u16::MAX),
-            _ => area.set_terror_zone(None, 0),
+            0 => area.set_terror_zone(None, 0),
+            _ => area.st.map.rooms[0].cells.fill(u16::MAX),
         }
-        deliver(&mut area);
-        assert!(area.st.heralds.pending.is_none());
-        assert_eq!(area.st.heralds.last_tier, 0);
-        assert_eq!(area.st.units.len(), 2);
-        assert_eq!(area.st.heralds.levels[&2].kills, u32::from(case != 3));
+        wait(&mut area, &mut game, DELAY + 1);
+        assert!(heralds(&area).is_empty());
+        assert_eq!((area.st.heralds.coming.len(), area.st.heralds.last_tier), (1, 1));
     }
 }
 
 #[test]
-fn quest_actors_contribute_without_being_copied_and_disabled_games_do_not_roll() {
-    for case in 0..6 {
+fn games_and_classes_without_heralds_call_none() {
+    for case in 0..5 {
         let (mut area, game) = fixture();
+        populate(&mut area, 2, 9, 0);
         match case {
             0 => area.st.rules.runtime_profile = crate::RuntimeProfile::legacy_114d(),
-            1 => area.st.rules.difficulty = 1,
-            2 => area.st.rules.expansion = false,
-            3 => area.st.ai.rooms.get_mut(&0).unwrap().level = 7,
-            4 => area.st.rules.class.cannot_herald = true,
+            1 => area.st.rules.expansion = false,
+            2 => area.st.ai.rooms.get_mut(&0).unwrap().level = 7,
+            3 => area.st.rules.class.cannot_herald = true,
             _ => {}
         }
         area.add_spawns(&game, &[spawn(1)], 1);
-        if case == 5 {
-            area.apply_monster_traits(&[MonsterTraits {
-                guid: 1, monster_type: montype::UNIQUE | montype::SUPERUNIQUE, boss_no: Some(5), ..Default::default()
-            }]);
+        if case == 4 {
+            area.st.combat.summon.set_flag(1, uflag::NOTC, true);
         }
-        area.st.combat.game_seed = GameStream::new(Seed::from_initial(123));
         assert!(area.kill_scripted(1, 0));
-        assert!(area.st.heralds.pending.is_none());
-        if case < 4 {
-            assert_eq!(area.st.combat.game_seed.words(), (123, 666));
-        } else {
-            assert_eq!(area.st.heralds.levels[&2].kills, 1);
-        }
+        assert!(area.take_called_heralds().is_empty(), "case {case}");
     }
 }
 
-#[test]
-fn excluded_class_uses_an_ordinary_level_roster_entry() {
-    let (mut area, game) = fixture();
-    let mut substitute = area.st.rules.clone();
-    substitute.class.id = 6;
-    area.st.classes.push(substitute);
-    area.st.rules.class.cannot_herald = true;
-    let field = components::RegionField { class_id: 6, rarity: 1, ..Default::default() };
-    area.set_level_regions([(2, MonsterRegion { fields: vec![field] })]);
-    area.add_spawns(&game, &[spawn(1)], 1);
-    assert!(area.kill_scripted(1, 0));
-    deliver(&mut area);
-    assert_eq!(area.st.units[2].class_id, 6);
-    assert!(area.st.units[2].state(HERALD));
-    assert!(!area.st.combat.monskill.boss_no.contains_key(&2));
-}
-
-#[test]
-fn installed_ordinary_kill_spawns_a_new_unique_on_frame_125() {
-    use crate::{data_source::DataSource, live_handoff::{ClassTables, LiveGame}};
-
-    let Some(paths) = std::env::var_os("D2_SERVER_TEST_DATA_D2R_INSTALL") else { return };
-    for path in std::env::split_paths(&paths) {
-        let mut source = DataSource::open_native_d2r(&path).unwrap();
-        let calendar = Calendar::load(&mut source).unwrap().unwrap();
-        let active = calendar.active(1_764_892_800, "rotw", 2, false).unwrap();
-        let tables = ClassTables::read(&mut source).unwrap();
-        let rules = tables.rules(5, LiveGame { difficulty: 2, expansion: true, multiplayer: true }).unwrap();
-        let (mut area, mut game) = encounter(rules, &active, 66);
-        let (table, rows) = tables.spawn_tables().unwrap();
-        area.set_monstats(table, rows);
-        area.add_spawns(&game, &[spawn(1)], 1);
-        assert_eq!(area.monster_type_flags(1), 0);
-        assert!(area.st.units[1].desecrated());
-        // The next game roll is below the installed full-clear probability.
-        area.st.combat.game_seed = GameStream::new(Seed::from_words(0, 1));
-        assert!(area.kill_scripted(1, 0));
-        assert!(area.st.heralds.pending.is_some());
-        for _ in 1..125 {
-            area.game_loop(&mut game).unwrap();
-        }
-        assert_eq!(area.st.units.len(), 2);
-        assert_eq!(area.st.heralds.last_tier, 0);
-        area.game_loop(&mut game).unwrap();
-        assert_eq!(area.st.units.len(), 3);
-        let leader = &area.st.units[2];
-        assert_ne!(leader.guid, 1);
-        assert_eq!((leader.class_id, leader.room), (5, Some(0)));
-        assert_eq!(leader.stat(HERALD_TIER), 1);
-        assert_eq!(leader.stat(stat::LEVEL), 84);
-        assert_eq!(leader.stat(combat::cstat::DAMAGEPERCENT), active.herald_tiers[0].damage_percent);
-        assert!(leader.state(HERALD) && leader.state(DESECRATED));
-        assert_ne!(area.monster_type_flags(2) & montype::UNIQUE, 0);
-        let output = MonsterOutput { st: &mut area.st };
-        assert_ne!(output.umod_block(2).unwrap().monster_type & montype::UNIQUE, 0);
-    }
+fn moor_herald(tier: usize) -> Coming {
+    Coming { level: 2, class: 5, tier, missile: None }
 }
 
 /// The tables, the calendar's Hell zone with the Moor in it, and an area of ESR's game.
@@ -342,8 +341,7 @@ fn esr_data_a_herald_rolls_its_modifiers_and_leads_followers() {
     let forced: Vec<u8> = tier.umod_boosts.iter().filter(|boost| boost.behavior == 1).map(|boost| boost.unique_mod).collect();
     assert!(!forced.is_empty() && !tier.minions.is_empty());
     area.st.zone_umod = Some(0);
-    let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
-    let leader = area.with_ctx(|ctx| ctx.spawn_herald(pending, 2)).unwrap();
+    let leader = area.with_ctx(|ctx| ctx.spawn_herald(0, 0, (110, 110), moor_herald(2))).unwrap();
     let umods = area.st.combat.summon.umods[&leader].clone();
     assert!((tier.min_unique_mods..=tier.max_unique_mods).contains(&(umods.len() as u32)), "{umods:?}");
     assert!(forced.iter().all(|umod| umods.contains(umod)), "{umods:?}");
@@ -398,8 +396,7 @@ fn esr_data_terror_zones_change_the_modifier_chances() {
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_data_a_first_tier_herald_has_its_pack_around_it() {
     let (mut area, _, active) = esr_encounter();
-    let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
-    let leader = area.with_ctx(|ctx| ctx.spawn_herald(pending, 1)).unwrap();
+    let leader = area.with_ctx(|ctx| ctx.spawn_herald(0, 0, (110, 110), moor_herald(1))).unwrap();
     assert_eq!(area.st.combat.summon.umods[&leader].len(), 4);
     assert_eq!(area.st.combat.summon.minions[&leader].len(), active.herald_tiers[0].minions[0].max as usize);
     let guid = area.st.units[leader as usize].guid;
@@ -413,8 +410,7 @@ fn esr_data_a_first_tier_herald_has_its_pack_around_it() {
 fn esr_data_the_pack_of_a_herald_follows_its_groups() {
     let (mut area, _, _) = esr_encounter();
     let tables = area.st.population_tables.clone().unwrap();
-    let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
-    let leader = area.with_ctx(|ctx| ctx.spawn_herald(pending, 1)).unwrap();
+    let leader = area.with_ctx(|ctx| ctx.spawn_herald(0, 0, (110, 110), moor_herald(1))).unwrap();
     let group = |class, always_include, min, max| HeraldMinions { monster_id: Some(class), always_include, chance: 1, min, max, ..Default::default() };
     let mut pack = |minion_behavior, number, minions: &[HeraldMinions]| {
         let tier = HeraldTier { minion_behavior, min_minions: number, max_minions: number, minions: minions.to_vec(), ..Default::default() };
@@ -436,8 +432,7 @@ fn esr_data_the_pack_of_a_herald_follows_its_groups() {
 #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
 fn esr_data_a_herald_has_two_different_auras() {
     let (mut area, _, _) = esr_encounter();
-    let pending = Pending { start: 0, room: 0, level: 2, pos: (110, 110), class: 5, killer: 0 };
-    let leader = area.with_ctx(|ctx| ctx.spawn_herald(pending, 2)).unwrap();
+    let leader = area.with_ctx(|ctx| ctx.spawn_herald(0, 0, (110, 110), moor_herald(2))).unwrap();
     area.with_ctx(|ctx| {
         for seed in 1..200 {
             let (first, _) = ctx.affix_aura(leader, 90, seed, -1).unwrap();

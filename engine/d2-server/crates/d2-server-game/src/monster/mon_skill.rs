@@ -911,7 +911,7 @@ impl Ctx<'_> {
     }
 
     /// Start 61 resurrects the monster and clears its target flags. In ESR it can be hit while it rises.
-    fn self_resurrect_start(&mut self, unit: UnitId) -> bool {
+    pub(super) fn self_resurrect_start(&mut self, unit: UnitId) -> bool {
         if self.u(unit).kind != UNIT_MONSTER {
             return false;
         }
@@ -1818,9 +1818,10 @@ impl Ctx<'_> {
         true
     }
 
-    /// Effect 85 adjusts the secondary missile by class chain position before firing.
-    fn fire_upgraded_missile(&mut self, unit: UnitId, skill: i32, level: i32) -> bool {
+    /// Effect 85 adjusts the secondary missile by class chain position before firing. Newcomers see all but one (exe 0x14057d400).
+    pub(super) fn fire_upgraded_missile(&mut self, unit: UnitId, skill: i32, level: i32) -> bool {
         let base = self.skill_row(skill).srvmissile[1];
+        const SANCTUARY_CENTER: i32 = 81;
         if base < 0 || base >= self.missile_count() {
             return false;
         }
@@ -1831,7 +1832,9 @@ impl Ctx<'_> {
         if missile >= self.missile_count() {
             return false;
         }
-        self.mon_creating_a_missile(unit, missile, skill, level);
+        if let Some(guid) = self.mon_creating_a_missile(unit, missile, skill, level).filter(|_| missile != SANCTUARY_CENTER) {
+            self.show_later(guid);
+        }
         true
     }
 

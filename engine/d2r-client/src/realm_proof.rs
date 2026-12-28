@@ -42,12 +42,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bnet_crypt_vm::{PreparedLogin, Vm};
-use d2_gs::d2gs::{GameLogon, Session};
+use d2_gs::d2gs::{GameLogon, Session, Upload};
 use d2_gs::d2r::{
     CAP_MOD_PROTOCOL, CAP_REALM_PROOF, ClientModEntry, ModHandshake, ModManifest,
     ModNegotiationError, PROFILE_LEN, Profile, ProofChallenge, ProofNegotiationError,
     ProofPresentation, ProofResult, ProofStatus, REALM_PROOF_ALPN, SESSION_EXPIRED_MESSAGE,
-    negotiate_client_profile_and_proof,
+    ProofAndModsError, negotiate_client_profile_and_proof, negotiate_client_proof_kept,
 };
 use d2_mod::ModChannelMap;
 use d2_realm_tls::{
@@ -1152,12 +1152,7 @@ pub fn connect_tls_proof(
 ) -> Result<AuthenticatedProofStream, ProofNegotiationError> {
     let tls_name = config.resolve_server_name(address);
     let effective_timeout = timeout.max(config.handshake_timeout);
-    let ready = prepared_login().ok_or_else(|| {
-        ProofNegotiationError::Io(io::Error::new(
-            ErrorKind::PermissionDenied,
-            "realm proof requires the startup Battle.net login check to run first",
-        ))
-    })?;
+    let ready = prepared_login().ok_or_else(no_login)?;
     connect_tls_proof_with_custom_presentation(
         address,
         &tls_name,
@@ -1190,33 +1185,7 @@ pub fn connect_tls_proof_with_custom_presentation(
     }
     wire_profile.validate()?;
 
-    let mut sock = TcpStream::connect_timeout(&address, timeout)?;
-    let _ = sock.set_nodelay(true);
-    let _ = sock.set_read_timeout(Some(timeout));
-    let _ = sock.set_write_timeout(Some(timeout));
-
-    let sname = server_name(tls_server_name)
-        .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?;
-    let mut conn = ClientConnection::new(tls_client_config, sname)
-        .map_err(|e| io::Error::other(format!("TLS 1.3 client init failed: {e}")))?;
-
-    let deadline = Instant::now() + timeout;
-    while conn.is_handshaking() {
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(ErrorKind::TimedOut, "TLS 1.3 handshake timed out").into());
-        }
-        let (rd, wr) = conn.complete_io(&mut sock)?;
-        if rd == 0 && wr == 0 && conn.is_handshaking() {
-            return Err(io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "server closed during TLS 1.3 handshake",
-            )
-            .into());
-        }
-    }
-
-    let channel_binding = export_client_channel_binding(&conn)?;
-    let mut stream = StreamOwned::new(conn, sock);
+    let (mut stream, channel_binding) = open_tls(address, tls_server_name, tls_client_config, timeout)?;
     let mut built_presentation: Option<ProofPresentation> = None;
     let challenge = negotiate_client_profile_and_proof(&mut stream, wire_profile, |ch| {
         let pres = build_presentation(ch, &channel_binding)?;
@@ -1234,6 +1203,122 @@ pub fn connect_tls_proof_with_custom_presentation(
         presentation,
         wire_profile,
     })
+}
+
+/// A TLS 1.3 line to the game server and its channel binding.
+fn open_tls(
+    address: SocketAddr,
+    tls_server_name: &str,
+    tls_client_config: Arc<ClientConfig>,
+    timeout: Duration,
+) -> io::Result<(StreamOwned<ClientConnection, TcpStream>, [u8; 32])> {
+    let mut sock = TcpStream::connect_timeout(&address, timeout)?;
+    let _ = sock.set_nodelay(true);
+    let _ = sock.set_read_timeout(Some(timeout));
+    let _ = sock.set_write_timeout(Some(timeout));
+
+    let sname = server_name(tls_server_name)
+        .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?;
+    let mut conn = ClientConnection::new(tls_client_config, sname)
+        .map_err(|e| io::Error::other(format!("TLS 1.3 client init failed: {e}")))?;
+
+    let deadline = Instant::now() + timeout;
+    while conn.is_handshaking() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(ErrorKind::TimedOut, "TLS 1.3 handshake timed out"));
+        }
+        let (rd, wr) = conn.complete_io(&mut sock)?;
+        if rd == 0 && wr == 0 && conn.is_handshaking() {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "server closed during TLS 1.3 handshake",
+            ));
+        }
+    }
+
+    let channel_binding = export_client_channel_binding(&conn)?;
+    Ok((StreamOwned::new(conn, sock), channel_binding))
+}
+
+/// The near end of a TLS line; a thread carries the bytes until either end closes.
+fn carry(stream: StreamOwned<ClientConnection, TcpStream>) -> io::Result<TcpStream> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let near = TcpStream::connect(listener.local_addr()?)?;
+    let mine = near.local_addr()?;
+    // Another program of this PC may have been faster.
+    let far = loop {
+        let (far, from) = listener.accept()?;
+        if from == mine {
+            break far;
+        }
+    };
+    near.set_nodelay(true)?;
+    far.set_nodelay(true)?;
+    let (tls, remote) = stream.into_parts();
+    thread::Builder::new().name("d2r-realm-proof-tunnel".into()).spawn(move || pump_client_tls_bridge(tls, remote, far))?;
+    Ok(near)
+}
+
+/// Joins over TLS so that the player can return to the game over a new line. The first line proves the login, the later
+/// ones the secret that was agreed on there.
+fn join_returning(
+    address: SocketAddr,
+    config: &RealmProofClientConfig,
+    logon: &GameLogon<'_>,
+    upload: Upload<'_>,
+    timeout: Duration,
+    wire: Profile,
+    installed_mods: &[ClientModEntry],
+    build_presentation: impl FnOnce(&ProofChallenge, &[u8; 32]) -> Result<ProofPresentation, ProofNegotiationError>,
+) -> Result<Session, ModNegotiationError> {
+    use d2_gs::resume::{DIAL, client_stream_over, come_back};
+    use d2_transport::resume::{Dial, DialError};
+
+    let (name, tls) = (config.resolve_server_name(address), Arc::clone(&config.tls_client_config));
+    let timeout = timeout.max(config.handshake_timeout);
+    let (mut line, binding) = open_tls(address, &name, Arc::clone(&tls), timeout)?;
+    let proof = |challenge: &_| build_presentation(challenge, &binding);
+    let (outcome, secret) = negotiate_client_proof_kept(&mut line, wire, installed_mods, proof).map_err(|error| match error {
+        ProofAndModsError::Proof(error) => ModNegotiationError::Io(proof_negotiation_error_to_io(error)),
+        ProofAndModsError::Mods(error) => error,
+    })?;
+    let dial: Dial = Arc::new(move |received| {
+        let (mut line, binding) = open_tls(address, &name, Arc::clone(&tls), DIAL).map_err(DialError::Retry)?;
+        let theirs = come_back(&mut line, &secret, wire, &binding, received)?;
+        Ok((carry(line).map_err(DialError::Retry)?.into(), theirs))
+    });
+    let stream = client_stream_over(carry(line)?, dial)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    Ok(Session::enter(stream, logon, upload, outcome.base_profile, outcome.manifest_accepted)?)
+}
+
+/// [`join_returning`] with the login prepared at the start, or `None` when a session of `wire` ends with its line.
+fn join_prepared(
+    address: SocketAddr,
+    config: &RealmProofClientConfig,
+    logon: &GameLogon<'_>,
+    upload: Upload<'_>,
+    timeout: Duration,
+    wire: Profile,
+    installed_mods: &[ClientModEntry],
+) -> Option<Result<Session, ModNegotiationError>> {
+    if !wire.keepable() {
+        return None;
+    }
+    let Some(ready) = prepared_login() else {
+        return Some(Err(proof_negotiation_error_to_io(no_login()).into()));
+    };
+    Some(join_returning(address, config, logon, upload, timeout, wire, installed_mods, |challenge, binding| {
+        quic::prepared_presentation(ready, challenge, binding)
+    }))
+}
+
+fn no_login() -> ProofNegotiationError {
+    ProofNegotiationError::Io(io::Error::new(
+        ErrorKind::PermissionDenied,
+        "realm proof requires the startup Battle.net login check to run first",
+    ))
 }
 
 /// Spawn a single-use localhost loopback bridge connecting a local [`d2_gs::d2gs::Session`]
@@ -1563,6 +1648,9 @@ pub fn connect_realm_d2r_with_mods(
         return Session::connect_realm_d2r_with_mods(address, logon, timeout, profile, installed_mods);
     };
     let wire_profile = cfg.resolve_wire_profile(Some(profile))?;
+    if let Some(joined) = join_prepared(address, cfg, logon, Upload::None, timeout, wire_profile, installed_mods) {
+        return joined;
+    }
     let auth = connect_tls_proof(address, cfg, wire_profile, timeout)
         .map_err(proof_negotiation_error_to_io)?;
     let bridge_addr = spawn_local_bridge(auth, Some(profile))?;
@@ -1591,6 +1679,9 @@ pub fn connect_open_d2r_with_mods(
         );
     };
     let wire_profile = cfg.resolve_wire_profile(Some(profile))?;
+    if let Some(joined) = join_prepared(address, cfg, logon, Upload::Character(save), timeout, wire_profile, installed_mods) {
+        return joined;
+    }
     let auth = connect_tls_proof(address, cfg, wire_profile, timeout)
         .map_err(proof_negotiation_error_to_io)?;
     let bridge_addr = spawn_local_bridge(auth, Some(profile))?;
@@ -1617,6 +1708,9 @@ pub fn connect_realm_stash_d2r_with_mods(
         );
     };
     let wire_profile = cfg.resolve_wire_profile(Some(profile))?;
+    if let Some(joined) = join_prepared(address, cfg, logon, Upload::None, timeout, wire_profile, installed_mods) {
+        return joined;
+    }
     let auth = connect_tls_proof(address, cfg, wire_profile, timeout)
         .map_err(proof_negotiation_error_to_io)?;
     let bridge_addr = spawn_local_bridge(auth, Some(profile))?;
@@ -1650,6 +1744,9 @@ pub fn connect_open_stash_d2r_with_mods(
         );
     };
     let wire_profile = cfg.resolve_wire_profile(Some(profile))?;
+    if let Some(joined) = join_prepared(address, cfg, logon, Upload::Paired { save, stash, generation }, timeout, wire_profile, installed_mods) {
+        return joined;
+    }
     let auth = connect_tls_proof(address, cfg, wire_profile, timeout)
         .map_err(proof_negotiation_error_to_io)?;
     let bridge_addr = spawn_local_bridge(auth, Some(profile))?;

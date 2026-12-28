@@ -2393,6 +2393,7 @@ impl AiHost for AiView<'_, '_> {
         let Some(r) = self.skill_txt_row(skill) else { return 0 };
         match field {
             SkillField::Flags0 => (r.flags & 0xFF) as i32,
+            SkillField::Flags3 => (r.flags >> 24 & 0xFF) as i32,
             SkillField::CharClass => r.charclass,
             SkillField::SrvMissile0 => r.srvmissile[0],
             SkillField::AuraStat0 => r.aurastat0,
@@ -2438,17 +2439,11 @@ impl AiHost for AiView<'_, '_> {
         let Some(u) = self.live(unit) else { return 0 };
         let st = self.st();
         let mut flags = raw_unit_flags(st, u);
-        if st.is_arrival_protected(st.attack_target_owner(u)) {
-            flags &= !UNITFLAG_CANBEATTACKED;
-        }
         flags
     }
     fn set_unit_flags(&mut self, unit: UnitId, mut flags: u32) {
         let Some(u) = self.live(unit) else { return };
         let st = &mut *self.ctx.st;
-        if st.is_arrival_protected(st.attack_target_owner(u)) && (flags & UNITFLAG_CANBEATTACKED) == 0 {
-            flags |= raw_unit_flags(st, u) & UNITFLAG_CANBEATTACKED;
-        }
         store_unit_flags(st, u, flags);
     }
     // Pet movement uses only the teleport bit. Relocation already marks the monster,
@@ -2667,6 +2662,9 @@ impl AiHost for AiView<'_, '_> {
     fn pets(&self, owner: UnitId) -> Vec<UnitId> {
         self.live(owner).map_or_else(Vec::new, |o| AiHost::pets(&*self.ctx, o).into_iter().map(ai_id).collect())
     }
+    fn party(&self, player: UnitId) -> Vec<UnitId> {
+        self.live(player).map_or_else(Vec::new, |p| AiHost::party(&*self.ctx, p).into_iter().map(ai_id).collect())
+    }
     fn player_pet_type(&self, owner: UnitId, guid: u32) -> Option<i32> {
         self.live(owner).and_then(|o| AiHost::player_pet_type(&*self.ctx, o, guid))
     }
@@ -2832,9 +2830,6 @@ fn raw_unit_flags(st: &State, unit: UnitId) -> u32 {
 
 /// Check attackability after applying AI edits to derived flags.
 pub(super) fn can_be_attacked(st: &State, unit: UnitId) -> bool {
-    if st.is_arrival_protected(st.attack_target_owner(unit)) {
-        return false;
-    }
     raw_unit_flags(st, unit) & UNITFLAG_CANBEATTACKED != 0
 }
 

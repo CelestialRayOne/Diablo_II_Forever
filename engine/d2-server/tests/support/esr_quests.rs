@@ -4,6 +4,13 @@
 use super::play::{Player, veteran_with};
 use super::*;
 
+#[path = "esr_hirelings.rs"]
+mod hirelings;
+#[path = "esr_ubers.rs"]
+mod ubers;
+#[path = "esr_zones.rs"]
+mod zones;
+
 const COMPLETED: i64 = 1;
 const MONSTER: u32 = 1;
 const OBJECT: u32 = 2;
@@ -34,6 +41,11 @@ impl Player {
             let number = |at: usize| line[at].parse().unwrap();
             Unit { kind: number(0), class: line[1].clone(), guid: number(2), at: (number(3) as u16, number(4) as u16), mode: number(5) }
         }).collect()
+    }
+
+    /// How many of the unique item `name` lie on the ground of this level. Ordinary loot can hold others of its code.
+    fn uniques(&mut self, name: &str) -> usize {
+        self.lines("units").iter().filter(|line| line[0] == "4" && line[6..].join(" ") == name).count()
     }
 
     fn level(&mut self) -> i64 {
@@ -212,13 +224,30 @@ impl Player {
         self.wait(700);
     }
 
+    /// Stands within reach of the object `class`. The place next to it can be taken, and the free one be far away.
+    #[track_caller]
+    fn stand_at(&mut self, class: u32) -> Unit {
+        let object = self.find(OBJECT, class);
+        for (x, y) in [(2, 2), (4, 0), (0, 4), (-4, 0), (0, -4), (6, 6), (-6, 6), (6, -6), (-6, -6)] {
+            let at = self.at();
+            if at.0.abs_diff(object.at.0).max(at.1.abs_diff(object.at.1)) <= 8 {
+                return object;
+            }
+            self.go((object.at.0.wrapping_add_signed(x), object.at.1.wrapping_add_signed(y)));
+        }
+        panic!("no place at {object:?}, player at {:?}", self.at());
+    }
+
     /// Uses the object `class` of this level.
     #[track_caller]
     fn operate(&mut self, class: u32) -> Unit {
         let object = self.find(OBJECT, class);
-        // A hit stops the hand, so a disturbed player tries again.
-        for _ in 0..4 {
+        // A hit stops the hand, so a disturbed player tries again. Some stand at a wall and open to one side only.
+        for (x, y) in [(0, 0), (0, 0), (3, -3), (-3, 3), (-3, -3), (4, 0), (0, 4), (-4, 0), (0, -4)] {
             self.slay_all_near();
+            if (x, y) != (0, 0) {
+                self.go((object.at.0.wrapping_add_signed(x), object.at.1.wrapping_add_signed(y)));
+            }
             self.interact(&object);
             let mode = self.units().into_iter().find(|unit| unit.guid == object.guid && unit.kind == OBJECT).map(|unit| unit.mode);
             eprintln!("ESR DATA object {class} at {:?} went from mode {} to {mode:?}, player at {:?}", object.at, object.mode, self.at());
@@ -233,9 +262,26 @@ impl Player {
     #[track_caller]
     fn slay(&mut self, class: u32) -> Unit {
         let monster = self.find(MONSTER, class);
+        self.has_level(&monster);
         self.debug(json!({"op": "kill", "guid": monster.guid}));
         self.wait(1500);
         monster
+    }
+
+    /// A boss has the level of its own row for this difficulty, not that of the area.
+    #[track_caller]
+    fn has_level(&mut self, monster: &Unit) {
+        let level = self.debug(json!({"op": "monster", "guid": monster.guid}))["level"].as_i64().unwrap();
+        let area = self.level();
+        eprintln!("ESR DATA monster {} in level {area} has level {level}", monster.class);
+        let table = super::play::read_table("monstats.txt");
+        let row = table.iter().find(|row| row["*hcIdx"] == monster.class).unwrap();
+        if row["boss"] == "1" {
+            // One placed as a super unique has three levels more, as every unique monster.
+            let unique = super::play::read_table("superuniques.txt").iter().any(|unique| unique["Class"] == row["Id"]);
+            let own: i64 = row[["Level", "Level(N)", "Level(H)"][self.difficulty]].parse().unwrap();
+            assert!(level == own || unique && level == own + 3, "{} has level {level}, not {own}", row["Id"]);
+        }
     }
 
     /// Kills every monster `class` of the level: a boss shares it with its lesser kin.
@@ -321,9 +367,9 @@ impl Player {
     /// Lifts a carried item with the mouse.
     fn lift(&mut self, code: &str) -> u32 {
         let item_id = self.carried(code);
-        // Picked up with empty hands, a weapon or an amulet is worn at once.
+        // Picked up with empty hands, a weapon, a cap or an amulet is worn at once.
         if self.lines("items").iter().any(|line| line[0] == item_id.to_string() && line[2] == "1") {
-            let body_loc = if code == "vip" { 2 } else { 4 };
+            let body_loc = match code { "vip" => 2, "cap" => 1, _ => 4 };
             self.wire.send(ClientMessage::PickupBodyItem(c2s::PickupBodyItem { body_loc }));
         } else {
             self.wire.send(ClientMessage::PickupBufferItem(c2s::PickupBufferItem { item_id }));
@@ -423,35 +469,69 @@ impl Player {
     }
 }
 
+const DIFFICULTIES: [&str; 3] = ["normal", "nightmare", "hell"];
+
 /// A level 99 Sorceress in `difficulty` whose first `words` quests of it are done.
 pub(super) fn hero(difficulty: &str, words: usize) -> Player {
-    let at = ["normal", "nightmare", "hell"].iter().position(|name| *name == difficulty).unwrap();
-    // The first kill sets the level that the experience allows.
-    let table = super::play::read_table("experience.txt");
-    let experience: u64 = table.iter().find(|row| row["Level"] == "98").unwrap()["Sorceress"].parse().unwrap();
-    let mut player = veteran_with(SORCERESS, difficulty, |save| {
-        let stats = &mut save.stats.stats;
-        let mut own = stats[0].clone();
-        (own.id, own.value) = (13, Some(experience as _));
-        stats.retain(|stat| stat.id != 13);
-        stats.push(own);
-        stats.sort_by_key(|stat| stat.id);
-        save.head.header.progression = 5 * at as u8;
-        for (index, record) in save.head.quests.records.iter_mut().enumerate() {
-            record.words.fill(0);
-            let done = if index < at { 41 } else if index == at { words } else { 0 };
-            record.words[..done].fill(COMPLETED as u16);
+    let mut player = hero_of(SORCERESS, difficulty, words);
+    if player.difficulty > 0 {
+        // The monsters of Nightmare and Hell kill a player who only stands there: take most of the damage away.
+        let guard = [(34, 30_000), (35, 30_000), (36, 50), (37, 75), (39, 300), (41, 300), (43, 300), (45, 300), (110, 100)];
+        for (stat, value) in guard {
+            player.debug(json!({"op": "stat", "stat": stat, "set": value}));
         }
-    });
+    }
+    player
+}
+
+fn hero_of(class: usize, difficulty: &str, words: usize) -> Player {
+    let mut player = veteran_with(class, difficulty, |save| finish_quests(save, class, difficulty, words));
+    player.difficulty = DIFFICULTIES.iter().position(|name| *name == difficulty).unwrap();
     player.wait(500);
     player
 }
 
-#[test]
-#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
-fn esr_quests_act_1() {
+fn finish_quests(save: &mut D2rSave, class: usize, difficulty: &str, words: usize) {
+    let at = DIFFICULTIES.iter().position(|name| *name == difficulty).unwrap();
+    // The first kill sets the level that the experience allows.
+    let table = super::play::read_table("experience.txt");
+    let experience: u64 = table.iter().find(|row| row["Level"] == "98").unwrap()[CLASSES[class]].parse().unwrap();
+    let stats = &mut save.stats.stats;
+    let mut own = stats[0].clone();
+    (own.id, own.value) = (13, Some(experience as _));
+    stats.retain(|stat| stat.id != 13);
+    stats.push(own);
+    stats.sort_by_key(|stat| stat.id);
+    save.head.header.progression = 5 * at as u8;
+    for (index, record) in save.head.quests.records.iter_mut().enumerate() {
+        record.words.fill(0);
+        let done = if index < at { 41 } else if index == at { words } else { 0 };
+        record.words[..done].fill(COMPLETED as u16);
+    }
+}
+
+macro_rules! acts {
+    ($($test:ident $act:ident $difficulty:literal),*) => {$(
+        #[test]
+        #[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+        fn $test() {
+            $act($difficulty);
+        }
+    )*};
+}
+
+acts!(
+    esr_quests_act_1 act_1 "normal", esr_quests_act_2 act_2 "normal", esr_quests_act_3 act_3 "normal",
+    esr_quests_act_4 act_4 "normal", esr_quests_act_5 act_5 "normal",
+    esr_nightmare_quests_act_1 act_1 "nightmare", esr_nightmare_quests_act_2 act_2 "nightmare", esr_nightmare_quests_act_3 act_3 "nightmare",
+    esr_nightmare_quests_act_4 act_4 "nightmare", esr_nightmare_quests_act_5 act_5 "nightmare",
+    esr_hell_quests_act_1 act_1 "hell", esr_hell_quests_act_2 act_2 "hell", esr_hell_quests_act_3 act_3 "hell",
+    esr_hell_quests_act_4 act_4 "hell", esr_hell_quests_act_5 act_5 "hell"
+);
+
+fn act_1(difficulty: &str) {
     let [akara, kashya, charsi, cain, warriv] = [0x94, 0x96, 0x9a, 0x109, 0x9b];
-    let mut player = hero("normal", 0);
+    let mut player = hero(difficulty, 0);
     let player = &mut player;
     for npc in [warriv, akara, kashya, charsi] {
         player.talk(npc);
@@ -543,11 +623,9 @@ fn esr_quests_act_1() {
     player.travel(warriv, 40);
 }
 
-#[test]
-#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
-fn esr_quests_act_2() {
+fn act_2(difficulty: &str) {
     let [atma, drognan, jerhyn, meshif, cain, tyrael] = [0xb0, 0xb1, 0xc9, 0xd2, 0xf4, 0xfb];
-    let mut player = hero("normal", 8);
+    let mut player = hero(difficulty, 8);
     let player = &mut player;
     player.warp(40);
     player.talk(jerhyn);
@@ -626,11 +704,9 @@ fn esr_quests_act_2() {
     player.travel(meshif, 75);
 }
 
-#[test]
-#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
-fn esr_quests_act_3() {
+fn act_3(difficulty: &str) {
     let [hratli, ormus, asheara, alkor, meshif, cain] = [0xfd, 0xff, 0xfc, 0xfe, 0x108, 0xf5];
-    let mut player = hero("normal", 16);
+    let mut player = hero(difficulty, 16);
     let player = &mut player;
     player.warp(75);
     for npc in [hratli, ormus, asheara, alkor, cain] {
@@ -728,11 +804,9 @@ fn esr_quests_act_3() {
     player.completed(22, "The Guardian");
 }
 
-#[test]
-#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
-fn esr_quests_act_4() {
+fn act_4(difficulty: &str) {
     let [tyrael, spirit, cain, halbu] = [0x16f, 0x196, 0xf6, 0x101];
-    let mut player = hero("normal", 24);
+    let mut player = hero(difficulty, 24);
     let player = &mut player;
     player.warp(103);
     for npc in [tyrael, halbu] {
@@ -758,13 +832,21 @@ fn esr_quests_act_4() {
     let forge = player.find(OBJECT, 376);
     player.interact(&forge);
     player.wait(2000);
-    for _ in 0..4 {
+    // Three strikes count. A hit stops the hand.
+    for _ in 0..12 {
+        player.slay_all_near();
         player.interact(&forge);
         player.wait(1500);
+        if player.quest(27) & 0x2000 != 0 {
+            break;
+        }
     }
-    player.wait(4000);
-    let runes = player.units().iter().filter(|unit| unit.kind == ITEM && unit.class.starts_with('r')).count();
-    assert!(runes > 0, "the forge gives a rune");
+    player.wait(6000);
+    // One of eleven runes, which each difficulty moves up.
+    let runes: Vec<i32> = player.units().iter().filter(|unit| unit.kind == ITEM && unit.at.0.abs_diff(forge.at.0) < 12 && unit.at.1.abs_diff(forge.at.1) < 12)
+        .filter_map(|unit| unit.class.strip_prefix('r')?.parse().ok()).collect();
+    let range = [1..=11, 12..=22, 15..=25][player.difficulty].clone();
+    assert!(runes.iter().any(|rune| range.contains(rune)), "the forge gives a rune: {runes:?}");
     assert!(player.holds("mss").is_none());
     player.talk_in(103, cain);
     player.completed(27, "Hell's Forge");
@@ -787,11 +869,9 @@ fn esr_quests_act_4() {
     player.travel(tyrael, 109);
 }
 
-#[test]
-#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
-fn esr_quests_act_5() {
+fn act_5(difficulty: &str) {
     let [larzuk, anya, malah, qual_kehk, cain] = [0x1ff, 0x200, 0x201, 0x203, 0x208];
-    let mut player = hero("normal", 34);
+    let mut player = hero(difficulty, 34);
     let player = &mut player;
     player.warp(109);
     for npc in [cain, malah, larzuk, qual_kehk] {
@@ -821,12 +901,12 @@ fn esr_quests_act_5() {
     for level in 112..=114 {
         player.warp(level);
     }
-    let frozen = player.find(OBJECT, 558);
-    player.hear(&frozen);
+    let frozen = player.stand_at(558);
+    assert!(!player.hear(&frozen).is_empty(), "Anya asks for help");
     player.talk_in(109, malah);
     player.carried("ice");
     player.warp(114);
-    let frozen = player.find(OBJECT, 558);
+    let frozen = player.stand_at(558);
     player.interact(&frozen);
     player.wait(8000);
     player.talk_in(109, malah);
@@ -858,11 +938,11 @@ fn esr_quests_act_5() {
     let door = player.find(OBJECT, 547);
     player.enter(&door, 128);
 
-    destroy_baal(player);
+    destroy_baal(player, difficulty);
 }
 
-/// Eve of Destruction and the next difficulty.
-fn destroy_baal(player: &mut Player) {
+/// Eve of Destruction and the next difficulty, which Hell does not have.
+fn destroy_baal(player: &mut Player, difficulty: &str) {
     player.warp(131);
     player.find(MONSTER, 543);
     for _ in 0..90 {
@@ -892,15 +972,19 @@ fn destroy_baal(player: &mut Player) {
     let tables = NativeTables::read(&mut source).unwrap();
     let saved = player.wire.leave();
     let save = D2rSave::parse_extended(&saved, tables.save_tables()).unwrap();
-    assert_eq!(save.head.header.progression, 5, "Nightmare is open");
+    let at = DIFFICULTIES.iter().position(|name| *name == difficulty).unwrap();
+    assert_eq!(usize::from(save.head.header.progression), 5 * (at + 1), "the title of {difficulty}");
+    let words = |index: usize| save.head.quests.records[index].words[40] & COMPLETED as u16;
+    assert_eq!([0, 1, 2].map(words), [1, u16::from(at > 0), u16::from(at > 1)], "only this difficulty is done");
+    let Some(next) = DIFFICULTIES.get(at + 1) else { return };
 
     // The next difficulty.
-    let (control, address) = Control::spawn_game(&required("D2_SERVER_TEST_DATA_D2R"), &mods, "nightmare");
+    let (control, address) = Control::spawn_game(&required("D2_SERVER_TEST_DATA_D2R"), &mods, next);
     let mut wire = Wire::connect(address);
     let owner = wire.join(player.name, SORCERESS as u8, &saved, false);
     (player.control, player.wire, player.owner) = (control, wire, owner);
     player.wait(500);
-    assert_eq!((player.level(), player.quest(1)), (1, 0), "Nightmare begins in the first town");
+    assert_eq!((player.level(), player.quest(1)), (1, 0), "{next} begins in the first town");
     player.talk(0x94);
     assert_ne!(player.quest(1), 0, "Akara asks again");
 }
@@ -977,15 +1061,25 @@ impl Player {
 
 /// A Hell hero of Act V with a Cube.
 fn champion() -> Player {
-    let mut player = hero("hell", 41);
-    // The monsters of the hardest maps kill a player who only stands there: take most of the damage away.
-    let guard = [(34, 30_000), (35, 30_000), (36, 50), (37, 75), (39, 300), (41, 300), (43, 300), (45, 300), (110, 100)];
-    for (stat, value) in guard {
-        player.debug(json!({"op": "stat", "stat": stat, "set": value}));
-    }
+    champion_of(SORCERESS)
+}
+
+fn champion_of(class: usize) -> Player {
+    let mut player = hero_of(class, "hell", 41);
+    player.guard();
     player.warp(109);
     player.receive("box");
     player
+}
+
+impl Player {
+    /// The monsters of the hardest maps kill a player who only stands there: takes most of the damage away.
+    fn guard(&mut self) {
+        let guard = [(34, 30_000), (35, 30_000), (36, 50), (37, 75), (39, 300), (41, 300), (43, 300), (45, 300), (110, 100)];
+        for (stat, value) in guard {
+            self.debug(json!({"op": "stat", "stat": stat, "set": value}));
+        }
+    }
 }
 
 /// Opens each of these maps, clears it to its last level and compares the levels with the exits of `levels.txt`.
@@ -1067,8 +1161,7 @@ fn esr_uber_bosses() {
     player.wait(2000);
     let drops: Vec<Unit> = player.units().into_iter().filter(|unit| unit.kind == ITEM).collect();
     eprintln!("ESR DATA the last drops {drops:?}");
-    let torches = drops.iter().filter(|unit| unit.class == "cm2" && unit.mode == 7).count();
-    assert_eq!(torches, 1, "one Hellfire Torch");
+    assert_eq!(player.uniques("Hellfire Torch"), 1, "one Hellfire Torch");
     assert!(drops.iter().any(|unit| unit.class == "std"), "the Standard of Heroes");
     eprintln!("ESR PASS uber bosses");
 }
@@ -1090,4 +1183,22 @@ fn esr_added_levels() {
     player.enter(&portal, 39);
     player.explore(&mut BTreeSet::from([39]), &mut out);
     eprintln!("ESR PASS added levels");
+}
+
+/// A waypoint opens for the difficulty it was found in.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_waypoints_belong_to_their_difficulty() {
+    let mut player = hero("hell", 0);
+    let player = &mut player;
+    player.warp(3);
+    let waypoint = player.find(OBJECT, 119);
+    player.interact(&waypoint);
+    player.wait(500);
+    let saved = player.wire.leave();
+    let mut source = DataRoot::native_d2r(&required("D2_SERVER_TEST_DATA_D2R")).with_data_profile(PROFILE).unwrap().open(true).unwrap();
+    let save = D2rSave::parse_extended(&saved, NativeTables::read(&mut source).unwrap().save_tables()).unwrap();
+    // The second waypoint of the first act.
+    let open: Vec<bool> = save.head.waypoints.records.iter().map(|record| record.history[1] & 2 != 0).collect();
+    assert_eq!(open, [false, false, true]);
 }

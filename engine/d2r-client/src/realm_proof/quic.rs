@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use d2_bnet::session::{BncsSession, Config, DEFAULT_BNCS_PORT, McpSession};
 use super::RealmProofProfileMode;
-use d2_gs::d2gs::{GameLogon, Session};
+use d2_gs::d2gs::{GameLogon, Session, Upload};
 use d2_gs::d2r::{ClientModEntry, ModNegotiationError, Profile, ProofChallenge, ProofNegotiationError, ProofPresentation};
 use d2_transport::udp::parse_host_port;
 use d2_transport::{ServerTrust, TransportPolicy, parse_fingerprint_hex};
@@ -1026,6 +1026,48 @@ fn stage_a_ticket_refusal(error: ModNegotiationError) -> ModNegotiationError {
 #[cfg(any(feature = "quic", test))]
 pub type BuildPresentation<'a> = &'a mut dyn FnMut(&ProofChallenge, &[u8; 32]) -> Result<ProofPresentation, ProofNegotiationError>;
 
+/// Makes the dial that leads a player back to the session of the secret.
+#[cfg(any(feature = "quic", test))]
+type WayBack = Box<dyn FnOnce(d2_gs::resume::Secret) -> d2_transport::resume::Dial>;
+
+/// The way back to the node of `target`, which was reached at `peer`. The secret of the session is all it takes: the
+/// ticket served its one join, and the login was proven on the line on which the secret was agreed.
+#[cfg(feature = "quic")]
+fn way_back(target: &QuicTarget, peer: Option<SocketAddr>, wire: Profile) -> WayBack {
+    use d2_gs::resume::{DIAL, come_back};
+    use d2_transport::resume::DialError;
+
+    let mut target = target.clone();
+    target.ticket = None;
+    target.reach = d2_transport::JoinReach::Direct;
+    if let Some(peer) = peer {
+        target.candidates = prioritize_candidates(&target.candidates, peer);
+    }
+    Box::new(move |secret| {
+        Arc::new(move |received| {
+            let mut target = target.clone();
+            if !target.endpoint.is_healthy() {
+                target.endpoint = hub::GATEWAY.current().map_err(DialError::Retry)?;
+            }
+            let (mut stream, binding) = open_game_stream(&target, DIAL).map_err(DialError::Retry)?;
+            d2_gs::d2gs::write_gs_preface(&mut stream, None).map_err(DialError::Retry)?;
+            let theirs = come_back(&mut stream, &secret, wire, &binding, received)?;
+            Ok((stream, theirs))
+        })
+    })
+}
+
+/// The session's stream over `raw`, which finds back by itself after the line died.
+#[cfg(any(feature = "quic", test))]
+fn returning(raw: d2_transport::PeerStream, dial: d2_transport::resume::Dial) -> io::Result<d2_transport::PeerStream> {
+    // The joins set the same time for both directions.
+    let timeout = raw.read_timeout()?;
+    let stream = d2_gs::resume::client_stream_over(raw, dial)?;
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    Ok(stream)
+}
+
 /// Runs the preface, the proof and the mod negotiation on a game stream that is already open and has its timeouts
 /// set, then resumes the session. A failed negotiation finishes and drains the stream so its last bytes arrive.
 #[cfg(any(feature = "quic", test))]
@@ -1039,6 +1081,7 @@ pub(super) fn join_over_stream(
     expected_base: Option<Profile>,
     installed_mods: &[ClientModEntry],
     build: BuildPresentation<'_>,
+    way_back: Option<WayBack>,
 ) -> Result<Session, ModNegotiationError> {
     validate_join_ticket(ticket)?;
     let ticketed = ticket.is_some();
@@ -1047,16 +1090,22 @@ pub(super) fn join_over_stream(
     let mut proof_began = false;
     let negotiated = d2_gs::d2gs::write_gs_preface(&mut stream, ticket).map_err(ModNegotiationError::Io).and_then(|()| {
         preface_written = true;
-        d2_gs::d2r::negotiate_client_proof_and_mods(&mut stream, wire, installed_mods, |challenge| {
+        let proof = |challenge: &_| {
             proof_began = true;
             build(challenge, &channel_binding)
-        })
+        };
+        match way_back.filter(|_| wire.keepable()) {
+            Some(way_back) => d2_gs::d2r::negotiate_client_proof_kept(&mut stream, wire, installed_mods, proof)
+                .map(|(outcome, secret)| (outcome, Some(way_back(secret)))),
+            None => d2_gs::d2r::negotiate_client_proof_and_mods(&mut stream, wire, installed_mods, proof)
+                .map(|outcome| (outcome, None)),
+        }
         .map_err(|error| match error {
             d2_gs::d2r::ProofAndModsError::Proof(error) => ModNegotiationError::Io(super::proof_negotiation_error_to_io(error)),
             d2_gs::d2r::ProofAndModsError::Mods(error) => error,
         })
     });
-    let outcome = match negotiated {
+    let (outcome, dial) = match negotiated {
         Ok(outcome) => outcome,
         Err(error) => {
             let _ = stream.finish_and_drain(FAILED_JOIN_DRAIN);
@@ -1092,6 +1141,9 @@ pub(super) fn join_over_stream(
             ));
         }
         return Err(io::Error::new(ErrorKind::InvalidData, "the realm negotiated a different base profile").into());
+    }
+    if let Some(dial) = dial {
+        stream = returning(stream, dial)?;
     }
     Session::resume_after_proof(stream, logon, outcome).map_err(|err| {
         let peer = peer_label.as_deref().unwrap_or("unknown");
@@ -1586,7 +1638,8 @@ pub fn connect_realm_quic_with(
     let wire = wire_profile(mode, base_native, stash)?;
     validate_join_ticket(target.ticket.as_deref())?;
     let (stream, binding) = open_game_stream(target, timeout)?;
-    join_over_stream(stream, binding, target.ticket.as_deref(), logon, wire, base_native, installed_mods, build)
+    let back = way_back(target, stream.peer_addr().ok(), wire);
+    join_over_stream(stream, binding, target.ticket.as_deref(), logon, wire, base_native, installed_mods, build, Some(back))
 }
 
 /// The `--no-realm-proof` join: the preface goes out inside the session's own `_over` entry, so a ticket cannot ride it.
@@ -1602,7 +1655,15 @@ fn connect_without_proof(
     if target.ticket.is_some() {
         return Err(io::Error::new(ErrorKind::InvalidInput, TicketJoinError::NeedsProof).into());
     }
-    let (stream, _) = open_game_stream(target, timeout)?;
+    let (mut stream, _) = open_game_stream(target, timeout)?;
+    if let Some(profile) = base_native.filter(|profile| profile.keepable()) {
+        let back = way_back(target, stream.peer_addr().ok(), profile);
+        d2_gs::d2gs::write_gs_preface(&mut stream, None)?;
+        let (manifest, secret) = d2_gs::d2r::negotiate_client_kept(&mut stream, profile, installed_mods)?;
+        let stream = returning(stream, back(secret))?;
+        let manifest = profile.supports(d2_gs::d2r::CAP_MOD_PROTOCOL).then_some(manifest);
+        return Ok(Session::enter(stream, logon, Upload::None, profile, manifest)?);
+    }
     match (base_native, stash) {
         (None, _) => Session::connect_over(stream, logon, timeout).map_err(ModNegotiationError::Io),
         (Some(profile), false) => Session::connect_realm_d2r_with_mods_over(stream, logon, timeout, profile, installed_mods),

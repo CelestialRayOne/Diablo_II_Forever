@@ -898,7 +898,7 @@ pub(crate) fn revive_delay(seed: &mut crate::seed::Seed, chance: i32, delay: i32
 }
 
 /// Frames a corpse lies before it rises: ten times `aip[0]`, or `aip[6]` in ESR.
-fn revive_wait(rules: &super::super::Rules, esr: bool) -> i32 {
+pub(super) fn revive_wait(rules: &super::super::Rules, esr: bool) -> i32 {
     let aip = |i: usize| i32::from(rules.ai.aip[i][usize::from(rules.difficulty.min(2))]);
     if esr { aip(6) } else { aip(0).wrapping_mul(10) }
 }

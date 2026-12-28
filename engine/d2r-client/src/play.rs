@@ -132,10 +132,14 @@ pub(crate) use d2r_client_core::play::mod_packets_bridge;
 use crate::movement_gate::MovementGate as _; // crates/client-split: gate-roof 1210 probes (bin side)
 mod bash_approach;
 mod area_voice;
+#[cfg(feature = "world")]
+mod terror_news;
 mod melee_approach; // A melee skill at a monster out of reach walks to it first
 mod remote_move_targets;
 #[cfg(d2r_world_host)]
 mod attached_network;
+#[cfg(d2r_world_host)]
+pub(crate) use attached_network::headless::run as headless_play;
 #[cfg(d2r_private_overlay)]
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/.workspace/private/src/_hook_play.rs"));
 #[cfg(d2r_world_host)]
@@ -1583,6 +1587,11 @@ struct Network {
     waypoint_press: crate::stash_pick::WaypointPress,
     /// The original destination table (`load_waypoint_levels`).
     waypoint_levels: Option<WaypointLevels>,
+    /// The names of levels and level groups, read with the first terror zone.
+    #[cfg(feature = "world")]
+    terror_names: Option<Option<d2r_map::generation::automap::TerrorNames>>,
+    #[cfg(feature = "world")]
+    terror_warnings: Option<terror_news::Warnings>,
     /// The open merchant store and its confirmed stock (`d2_gs::merchant`); read-only, no prices.
     merchant: MerchantStock,
     vendor_trade_owner: Option<(crate::monster_view::ActorKey, u32)>,
@@ -8914,8 +8923,35 @@ impl Network {
         }
     }
 
+    #[cfg(feature = "world")]
+    fn announce_terror_zones(&mut self, now: u64) {
+        for news in std::mem::take(&mut self.wire.terror_news) {
+            let names = self.terror_names.get_or_insert_with(terror_news::load_names);
+            let Some(names) = names else { continue };
+            let strings = crate::wire::strings::ClassicStrings::installed();
+            let text = |key: &str| strings.key(key).unwrap_or(key).to_owned();
+            let (lines, sound) = terror_news::tell(&news, names, &text, |of| now as usize % of);
+            for line in lines {
+                self.wire.log.push_local_notice(line, 0, now);
+                self.wire.bump_for_notice();
+            }
+            if let Some(sound) = sound {
+                self.sounds.play_resolved(sound);
+            }
+        }
+        let Some(ends) = self.wire.terror_zone_ends() else { return };
+        let Ok(clock) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else { return };
+        if let Some(key) = self.terror_warnings.get_or_insert_with(terror_news::Warnings::load).due(ends, clock.as_secs()) {
+            let line = crate::wire::strings::ClassicStrings::installed().key(&key).unwrap_or(&key).to_owned();
+            self.wire.log.push_local_notice(line, 0, now);
+            self.wire.bump_for_notice();
+        }
+    }
+
     fn finish_revive_observe(&mut self, now: u64) {
         self.announce_waypoints(now);
+        #[cfg(feature = "world")]
+        self.announce_terror_zones(now);
         if let Some(code) = self.npc_revive.take_refused() {
             eprintln!("npc menu: Resurrect refused with 0x2A result {code}");
             self.revive_requests.rearm();
@@ -10152,6 +10188,10 @@ impl PlayNetwork {
                 waypoint_guard: WaypointGuard::new(),
                 waypoint_press: Default::default(),
                 waypoint_levels,
+                #[cfg(feature = "world")]
+                terror_names: None,
+                #[cfg(feature = "world")]
+                terror_warnings: None,
                 merchant: MerchantStock::new(),
                 vendor_trade_owner: None,
                 merchant_views: MerchantViews::default(),
@@ -10223,6 +10263,8 @@ impl PlayNetwork {
             };
             // The session body runs in a closure, so an open game can read its leave save after any return
             let mut sent_leave = false;
+            let line = net.session.link_watch();
+            let line_down = || line.as_ref().is_some_and(|line| line.state() != d2_transport::resume::LinkState::Up);
             let result = (|| -> io::Result<()> {
             crate::mods::sync_packet_masks();
             // gate-wsk 1210 HOOK (`presentation::EndFirst`): declared after `net`, so it drops first. The window learns
@@ -10599,6 +10641,13 @@ impl PlayNetwork {
                         continue;
                     };
                     let closing = matches!(&action, Action::Closed);
+                    // Clicks made without a connection would all happen at once after the return.
+                    if !closing && line_down() {
+                        if let Some(queued) = ground {
+                            actions.finish_ground_write(queued.offer, presentation::GroundWriteResult::Denied);
+                        }
+                        continue;
+                    }
                     let running = if let Some(queued) = ground {
                         let outcome = net.on_ground_point(action, queued, actions.ground_input(), trace);
                         let receipt = outcome.as_ref().map_or(presentation::GroundWriteResult::Denied, |(_, result)| *result);
@@ -10913,7 +10962,9 @@ impl PlayNetwork {
                 let fury_form = net.fury_observer.as_ref().and_then(|observer| observer.snapshot());
                 let stash_unequip_refusal = net.inventory.stash_unequip_refusal();
                 let ping_ms = net.movement.round_trip_ms();
-                let (corrections, silent_s) = (net.movement.corrections(), net.movement.silent_s(net.started.elapsed().as_millis() as u64));
+                let corrections = net.movement.corrections();
+                let silence = net.movement.silent_s(net.started.elapsed().as_millis() as u64)
+                    .map(|seconds| d2r_ui::hud::Silence { seconds, reconnecting: line_down() });
                 let cooling = net.item_cooldowns.items(&world.items, |stat| world.hud.attributes.get(&stat).copied().unwrap_or(0), Instant::now());
                 let open_page = crate::mods::player_pages_handle().open_page();
                 let key = (
@@ -10930,7 +10981,7 @@ impl PlayNetwork {
                     (waypoint.as_ref().map(Arc::as_ptr), (pets.clone(), allies.clone())), // + summon portraits, party players
                     (vendor.as_ref().map(Arc::as_ptr), Arc::as_ptr(&town_npcs), npc_menu.as_ref().map(Arc::as_ptr),
                      Arc::as_ptr(&world_pointer), (world_key, net.pointer.object_input.clone()), (world_level, hero_level, hero_town, (skill_delay_active, cooling_skills.clone())), world_rooms.clone(), world_hero, movement_view),
-                    (Arc::as_ptr(&wire_view), Arc::as_ptr(&others_view), (ping_ms, corrections, silent_s), net.difficulty_scaling),
+                    (Arc::as_ptr(&wire_view), Arc::as_ptr(&others_view), (ping_ms, corrections, silence), net.difficulty_scaling),
                 );
                 if published.as_ref() != Some(&key) {
                     let inventory = world.items.view();
@@ -11118,7 +11169,7 @@ impl PlayNetwork {
                         allies: Arc::new(allies),
                         ping_ms,
                         corrections,
-                        silent_s,
+                        silence,
                     });
                     published = Some(key);
                 }
@@ -11946,6 +11997,10 @@ mod melee_hold_tests {
                 waypoint_guard: WaypointGuard::new(),
                 waypoint_press: Default::default(),
                 waypoint_levels: None,
+                #[cfg(feature = "world")]
+                terror_names: None,
+                #[cfg(feature = "world")]
+                terror_warnings: None,
                 merchant: MerchantStock::new(),
                 vendor_trade_owner: None,
                 merchant_views: Default::default(),

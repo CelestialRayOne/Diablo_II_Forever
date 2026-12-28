@@ -139,7 +139,7 @@ fn select(args: &mut Vec<String>) -> Result<Ruleset, &'static str> {
     if realm_terror_zones && !(native && gateway) {
         return Err("--realm-terror-zones requires --rust-gateway and --d2r");
     }
-    if (native || gateway) && first_command(args) != Some("realm") {
+    if (native || gateway) && !matches!((first_command(args), gateway), (Some("realm"), _) | (Some("headless-play"), false)) {
         return Err("--rust-gateway and --d2r are available only with realm");
     }
     if !native {

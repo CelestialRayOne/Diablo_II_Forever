@@ -14,7 +14,10 @@ use std::{
 use std::net::TcpStream;
 
 use d2_gs::stash::{self, Request, Snapshot, Upload};
-use d2_transport::PeerStream;
+use d2_transport::{
+    PeerStream,
+    resume::{DEAD_AFTER, LinkState, LinkWatch},
+};
 use d2_gs::{
     d2gs_messages::{ClientMessage, ServerMessage, s2c},
     movement::{MoveCommand, ServerMotion},
@@ -254,9 +257,45 @@ pub(super) struct PeerIo<'scope> {
     pings_taken: Cell<u64>,
     /// Consecutive egress flushes that found the socket refusing the writer's bytes.
     refused_flushes: Cell<u32>,
+    /// The line of a player who can return over a new one, and the address it came from.
+    pub(super) line: Option<Line>,
     /// Until when the last burst may stay unwritten.
     burst_until: Cell<Option<Instant>>,
     pub handler: ScopedJoinHandle<'scope, PeerExit>,
+}
+
+/// How long a player whose line died may take to return.
+pub(super) const RETURN_WITHIN: Duration = Duration::from_secs(120);
+
+pub(super) struct Line {
+    watch: LinkWatch,
+    pub(super) address: Option<std::net::IpAddr>,
+    returns: u64,
+    /// The game protects the hero until the player is back.
+    pub(super) sheltered: bool,
+    /// The login of the session, when it was proven.
+    login: Option<Arc<crate::realm_proof::Held>>,
+}
+
+impl Line {
+    /// The line is dead, and its player may still return.
+    pub(super) fn awaited(&self) -> bool {
+        self.dead() && self.watch.quiet_for() < RETURN_WITHIN
+    }
+
+    pub(super) fn dead(&self) -> bool {
+        self.watch.state() != LinkState::Up || self.watch.quiet_for() >= DEAD_AFTER
+    }
+
+    /// The player did not find back to this session and proved the same login anew.
+    pub(super) fn given_up(&self) -> bool {
+        self.login.as_ref().is_some_and(|login| login.wanted()) && self.dead()
+    }
+
+    /// True once after each return.
+    pub(super) fn returned(&mut self) -> bool {
+        std::mem::replace(&mut self.returns, self.watch.returns()) != self.watch.returns()
+    }
 }
 
 pub(super) struct Packet {
@@ -328,6 +367,13 @@ pub(super) fn spawn<'scope, 'env: 'scope>(
     let is_quic = connection.is_quic();
     let shared_stash = connection.shared_stash;
     let mod_protocol = connection.mod_protocol;
+    let line = connection.link_watch().map(|watch| Line {
+        watch,
+        address: connection.peer_ip(),
+        returns: 0,
+        sheltered: false,
+        login: connection._session_guard.as_ref().map(crate::realm_proof::ActiveSessionGuard::held),
+    });
     let handler = thread::Builder::new()
         .name("d2r-multi-peer".into())
         .spawn_scoped(scope, move || {
@@ -383,6 +429,7 @@ pub(super) fn spawn<'scope, 'env: 'scope>(
         state,
         pings_taken: Cell::new(0),
         refused_flushes: Cell::new(0),
+        line,
         burst_until: Cell::new(None),
         handler,
     })

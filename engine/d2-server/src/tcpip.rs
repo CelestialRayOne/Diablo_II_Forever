@@ -22,6 +22,7 @@ use std::{
 
 use crate::DataProfile;
 use crate::admission::{Admission, NativeSeat, Tables};
+use crate::known_heroes::{Coming, History, KnownHeroes};
 
 use d2_gs::{
     d2r::{Profile, ALL_CAPABILITIES},
@@ -590,9 +591,23 @@ struct Seat {
     pending_save: Option<(SaveReason, usize)>,
     /// Keep the last valid image, but never finish or restart it after a failed replacement.
     native_save_failed: bool,
+    /// The fingerprint of the upload, and the hero's saves in this game.
+    upload_print: Option<u64>,
+    history: Option<History>,
+    /// The hero's last state went into a save already.
+    last_state_taken: bool,
 }
 
 impl Seat {
+    fn announce(&self) -> Option<Coming> {
+        self.history.as_ref().map(History::announce)
+    }
+
+    /// The hero's newest save is still being written.
+    fn awaits_newest(&self) -> bool {
+        self.admission.is_none() && self.arriving.is_none() && self.history.as_ref().is_some_and(|history| history.newest().is_err())
+    }
+
     fn fail_native_save(&mut self, error: &io::Error) {
         eprintln!("peer {:?}: native save failed: {error}", self.peer.connection);
         self.native_save_failed = true;
@@ -634,7 +649,14 @@ impl Seat {
             return Ok(());
         }
         let hero = self.native().ok_or_else(unknown_peer)?;
-        match hero.encode(save, Ok) {
+        let coming = self.announce();
+        let known = move |bytes: Vec<u8>| {
+            if let Some(coming) = coming {
+                coming.written(&bytes, None);
+            }
+            Ok(bytes)
+        };
+        match hero.encode(save, known) {
             Ok(work) => self.writing = Some((work, reason)),
             Err(error) => self.arm_save(true, reason, Err(error))?,
         }
@@ -689,6 +711,9 @@ struct TcpIpApplication<'a> {
     realm_proof: Option<Arc<crate::realm_proof::RealmProofGate>>,
     events: &'a dyn SessionEvents,
     seats: Vec<Seat>,
+    /// Players in the game whose name somebody tried to join with.
+    newcomers: Vec<Peer>,
+    heroes: KnownHeroes,
     game: Option<OpenGame>,
     /// The world builder waits for the game's settings.
     create: Option<SyncSender<LiveGameSettings>>,
@@ -1036,6 +1061,8 @@ fn serve_profile(
             realm_proof,
             events,
             seats: Vec::new(),
+            newcomers: Vec::new(),
+            heroes: KnownHeroes::default(),
             game: None,
             create: Some(create),
             live: LiveRealm::new(building),
@@ -1275,6 +1302,8 @@ impl TcpIpApplication<'_> {
         };
         let name = terminated(&request.client_name).filter(|name| self.is_native() || name.len() >= 2);
         let Some(name) = name.filter(|name| !self.name_taken(name)) else {
+            let named = |seat: &&Seat| name.is_some_and(|name| seat.name.eq_ignore_ascii_case(name));
+            self.newcomers.extend(self.seats.iter().find(named).map(|seat| seat.peer));
             return Ok(OpenClaim::Refused(code::ILLEGAL_JOIN));
         };
         if request.locale >= JOIN_LOCALES
@@ -1349,6 +1378,9 @@ impl TcpIpApplication<'_> {
             departure: None,
             pending_save: None,
             native_save_failed: false,
+            upload_print: None,
+            history: None,
+            last_state_taken: false,
         });
         self.publish_count()
     }
@@ -1388,10 +1420,23 @@ impl TcpIpApplication<'_> {
             game.edition,
         );
         let shared = self.profile.is_some_and(Profile::shared_stash);
-        let seat = self.seat_mut(peer)?;
+        let native = self.is_native();
+        let seat = self.seats.iter_mut().find(|seat| seat.peer == peer).ok_or_else(unknown_peer)?;
         if seat.admission.is_some() || seat.arriving.is_some() {
             return Ok(());
         }
+        if native && seat.upload_print.is_none()
+            && let Some(save) = seat.transfer.accumulated().filter(|save| !save.is_empty())
+        {
+            let print = self.heroes.fingerprint(save, seat.stash_upload.as_deref());
+            seat.upload_print = Some(print);
+            seat.history = self.heroes.find(print);
+        }
+        let newest = match seat.history.as_ref().map(History::newest) {
+            Some(Err(())) => return Ok(()),
+            Some(Ok(newest)) => newest,
+            None => None,
+        };
         let name = String::from_utf8_lossy(&seat.name).into_owned();
         let class = seat.class_id;
         let Some(bytes) = seat.transfer.accumulated().filter(|save| !save.is_empty()).map(<[u8]>::to_vec) else {
@@ -1402,6 +1447,10 @@ impl TcpIpApplication<'_> {
         if shared && stash.is_none() {
             return Err(invalid_input("missing paired account file"));
         }
+        let (bytes, stash, older_stash) = match newest {
+            Some(image) => (image.character.to_vec(), image.stash.map(|stash| stash.to_vec()), stash),
+            None => (bytes, stash, None),
+        };
         let large = bytes.len() + stash.as_ref().map_or(0, Vec::len) >= LARGE_UPLOAD;
         let read = move || {
             let _span = crate::stall_profile::span("hero parse");
@@ -1415,9 +1464,12 @@ impl TcpIpApplication<'_> {
             };
             let mut hero = preloaded.tables.admit(&bytes, &spec, class, edition)?;
             if shared && let (Some(stash), Ok(seat)) = (stash, &mut hero)
-                && seat.attach_stash(stash, None).is_err()
             {
-                hero = Err(code::BAD_CHARACTER);
+                if seat.attach_stash(stash, None).is_err() {
+                    hero = Err(code::BAD_CHARACTER);
+                } else if let Some(older) = older_stash {
+                    seat.stash_mut()?.owner_has(older);
+                }
             }
             Ok(hero)
         };
@@ -1466,6 +1518,9 @@ impl TcpIpApplication<'_> {
             Some(Ok(admission)) => admission.network_save(snapshot),
             _ => Ok(None),
         };
+        if let (Some(coming), Ok(Some(bytes))) = (seat.announce(), &encoded) {
+            coming.written(bytes, None);
+        }
         seat.arm_save(native, reason, encoded)
     }
 
@@ -1542,8 +1597,30 @@ impl TcpIpApplication<'_> {
         }
         let world = self.live.installed().ok_or_else(no_game)?;
         let save = if last { world.final_state(peer) } else { world.save_state(peer) };
+        seat.last_state_taken |= last;
+        let coming = seat.announce();
         let hero = seat.native().ok_or_else(|| io::Error::other("missing native character"))?;
-        hero.encode(save, |character| checkpoint.frames(character)).map(Some)
+        hero.encode(save, move |character| {
+            if let Some(coming) = coming {
+                coming.written(&character, checkpoint.stash());
+            }
+            checkpoint.frames(character)
+        }).map(Some)
+    }
+
+    /// A hero whose player went without a save, because the line broke: nobody gets this state, but the player may come
+    /// back with an older one.
+    fn remember_unsent(&mut self, peer: Peer) {
+        let Some(seat) = self.seats.iter().find(|seat| seat.peer == peer && seat.loaded && !seat.last_state_taken) else { return };
+        let (Some(coming), Some(hero), Some(world)) = (seat.announce(), seat.native(), self.live.installed()) else { return };
+        let stash = seat.admission.as_ref().and_then(|a| a.as_ref().ok()).and_then(Admission::stash).map(|stash| stash.image().bytes);
+        let written = hero.encode(world.departed_state(peer), move |character| {
+            coming.written(&character, stash);
+            Ok(())
+        });
+        if let Err(error) = written {
+            eprintln!("peer {:?}: the last state is not known: {error}", peer.connection);
+        }
     }
 
     /// Whether the upload is still being read, or the items of its hero placed.
@@ -1552,7 +1629,7 @@ impl TcpIpApplication<'_> {
         if let Some(work) = seat.arriving.take_if(|work| work.is_ready()) {
             seat.admission = Some(work.wait()?);
         }
-        Ok(seat.arriving.is_some())
+        Ok(seat.arriving.is_some() || seat.awaits_newest())
     }
 
     fn admission(&self, peer: Peer) -> Option<&Admission> {
@@ -1765,6 +1842,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         for other in self.loaded_players().into_iter().filter(|&other| other != peer) {
             self.save_to_buffer(other, SaveReason::Checkpoint)?;
         }
+        self.seat_mut(peer)?.last_state_taken = true;
         let state = crate::stall_profile::span("leave state");
         let save = self.live.installed().ok_or_else(no_game)?.final_state(peer);
         drop(state);
@@ -1772,8 +1850,12 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
         seat.drop_older_saves();
         let size = Arc::<OnceLock<usize>>::default();
         seat.leave_size = Some(Arc::clone(&size));
+        let coming = seat.announce();
         let hero = seat.native().ok_or_else(unknown_peer)?;
         hero.encode(save, move |bytes| {
+            if let Some(coming) = coming {
+                coming.written(&bytes, None);
+            }
             let mut transfer = SaveTransfer::default();
             transfer.save_to_buffer_d2r(&bytes)
                 .map_err(|fault| io::Error::new(io::ErrorKind::InvalidData, format!("save buffer: {fault:?}")))?;
@@ -1793,6 +1875,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             && let Some((reason, _)) = seat.pending_save.as_mut()
         {
             *reason = SaveReason::Leave;
+            seat.last_state_taken = true;
         }
         self.drain(peer)
     }
@@ -1888,6 +1971,10 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
 
     fn load(&mut self, peer: Peer) -> io::Result<ApplicationLoad> {
         self.admit_upload(peer)?;
+        while self.seat(peer)?.awaits_newest() {
+            thread::sleep(std::time::Duration::from_millis(1));
+            self.admit_upload(peer)?;
+        }
         if let Some(work) = self.seat_mut(peer)?.arriving.take() {
             self.seat_mut(peer)?.admission = Some(work.wait()?);
         }
@@ -1911,6 +1998,10 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
             seat.unit_id = Some(unit_id);
             seat.loaded = true;
             events.player_joined(&Self::report(seat));
+            if seat.history.is_none() && let Some(print) = seat.upload_print {
+                let history = self.heroes.begin(print);
+                self.seat_mut(peer)?.history = Some(history);
+            }
         }
         Ok(load)
     }
@@ -1955,6 +2046,7 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
     /// Buffer saves for the remaining players. The disconnected player
     /// can no longer receive a save.
     fn save(&mut self, peer: Peer) -> io::Result<()> {
+        self.remember_unsent(peer);
         let native = self.seat(peer).is_ok_and(|seat| seat.native().is_some());
         if let Some(world) = self.live.installed() {
             // Nobody asks a native hero for this save any more.
@@ -2109,6 +2201,16 @@ impl MultiPeerApplication for TcpIpApplication<'_> {
     fn take_quest_leave(&mut self) -> Option<Peer> {
         let creator = self.game.as_ref().filter(|game| game.open_battle_net).and_then(|game| game.creator);
         self.live.installed()?.take_quest_leave(creator)
+    }
+
+    fn take_newcomers(&mut self) -> Vec<Peer> {
+        std::mem::take(&mut self.newcomers)
+    }
+
+    fn shelter(&mut self, peer: Peer, on: bool) {
+        if let Some(world) = self.live.installed() {
+            world.shelter(peer, on);
+        }
     }
 
     fn take_disconnect_requests(&mut self) -> Vec<(Peer, u8)> {
@@ -2272,6 +2374,8 @@ mod tests {
             realm_proof: None,
             events: &saves,
             seats: Vec::new(),
+            newcomers: Vec::new(),
+            heroes: KnownHeroes::default(),
             game: Some(OpenGame {
                 flags: s2c::GameFlags::default(),
                 expansion: true,
@@ -2332,6 +2436,8 @@ mod tests {
                 realm_proof: None,
                 events: &saves,
                 seats: Vec::new(),
+                newcomers: Vec::new(),
+                heroes: KnownHeroes::default(),
                 game: Some(OpenGame {
                     flags: s2c::GameFlags::default(),
                     expansion: true,
@@ -2404,6 +2510,9 @@ mod tests {
             departure: None,
             pending_save: None,
             native_save_failed: false,
+            upload_print: None,
+            history: None,
+            last_state_taken: false,
         }
     }
 

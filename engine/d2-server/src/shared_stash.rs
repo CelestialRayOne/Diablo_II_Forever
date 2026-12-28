@@ -114,6 +114,11 @@ impl SharedStash {
         self.image.clone()
     }
 
+    /// The owner came with an older stash than this one: the next snapshot follows from that.
+    pub(crate) fn owner_has(&mut self, bytes: Vec<u8>) {
+        self.sent = bytes.into();
+    }
+
     pub(crate) fn pending(&self) -> bool {
         self.realm && self.image.nonce != self.image.confirmed.nonce.load(Ordering::Acquire)
     }
@@ -238,6 +243,11 @@ struct CheckpointStash {
 }
 
 impl Checkpoint {
+    /// The stash of this instant, when it goes to the owner.
+    pub(crate) fn stash(&self) -> Option<Arc<[u8]>> {
+        self.stash.as_ref().map(|stash| Arc::clone(&stash.now))
+    }
+
     pub(crate) fn wants_character(&self) -> bool {
         self.stash.is_some() && !self.realm
     }

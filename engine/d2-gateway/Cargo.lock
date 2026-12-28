@@ -352,7 +352,10 @@ dependencies = [
  "d2-save",
  "d2-tables",
  "d2-transport",
- "sha2 0.10.9",
+ "getrandom 0.4.3",
+ "hmac",
+ "sha2 0.11.3",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -1950,6 +1953,16 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+dependencies = [
+ "curve25519-dalek",
+ "rand_core",
+]
 
 [[package]]
 name = "x509-parser"

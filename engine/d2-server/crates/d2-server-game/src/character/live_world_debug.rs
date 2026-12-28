@@ -64,6 +64,8 @@ pub enum DebugCommand {
     Rooms,
     /// Puts the player on the nearest free spot to a point of its act.
     Go { at: [i32; 2] },
+    /// Whether something in a box around a point of the player's act stops missiles.
+    Walls { at: [i32; 2], size: [u32; 2] },
     /// Every unit in the player's level.
     Units,
     /// The items the player carries.
@@ -170,6 +172,16 @@ impl LiveWorld {
                     .map_err(|error| error.to_string())?;
                 self.debug_player(index)
             }
+            DebugCommand::Walls { at: [x, y], size } => {
+                let act = self.client_act(index);
+                let world = &self.act_slot(act).world;
+                let room = world.global_room(world.room_at([x, y]).ok_or_else(|| format!("no room at {x},{y}"))?);
+                let map = self.area.map_mut();
+                let before = map.active_act.replace(act);
+                let found = map.check_vector(Some(room), x, y, size[0], size[1], crate::path::COLLIDE_WALL | crate::path::COLLIDE_MISSILE_BARRIER);
+                map.active_act = before;
+                Ok(vec![("walls", number(u8::from(found != 0)))])
+            }
             DebugCommand::Units => {
                 let lines = self.debug_units(index)?;
                 Ok(vec![("lines", DebugValue::Text(lines.join("\n")))])
@@ -209,9 +221,13 @@ impl LiveWorld {
             let mode = if [59, 60].contains(&object.class) { object.shrine } else { object.mode };
             format!("2 {} {} {} {} {mode}", object.class, object.guid, object.position[0], object.position[1])
         });
-        let items = self.area.st.loot.iter().flat_map(|loot| &loot.items).filter(|ground| here(ground.room)).map(|ground| {
-            let code = ground.item.code.to_le_bytes();
-            format!("4 {} {} {} {} {}", String::from_utf8_lossy(&code).trim_end(), ground.item.guid, ground.item.pos.0, ground.item.pos.1, ground.item.quality)
+        // A unique also tells its name: several can share one code.
+        let items = self.area.st.loot.iter().flat_map(|loot| loot.items.iter().map(move |ground| (loot, ground))).filter(|(_, ground)| here(ground.room)).map(|(loot, ground)| {
+            let item = &ground.item;
+            let code = item.code.to_le_bytes();
+            let unique = usize::try_from(item.file_index).ok().filter(|_| item.quality == crate::item::drop::quality::UNIQUE);
+            let name = unique.and_then(|row| loot.data.tables.uniques.get(row)).map_or(String::new(), |row| format!(" {}", String::from_utf8_lossy(&row.name)));
+            format!("4 {} {} {} {} {}{name}", String::from_utf8_lossy(&code).trim_end(), item.guid, item.pos.0, item.pos.1, item.quality)
         });
         let warps = world.warps.iter().filter(|warp| world.rooms[warp.room].level == level)
             .map(|warp| format!("5 {} {} {} {} 0", warp.class, warp.guid, warp.position[0], warp.position[1]));
@@ -410,6 +426,7 @@ impl LiveWorld {
             ("level", number(monster.stat(stat::LEVEL))),
             ("life", number(monster.stat(stat::HITPOINTS))),
             ("max_life", number(monster.stat(stat::MAXHP))),
+            ("herald", number(i64::from(monster.is_herald()))),
         ])
     }
 }

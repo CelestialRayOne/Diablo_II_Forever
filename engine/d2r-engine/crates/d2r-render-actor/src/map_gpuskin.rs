@@ -514,7 +514,13 @@ pub fn bind_radius(set: &ActorSet) -> f32 {
     if drawn > 0.0 || !set.meshes.is_empty() {
         return drawn;
     }
-    set.parts.iter().flat_map(|p| p.bind_positions()).map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()).filter(|r| r.is_finite()).fold(0f32, f32::max)
+    let length = |p: [f32; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+    if set.parts.is_empty() {
+        // Only an effect: as large as its skeleton.
+        let place = |b: &d2r_animation::Bone| glam::Mat4::from_cols_array(&b.inverse).inverse().w_axis.truncate().to_array();
+        return set.skeleton().bones.iter().map(|b| length(place(b))).filter(|r| r.is_finite()).fold(0f32, f32::max);
+    }
+    set.parts.iter().flat_map(|p| p.bind_positions()).map(length).filter(|r| r.is_finite()).fold(0f32, f32::max)
 }
 
 /// The kind's shared key-4 meshes (one copy per kind): raw28 vertex buffer, u32 index buffer, mesh palette.

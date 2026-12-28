@@ -260,6 +260,10 @@ fn a_burst_has_time_to_arrive_before_refusals_count() {
         session.flush_egress(&mut game, &mut app);
         let waiting = app.game.clients[0].queue.chain().len();
         assert_eq!(waiting, 192);
+        // The writer would take the pressure back that is set below.
+        while session.io.backlog() > 0 {
+            thread::yield_now();
+        }
         for _ in 0..5 {
             session.io.set_flush_pressure_for_test(1, true);
             session.flush_egress(&mut game, &mut app);
@@ -269,6 +273,7 @@ fn a_burst_has_time_to_arrive_before_refusals_count() {
         session.io.end_burst_time_for_test();
         for _ in 0..3 {
             assert!(session.active());
+            session.io.set_flush_pressure_for_test(1, true);
             session.flush_egress(&mut game, &mut app);
         }
         assert!(!session.active(), "a client that takes nothing is dropped as before");

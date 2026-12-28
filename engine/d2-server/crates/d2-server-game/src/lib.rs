@@ -31,6 +31,7 @@ pub mod ruleset;
 pub mod save_transfer;
 pub mod serve;
 pub mod session;
+mod frame_times;
 pub mod stall_profile;
 mod stat_key;
 pub mod tick;

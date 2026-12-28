@@ -13,8 +13,8 @@ use std::{
 
 use super::{Claims, Engine, FencingMode, LinkHandle, Namespace, Storage, resp};
 
-// Leave space for the game hosts and registry alongside 256 lobby sessions.
-const MAX_CONNECTIONS: usize = 288;
+// Leave space for the game hosts and registry alongside the lobby sessions.
+const MAX_CONNECTIONS: usize = crate::realm::gateway::MAX_CONNECTIONS + 32;
 const POLL: Duration = Duration::from_millis(250);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -202,7 +202,7 @@ impl Read for Connection<'_> {
             if self.deadline.is_some_and(|end| Instant::now() >= end) {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            match self.stream.read(buf) {
+            match d2_transport::read_waiting(&self.stream, buf) {
                 Err(e)
                     if matches!(
                         e.kind(),

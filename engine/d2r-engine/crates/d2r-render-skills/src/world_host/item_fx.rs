@@ -561,9 +561,9 @@ pub fn actor_ambient_fx_frame(s: &mut crate::map_particles::ParticleStreamer, ro
     let poses = mc::actor_ambient_fx_poses();
     let Ok(mut live) = ACTOR_AMBIENT_FX_LIVE.lock() else { return };
     let mut counts = ACTOR_AMBIENT_FX_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
-    live.retain(|((unit, program), serial)| {
+    live.retain(|((unit, key), serial)| {
         let in_streamer = s.casts.iter().any(|f| f.serial() == *serial);
-        let still_posed = exists(*unit) && in_streamer && poses.iter().any(|((u, p), _)| *u == *unit && p == program);
+        let still_posed = exists(*unit) && in_streamer && poses.iter().any(|((u, k), _)| *u == *unit && k == key);
         if still_posed {
             return true;
         }
@@ -573,12 +573,13 @@ pub fn actor_ambient_fx_frame(s: &mut crate::map_particles::ParticleStreamer, ro
         }
         false
     });
-    for ((unit, program), pose) in poses {
-        if live.iter().any(|(k, _)| k.0 == unit && k.1 == program) {
+    for ((unit, key), pose) in poses {
+        if live.iter().any(|(k, _)| k.0 == unit && k.1 == key) {
             continue;
         }
-        let Some(eff) = s.catalogue.effects.get(&program) else {
-            if let Some(spec_row) = mc::ambient_fx::registered_for_program(&program) {
+        let program = pose.program;
+        let Some(eff) = s.catalogue.effects.get(program) else {
+            if let Some(spec_row) = mc::ambient_fx::registered_for_program(program) {
                 bind_actor_ambient_late(spec_row, root);
             }
             continue;
@@ -596,10 +597,10 @@ pub fn actor_ambient_fx_frame(s: &mut crate::map_particles::ParticleStreamer, ro
             }
             None => Vec::new(),
         };
-        let motion = Arc::new(mc::ActorAmbientFxFollow::new(unit, &program, &pose, mesh_records));
+        let motion = Arc::new(mc::ActorAmbientFxFollow::new(unit, &key, &pose, mesh_records));
         let u = crate::map_particles::castapi::EffectUnit {
             missile: None,
-            program: program.clone(),
+            program: program.to_string(),
             anchor: motion.anchor,
             delay_s: 0.0,
             life_s: f32::MAX,
@@ -621,12 +622,12 @@ pub fn actor_ambient_fx_frame(s: &mut crate::map_particles::ParticleStreamer, ro
                 if counts.0 < 8 {
                     println!(
                         "906 monster actor ambient fx started: unit {unit} {} at {:?}",
-                        program.rsplit('/').next().unwrap_or(&program),
+                        program.rsplit('/').next().unwrap_or(program),
                         [pose.world[12], pose.world[13], pose.world[14]]
                     );
                 }
                 counts.0 += 1;
-                live.push(((unit, program), fx.serial()));
+                live.push(((unit, key), fx.serial()));
                 s.casts.push(fx);
             }
             Err(e) => {

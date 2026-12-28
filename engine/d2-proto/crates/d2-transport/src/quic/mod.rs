@@ -356,6 +356,8 @@ impl EndpointShared {
             (SocketAddr::V4(v4), SocketAddr::V6(_)) if v4.ip().is_unspecified() => {
                 SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), v4.port())
             }
+            // No connection of a socket for IPv6 alone needs mapped addresses.
+            (SocketAddr::V4(_), current) if crate::udp::only_v6(current) => addr,
             (SocketAddr::V4(v4), SocketAddr::V6(_)) => {
                 SocketAddrV6::new(v4.ip().to_ipv6_mapped(), v4.port(), 0, 0).into()
             }
@@ -2308,7 +2310,8 @@ mod tests {
             ..ClientEndpointConfig::default()
         })
         .unwrap();
-        let server_addr = crate::udp::canonical_addr(server.local_addr().unwrap());
+        // The new socket listens on the wildcard address, which Windows does not send to.
+        let server_addr = SocketAddr::from(([127, 0, 0, 1], server.local_addr().unwrap().port()));
         let att = client.probe_reach_echo(server_addr, Duration::from_secs(2)).unwrap();
         assert_eq!(att.observed_addr, crate::udp::canonical_addr(client.local_addr().unwrap()));
         assert!(verify_echo_attestation(

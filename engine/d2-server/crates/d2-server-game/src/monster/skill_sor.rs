@@ -238,7 +238,7 @@ pub(crate) fn mana_absorb(fields: &mut [&mut i32], mut mana: i32, pct: i32, rati
     (total, mana)
 }
 
-pub(super) fn missile_args(id: i32, skill: i32, level: i32, origin: Option<(i32, i32)>, aim: (i32, i32)) -> MissileArgs {
+pub(crate) fn missile_args(id: i32, skill: i32, level: i32, origin: Option<(i32, i32)>, aim: (i32, i32)) -> MissileArgs {
     MissileArgs { id: id as usize, skill, level, origin, aim, activate: None, flag2: false, quantity: -1, velocity: None, frames: None, sub_loop: None }
 }
 
@@ -1096,12 +1096,18 @@ impl Ctx<'_> {
 
     /// Meteor and Blizzard place the missile at the target after checking collision.
     pub(super) fn meteor(&mut self, player: UnitId, skill_id: i32, level: i32, row: &SkillRow) -> bool {
+        // Of all its missiles only this one is shown to newcomers (exe 0x14055467d).
+        const BAAL_TAUNT_CONTROL: i32 = 546;
         self.st.combat.do_done.insert(player);
         if row.srvmissile[1] < 0 {
             return false;
         }
         let Some(aim) = self.check_missile_collision(player, row.srvmissile[1]) else { return false };
-        self.create_missile_at_target(player, row.srvmissile[1], skill_id, level, aim).is_some()
+        let guid = self.create_missile_at_target(player, row.srvmissile[1], skill_id, level, aim);
+        if let Some(guid) = guid.filter(|_| row.srvmissile[1] == BAAL_TAUNT_CONTROL) {
+            self.show_later(guid);
+        }
+        guid.is_some()
     }
 
     pub(super) fn create_missile_at_target(&mut self, player: UnitId, missile: i32, skill_id: i32, level: i32, at: (i32, i32)) -> Option<u32> {
@@ -1763,7 +1769,6 @@ impl crate::monster::live::Area {
                 return;
             }
             let Some(arms) = ctx.st.combat.arms.get(&player).cloned() else { return };
-            ctx.um(player).arrival_protect_until = None;
             if skill_id == skill::ATTACK {
                 ctx.start_attack_at_xy(player, x, y, &arms);
                 return;

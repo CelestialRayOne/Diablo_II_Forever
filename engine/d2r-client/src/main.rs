@@ -597,7 +597,7 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
     // relaunch forwards the original OS arguments, including the explicit switch.
     let realm_options = if ruleset::native_realm() {
         Some(realm_ui::native_realm_options(&args[1..])?)
-    } else if ruleset::d2r() {
+    } else if ruleset::d2r() && args.first().is_some_and(|arg| arg == "realm") {
         Some(realm_ui::d2r_options(&args[1..])?)
     } else if ruleset::rust_gateway() {
         Some(realm_ui::rust_gateway_options(&args[1..])?)
@@ -794,6 +794,10 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
     #[cfg(all(windows, feature = "world"))]
     if args.first().map(String::as_str) == Some("realm-replay") {
         return realm_replay::run(&args[1..]).map(|()| false);
+    }
+    #[cfg(d2r_world_host)]
+    if args.first().map(String::as_str) == Some("headless-play") {
+        return play::headless_play(&args[1..]).map(|()| false); // A player without a window
     }
     #[cfg(feature = "world")]
     if args.first().map(String::as_str) == Some("loadscreen-check") {

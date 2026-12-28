@@ -1,16 +1,14 @@
-//! One d2-server process per request. Saves only cross anonymous pipes.
+//! One d2-server process answers all requests, because it reads the tables for seconds before the first answer.
+//! Saves only cross anonymous pipes.
 //! The server owns table-dependent validation. Account ownership and the
 //! comparison with the stored character name remain the roster's responsibility.
 
 use std::{
     collections::BTreeSet,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Mutex, TryLockError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -31,8 +29,6 @@ use crate::native::Namespace;
 const SAVE_LIMIT: usize = Namespace::Native34.save_lengths().end;
 const JSON_LIMIT: usize = 4096;
 const TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_ACTIVE: usize = 4;
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 const MODES: u16 = char_flags::HARDCORE | char_flags::LADDER | char_flags::EXPANSION;
 
 pub(crate) fn max_level_for_save_version(expected_save_version: u32) -> u8 {
@@ -172,6 +168,7 @@ pub(crate) struct Provider {
     data_dir: PathBuf,
     mods_dir: Option<PathBuf>,
     expected_save_version: u32,
+    helper: Mutex<Option<Helper>>,
 }
 
 impl Provider {
@@ -191,7 +188,19 @@ impl Provider {
             data_dir,
             mods_dir,
             expected_save_version,
+            helper: Mutex::new(None),
         }
+    }
+
+    /// Starts the helper, so that the first player does not wait for its tables.
+    pub(crate) fn warm(&self) {
+        if let Ok(mut helper) = self.helper.lock() {
+            *helper = self.start();
+        }
+    }
+
+    fn start(&self) -> Option<Helper> {
+        Helper::start(self.command()?.spawn().ok()?)
     }
 
     pub(crate) fn expected_save_version(&self) -> u32 {
@@ -200,18 +209,18 @@ impl Provider {
 
     pub(in crate::realm) fn inspect(&self, bytes: &[u8]) -> Option<Inspected> {
         native_header(bytes, self.expected_save_version)?;
-        let reply = self.run("inspect-realm-character", bytes, JSON_LIMIT)?;
+        let reply = self.run("inspect", bytes, JSON_LIMIT)?;
         decode_inspection(&reply, self.expected_save_version)
     }
 
     pub(crate) fn starter(&self, create: &CharCreate, edition: u8, _unix: u32) -> Option<Vec<u8>> {
         // The helper assigns the creation time. Never patch its sealed image.
         let request = create_request(create, edition)?;
-        let bytes = self.run("create-realm-character", &request, SAVE_LIMIT - 1)?;
+        let bytes = self.run("create", &request, SAVE_LIMIT - 1)?;
         starter_image(create, edition, bytes, self.expected_save_version)
     }
 
-    fn command(&self, operation: &str) -> Option<Command> {
+    fn command(&self) -> Option<Command> {
         let mut command = Command::new(&self.server);
         #[cfg(windows)]
         {
@@ -231,7 +240,7 @@ impl Provider {
             command.arg("--mods-dir").arg(mods_dir);
         }
         command
-            .args([operation, "--d2r", "--data-dir"])
+            .args(["realm-characters", "--d2r", "--data-dir"])
             .arg(&self.data_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -239,19 +248,86 @@ impl Provider {
         Some(command)
     }
 
-    fn run(&self, operation: &str, input: &[u8], limit: usize) -> Option<Vec<u8>> {
-        let permit = Permit::acquire(&ACTIVE)?;
+    fn run(&self, operation: &'static str, input: &[u8], limit: usize) -> Option<Vec<u8>> {
         let deadline = Instant::now() + TIMEOUT;
-        let mut child = self.command(operation)?.spawn().ok()?;
-        let result = exchange(&mut child, input, limit, deadline, &permit);
-        if result.is_none() {
-            // Also covers failure to start either I/O thread. A successful
-            // try_wait has already reaped the process and wait is idempotent.
-            let _ = child.kill();
-            let _ = child.wait();
+        // Requests take milliseconds and wait for each other, but not longer than one may take.
+        let mut slot = loop {
+            match self.helper.try_lock() {
+                Ok(slot) => break slot,
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                Err(TryLockError::WouldBlock) => return None,
+                Err(TryLockError::Poisoned(slot)) => break slot.into_inner(),
+            }
+        };
+        if !slot.as_mut().is_some_and(Helper::alive) {
+            *slot = self.start();
         }
-        result
+        let reply = slot.as_mut()?.ask(operation, input, deadline);
+        if reply.is_none() {
+            // Late, dead or out of step: the next request gets a new one.
+            *slot = None;
+        }
+        reply.filter(|reply| (1..=limit).contains(&reply.len()))
     }
+}
+
+/// The process that knows the tables. Its pipes can block, so a thread talks to it and the asking side keeps the time.
+struct Helper {
+    child: Child,
+    requests: mpsc::Sender<(&'static str, Vec<u8>)>,
+    replies: mpsc::Receiver<Vec<u8>>,
+}
+
+impl Helper {
+    fn start(mut child: Child) -> Option<Self> {
+        let (stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
+        let (requests, asked) = mpsc::channel();
+        let (answered, replies) = mpsc::channel();
+        let helper = Self { child, requests, replies };
+        thread::Builder::new().spawn(move || talk(stdin, BufReader::new(stdout), &asked, &answered)).ok()?;
+        Some(helper)
+    }
+
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn ask(&mut self, operation: &'static str, input: &[u8], deadline: Instant) -> Option<Vec<u8>> {
+        self.requests.send((operation, input.to_vec())).ok()?;
+        self.replies.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Passes requests on until either side ends. A refused request is an empty reply.
+fn talk(
+    mut stdin: impl Write,
+    mut stdout: impl BufRead,
+    asked: &mpsc::Receiver<(&'static str, Vec<u8>)>,
+    answered: &mpsc::Sender<Vec<u8>>,
+) -> Option<()> {
+    while let Ok((operation, input)) = asked.recv() {
+        stdin.write_all(format!("{operation} {}\n", input.len()).as_bytes()).ok()?;
+        stdin.write_all(&input).ok()?;
+        stdin.flush().ok()?;
+        answered.send(read_reply(&mut stdout)?).ok()?;
+    }
+    Some(())
+}
+
+fn read_reply(mut stdout: impl BufRead) -> Option<Vec<u8>> {
+    let mut size = String::new();
+    stdout.by_ref().take(16).read_line(&mut size).ok()?;
+    let size = size.strip_suffix('\n')?.parse().ok().filter(|size| *size < SAVE_LIMIT)?;
+    let mut reply = vec![0; size];
+    stdout.read_exact(&mut reply).ok()?;
+    Some(reply)
 }
 
 fn valid_edition(edition: u8) -> bool {
@@ -276,7 +352,9 @@ fn native_header(bytes: &[u8], expected_save_version: u32) -> Option<Header> {
     }
     let mut reader = Reader::new(bytes);
     let header = D2rHead::read(&mut reader, &Params {}).ok()?.header;
-    reader.contents(b"gf", "character stats").ok()?;
+    // Either marker of the section: Eastern Sun's saves keep the size of each number.
+    let mut other = reader.clone();
+    reader.contents(b"gf", "character stats").or_else(|_| other.contents(b"gF", "character stats")).ok()?;
     let HeaderLadder::LadderV104(ladder) = &header.ladder else {
         return None;
     };
@@ -363,94 +441,6 @@ fn decode_inspection(bytes: &[u8], expected_save_version: u32) -> Option<Inspect
     .then_some(inspected)
 }
 
-// Fail fast at capacity. The pipe threads share the permit so a descendant
-// holding a pipe open after a timeout cannot cause unbounded thread creation.
-struct Permit(&'static AtomicUsize);
-
-impl Permit {
-    fn acquire(active: &'static AtomicUsize) -> Option<Arc<Self>> {
-        let mut current = active.load(Ordering::Relaxed);
-        loop {
-            if current >= MAX_ACTIVE {
-                return None;
-            }
-            match active.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(observed) => current = observed,
-            }
-        }
-        Some(Arc::new(Self(active)))
-    }
-}
-
-impl Drop for Permit {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-fn read_reply(reader: impl Read, limit: usize) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
-    (1..=limit).contains(&bytes.len()).then_some(bytes)
-}
-
-fn exchange(
-    child: &mut Child,
-    input: &[u8],
-    limit: usize,
-    deadline: Instant,
-    permit: &Arc<Permit>,
-) -> Option<Vec<u8>> {
-    // Both pipes can block, even before the helper has read all its input.
-    // Keep the supervising thread free to enforce a single deadline through EOF.
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-    let request = input.to_owned();
-    let writing = Arc::clone(permit);
-    let writer = thread::Builder::new()
-        .spawn(move || {
-            let _permit = writing;
-            stdin.write_all(&request)
-        })
-        .ok()?;
-    let reading = Arc::clone(permit);
-    let reader = thread::Builder::new()
-        .spawn(move || {
-            let _permit = reading;
-            read_reply(stdout, limit)
-        })
-        .ok()?;
-
-    let mut writer = Some(writer);
-    let mut reader = Some(reader);
-    let mut output = None;
-    while Instant::now() < deadline {
-        // Detect an overlong reply even if the helper keeps running.
-        if reader.as_ref().is_some_and(thread::JoinHandle::is_finished) {
-            output = Some(reader.take()?.join().ok()??);
-        }
-        if writer.as_ref().is_some_and(thread::JoinHandle::is_finished) {
-            writer.take()?.join().ok()?.ok()?;
-        }
-        if let Some(status) = child.try_wait().ok()? {
-            if !status.success() {
-                return None;
-            }
-            if writer.is_none() && reader.is_none() {
-                return output;
-            }
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,15 +450,13 @@ mod tests {
     #[test]
     fn command_keeps_paths_as_single_arguments_and_character_data_off_argv() {
         let provider = Provider::new("realm bin/server.exe".into(), "data & tables".into());
-        for operation in ["inspect-realm-character", "create-realm-character"] {
-            let command = provider.command(operation).unwrap();
-            assert_eq!(command.get_program(), OsStr::new("realm bin/server.exe"));
-            assert!(
-                command
-                    .get_args()
-                    .eq([operation, "--d2r", "--data-dir", "data & tables"].map(OsStr::new))
-            );
-        }
+        let command = provider.command().unwrap();
+        assert_eq!(command.get_program(), OsStr::new("realm bin/server.exe"));
+        assert!(
+            command
+                .get_args()
+                .eq(["realm-characters", "--d2r", "--data-dir", "data & tables"].map(OsStr::new))
+        );
 
         let with_mods = Provider::with_mods_dir(
             "realm bin/server.exe".into(),
@@ -477,21 +465,12 @@ mod tests {
             EXTENDED_VERSION,
         );
         assert_eq!(with_mods.expected_save_version(), EXTENDED_VERSION);
-        for operation in ["inspect-realm-character", "create-realm-character"] {
-            let command = with_mods.command(operation).unwrap();
-            assert_eq!(command.get_program(), OsStr::new("realm bin/server.exe"));
-            assert!(
-                command.get_args().eq([
-                    "--mods-dir",
-                    "realm mods/pack",
-                    operation,
-                    "--d2r",
-                    "--data-dir",
-                    "data & tables",
-                ]
-                .map(OsStr::new))
-            );
-        }
+        let command = with_mods.command().unwrap();
+        assert_eq!(command.get_program(), OsStr::new("realm bin/server.exe"));
+        assert!(command.get_args().eq([
+            "--mods-dir", "realm mods/pack", "realm-characters", "--d2r", "--data-dir", "data & tables",
+        ]
+        .map(OsStr::new)));
     }
 
     #[test]
@@ -670,7 +649,7 @@ mod tests {
     #[test]
     fn windows_rejects_batch_dispatch() {
         let provider = Provider::new("server.CmD".into(), "data".into());
-        assert!(provider.command("inspect-realm-character").is_none());
+        assert!(provider.command().is_none());
     }
 
     #[test]
@@ -921,6 +900,20 @@ mod tests {
         assert!(decode_inspection(vanilla_over.to_string().as_bytes(), DEFAULT_VERSION).is_none());
     }
 
+    #[test]
+    fn both_forms_of_the_stat_section_are_a_character() {
+        let sealed = |marker: &[u8]| {
+            let mut head = D2rHead::read(&mut Reader::new(&sealed_head(DEFAULT_VERSION, game_version::EXPANSION, "Hero", 0, 0)), &Params {}).unwrap();
+            head.trailing = marker.to_vec();
+            head.header.checksum = 0;
+            head.header.checksum = checksum(&head.encode());
+            head.encode()
+        };
+        assert!(native_header(&sealed(b"gf\0"), DEFAULT_VERSION).is_some());
+        assert!(native_header(&sealed(b"gF\0"), DEFAULT_VERSION).is_some());
+        assert!(native_header(&sealed(b"gG\0"), DEFAULT_VERSION).is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn provider_forwards_mods_dir_and_roundtrips_extended_save_through_helper() {
@@ -944,17 +937,18 @@ mod tests {
             "#!/bin/sh\n\
              set -eu\n\
              if [ \"$1\" != \"--mods-dir\" ] || [ \"$2\" != \"{}\" ]; then exit 2; fi\n\
-             op=\"$3\"\n\
-             if [ \"$4\" != \"--d2r\" ] || [ \"$5\" != \"--data-dir\" ]; then exit 3; fi\n\
-             cat >/dev/null\n\
-             if [ \"$op\" = \"create-realm-character\" ]; then\n\
-               cat \"{}\"\n\
-             elif [ \"$op\" = \"inspect-realm-character\" ]; then\n\
-               printf '{{\"version\":{},\"edition\":2,\"name\":\"River\",\"class\":1,\"level\":1,\"flags\":96,\"progression\":0,\"max_difficulty\":0,\"act\":0,\"appearance\":[0,0,0,0,0,0,0,0,0,0,0],\"colors\":[0,0,0,0,0,0,0,0,0,0,0]}}\\n'\n\
-             else\n\
-               exit 4\n\
-             fi\n",
+             if [ \"$3\" != \"realm-characters\" ] || [ \"$4\" != \"--d2r\" ] || [ \"$5\" != \"--data-dir\" ]; then exit 3; fi\n\
+             while read -r op size; do\n\
+               head -c \"$size\" >/dev/null\n\
+               if [ \"$op\" = \"create\" ]; then\n\
+                 wc -c <\"{}\" | tr -d ' '; cat \"{}\"\n\
+               else\n\
+                 reply='{{\"version\":{},\"edition\":2,\"name\":\"River\",\"class\":1,\"level\":1,\"flags\":96,\"progression\":0,\"max_difficulty\":0,\"act\":0,\"appearance\":[0,0,0,0,0,0,0,0,0,0,0],\"colors\":[0,0,0,0,0,0,0,0,0,0,0]}}'\n\
+                 echo \"${{#reply}}\"; printf %s \"$reply\"\n\
+               fi\n\
+             done\n",
             mods_dir.display(),
+            save_path.display(),
             save_path.display(),
             EXTENDED_VERSION,
         );
@@ -1022,32 +1016,25 @@ mod tests {
     }
 
     #[test]
-    fn bounded_raw_output_keeps_binary_bytes_and_checks_eof() {
-        let bytes = [0, 0xff, b'\n', 0];
-        assert_eq!(read_reply(&bytes[..], bytes.len()), Some(bytes.to_vec()));
-        assert!(read_reply(std::io::empty(), JSON_LIMIT).is_none());
-        let largest = std::io::repeat(0xff).take((SAVE_LIMIT - 1) as u64);
-        assert_eq!(
-            read_reply(largest, SAVE_LIMIT - 1).unwrap().len(),
-            SAVE_LIMIT - 1
-        );
-        let mut oversized = std::io::repeat(0).take(SAVE_LIMIT as u64 + 1);
-        assert!(read_reply(&mut oversized, SAVE_LIMIT - 1).is_none());
-        assert_eq!(oversized.limit(), 1);
+    fn a_reply_keeps_its_bytes_and_its_size() {
+        assert_eq!(read_reply(&b"4\n\0\xff\n\0"[..]), Some(vec![0, 0xff, b'\n', 0]));
+        assert_eq!(read_reply(&b"0\n"[..]), Some(Vec::new()), "a refusal");
+        for broken in [&b""[..], b"4", b"4\nabc", b"x\nabcd", b"99999999\n", b"diagnostic text\n"] {
+            assert_eq!(read_reply(broken), None);
+        }
     }
 
     #[test]
-    fn process_slot_remains_occupied_until_pipes_close() {
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let mut slots: Vec<_> = (0..MAX_ACTIVE)
-            .map(|_| Permit::acquire(&COUNT).unwrap())
-            .collect();
-        let pipe = Arc::clone(&slots[0]);
-        slots.remove(0);
-        assert!(Permit::acquire(&COUNT).is_none());
-        drop(pipe);
-        assert!(Permit::acquire(&COUNT).is_some());
-        drop(slots);
-        assert_eq!(COUNT.load(Ordering::Relaxed), 0);
+    fn one_helper_answers_request_after_request() {
+        let (ask, asked) = mpsc::channel();
+        let (answered, replies) = mpsc::channel();
+        ask.send(("create", b"new".to_vec())).unwrap();
+        ask.send(("inspect", b"save".to_vec())).unwrap();
+        drop(ask);
+        let mut sent = Vec::new();
+        assert_eq!(talk(&mut sent, &b"2\nok0\n"[..], &asked, &answered), Some(()));
+        assert_eq!(sent, b"create 3\nnewinspect 4\nsave");
+        drop(answered);
+        assert_eq!(replies.iter().collect::<Vec<_>>(), [b"ok".to_vec(), Vec::new()]);
     }
 }

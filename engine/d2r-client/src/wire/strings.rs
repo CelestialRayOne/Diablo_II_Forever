@@ -10,13 +10,14 @@ use std::sync::OnceLock;
 
 /// The installed string files searched, in order.
 /// + `shrines.json` (`ShrMsg0`.. `ShrMsg22`, ids 3683.. 3705, the shrine hover messages).
-pub const STRING_FILES: [&str; 6] = [
+pub const STRING_FILES: [&str; 7] = [
     "data/local/lng/strings/ui.json",
     "data/local/lng/strings/mercenaries.json",
     "data/local/lng/strings/npcs.json",
     "data/local/lng/strings/objects.json",
     "data/local/lng/strings/monsters.json",
     "data/local/lng/strings/shrines.json",
+    "data/local/lng/strings/levels.json",
 ];
 /// The game text language (English for now).
 pub const LANGUAGE: &str = "enUS";

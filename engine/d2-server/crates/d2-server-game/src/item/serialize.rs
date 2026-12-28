@@ -207,10 +207,10 @@ fn affix_field(id: u16, start: usize) -> u32 {
     if id as i32 > start as i32 { id - start as u32 } else { id }
 }
 
-/// The item level a record holds. Bosses of Resurrected drop items above the player level cap, and ESR gives the Hellfire
-/// Torch level 130, which is more than the seven bits hold: such an item keeps its level only while it is in the game.
-pub(super) fn written_level(tables: &ItemTables, item: &Item) -> u32 {
-    item.item_level.clamp(1, if tables.uses_d2r_schema() { 0x7F } else { 99 }) as u32
+/// The item level of a record. The exe has one writer for messages and saves and it stops at 99 (0x14037d744), D2RCore
+/// only wraps it: an item of a higher level, such as the Hellfire Torch, keeps its level until it is saved.
+pub(super) fn written_level(item: &Item) -> u32 {
+    item.item_level.clamp(1, 99) as u32
 }
 
 /// Write an extended item record.
@@ -225,7 +225,7 @@ fn complex_item(w: &mut BitWriter, tables: &ItemTables, item: &Item, flags: u32,
     if save {
         w.write(item.init_seed, 32);
     }
-    w.write(written_level(tables, item), 7);
+    w.write(written_level(item), 7);
     let quality = item.quality;
     w.write((quality.max(0) as u32).min(0xF), 4);
     let var = tables.item_type_row(item.item_type).map_or(0, |t| t.var_inv_gfx());
