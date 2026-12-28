@@ -287,9 +287,9 @@ impl Line {
         self.watch.state() != LinkState::Up || self.watch.quiet_for() >= DEAD_AFTER
     }
 
-    /// The player did not find back to this session and proved the same login anew.
+    /// Nobody will return: the player proved the same login anew, or was banned.
     pub(super) fn given_up(&self) -> bool {
-        self.login.as_ref().is_some_and(|login| login.wanted()) && self.dead()
+        self.login.as_ref().is_some_and(|login| login.wanted() || login.banned()) && self.dead()
     }
 
     /// True once after each return.

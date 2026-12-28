@@ -71,7 +71,7 @@ pub(super) fn open(
 ) -> io::Result<Option<PeerStream>> {
     match serve(&mut socket, profile, &[], sessions, stop, deadline)? {
         Served::Join(None) => Ok(Some(socket)),
-        Served::Join(Some(secret)) => sessions.keep(socket, address, secret).map(Some),
+        Served::Join(Some(secret)) => sessions.keep(socket, address, secret, None).map(Some),
         Served::Return(player) => sessions.attach(player, socket, address).map(|()| None),
     }
 }
