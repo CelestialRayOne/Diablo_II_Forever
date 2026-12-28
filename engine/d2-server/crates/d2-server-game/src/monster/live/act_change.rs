@@ -172,6 +172,7 @@ impl Area {
         }
         self.st.map = map;
         self.st.map.void_targets = rules.data_profile().is_d2rloader();
+        self.st.map.room_from_place = rules.uses_d2r34_rules();
         self.st.rules = rules;
         self.st.classes = classes;
         self.st.region = region;
