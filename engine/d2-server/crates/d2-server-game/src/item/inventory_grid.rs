@@ -319,6 +319,12 @@ impl InventoryGrids {
         self.page(i32::from(class), 0, edition != 1, edition == 3).map(|(w, h)| [w, h])
     }
 
+    /// A shared stash tab is as large as the expansion's personal one.
+    pub(crate) fn shared_tab(&self) -> (u8, u8) {
+        let own = self.uses_d2r_layout().then(|| self.dimensions(self.layout.expansion_stash())).flatten();
+        own.unwrap_or((10, 10))
+    }
+
     pub(crate) fn page(&self, class: i32, page: u8, expansion: bool, rotw: bool) -> Option<(u8, u8)> {
         if let Some(extra) = self.extra_page(page) {
             return Some(extra.dimensions());

@@ -441,12 +441,17 @@ fn extended_stash_round_trips_extra_tabs_collectible_orbs_and_16x16_grid() {
     assert_eq!(parsed.chronicle_entries().unwrap().len(), 1);
     assert_eq!(parsed.chronicle_entries().unwrap()[0].id, 2478);
 
-    // Regular 10x10 tab still rejects coordinates >= 10 (e.g., (10, 0)).
-    let mut bad_regular = ExtendedStash::empty(1, 0, 0);
-    if let ExtendedSection::Regular(tab) = &mut bad_regular.sections[0] {
-        tab.items.push(compact_record(b"hp1 ", 10, 0, 5, Some(0)));
-    }
-    assert!(bad_regular.encode(&t).is_err());
+    // A regular tab of a mod can be larger than 10 x 10 too, up to the 16 cells the file can name.
+    let regular = |x| {
+        let mut stash = ExtendedStash::empty(1, 0, 0);
+        if let ExtendedSection::Regular(tab) = &mut stash.sections[0] {
+            tab.items.push(compact_record(b"hp1 ", x, 12, 5, Some(0)));
+        }
+        stash
+    };
+    let wide = regular(15);
+    assert_eq!(ExtendedStash::parse(&wide.encode(&t).unwrap(), &t).unwrap(), wide);
+    assert!(regular(16).encode(&t).is_err());
 }
 
 #[test]

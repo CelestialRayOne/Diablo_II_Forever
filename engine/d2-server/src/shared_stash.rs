@@ -168,7 +168,7 @@ impl SharedStash {
         Ok(())
     }
 
-    /// Book what the game did with the stash since the last frame: payments with shared gold, the Rerolling Orb and
+    /// Book what the game did with the stash since the last frame: payments with shared gold, stored items and
     /// new entries of the Chronicle.
     pub(crate) fn settle(&mut self, world: &mut LiveWorld, tables: &NativeTables, peer: Peer) -> io::Result<()> {
         if self.closed {
@@ -176,7 +176,7 @@ impl SharedStash {
         }
         let before: Vec<u32> = self.value.pages.iter().map(|tab| tab.gold).collect();
         let paid = world.settle_shared_gold(peer, &mut self.value);
-        let mut edited = world.press_orb(peer, &mut self.value)?;
+        let mut edited = world.store_items(peer, &mut self.value)?;
         let found = world.record_discoveries(peer, &mut self.value)?;
         if paid || found || !edited.is_empty() {
             edited.extend((0..before.len()).filter(|&i| self.value.pages[i].gold != before[i]));

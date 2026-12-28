@@ -9442,6 +9442,13 @@ impl App {
                 out.sounds.push("cursor_error".to_owned()); // the game's own quick move sound
             }
         }
+        if let Some(at) = ui.feature_presses.iter().position(|key| *key == FeatureKey::EmptyCube) {
+            ui.feature_presses.remove(at);
+            match target.filter(|_| extended && navigation.is_none()) {
+                Some(t) => bank_action = t.empty_cube(&ui.snapshot).or(bank_action),
+                None => ui.message_log.push_local("Open the stash first.", 1),
+            }
+        }
         if ui.panel.take_send_all_to_stash() {
             if ui.snapshot.shared_negotiated {
                 ui.stash.ensure_expansion_tabs_loaded_for(&ui.overlay.assets, ui_mode);

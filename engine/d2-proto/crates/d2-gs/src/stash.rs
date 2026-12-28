@@ -123,8 +123,8 @@ impl Slot {
     }
 
     fn wire(self) -> io::Result<wire::Slot> {
-        if self.tab != Tab::Materials
-            && (self.x >= 10 || self.y >= if self.tab == Tab::Backpack { 4 } else { 10 }) {
+        // Only what the bytes can carry: the grids come from the server's inventory table, which checks the cell.
+        if self.tab != Tab::Materials && (self.x >= 16 || self.y >= 16) {
             return Err(invalid("slot outside grid"));
         }
         let (tab, high) = self.tab.number()?;
@@ -170,6 +170,8 @@ pub enum Action {
     Transfer { everything: bool },
     /// Take units of a material to the cube.
     ToCube { class: u16, count: u8 },
+    /// Move what is in the cube to one tab, as far as it has room.
+    EmptyCube { tab: Tab },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +239,13 @@ impl Request {
                 req.source = Slot::material(class).wire()?;
                 req.count = count.into();
             }
+            Action::EmptyCube { tab } => {
+                if !matches!(tab, Tab::Personal | Tab::Shared(_)) {
+                    return Err(invalid("invalid cube destination"));
+                }
+                req.action = 11;
+                (req.source.tab, req.source.x) = tab.number()?;
+            }
             Action::Transfer { everything } => {
                 req.action = 9;
                 req.count = everything.into();
@@ -269,6 +278,7 @@ impl Request {
                 }
             }
             9 if r.count <= 1 => Action::Transfer { everything: r.count == 1 },
+            11 => Action::EmptyCube { tab: from.tab },
             _ => return Err(invalid("unknown stash action")),
         };
         let request = Self { nonce: r.nonce, generation: msg.header.generation, action };

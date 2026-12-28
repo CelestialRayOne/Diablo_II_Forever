@@ -10108,9 +10108,8 @@ impl PlayNetwork {
         let prep_off_main = std::env::var("D2R_NET_PREP_OFF_MAIN").map_or(true, |v| v.trim() != "0");
         let preloaded = (!prep_off_main).then(|| (load_item_rules(), load_skill_requirements(), load_waypoint_levels()));
         let stash_variant = presentation::GameMode::of_character(session.flags.expansion).inventory_variant();
-        let stash_grid = d2r_ui::stash_panel::server_grid(stash_variant);
-        #[cfg(d2r_world_host)]
-        let stash_grid = if shared_enabled(session.d2r_profile()) { [10, 10] } else { stash_grid };
+        #[cfg_attr(not(d2r_world_host), allow(unused_mut))]
+        let mut stash_grid = d2r_ui::stash_panel::server_grid(stash_variant);
         let mut ui = UiCommandGuard::new();
         ui.set_expansion(session.flags.expansion);
         ui.set_gold_limits(crate::native_profile::data_profile().gold());
@@ -10127,7 +10126,12 @@ impl PlayNetwork {
                     .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
             }
             let mut world = world;
-            world.items.set_grids(load_inventory_grids(native, data_profile)?);
+            let grids = load_inventory_grids(native, data_profile)?;
+            world.items.set_grids(grids);
+            #[cfg(d2r_world_host)]
+            if shared_enabled(session.d2r_profile()) {
+                stash_grid = grids.stash;
+            }
             let (rules, skill_rules, waypoint_levels) = preloaded
                 .unwrap_or_else(|| (load_item_rules(), load_skill_requirements(), load_waypoint_levels()));
             // Declared before `net`, so it prints after the session state (audio included) is dropped.

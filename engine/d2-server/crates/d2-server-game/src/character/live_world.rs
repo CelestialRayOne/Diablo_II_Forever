@@ -548,8 +548,8 @@ struct Slot {
     /// Shared stash gold that payments may use, and what they took since the last settlement.
     shared_gold: i32,
     shared_gold_spent: i32,
-    /// A press of the Rerolling Orb key that waits for the shared stash.
-    orb_press: Option<d2_tables::orb_store::Choices>,
+    /// Items on their way into their stockers.
+    store_run: Option<Box<orb_store::StoreRun>>,
     /// The save's corpse list is the player's live one: the block decoded and its body, if any,
     /// was loaded with every item.
     corpse_live: bool,
@@ -3055,7 +3055,7 @@ impl LiveWorld {
             arrived_with,
             shared_gold: 0,
             shared_gold_spent: 0,
-            orb_press: None,
+            store_run: None,
             corpse_live,
             hotkeys: live_hotkeys,
             cutscene_pending: false,

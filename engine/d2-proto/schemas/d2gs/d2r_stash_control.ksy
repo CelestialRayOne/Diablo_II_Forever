@@ -51,7 +51,7 @@ types:
         type: u1
         valid:
           min: 1
-          max: 10
+          max: 11
         doc: Action 6 uses count for the Chronicle state and amount for the boolean choice. Both slots must be zero.
       - id: source
         type: slot

@@ -431,6 +431,31 @@ fn check(row: &Row, made: &[Item], left: &[Item], outputs: &[u32], special: &[Sp
 }
 
 /// Tries every tenth row from `part` on.
+/// The key stores only what its stocker gives back as it was. Kind by kind, these are ESR's own items.
+#[test]
+#[ignore = "requires D2_SERVER_TEST_DATA_D2R and D2_SERVER_ESR_MODS_DIR"]
+fn esr_data_stockers_give_back_what_the_key_stores() {
+    use d2_tables::store_key::Kind;
+    let storable = super::esr_stock::storable(&DATA.tables, &DATA.cube_recipes);
+    let of = |kind| {
+        let mut codes: Vec<_> = storable.iter().filter(|(_, k)| **k == kind).map(|(&class, _)| padded_text(DATA.tables.item(class).unwrap().code())).collect();
+        codes.sort();
+        codes
+    };
+    for kind in Kind::ALL {
+        println!("ESR DATA {kind:?}: {}", of(kind).join(" "));
+    }
+    assert_eq!([Kind::Crystals, Kind::Gems, Kind::Runes, Kind::Decals].map(|kind| of(kind).len()), [36, 56, 47, 33]);
+    assert_eq!(of(Kind::DevilsFood), ["dfc"]);
+    assert_eq!(of(Kind::Stones), ["eee", "ggg", "hh2", "hly", "sss", "ttt"]);
+    let parts = of(Kind::Parts);
+    assert!(["hrt", "spe", "map", "ddd", "ppp", "96j", "97j", "98j", "rvl"].iter().all(|code| parts.iter().any(|c| c == code)), "{parts:?}");
+    let coupons = of(Kind::Coupons);
+    assert!(coupons.len() > 300 && coupons.iter().any(|c| c == "01c") && !parts.iter().any(|c| c == "01c"));
+    // Jewelry is only ever used up, and a potion comes back as a better one.
+    assert!(["rin", "amu", "jew", "cm1", "rvs"].iter().all(|code| !storable.contains_key(&TEXT.classes[*code])));
+}
+
 fn recipes(part: usize) {
     let compiled = &DATA.cube_recipes;
     assert_eq!(compiled.len(), TEXT.recipes.len());

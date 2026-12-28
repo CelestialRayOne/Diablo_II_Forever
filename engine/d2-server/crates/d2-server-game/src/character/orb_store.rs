@@ -1,16 +1,21 @@
-//! ESR's Rerolling Orb key. `/store-orb <choices>` puts the orb into the empty cube, feeds it the chosen items one
-//! by one through the cube's recipes and puts it back. The moves are those of a player, so their rules hold.
+//! ESR's keys that store items through the cube. `/store-items` puts materials into their stockers and `/store-orb` feeds
+//! the Rerolling Orb. A run takes a few items each time: stocker and item go into the empty cube, its recipe runs and the
+//! stocker goes back to its place, all within one frame. So a stop or a lost connection finds every item whole. The moves
+//! are those of a player, so their rules hold.
 
+use std::collections::{HashMap, HashSet};
 use std::{io, sync::Arc};
 
 use d2_gs::d2gs_messages::{ClientMessage, c2s};
 use d2_save::stash::Stash;
-use d2_tables::orb_store::{Choices, OrbStore, Skip};
+use d2_tables::orb_store::{Choices, Skip};
+use d2_tables::store_key::{Kind, StoreChoices};
 
 use super::shared_stash::{invalid, position};
 use super::{LiveWorld, Peer};
 use crate::character::native_items::{read_record, record};
 use crate::item::esr_crafting::is_a;
+use crate::item::esr_stock;
 use crate::item::generate::mode;
 use crate::item::native;
 use crate::item::pickup::{PAGE_INVENTORY, find_grid_position, page_cells};
@@ -22,6 +27,10 @@ const PAGE_STASH: u8 = 4;
 /// The save file counts pages from one.
 const SAVED_CUBE: u8 = PAGE_CUBE + 1;
 const CUBE_CODE: u32 = u32::from_le_bytes(*b"box ");
+/// Items of one step, and the frames between two steps.
+const STEP: usize = 8;
+const PAUSE: u32 = 5;
+const STOPPED: &str = "Storing stopped.";
 
 /// Where an item lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,122 +43,207 @@ fn is_any(tables: &ItemTables, class: i32, types: &[String]) -> bool {
     types.iter().any(|code| is_a(tables, class, code))
 }
 
-fn wanted(tables: &ItemTables, rules: &OrbStore, choices: Choices, class: i32, quality: i32) -> bool {
-    choices.categories(quality).any(|category| is_any(tables, class, &rules.categories[category]))
+/// A press of a store key until everything is stored.
+pub(super) struct StoreRun {
+    choices: StoreChoices,
+    /// What the stockers take. Empty until the first step.
+    kinds: HashMap<i32, Kind>,
+    /// What a stocker did not take, for example because it is full.
+    refused: HashSet<(Kind, i32)>,
+    stored: u32,
+    next: u32,
+    began: bool,
 }
 
-/// What one press works on.
+/// What one step works on.
 struct Plan {
-    orb: Home,
-    items: Vec<Home>,
+    kind: Kind,
+    stocker: Home,
+    items: Vec<(Home, i32)>,
+}
+
+/// An item within reach.
+struct Found {
+    home: Home,
+    place: Skip,
+    class: i32,
+    quality: i32,
 }
 
 impl LiveWorld {
     /// False when the text is no choice at all.
     pub(super) fn orb_command(&mut self, index: usize, text: &str) -> bool {
         let Some(choices) = text.parse().ok().filter(|&bits: &u32| bits < 1 << Choices::BITS).map(Choices) else { return false };
+        self.begin_store(index, StoreChoices::orb_only(choices))
+    }
+
+    pub(super) fn store_command(&mut self, index: usize, text: &str) -> bool {
+        StoreChoices::from_command(text).is_some_and(|choices| self.begin_store(index, choices))
+    }
+
+    pub(super) fn stop_store(&mut self, index: usize) {
+        if let Some(run) = self.slots[index].as_mut().and_then(|slot| slot.store_run.take()) {
+            self.send_system_chat(Some(index), format!("Storing stopped. Items stored: {}.", run.stored).as_bytes());
+        }
+    }
+
+    fn begin_store(&mut self, index: usize, choices: StoreChoices) -> bool {
         let Some(slot) = self.slots[index].as_mut() else { return false };
-        if slot.stash_source.is_some() {
-            // The stash of the account is not at hand here.
-            slot.orb_press = Some(choices);
-        } else if let Err(error) = self.store_in_orb(index, choices, None) {
-            eprintln!("live world: the Rerolling Orb stopped: {error}");
+        if slot.store_run.is_some() {
+            return true;
+        }
+        slot.store_run = Some(Box::new(StoreRun { choices, kinds: HashMap::new(), refused: HashSet::new(), stored: 0, next: 0, began: false }));
+        // With a shared stash the run waits for the frame's end, where the tabs are at hand.
+        while self.slots[index].as_ref().is_some_and(|slot| slot.stash_source.is_none() && slot.store_run.is_some()) {
+            if let Err(error) = self.store_step(index, None) {
+                eprintln!("live world: storing stopped: {error}");
+                break;
+            }
         }
         true
     }
 
-    /// Runs a press that waited for the shared stash. The tabs it changed.
-    pub fn press_orb(&mut self, peer: Peer, stash: &mut Stash) -> io::Result<Vec<usize>> {
+    /// Continues the player's run with the shared stash. The tabs it changed.
+    pub fn store_items(&mut self, peer: Peer, stash: &mut Stash) -> io::Result<Vec<usize>> {
         let Some(index) = self.index(peer) else { return Ok(Vec::new()) };
-        let Some(choices) = self.slots[index].as_mut().and_then(|slot| slot.orb_press.take()) else { return Ok(Vec::new()) };
-        self.store_in_orb(index, choices, Some(stash))
+        let frame = self.area.st.frame;
+        let Some(run) = self.slots[index].as_mut().and_then(|slot| slot.store_run.as_mut()).filter(|run| frame >= run.next) else { return Ok(Vec::new()) };
+        run.next = frame + PAUSE;
+        self.store_step(index, Some(stash))
     }
 
-    fn store_in_orb(&mut self, index: usize, choices: Choices, mut stash: Option<&mut Stash>) -> io::Result<Vec<usize>> {
+    fn store_step(&mut self, index: usize, mut stash: Option<&mut Stash>) -> io::Result<Vec<usize>> {
         let mut changed = Vec::new();
-        let Some(plan) = self.plan_orb(index, choices, stash.as_deref())? else { return Ok(changed) };
-        let Some(mut orb) = self.into_cube(index, plan.orb, &mut stash, &mut changed)? else { return Ok(changed) };
-        for home in plan.items {
-            let Some(guid) = self.into_cube(index, home, &mut stash, &mut changed)? else { break };
-            self.cube_transmute(index);
-            let cube = self.cube_contents(index);
-            let left = cube.iter().any(|&(held, _)| held == guid);
-            if left {
-                // No recipe took it, for example because the orb is full.
-                self.out_of_cube(index, guid, home, &mut stash)?;
+        let Some(mut run) = self.slots[index].as_mut().and_then(|slot| slot.store_run.take()) else { return Ok(changed) };
+        let planned = self.plan_store(index, &mut run, stash.as_deref()).and_then(|plan| match plan {
+            Ok(plan) => {
+                run.began = true;
+                Ok(self.store_plan(index, &mut run, plan, &mut stash, &mut changed)?.then_some(STOPPED))
             }
-            let Some(&(now, _)) = cube.iter().find(|(_, is_orb)| *is_orb) else { return Ok(changed) };
-            orb = now;
-            if left {
-                break;
+            Err(reason) => Ok(Some(reason)),
+        });
+        // The tabs that changed must be saved even then, or their items would be there twice.
+        let end = planned.unwrap_or_else(|error| {
+            eprintln!("live world: storing stopped: {error}");
+            Some(STOPPED)
+        });
+        match end {
+            None => {
+                if let Some(slot) = self.slots[index].as_mut() {
+                    slot.store_run = Some(run);
+                }
             }
+            Some(reason) if run.began => self.send_system_chat(Some(index), format!("{reason} Items stored: {}.", run.stored).as_bytes()),
+            Some(reason) => self.send_system_chat(Some(index), reason.as_bytes()),
         }
-        self.out_of_cube(index, orb, plan.orb, &mut stash)?;
         Ok(changed)
     }
 
-    /// Nothing without an empty cube, an orb and a chosen item.
-    fn plan_orb(&self, index: usize, choices: Choices, stash: Option<&Stash>) -> io::Result<Option<Plan>> {
-        let Some(peer) = self.slots[index].as_ref().map(|slot| slot.peer) else { return Ok(None) };
-        let Some(loot) = self.area.st.loot.as_ref() else { return Ok(None) };
-        let tables = &loot.data.tables;
-        let Some(rules) = tables.data_profile().settings().orb_store.as_ref() else { return Ok(None) };
-        let Some(inventory) = loot.inventories.iter().find(|inventory| inventory.client == index) else { return Ok(None) };
-        if inventory.hand_item().is_some() || self.stash_session_ready(index, inventory).is_none() {
-            return Ok(None);
+    /// Stores the items of one step. True when the run cannot go on.
+    fn store_plan(&mut self, index: usize, run: &mut StoreRun, plan: Plan, stash: &mut Option<&mut Stash>, changed: &mut Vec<usize>) -> io::Result<bool> {
+        if self.into_cube(index, plan.stocker, stash, changed)?.is_none() {
+            return Ok(true);
         }
-        let open = self.stash_owner(peer).is_ok() && self.stash_access(index, inventory).is_some();
-        let (mut cube, mut orb, mut items) = (false, None::<(u8, Home)>, Vec::new());
-        let mut take_orb = |rank: u8, home| {
-            if orb.is_none_or(|(best, _)| rank < best) {
-                orb = Some((rank, home));
+        for (home, class) in plan.items {
+            let Some(guid) = self.into_cube(index, home, stash, changed)? else {
+                run.refused.insert((plan.kind, class));
+                continue;
+            };
+            self.cube_transmute(index);
+            if self.cube_contents(index, plan.kind).iter().any(|&(held, _)| held == guid) {
+                self.out_of_cube(index, guid, home, stash)?;
+                run.refused.insert((plan.kind, class));
+            } else {
+                run.stored += 1;
             }
-        };
+        }
+        // The recipe made a new item of the stocker.
+        if let Some(&(stocker, _)) = self.cube_contents(index, plan.kind).iter().find(|(_, is_stocker)| *is_stocker) {
+            self.out_of_cube(index, stocker, plan.stocker, stash)?;
+        }
+        Ok(!self.cube_contents(index, plan.kind).is_empty())
+    }
+
+    /// The item types of the stocker for `kind`. The orb's own file can name others.
+    fn stocker_types(&self, kind: Kind) -> Vec<String> {
+        let orb = self.area.st.rules.data_profile().settings().orb_store.as_ref().filter(|_| kind == Kind::Reroll);
+        orb.map_or_else(|| vec![esr_stock::stocker(kind).to_owned()], |orb| orb.orbs.clone())
+    }
+
+    /// The next items to store, or why there are none.
+    fn plan_store(&self, index: usize, run: &mut StoreRun, stash: Option<&Stash>) -> io::Result<Result<Plan, &'static str>> {
+        let Some(slot) = self.slots[index].as_ref() else { return Ok(Err(STOPPED)) };
+        let Some(loot) = self.area.st.loot.as_ref() else { return Ok(Err(STOPPED)) };
+        let tables = &loot.data.tables;
+        let Some(inventory) = loot.inventories.iter().find(|inventory| inventory.client == index) else { return Ok(Err(STOPPED)) };
+        if self.stash_session_ready(index, inventory).is_none() {
+            return Ok(Err(if run.began { STOPPED } else { "You cannot store items right now." }));
+        }
+        if inventory.hand_item().is_some() {
+            return Ok(Err(if run.began { STOPPED } else { "Put down the item in your hand first." }));
+        }
+        if run.kinds.is_empty() {
+            run.kinds = esr_stock::storable(tables, &loot.data.cube_recipes);
+        }
+        let orb = tables.data_profile().settings().orb_store.as_ref();
+        let open = self.stash_owner(slot.peer).is_ok() && self.stash_access(index, inventory).is_some();
+        let (mut cube, mut found) = (false, Vec::new());
         for item in inventory.items.iter().filter(|item| item.mode == mode::CONTAINER) {
-            let skip = match item.page {
-                PAGE_CUBE => return Ok(None),
+            let place = match item.page {
+                PAGE_CUBE => return Ok(Err(if run.began { STOPPED } else { "Empty the Horadric Cube first." })),
                 PAGE_INVENTORY => Skip::Inventory,
                 PAGE_STASH if open => Skip::PersonalTab,
                 _ => continue,
             };
-            let home = Home::Own { guid: item.guid, page: item.page, at: item.pos };
-            if item.code == CUBE_CODE {
-                cube = true;
-            } else if is_any(tables, item.class_id, &rules.orbs) {
-                take_orb(u8::from(item.page == PAGE_STASH), home);
-            } else if !choices.skips(skip) && wanted(tables, rules, choices, item.class_id, item.quality) {
-                items.push(home);
-            }
+            cube |= item.code == CUBE_CODE;
+            found.push(Found { home: Home::Own { guid: item.guid, page: item.page, at: item.pos }, place, class: item.class_id, quality: item.quality });
         }
+        if !cube {
+            return Ok(Err(if run.began { STOPPED } else { "You need a Horadric Cube." }));
+        }
+        // Stockers of the inventory come first, then those of the own tab.
+        found.sort_by_key(|item| item.place as u32);
         for (tab, page) in stash.filter(|_| open).iter().flat_map(|stash| stash.pages.iter().enumerate()) {
-            let save = &self.slots[index].as_ref().and_then(|slot| slot.stash_source.as_ref()).ok_or_else(|| invalid("missing stash owner"))?.tables;
+            let save = &slot.stash_source.as_ref().ok_or_else(|| invalid("missing stash owner"))?.tables;
             for record in &page.items {
-                let saved = read_record(record, false, save.as_ref())?;
                 let code = u32::from_le_bytes(d2_save::stash::item_code(&record.item)?);
                 let class = tables.class_from_code(code).ok_or_else(|| invalid("unknown stash base"))?;
-                let home = Home::Shared { tab, at: position(record)? };
-                if is_any(tables, class, &rules.orbs) {
-                    take_orb(2, home);
-                } else if !choices.skips(Skip::SharedStash)
-                    && let Some(ext) = &saved.item.ext
-                    && wanted(tables, rules, choices, class, ext.quality.number() as i32)
-                {
-                    items.push(home);
-                }
+                // Only the orb asks for the quality.
+                let quality = if run.choices.has(Kind::Reroll) {
+                    read_record(record, false, save.as_ref())?.item.ext.map_or(0, |ext| ext.quality.number() as i32)
+                } else {
+                    0
+                };
+                found.push(Found { home: Home::Shared { tab, at: position(record)? }, place: Skip::SharedStash, class, quality });
             }
         }
-        Ok(orb.filter(|_| cube && !items.is_empty()).map(|(_, orb)| Plan { orb, items }))
+        for kind in Kind::ALL.into_iter().filter(|&kind| run.choices.has(kind)) {
+            let types = self.stocker_types(kind);
+            let Some(stocker) = found.iter().find(|item| is_any(tables, item.class, &types)) else { continue };
+            let wanted = |item: &&Found| {
+                let fits = match kind {
+                    Kind::Reroll => orb.is_some_and(|orb| run.choices.orb.categories(item.quality).any(|n| is_any(tables, item.class, &orb.categories[n]))),
+                    _ => run.kinds.get(&item.class) == Some(&kind),
+                };
+                fits && !run.choices.skips(kind, item.place) && !run.refused.contains(&(kind, item.class))
+            };
+            let items: Vec<_> = found.iter().filter(wanted).take(STEP).map(|item| (item.home, item.class)).collect();
+            if !items.is_empty() {
+                return Ok(Ok(Plan { kind, stocker: stocker.home, items }));
+            }
+        }
+        Ok(Err(if run.began { "Done." } else { "There is nothing to store, or no stocker for it." }))
     }
 
-    /// The items in the cube, and which of them are orbs.
-    fn cube_contents(&self, index: usize) -> Vec<(u32, bool)> {
+    /// The items in the cube, and which of them are stockers for `kind`.
+    fn cube_contents(&self, index: usize, kind: Kind) -> Vec<(u32, bool)> {
         let Some(loot) = self.area.st.loot.as_ref() else { return Vec::new() };
         let tables = &loot.data.tables;
-        let Some(rules) = tables.data_profile().settings().orb_store.as_ref() else { return Vec::new() };
+        let types = self.stocker_types(kind);
         let items = loot.inventories.iter().filter(|inventory| inventory.client == index).flat_map(|inventory| &inventory.items);
         items
             .filter(|item| item.mode == mode::CONTAINER && item.page == PAGE_CUBE)
-            .map(|item| (item.guid, is_any(tables, item.class_id, &rules.orbs)))
+            .map(|item| (item.guid, is_any(tables, item.class_id, &types)))
             .collect()
     }
 
@@ -239,7 +333,11 @@ impl LiveWorld {
         inventory.gold_synced = synced;
         let direct = inventory.direct.split_off(before);
         let Some(guid) = placed.first().map(|placed| placed.guid) else { return Ok(None) };
-        native::bind(&data.tables, &mut inventory.items[start..], &saved).map_err(invalid)?;
+        if let Err(error) = native::bind(&data.tables, &mut inventory.items[start..], &saved) {
+            // It stays in its tab only.
+            inventory.items.truncate(start);
+            return Err(invalid(error));
+        }
         for packet in direct {
             self.game.clients[index].queue_packet(&packet);
         }

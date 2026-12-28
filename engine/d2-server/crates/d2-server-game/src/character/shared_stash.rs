@@ -10,7 +10,7 @@ use d2_gs::stash::{Action, Slot, Tab};
 use d2_mod::BridgeError;
 use d2_save::{
     layout::d2r_item_lists::Record,
-    stash::{EXTENDED_GRID_WIDTH, Stash, item_code, set_stack_count, stack_count},
+    stash::{Stash, item_code, set_stack_count, stack_count},
 };
 use d2_tables::TxtSaveTables;
 
@@ -70,25 +70,15 @@ fn place(r: &mut Record, tab: Tab, x: u8, y: u8) -> io::Result<()> {
     Ok(())
 }
 
-/// Occupancy rows; vanilla pages cap at 10x10, named tabs at the extended 16x16 grid.
+/// Occupancy rows of a page of up to 16 x 16 cells.
+#[derive(Default)]
 struct Grid {
     rows: [u16; 16],
-    cap: u8,
-}
-
-impl Default for Grid {
-    fn default() -> Self {
-        Self { rows: [0; 16], cap: 10 }
-    }
 }
 
 impl Grid {
-    fn wide() -> Self {
-        Self { cap: EXTENDED_GRID_WIDTH, ..Self::default() }
-    }
-
     fn reserve(&mut self, (x, y): (u8, u8), (w, h): (u8, u8), (width, height): (u8, u8)) -> bool {
-        if width > self.cap || height > self.cap || x.saturating_add(w) > width || y.saturating_add(h) > height {
+        if width > 16 || height > 16 || x.saturating_add(w) > width || y.saturating_add(h) > height {
             return false;
         }
         let mask = (((1u32 << w) - 1) << x) as u16;
@@ -124,8 +114,8 @@ impl Grid {
     }
 }
 
-fn shared_grid_bounds() -> (u8, u8) {
-    (10, 10)
+fn shared_grid_bounds(tables: &ItemTables) -> (u8, u8) {
+    tables.inventory_grids.shared_tab()
 }
 
 /// The backpack, the personal stash and the cube.
@@ -156,6 +146,7 @@ pub fn touched_pages(action: Action) -> Vec<usize> {
         Action::Move { from, to, .. } => [Some(from.tab), Some(to.tab)],
         Action::Sort { tab } | Action::Gold { tab, .. } => [Some(tab), None],
         Action::Deposit { .. } | Action::DepositAll | Action::Reward { .. } | Action::Convert { .. } | Action::ToBelt { .. } | Action::ToCube { .. } | Action::Transfer { .. } => [None, None],
+        Action::EmptyCube { tab } => [Some(tab), None],
     };
     tabs.into_iter().flatten().filter_map(|tab| if let Tab::Shared(page) = tab { Some(usize::from(page)) } else { None }).collect()
 }
@@ -188,7 +179,7 @@ fn validate_pages(tables: &ItemTables, save: &TxtSaveTables, stash: &Stash, page
         }
     }
     for (i, tab) in touched() {
-        Grid::load(tables, &tab.items, Tab::Shared(i as u16), shared_grid_bounds())?;
+        Grid::load(tables, &tab.items, Tab::Shared(i as u16), shared_grid_bounds(tables))?;
     }
     for r in &stash.materials.items {
         let id = material(tables, r)?.ok_or_else(|| invalid("ineligible material"))?;
@@ -413,7 +404,7 @@ pub mod named_tabs {
                 if tab.season() != 0 || tab.gold > tables.data_profile().gold().shared_tab as u32 {
                     return Err(invalid("invalid stash tab header"));
                 }
-                Grid::wide().fill(tables, &tab.items, 5, config.size())?;
+                Grid::default().fill(tables, &tab.items, 5, config.size())?;
                 for r in &tab.items {
                     if !config.filter.permits_class(tables, class(tables, r)?)? {
                         return Err(invalid("stash item violates its tab filter"));
@@ -424,7 +415,7 @@ pub mod named_tabs {
         }
 
         fn occupied(&self, tables: &ItemTables, tab: &CustomTab, items: &[Record]) -> io::Result<Grid> {
-            Grid::wide().fill(tables, items, 5, tab.size())
+            Grid::default().fill(tables, items, 5, tab.size())
         }
 
         /// Store `record` in an extra tab at `at`, or at the first free cell. `Ok(None)` is a refused request
@@ -583,7 +574,7 @@ pub(crate) fn plan_deposit(
         }
     }
     let size = footprint(tables, class_id)?;
-    let bounds = shared_grid_bounds();
+    let bounds = shared_grid_bounds(tables);
     if x.saturating_add(size.0) > bounds.0 || y.saturating_add(size.1) > bounds.1 {
         return Err(BridgeError::InvalidRequest("destination leaves the tab grid".to_owned()));
     }
@@ -652,11 +643,11 @@ struct Draft {
 }
 
 impl Draft {
-    fn tab_bounds(&self, tab: Tab) -> (u8, u8) {
+    fn tab_bounds(&self, tables: &ItemTables, tab: Tab) -> (u8, u8) {
         match tab {
             Tab::Backpack => self.backpack_bounds,
             Tab::Personal => self.personal_bounds,
-            Tab::Shared(_) => shared_grid_bounds(),
+            Tab::Shared(_) => shared_grid_bounds(tables),
             Tab::Materials => (0, 0),
         }
     }
@@ -726,7 +717,7 @@ impl Draft {
                 }
             }
         }
-        let dest_bounds = self.tab_bounds(to.tab);
+        let dest_bounds = self.tab_bounds(tables, to.tab);
         let Some(dest) = self.items(to.tab) else { return Ok(false) };
         if let Some(key) = to.material_class() {
             if Some(key) != id || from.tab == Tab::Materials {
@@ -794,7 +785,7 @@ impl Draft {
                 if !self.writable(tab) {
                     return Ok(false);
                 }
-                let tab_bounds = self.tab_bounds(tab);
+                let tab_bounds = self.tab_bounds(tables, tab);
                 let Some(items) = self.items(tab) else { return Ok(false) };
                 let mut order = Vec::new();
                 for r in items.drain(..) {
@@ -826,7 +817,7 @@ impl Draft {
             }
             Action::ToBelt { class, count } => self.to_belt(tables, shop, class, count.into()),
             Action::ToCube { class, count } => self.to_cube(tables, shop, class, count.into()),
-            Action::Transfer { .. } | Action::Gold { .. } | Action::Reward { .. } => Ok(false),
+            Action::Transfer { .. } | Action::EmptyCube { .. } | Action::Gold { .. } | Action::Reward { .. } => Ok(false),
         }
     }
 
@@ -1059,7 +1050,15 @@ impl LiveWorld {
 
     /// A refused command consumes neither a live item ID nor a loot seed.
     pub fn apply_shared_stash(&mut self, peer: Peer, stash: &mut Stash, action: Action) -> io::Result<bool> {
-        self.apply_shared_stash_inner(peer, stash, action, true)
+        let done = self.apply_shared_stash_inner(peer, stash, action, true)?;
+        if matches!(action, Action::EmptyCube { .. }) {
+            let (index, inventory, _) = self.stash_owner(peer)?;
+            let left = inventory.items.iter().filter(|item| item.mode == mode::CONTAINER && item.page == 3).count();
+            if left > 0 {
+                self.send_system_chat(Some(index), format!("The tab has no room for {left} item(s) of the Horadric Cube.").as_bytes());
+            }
+        }
+        Ok(done)
     }
 
     /// Allows one-way backpack deposits over the mod channel even when the stash chest is closed.
@@ -1084,6 +1083,11 @@ impl LiveWorld {
             Action::Transfer { everything } => {
                 let [backpack, cube, _] = by_page(&local_items(inv, tables, save)?);
                 transfer::plan(tables, &self.stash_filters, stash, [backpack, cube], everything)?
+            }
+            Action::EmptyCube { tab } => {
+                let [_, cube, own] = by_page(&local_items(inv, tables, save)?);
+                let [_, bounds, _] = local_grid_bounds(tables, inv, self.game.clients[index].class);
+                transfer::empty_cube(tables, &self.stash_filters, stash, (&own, bounds), &cube, tab)?
             }
             _ => Vec::new(),
         };
@@ -1158,7 +1162,7 @@ impl LiveWorld {
         probe.inventory(index).player_guid = owner;
         let mut shop = LootWorkshop { loot: &mut probe, save, client: index };
         let edited = match action {
-            Action::Transfer { .. } => draft.carry_out(tables, haul)?,
+            Action::Transfer { .. } | Action::EmptyCube { .. } => draft.carry_out(tables, haul)?,
             _ => draft.edit(tables, &self.stash_filters, &mut shop, action)?,
         };
         if !edited {
@@ -2192,10 +2196,9 @@ mod named_tab_tests {
     }
 
     #[test]
-    fn vanilla_grids_stay_ten_wide_without_named_tabs() {
-        assert!(!Grid::default().reserve((0, 0), (1, 1), (11, 10)));
-        assert!(!Grid::default().reserve((0, 0), (1, 1), (16, 16)));
-        let mut wide = Grid::wide();
+    fn a_grid_holds_sixteen_cells_a_side_and_no_named_tabs_change_nothing() {
+        assert!(!Grid::default().reserve((0, 0), (1, 1), (17, 10)));
+        let mut wide = Grid::default();
         assert!(wide.reserve((10, 10), (6, 6), (16, 16)));
         assert!(!wide.reserve((15, 15), (1, 1), (16, 16)));
         let empty = TabLayout::default();

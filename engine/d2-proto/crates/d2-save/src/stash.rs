@@ -160,7 +160,7 @@ pub fn sections_for(mut bytes: &[u8], version: u32) -> io::Result<Vec<&[u8]>> {
         if let Some(c) = section.chronicle {
             chronicle::validate(&c, &section.trailing)?;
         } else if let Some(list) = section.items {
-            if (h.kind == REGULAR && list.count > 100)
+            if (h.kind == REGULAR && usize::from(list.count) > EXTENDED_GRID_MAX_ITEMS)
                 || usize::from(list.count) > section.trailing.len() / 6
                 || (list.count == 0 && !section.trailing.is_empty())
             {
@@ -299,8 +299,8 @@ impl Tab {
             let record = read_record(&mut reader, tables, item_version, false)?;
             let pos = record.item.stored.as_ref().ok_or_else(|| invalid("missing stored position"))?;
             let bad_pos = match h.kind {
-                TAB_KIND_REGULAR => pos.x >= 10 || pos.y >= 10,
-                TAB_KIND_EXTENDED_GRID => pos.x >= EXTENDED_GRID_WIDTH || pos.y >= EXTENDED_GRID_HEIGHT,
+                // A mod can have larger tabs than the usual 10 x 10; the server checks the size of its own table.
+                TAB_KIND_REGULAR | TAB_KIND_EXTENDED_GRID => pos.x >= EXTENDED_GRID_WIDTH || pos.y >= EXTENDED_GRID_HEIGHT,
                 _ => false,
             };
             if record.item.mode != 0 || bad_pos {

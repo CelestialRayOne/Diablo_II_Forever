@@ -385,6 +385,13 @@ impl LiveWorld {
         if let Some(choices) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/store-orb ")) && settings.orb_store.is_some() && self.orb_command(index, choices) {
             return true;
         }
+        if let Some(choices) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/store-items ")) && settings.orb_store.is_some() && self.store_command(index, choices) {
+            return true;
+        }
+        if command == b"/store-stop" && settings.orb_store.is_some() {
+            self.stop_store(index);
+            return true;
+        }
         if let Some(choice) = std::str::from_utf8(command).ok().and_then(|text| text.strip_prefix("/ascend ")) && self.ascendancy_command(index, choice) {
             return true;
         }

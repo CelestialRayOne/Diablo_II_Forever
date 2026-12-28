@@ -148,17 +148,20 @@ pub const INVENTORY_TXT: &str = "data/global/excel/inventory.txt";
 
 const PLAYER_CLASS_ROWS: [&str; 8] = ["Amazon", "Sorceress", "Necromancer", "Paladin", "Barbarian", "Druid", "Assassin", "Warlock"];
 const CUBE_ROW: &str = "Transmogrify Box Page 1";
+const STASH_ROW: &str = "Big Bank Page 1";
 
-/// The backpack and Horadric Cube grids of the server's `inventory.txt` (`gridX`, `gridY`).
+/// The backpack, Horadric Cube and stash grids of the server's `inventory.txt` (`gridX`, `gridY`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InventoryGrids {
     pub backpack: GridDims,
     pub cube: GridDims,
+    /// The personal and the shared tabs of the expansion.
+    pub stash: [u8; 2],
 }
 
 impl InventoryGrids {
-    /// Vanilla D2R: a 10 x 4 backpack and a 3 x 4 cube.
-    pub const VANILLA: Self = Self { backpack: GridDims::BACKPACK, cube: GridDims::CUBE };
+    /// Vanilla D2R: a 10 x 4 backpack, a 3 x 4 cube and 10 x 10 stash tabs.
+    pub const VANILLA: Self = Self { backpack: GridDims::BACKPACK, cube: GridDims::CUBE, stash: [10, 10] };
 
     /// All player class rows must agree on the backpack (the panel has one grid); the cube row is required.
     pub fn parse(inventory_txt: &str) -> Result<Self, String> {
@@ -166,12 +169,13 @@ impl InventoryGrids {
         let header: Vec<&str> = lines.next().unwrap_or("").split('\t').map(str::trim).collect();
         let col = |name: &str| header.iter().position(|h| h.eq_ignore_ascii_case(name)).ok_or_else(|| format!("inventory.txt has no `{name}` column"));
         let (class, x, y) = (col("class")?, col("gridX")?, col("gridY")?);
-        let (mut backpack, mut cube) = (None, None);
+        let (mut backpack, mut cube, mut stash) = (None, None, Self::VANILLA.stash);
         for line in lines {
             let row: Vec<&str> = line.split('\t').map(str::trim).collect();
             let name = row.get(class).copied().unwrap_or("");
             let is_player = PLAYER_CLASS_ROWS.iter().any(|c| c.eq_ignore_ascii_case(name));
-            if !is_player && !name.eq_ignore_ascii_case(CUBE_ROW) {
+            let is_stash = name.eq_ignore_ascii_case(STASH_ROW);
+            if !is_player && !is_stash && !name.eq_ignore_ascii_case(CUBE_ROW) {
                 continue;
             }
             let dim = |col: usize, axis: &str| -> Result<u8, String> {
@@ -186,11 +190,14 @@ impl InventoryGrids {
                     }
                     _ => {}
                 }
+            } else if is_stash {
+                stash = dims.cells();
             } else {
                 cube = Some(dims);
             }
         }
         Ok(Self {
+            stash,
             backpack: backpack.ok_or("inventory.txt has no player class row")?,
             cube: cube.ok_or_else(|| format!("inventory.txt has no `{CUBE_ROW}` row"))?,
         })
@@ -223,9 +230,9 @@ mod inventory_grid_tests {
 
     #[test]
     fn extended_rows_read_10_by_6_and_10_by_8() {
-        let rows = [("Amazon", "10", "6"), ("Necromancer", "10", "6"), ("Trade Page 1", "10", "4"), ("Transmogrify Box Page 1", "10", "8"), ("Big Bank Page 1", "10", "10"), ("Warlock", "10", "6")];
+        let rows = [("Amazon", "10", "6"), ("Necromancer", "10", "6"), ("Trade Page 1", "10", "4"), ("Transmogrify Box Page 1", "10", "8"), ("Big Bank Page 1", "16", "13"), ("Warlock", "10", "6")];
         let grids = InventoryGrids::parse(&format!("\u{feff}{}", table(&rows))).unwrap();
-        assert_eq!((grids.backpack, grids.cube), (GridDims::new(10, 6), GridDims::new(10, 8)));
+        assert_eq!((grids.backpack, grids.cube, grids.stash), (GridDims::new(10, 6), GridDims::new(10, 8), [16, 13]));
         assert_eq!(InventoryGrids::load(|path| if path == INVENTORY_TXT { Ok(table(&rows).into_bytes()) } else { Err("absent".into()) }), Ok(grids));
     }
 
@@ -250,7 +257,7 @@ mod inventory_grid_tests {
         let before = items.revision();
         items.set_grids(InventoryGrids::VANILLA);
         assert_eq!(items.revision(), before, "unchanged grids do not republish the views");
-        let extended = InventoryGrids { backpack: GridDims::new(10, 6), cube: GridDims::new(10, 8) };
+        let extended = InventoryGrids { backpack: GridDims::new(10, 6), cube: GridDims::new(10, 8), stash: [16, 13] };
         items.set_grids(extended);
         assert_eq!((items.bag_grid(), items.cube_grid(), items.revision()), (extended.backpack, [10, 8], before + 1));
         items.set_bag_size([1, 3]);
