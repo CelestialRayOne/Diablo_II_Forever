@@ -40,9 +40,11 @@ fn err<T>(m: impl Into<String>) -> Result<T> {
 
 /// Installed game file names (lower case), e.g. from the CASC index
 /// `.local/catalog.json` (`[{"path":..}, ..]`). Only membership is used.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct InstalledCatalog {
     paths: HashSet<String>,
+    /// Asked instead of `paths`: a copy of its 200,000 names took 16 MB.
+    game: Option<&'static d2r_assets::gamefiles::GameFiles>,
 }
 impl InstalledCatalog {
     pub fn from_catalog_json(bytes: &[u8]) -> Result<Self> {
@@ -53,10 +55,13 @@ impl InstalledCatalog {
             .filter_map(|r| r["path"].as_str())
             .map(|p| p.to_ascii_lowercase())
             .collect();
-        Ok(Self { paths })
+        Ok(Self { paths, game: None })
     }
     pub fn from_paths<I: IntoIterator<Item = String>>(paths: I) -> Self {
-        Self { paths: paths.into_iter().map(|p| p.to_ascii_lowercase()).collect() }
+        Self { paths: paths.into_iter().map(|p| p.to_ascii_lowercase()).collect(), game: None }
+    }
+    pub fn from_game(game: &'static d2r_assets::gamefiles::GameFiles) -> Self {
+        Self { paths: HashSet::new(), game: Some(game) }
     }
     fn model_file(&self, logical: &str) -> String {
         if let Some(path) = crate::model_detail::selected(logical).filter(|p| self.contains(p)) {
@@ -67,7 +72,10 @@ impl InstalledCatalog {
     }
 
     pub fn contains(&self, p: &str) -> bool {
-        self.paths.contains(p)
+        match self.game {
+            Some(game) => !p.bytes().any(|b| b.is_ascii_uppercase()) && game.contains(p),
+            None => self.paths.contains(p),
+        }
     }
 }
 
@@ -1123,6 +1131,17 @@ mod variation_tests {
 
     /// Authored definition: one model entity and one variation entity whose candidates repeat
     /// `a.model` (indices 0 and 2) and name one model absent from the catalogue (index 3).
+    #[test]
+    fn the_game_answers_as_a_copy_of_its_names() {
+        let game = d2r_assets::gamefiles::require();
+        let (copy, asked) = (InstalledCatalog::from_paths(game.paths().map(str::to_owned)), InstalledCatalog::from_game(game));
+        let (first, model) = (game.paths().next().unwrap(), game.paths().find(|p| p.ends_with("_lod0.model")).unwrap());
+        for path in [first, model, &model.to_ascii_uppercase(), &model.replace("_lod0", ""), "data/none.json", ""] {
+            assert_eq!(asked.contains(path), copy.contains(path), "{path}");
+        }
+        assert!(asked.contains(first) && asked.paths.is_empty());
+    }
+
     fn fixture() -> (Mem, InstalledCatalog, PresetFiles, Value) {
         let def = json!({"entities": [
             {"name": "post", "id": 1, "components": [

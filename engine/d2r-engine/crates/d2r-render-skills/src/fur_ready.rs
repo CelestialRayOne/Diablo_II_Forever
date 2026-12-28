@@ -469,7 +469,7 @@ mod device_tests {
         let close = include_str!("../../d2r-render/src/world_host/client.rs");
         let at = close.find("fn release_device_caches").expect("the close's cache release");
         let body = &close[at..at + close[at..].find("\n}").expect("end")];
-        for f in ["crate::fur_shared::release_checked()", "crate::fur_ready::release_checked()", "crate::gpumem::forget()", "crate::map_hair::release_mips()"] {
+        for f in ["crate::fur_shared::release_checked()", "crate::fur_ready::release_checked()", "crate::gpumem::forget()", "crate::map_hair::release_mips()", "crate::precise_stage::release_modules()"] {
             assert!(body.contains(f), "{f}");
         }
     }

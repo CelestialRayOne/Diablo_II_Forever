@@ -67,7 +67,7 @@ impl StateRows {
                 return Err(format!("{STATES_TXT}: no {col} column"));
             }
         }
-        let cell = |r: &[String], c: &str| Some(t.get(r, c).trim().to_owned()).filter(|s| !s.is_empty());
+        let cell = |r: &d2r_audio::tables::Row, c: &str| Some(t.get(r, c).trim().to_owned()).filter(|s| !s.is_empty());
         let has_colorpri = t.has("colorpri");
         let has_colorshift = t.has("colorshift");
         let has_monstaydeath = t.has("monstaydeath");

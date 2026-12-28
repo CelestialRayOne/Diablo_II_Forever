@@ -25,7 +25,7 @@ fn scene_program_roundtrip_equals_fresh_lift() {
     let b = ReflectionPrograms::prepare_at(&r, ext).unwrap();
     for (name, p, fresh) in [("init", &a.init, &b.init), ("projection", &a.projection, &b.projection)] {
         let bytes = serde_json::to_vec(p).unwrap();
-        let back = accept(&bytes, &p.identity().source, p.caller_contract(), p.target_capabilities()).unwrap();
+        let back = accept(&bytes, &p.identity().source, &p.caller_contract(), &p.target_capabilities()).unwrap();
         assert_eq!(&back, fresh, "{name}: deserialized PreparedShader equals a fresh lift");
         eprintln!("{name}: {} bytes, equal", bytes.len());
     }

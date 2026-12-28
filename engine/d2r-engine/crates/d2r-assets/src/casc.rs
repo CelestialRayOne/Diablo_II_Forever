@@ -10,7 +10,7 @@
 use crate::source::{AssetBytes, AssetSource, resource_path};
 use crate::{Error, Result};
 use casc_reader::{ContextCheck, Limits, Options, Storage};
-use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -32,7 +32,51 @@ pub const DEFAULT_GAME: &str = "C:/Program Files (x86)/Diablo II Resurrected";
 struct Shared {
     storage: Storage,
     /// path -> content key of the catalogue row ([`CascSource::read_raw_ckey`]), built on first use.
-    keys: OnceLock<std::result::Result<HashMap<String, [u8; 16]>, String>>,
+    keys: OnceLock<std::result::Result<Keys, String>>,
+}
+
+/// The content keys by a hash of the path, sorted. The storage holds the paths already; with their own copy here they
+/// took 20 MB for the game's 200,000 files.
+struct Keys {
+    state: std::hash::RandomState,
+    rows: Vec<(u64, [u8; 16])>,
+}
+
+impl Keys {
+    fn of(files: impl Iterator<Item = (String, [u8; 16])>) -> Self {
+        let state = std::hash::RandomState::new();
+        let mut rows: Vec<_> = files.map(|(path, key)| (state.hash_one(path.as_str()), key)).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows.shrink_to_fit();
+        Self { state, rows }
+    }
+
+    /// None too when two paths share a hash: the reader then hashes the bytes instead.
+    fn get(&self, path: &str) -> Option<[u8; 16]> {
+        let hash = self.state.hash_one(path);
+        let at = self.rows.partition_point(|row| row.0 < hash);
+        match &self.rows[at..] {
+            [a, b, ..] if a.0 == hash && b.0 == hash => None,
+            [a, ..] if a.0 == hash => Some(a.1),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod keys_tests {
+    #[test]
+    fn a_path_gives_its_own_key_or_none() {
+        let files = |n: u32| (0..n).map(|i| (format!("data/{i}"), [i as u8; 16]));
+        let keys = super::Keys::of(files(1000));
+        assert!(files(1000).all(|(path, key)| keys.get(&path) == Some(key)));
+        assert!(keys.get("data/1000").is_none() && super::Keys::of(files(0)).get("data/0").is_none());
+        let mut twice = super::Keys::of(files(2));
+        let hash = twice.rows[0].0;
+        twice.rows[1].0 = hash;
+        assert!(twice.get("data/0").is_none() && twice.get("data/1").is_none(), "one hash for two files names none");
+    }
 }
 
 pub struct CascSource {
@@ -158,7 +202,7 @@ impl CascSource {
         let rel = resource_path(name)?;
         let rel = rel.to_str().ok_or_else(|| Error("CASC resource path is not UTF-8".into()))?;
         stream_bounded(&self.shared.storage, rel, self.max_bytes as usize, out).map_err(|e| casc_error(rel, e))?;
-        Ok(self.keys()?.get(&rel.to_ascii_lowercase()).copied().into_iter().collect())
+        Ok(self.keys()?.get(&rel.to_ascii_lowercase()).into_iter().collect())
     }
 
     /// The SHA-256 of the installation's `.build.info` (the storage opens only with this build), a
@@ -179,12 +223,12 @@ impl CascSource {
         self.keys().map(|_| ())
     }
 
-    fn keys(&self) -> Result<&HashMap<String, [u8; 16]>> {
+    fn keys(&self) -> Result<&Keys> {
         self.shared
             .keys
             .get_or_init(|| {
                 let list = self.shared.storage.list("").map_err(|e| format!("CASC catalogue: {e}"))?;
-                Ok(list.into_iter().map(|e| (e.path, e.content_key)).collect())
+                Ok(Keys::of(list.into_iter().map(|e| (e.path, e.content_key))))
             })
             .as_ref()
             .map_err(|e| Error(e.clone()))
@@ -198,7 +242,7 @@ impl CascSource {
         let rel = resource_path(name)?;
         let rel = rel.to_str().ok_or_else(|| Error("CASC resource path is not UTF-8".into()))?;
         let bytes = self.shared.storage.read_bounded(rel, self.max_bytes as usize).map_err(|e| casc_error(rel, e))?;
-        let key = self.keys()?.get(&rel.to_ascii_lowercase()).copied();
+        let key = self.keys()?.get(&rel.to_ascii_lowercase());
         Ok((bytes, key))
     }
 

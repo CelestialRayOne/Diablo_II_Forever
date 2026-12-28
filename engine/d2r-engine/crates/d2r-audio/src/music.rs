@@ -40,7 +40,7 @@
 //!   area's song starts again with its `Fade In` (viewer switch, AUTHORED; the game has no music on/off).
 #[path = "boss.rs"]
 pub mod boss;
-use crate::tables::{Bank, SoundRow, Tsv, LEVELS_TXT, SOUNDENVIRON_TXT};
+use crate::tables::{Bank, Row, SoundRow, Tsv, LEVELS_TXT, SOUNDENVIRON_TXT};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// Off switch environment variable (`0`, `off`, `false`, `no`: no level music).
@@ -73,7 +73,7 @@ pub struct LevelSong {
     pub song: Option<String>,
 }
 
-fn env_row<'t>(envs: &'t Tsv, index: i64) -> Result<(usize, &'t [String]), String> {
+fn env_row<'t>(envs: &'t Tsv, index: i64) -> Result<(usize, &'t Row), String> {
     let j = envs.rows.iter().position(|r| envs.get(r, "Index") == index.to_string()).ok_or(format!("{SOUNDENVIRON_TXT} has no Index {index}"))?;
     Ok((j, &envs.rows[j]))
 }
@@ -96,7 +96,7 @@ pub fn level_song(levels: &Tsv, envs: &Tsv, level: i64, overlay: Option<i64>) ->
     let l = &levels.rows[i];
     let env = levels.int(l, "SoundEnv");
     let (j, e) = env_row(envs, env)?;
-    let song = |row: &[String]| Some(envs.get(row, "Song")).filter(|s| !s.is_empty()).map(str::to_owned);
+    let song = |row: &Row| Some(envs.get(row, "Song")).filter(|s| !s.is_empty()).map(str::to_owned);
     let mut out = LevelSong {
         level,
         level_name: levels.get(l, "Name").to_owned(),

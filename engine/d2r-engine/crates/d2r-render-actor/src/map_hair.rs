@@ -830,7 +830,7 @@ pub struct HairShared {
     samplers: Vec<wgpu::Sampler>,
     sampler_facts: Vec<Value>,
     sampler_of: std::collections::BTreeMap<usize, usize>,
-    _volumes: Vec<(String, wgpu::Texture)>,
+    _volumes: Vec<(String, Arc<wgpu::Texture>)>,
     volume_views: Vec<(String, wgpu::TextureView)>,
     volume_facts: Vec<Value>,
     fixture_bindings: Vec<u32>,
@@ -968,14 +968,16 @@ impl HairShared {
         let s5 = &table[5];
         let (s5_sampler, _) = table_sampler(device, s5, false)?;
         let hitch_span = d2r_assets::hitch::span("fur bind: reflectance volumes");
-        let mut volumes: Vec<(String, wgpu::Texture)> = vec![];
+        let mut volumes: Vec<(String, Arc<wgpu::Texture>)> = vec![];
         let mut volume_facts = vec![];
         let first_material = |path: &str| meshes.iter().flat_map(|m| m.groups.iter()).find(|g| g.material.reflectance == path).map(|g| g.material.packed96);
         for (path, dds, from) in reflectance {
             let packed = first_material(path).ok_or_else(|| bad("reflectance without a material"))?;
-            let tex = reflectance_volume(device, queue, programs, &s5_sampler, &packed, reflectance_mip0(dds)?)?;
             // the shared DDS digest once while it lives (not per bind).
-            volume_facts.push(json!({"path": path, "dds_sha256": d2r_shader_iridia::shader_payload::source_cache::sha256_shared(dds), "from": from, "mips": VOLUME_MIPS, "material_packed96_sha256": d2r_shader_iridia::sha256(&packed)}));
+            let dds_sha256 = d2r_shader_iridia::shader_payload::source_cache::sha256_shared(dds);
+            let key = (device.clone(), volume_key(programs.mips.payload().bytes_sha256(), &dds_sha256, &packed)?);
+            let tex = share_live(&mut VOLUMES.lock().unwrap_or_else(|e| e.into_inner()), &key, || reflectance_volume(device, queue, programs, &s5_sampler, &packed, reflectance_mip0(dds)?))?;
+            volume_facts.push(json!({"path": path, "dds_sha256": dds_sha256, "from": from, "mips": VOLUME_MIPS, "material_packed96_sha256": d2r_shader_iridia::sha256(&packed)}));
             volumes.push((path.clone(), tex));
         }
         drop(hitch_span);
@@ -1697,6 +1699,29 @@ static MIPS: std::sync::Mutex<Vec<Mips>> = std::sync::Mutex::new(Vec::new());
 #[cfg(feature = "map-shadow")]
 pub fn release_mips() {
     MIPS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    VOLUMES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// Everything a finished volume depends on: the mip program, the original file and the constants of its dispatches.
+#[cfg(any(test, feature = "map-shadow"))]
+fn volume_key(mips: impl std::fmt::Display, dds: impl std::fmt::Display, packed96: &[u8; 96]) -> Result<String> {
+    let constants = (1..VOLUME_MIPS).map(|m| mip_constants(packed96, m)).collect::<Result<Vec<_>>>()?;
+    Ok(format!("{mips} {dds} {constants:?}"))
+}
+
+#[cfg(feature = "map-shadow")]
+static VOLUMES: std::sync::Mutex<Vec<((wgpu::Device, String), std::sync::Weak<wgpu::Texture>)>> = std::sync::Mutex::new(Vec::new());
+/// The value of `key` that somebody still holds, else a new one. The kinds of one fight held 32 volumes of 2.3 MB,
+/// made from three files.
+#[cfg(any(test, feature = "map-shadow"))]
+fn share_live<K: PartialEq + Clone, T>(held: &mut Vec<(K, std::sync::Weak<T>)>, key: &K, make: impl FnOnce() -> Result<T>) -> Result<Arc<T>> {
+    held.retain(|(_, value)| value.strong_count() > 0);
+    if let Some(value) = held.iter().filter(|(k, _)| k == key).find_map(|(_, value)| value.upgrade()) {
+        return Ok(value);
+    }
+    let value = Arc::new(make()?);
+    held.push((key.clone(), Arc::downgrade(&value)));
+    Ok(value)
 }
 /// hitch: the mip compute objects are reused unless `D2R_HAIR_MIPS_CACHE=0`.
 pub fn mips_cache() -> bool {
@@ -1819,6 +1844,24 @@ mod tests {
     use super::*;
     fn repo() -> std::path::PathBuf {
         std::path::PathBuf::from(std::env::var("D2R_REPO").expect("D2R_REPO"))
+    }
+    #[test]
+    fn kinds_with_the_same_reflectance_share_one_live_volume() {
+        let packed = [1u8; 96];
+        let key = volume_key("mips", "dds", &packed).unwrap();
+        // The last word of the material is not in the constants.
+        let mut other = packed;
+        other[95] = 2;
+        assert_eq!(volume_key("mips", "dds", &other).unwrap(), key);
+        other[0] = 2;
+        assert_ne!(volume_key("mips", "dds", &other).unwrap(), key);
+        let mut held = Vec::new();
+        let first = share_live(&mut held, &key, || Ok(1)).unwrap();
+        let second = share_live(&mut held, &key, || Ok(2)).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(*share_live(&mut held, &"another".to_string(), || Ok(3)).unwrap(), 3);
+        drop((first, second));
+        assert_eq!(*share_live(&mut held, &key, || Ok(4)).unwrap(), 4, "a dropped volume is not kept");
     }
     /// The per-mip source diagnostics below read every stored level of the original map, while the
     /// actor payload keeps only the levels the startup Texture Quality uploads (actor_mips order 11). So they

@@ -726,12 +726,16 @@ struct Queue {
     /// A small card's limit on windows held and in production (`world_limits::small_card_windows`). It also lets one
     /// production run at a time, with no exception for the start, a travel or a hole: those are when memory jumps.
     small: Option<usize>,
+    /// The card has no room for another window (`world_limits::card_full`).
+    full: bool,
     /// The pending windows of the present view.
     onscreen: BTreeSet<WindowKey>,
 }
 /// On a small card a preview starts only while fewer windows than this hold data in memory. A preview the card has no
 /// room for kept its data (26 MB) until the hero walked there.
 const SMALL_PREVIEW_HELD: usize = 4;
+/// The same on a full card. One window waits ready for the hero's next steps; three more waited too, 90 MB each.
+const FULL_PREVIEW_HELD: usize = 1;
 impl Queue {
     fn cap(&self) -> usize {
         self.small.map_or(self.cap, |small| small.min(self.cap))
@@ -746,7 +750,8 @@ impl Queue {
     /// a start-set window while priming (the start set keeps every producer thread).
     fn room_for(&self, k: &WindowKey) -> bool {
         let preview = self.small.is_some() && !self.onscreen.contains(k) && !self.start.contains(k);
-        (!preview || self.held < SMALL_PREVIEW_HELD) && self.room() && self.has_catalogue_seat(k) && (self.inflight.len() < self.ramp_cap || self.start.contains(k))
+        let previews = if self.full { FULL_PREVIEW_HELD } else { SMALL_PREVIEW_HELD };
+        (!preview || self.held < previews) && self.room() && self.has_catalogue_seat(k) && (self.inflight.len() < self.ramp_cap || self.start.contains(k))
     }
 
     fn has_catalogue_seat(&self, key: &WindowKey) -> bool {
@@ -900,7 +905,7 @@ impl Generated {
         let world = GeneratedWorld::with_pin_budget(descriptor, pin_budget)?;
         let wake = Arc::new(Condvar::new());
         d2r_assets::mem_hooks::register_idle_condvar(&wake);
-        let shared = Arc::new(Shared { queue: Mutex::new(Queue { pending: VecDeque::new(), inflight: BTreeSet::new(), stopping: false, held: 0, catalogued: hybrid_runtime().map(|_| BTreeSet::new()), cap: catalogue_cap.max(1), unbound: 0, bind_cap: usize::MAX, ramp_cap: usize::MAX, small: None, onscreen: BTreeSet::new(), start: BTreeSet::new() }), wake });
+        let shared = Arc::new(Shared { queue: Mutex::new(Queue { pending: VecDeque::new(), inflight: BTreeSet::new(), stopping: false, held: 0, catalogued: hybrid_runtime().map(|_| BTreeSet::new()), cap: catalogue_cap.max(1), unbound: 0, bind_cap: usize::MAX, ramp_cap: usize::MAX, small: None, full: false, onscreen: BTreeSet::new(), start: BTreeSet::new() }), wake });
         let (tx, rx) = mpsc::channel();
         let mut handles = vec![];
         for i in 0..threads {
@@ -1346,10 +1351,10 @@ impl Generated {
         }
     }
     /// The limit of a small card (frame thread; `None` = a large card).
-    pub fn set_small(&self, small: Option<usize>) {
+    pub fn set_small(&self, small: Option<usize>, full: bool) {
         if let Ok(mut q) = self.shared.queue.lock() {
-            if q.small != small {
-                q.small = small;
+            if (q.small, q.full) != (small, full) {
+                (q.small, q.full) = (small, full);
                 self.shared.wake.notify_all();
             }
         }
@@ -2288,7 +2293,7 @@ mod ramp_tests {
 
     fn q(inflight: &[(i64, i64)], start: &[(i64, i64)], ramp_cap: usize) -> Queue {
         let k = |&(x, z): &(i64, i64)| WindowKey::new(x, z).unwrap();
-        Queue { pending: VecDeque::new(), inflight: inflight.iter().map(k).collect(), stopping: false, held: 0, catalogued: None, cap: 64, unbound: 0, bind_cap: usize::MAX, ramp_cap, start: start.iter().map(k).collect(), small: None, onscreen: BTreeSet::new() }
+        Queue { pending: VecDeque::new(), inflight: inflight.iter().map(k).collect(), stopping: false, held: 0, catalogued: None, cap: 64, unbound: 0, bind_cap: usize::MAX, ramp_cap, start: start.iter().map(k).collect(), small: None, full: false, onscreen: BTreeSet::new() }
     }
 
     #[test]
@@ -2382,6 +2387,10 @@ mod ramp_tests {
         start.start.clear();
         assert!(!start.room_for(&w), "a preview waits while four windows hold data");
         start.held = 3;
+        assert!(start.room_for(&w));
+        start.full = true;
+        assert!(!start.room_for(&w), "on a full card one waiting window is enough");
+        start.held = 0;
         assert!(start.room_for(&w));
         start.held = 11;
         start.onscreen.insert(w);

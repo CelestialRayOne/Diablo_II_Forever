@@ -218,7 +218,7 @@ impl Held {
         self.wanted.load(Ordering::Acquire) != 0
     }
 
-    /// The player was banned after the join. He may not return, and the session ends if its line is dead.
+    /// The player was banned after the join. The session ends, and he may not return.
     pub(crate) fn banned(&self) -> bool {
         self.login.get().is_some_and(|(login, bans)| bans.is_banned(login))
     }
@@ -1387,7 +1387,8 @@ mod tests {
             [1, 2, 9].map(|hash| bans.is_banned(&[hash; 32]))
         };
         assert_eq!(after(line(1) + &line(2)), [true, true, true]);
-        assert_eq!(after("# nobody\nnonsense".into()), [true, true, true], "a mistake frees nobody");
+        assert_eq!(after(line(3) + "nonsense"), [true, true, true], "a mistake frees nobody");
+        assert!(!bans.is_banned(&[3; 32]), "and bans nobody");
         assert_eq!(after(line(2)), [false, true, true]);
         fs::remove_file(&path).unwrap();
         thread::sleep(LOOK_AT_BANS + Duration::from_millis(50));

@@ -773,3 +773,13 @@ fn voice_matrix_relative_handles_listener_offset_singularity_and_bounds() {
     // Non-finite relative coordinates are rejected cleanly.
     assert!(voice_matrix_relative([f32::NAN, 0.0, 0.0], &f, 0, 0, 1).is_err());
 }
+
+#[test]
+fn a_row_gives_its_trimmed_cells_and_nothing_past_its_end() {
+    let t = Tsv::parse(b"Id\tName\tempty\tlast\tmissing\n 7 \t caf\xe9 \t\tend\n\n8\n");
+    assert_eq!(t.lines, [2, 4]);
+    let row = |i: usize| ["Id", "Name", "empty", "last", "missing", "no such column"].map(|c| t.get(&t.rows[i], c));
+    assert_eq!(row(0), ["7", "caf\u{e9}", "", "end", "", ""]);
+    assert_eq!(row(1), ["8", "", "", "", "", ""]);
+    assert_eq!(t.int(&t.rows[0], "Id"), 7);
+}

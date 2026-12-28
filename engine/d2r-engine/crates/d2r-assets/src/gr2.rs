@@ -1,6 +1,6 @@
 //! Bounded little endian, 64-bit GR2 v7 graph reader. Port of retained authored source.
 use crate::{Error, Result, require, u32_at};
-use std::{borrow::Cow, collections::{BTreeMap, BTreeSet, VecDeque}, sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}}};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet, VecDeque}, sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
 const LIMIT: usize = 128 * 1024 * 1024;
 /// General graph limit. Only validated mesh topology can carry more elements.
 pub const ARRAY_LIMIT: u32 = 1_000_000;
@@ -100,7 +100,25 @@ pub fn shared_counts() -> (u64, u64) {
 /// Drop the expanded sections kept for reuse (after a load; live readers keep theirs).
 pub fn release_shared() {
     if let Ok(mut g) = SHARED.lock() {
+        USED.store(0, Ordering::Relaxed);
         g.clear();
+    }
+}
+
+/// When a reader last used the kept sections, in milliseconds since the first use; 0 while none are kept.
+static USED: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Sections are kept that no reader used for `quiet`. They serve the loaders of one burst; afterwards they were
+/// 114 MB that nobody asked for.
+pub fn shared_idle(quiet: Duration) -> bool {
+    match USED.load(Ordering::Relaxed) {
+        0 => false,
+        used => now_ms().saturating_sub(used) >= quiet.as_millis() as u64,
     }
 }
 
@@ -182,6 +200,7 @@ impl Reader {
             let e = g.remove(at)?;
             let sections = e.1.clone();
             g.push_back(e);
+            USED.store(now_ms(), Ordering::Relaxed);
             Some(sections)
         });
         let sections = match held {
@@ -195,6 +214,7 @@ impl Reader {
                 if let (Some(key), Ok(mut g)) = (key, SHARED.lock()) {
                     let bytes: usize = s.iter().map(|x| x.data.len() + x.pointers.len() * 12).sum();
                     if bytes <= budget && !g.iter().any(|e| e.0 == key) {
+                        USED.store(now_ms(), Ordering::Relaxed);
                         g.push_back((key, s.clone(), bytes));
                         while g.iter().map(|e| e.2).sum::<usize>() > budget {
                             g.pop_front();
@@ -870,6 +890,8 @@ mod tests {
         assert_eq!((first.int(at).unwrap(), second.int(at).unwrap(), other.int(at).unwrap()), (0x0412, 0x0412, 0x0900_0412));
         assert_ne!(content_hash(&a), content_hash(&b));
         assert_ne!(content_hash(&a[..a.len() - 1]), content_hash(&a[..a.len() - 2]));
+        assert!(shared_budget() == 0 || shared_idle(Duration::ZERO));
+        assert!(!shared_idle(Duration::from_secs(3600)));
         release_shared();
         assert!(!Arc::ptr_eq(&first.sections, &Reader::new(&a).unwrap().sections));
     }

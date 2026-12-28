@@ -525,3 +525,35 @@ fn a_banned_player_does_not_return() {
         realm.wait_for("the other player", |seen| matches!(seen.last(), Some(Seen::Step(_, 2))));
     }
 }
+
+#[test]
+fn a_ban_ends_the_game_of_a_connected_player() {
+    for realm in realms(2) {
+        let mut player = realm.door().join(3).unwrap();
+        player.step(1);
+        let mut other = realm.door().join(4).unwrap();
+        other.step(2);
+        realm.wait_for("both steps", |seen| seen.contains(&Seen::Step(FIRST, 1)) && matches!(seen.last(), Some(Seen::Step(id, 2)) if *id != FIRST));
+        realm.bans.ban([3; 32]);
+        let until = Instant::now() + WAIT;
+        let mut raw = Vec::new();
+        while raw.first() != Some(&0xB4) {
+            assert!(Instant::now() < until, "no reason arrived");
+            match player.session.next_world_frame(&mut raw) {
+                Ok(event) => assert!(event.is_some(), "the session ended without a reason"),
+                Err(error) => {
+                    assert!(matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{error}");
+                    raw.clear();
+                }
+            }
+        }
+        assert_eq!(raw[1..5], d2_gs::system_error::code::BANNED.to_le_bytes());
+        realm.wait_for("the save", |seen| seen.contains(&Seen::Save(FIRST)));
+        assert!(matches!(realm.door().return_with(&player.secret, 0), Err(DialError::Gone)));
+        assert!(realm.door().join(3).is_err());
+        other.step(5);
+        realm.wait_for("the other player", |seen| matches!(seen.last(), Some(Seen::Step(_, 5))));
+        let saves = realm.saw().iter().filter(|seen| matches!(seen, Seen::Save(_))).count();
+        assert_eq!(saves, 1, "one save, and only his");
+    }
+}

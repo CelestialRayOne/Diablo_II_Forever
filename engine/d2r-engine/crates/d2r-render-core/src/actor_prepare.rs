@@ -424,7 +424,7 @@ pub(crate) fn prepare_body(repo: &dyn ProgramInput, target: &TargetContract)
    let pc=projected_caller_contract(&ps,&initial,&cap)?;
    let pair=std::sync::Arc::new(prepare_controlled_graphics(&profile,&vs,&ps,&vc,&pc,&draw,&target,Some(&cap))?);
    pair.validate_for_profile(&profile,vs.identity(),ps.identity())?;
-   if pair.vertex.target_capabilities()!=&serde_json::to_value(target)? { return Err(Error::Identity("actual device target mismatch".into())); }
+   if pair.vertex.target_capabilities()!=serde_json::to_value(target)? { return Err(Error::Identity("actual device target mismatch".into())); }
    rows.push((selected,pair));
   }
   Ok(rows)
