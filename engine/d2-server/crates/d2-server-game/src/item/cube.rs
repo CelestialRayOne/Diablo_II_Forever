@@ -18,6 +18,9 @@ use crate::seed::streams::{GameRng, StreamId};
 pub(crate) const CUBEMAIN_MEMBER: &str = r"data\global\excel\cubemain.bin";
 const CUBEMAIN_STRIDE: usize = 0x148;
 
+#[path = "cube_trials.rs"]
+mod trials;
+
 /// Recipe input descriptor (8 bytes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CubeInput {

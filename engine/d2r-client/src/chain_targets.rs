@@ -26,7 +26,7 @@ pub struct ChainFacts {
     pub alive: bool,
     /// monstats2 `SizeX` (footprint, sub-tiles), when the catalog has it.
     pub size_x: Option<i32>,
-    /// The unit is in the pet list.
+    /// The unit is a pet that is no enemy.
     pub pet: bool,
     /// The server stored an owner for the unit (`0xAC`).
     pub owned: bool,

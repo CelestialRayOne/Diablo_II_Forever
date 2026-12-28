@@ -86,8 +86,9 @@ pub(crate) const SEAT_IDENTITIES: [PeerIdentity; MAX_REALM_SEATS] = [
     PeerIdentity(8),
 ];
 // Each unreleased seat may post one attachment, periodic checkpoint, stash save,
-// death save, final save, and retirement.
-const LIFECYCLE_EVENTS_PER_SEAT: usize = 6;
+// death save, final save, and retirement. A leaver may post the exchange before its
+// final save, and the game has one more in flight.
+const LIFECYCLE_EVENTS_PER_SEAT: usize = 8;
 
 /// Lifetime game creation limit for a realm host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,6 +475,8 @@ enum Lifecycle {
     Save(CapturedSave),
     Death(CapturedSave),
     Stash(CapturedSave),
+    /// The players between whom items moved: all of them are stored, or none. The receipt is as for a sale.
+    Exchange(Vec<CapturedSave>, SyncSender<()>),
     // Keep the conditional sweep in the departing seat's one terminal event.
     Cleanup(CapturedSave, Vec<CapturedSave>),
     // Only a successful atomic commit sends the receipt. A dropped sender also
@@ -578,6 +581,10 @@ struct RealmApplication<'a> {
     frames: AnnouncedRealmFrames,
     live: Option<LiveRealm>,
     soj: Option<soj::Participant>,
+    /// The players between whom items moved, until their common save is on its way ([`Self::save_exchanges`]).
+    exchanged: Vec<Peer>,
+    /// The common saves on their way.
+    exchanges: Vec<(Vec<Peer>, Receiver<()>)>,
     /// Set when the hub link, not the realm store, owns this game's saves.
     #[cfg(feature = "quic")]
     link: Option<link_mode::LinkGame<'a>>,
@@ -1607,6 +1614,8 @@ fn serve_game(
                         frames: AnnouncedRealmFrames::every(periodic_save_frames),
                         live: live_world.map(|_| LiveRealm::new(live_building)),
                         soj: None,
+                        exchanged: Vec::new(),
+                        exchanges: Vec::new(),
                         #[cfg(feature = "quic")]
                         link: None,
                     };
@@ -1912,6 +1921,16 @@ impl CommittedSave {
         })
     }
 
+    /// The new image, or `None` when it equals the last one submitted.
+    fn seal(&mut self, save: &CapturedSave) -> io::Result<Option<Vec<u8>>> {
+        let sealed = save.image.seal_with_checksum(&self.cached, self.checksum, save.at)?;
+        Ok(sealed.map(|(updated, checksum)| {
+            // Cache the normalized checksum before attempting the write.
+            self.checksum = checksum;
+            updated
+        }))
+    }
+
     fn commit_image(
         &mut self,
         save: &CapturedSave,
@@ -1921,15 +1940,8 @@ impl CommittedSave {
         if self.peer != save.peer || self.fence != save.fence {
             return CommitResult::Skipped;
         }
-        let updated = match save
-            .image
-            .seal_with_checksum(&self.cached, self.checksum, save.at)
-        {
-            Ok(Some((updated, checksum))) => {
-                // Cache the normalized checksum before attempting the write.
-                self.checksum = checksum;
-                updated
-            }
+        let updated = match self.seal(save) {
+            Ok(Some(updated)) => updated,
             // A sale at the gold cap or a stash-only change can leave the character
             // untouched. Fence the transaction with the exact image the writer matched,
             // which may differ from storage after a failed checkpoint.
@@ -2376,6 +2388,12 @@ impl HostedGame {
             Lifecycle::Death(save) => {
                 return self.save_character(control, seats, save, SaveKind::Death).map(|_| ());
             }
+            Lifecycle::Exchange(saves, receipt) => {
+                if self.save_exchange(control, seats, saves)? {
+                    let _ = receipt.try_send(());
+                }
+                return Ok(());
+            }
             Lifecycle::Cleanup(save, survivors) => {
                 // Earlier queued saves determine the comparison baseline. The writer
                 // reports delivery even when the store rejects or loses the write.
@@ -2407,6 +2425,88 @@ impl HostedGame {
         membership.map_or(Ok(()), |event| {
             control.publish_membership(self.game_id, event)
         })
+    }
+
+    /// Stores the players of an exchange in one step. When that fails none of them is stored any more, because a
+    /// later save of one alone would double or lose what moved. They reload what the store has.
+    fn save_exchange(&mut self, control: &mut Control, seats: &ControlSeats<'_>, saves: Vec<CapturedSave>) -> io::Result<bool> {
+        let mut indexes = Vec::with_capacity(saves.len());
+        let mut accepted = control.write_saves;
+        {
+            let mut bank = seats.current()?;
+            for save in &saves {
+                indexes.push(bank.index(save.peer.identity)?);
+                accepted &= bank.accept_save(save.peer, &save.fence, false);
+            }
+        }
+        let result = if accepted {
+            self.commit_exchange(control, &saves, &indexes)
+        } else {
+            Err(io::Error::other("one of the players has left"))
+        };
+        for save in &saves {
+            if let RealmSaveImage::Native { stash: Some(image), .. } = &save.image {
+                if result.is_ok() { image.confirm() } else { image.fail() }
+            }
+        }
+        if let Err(error) = &result {
+            for (save, index) in saves.iter().zip(indexes) {
+                self.committed[index].take_if(|committed| committed.peer == save.peer);
+            }
+            eprintln!("realm could not store an exchange, retiring its {} players: {error}", saves.len());
+        } else {
+            println!("realm committed an exchange between {} players", saves.len());
+        }
+        Ok(result.is_ok())
+    }
+
+    fn commit_exchange(&mut self, control: &mut Control, saves: &[CapturedSave], indexes: &[usize]) -> io::Result<()> {
+        let mut changed = Vec::with_capacity(saves.len());
+        for (save, &index) in saves.iter().zip(indexes) {
+            let committed = self.committed[index].as_mut()
+                .filter(|c| c.peer == save.peer && c.fence == save.fence)
+                .ok_or_else(|| io::Error::other("one of the players has no confirmed save"))?;
+            let stash = match &save.image {
+                RealmSaveImage::Native { stash: Some(image), .. } => Some(&*image.bytes),
+                _ => None,
+            };
+            if stash.is_some() != committed.stash.is_some() {
+                return Err(io::Error::other("one of the players has no account fence"));
+            }
+            let sealed = committed.seal(save)?;
+            let stash_changed = stash.is_some_and(|bytes| committed.stash.as_ref().is_some_and(|old| old.bytes != bytes));
+            // An image equal to the last submitted one may still have to be stored, if that submission failed.
+            if sealed.is_some() || stash_changed || committed.cached != committed.stored {
+                changed.push((index, save, sealed.unwrap_or_else(|| committed.cached.clone()), stash));
+            }
+        }
+        let requests: Vec<_> = changed.iter().map(|(index, save, updated, stash)| {
+            let committed = self.committed[*index].as_ref().expect("checked above");
+            backend::GroupedSave {
+                account: save.fence.identity.account.as_bytes(),
+                character: save.fence.identity.character.as_bytes(),
+                revision: committed.revision,
+                original: &committed.stored,
+                snapshot: updated,
+                stash: stash.and_then(|bytes| Some((committed.stash.as_ref()?, bytes))),
+            }
+        }).collect();
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let revisions = control.backend.save_group(&requests)?
+            .ok_or_else(|| io::Error::other("one of the saves is stale"))?;
+        for ((index, save, updated, stash), (revision, stash_revision)) in changed.into_iter().zip(revisions) {
+            self.membership.record_save(save.peer, &updated);
+            let committed = self.committed[index].as_mut().expect("checked above");
+            committed.revision = revision;
+            committed.stored = updated.clone();
+            committed.cached = updated;
+            if let (Some(old), Some(bytes), Some(version)) = (&mut committed.stash, stash, stash_revision) {
+                *old = backend::LoadedStash { version, bytes: bytes.to_vec() };
+            }
+        }
+        Ok(())
     }
 
     fn save_character(
@@ -3059,6 +3159,7 @@ impl MultiPeerApplication for RealmApplication<'_> {
 
     fn stash_request(&mut self, peer: Peer, request: d2_gs::stash::Request) -> io::Result<()> {
         let linked = self.linked(peer);
+        self.save_exchanges(Some(peer));
         let hero = self.attached[seat_index(peer.identity)?].as_mut()
             .filter(|c| c.peer == peer && (c.saves.is_some() || linked) && c.sale.is_none())
             .ok_or_else(|| io::Error::other("missing writable realm character"))?;
@@ -3092,7 +3193,7 @@ impl MultiPeerApplication for RealmApplication<'_> {
     }
 
     fn input_batch(&self, peer: Peer) -> multi_peer::InputBatch {
-        if self.character(peer).is_ok_and(|character| character.sale.is_some()
+        if self.exchanged.contains(&peer) || self.character(peer).is_ok_and(|character| character.sale.is_some()
             || character.application.stash().is_some_and(|s| s.pending())) {
             multi_peer::InputBatch::Deferred
         } else if self.soj.is_some() {
@@ -3155,6 +3256,10 @@ impl MultiPeerApplication for RealmApplication<'_> {
             self.character_mut(input.peer)?
                 .application
                 .apply_command(&input.message);
+            if self.soj.is_some() {
+                // A sale saves its seller alone, so what moved to the seller before is saved first.
+                self.save_exchanges(Some(input.peer));
+            }
             #[cfg(feature = "quic")]
             let mut link_sale = None;
             if let Some(world) = self.live.as_mut().and_then(|live| live.world.as_mut()) {
@@ -3357,6 +3462,8 @@ impl MultiPeerApplication for RealmApplication<'_> {
             }
             return;
         }
+        // The partners of its last exchange must not depend on the save of the leaver alone.
+        self.save_exchanges(Some(peer));
         // A leave can remove the player before the terminal write is acknowledged.
         // Capture the others before trade, party and quest cleanup changes them.
         let survivors = self.cleanup_candidates(peer);
@@ -3411,6 +3518,18 @@ impl MultiPeerApplication for RealmApplication<'_> {
                 requests.push((seller.peer, multi_peer::DISCONNECT_TIMED_OUT));
             }
         }
+        for (peers, receipt) in std::mem::take(&mut self.exchanges) {
+            match receipt.try_recv() {
+                Ok(()) => {}
+                Err(TryRecvError::Empty) => self.exchanges.push((peers, receipt)),
+                // Not stored, or the reply was lost: every partner reloads what the store has.
+                Err(TryRecvError::Disconnected) => for peer in peers {
+                    if let Ok(character) = self.character_mut(peer) && character.saves.take().is_some() {
+                        requests.push((peer, multi_peer::DISCONNECT_TIMED_OUT));
+                    }
+                },
+            }
+        }
         #[cfg(feature = "quic")]
         requests.extend(self.link_lost_peers());
         requests
@@ -3441,9 +3560,9 @@ impl MultiPeerApplication for RealmApplication<'_> {
         // Save the character immediately after processing the player's death,
         // without coalescing into an in-flight periodic checkpoint.
         let deaths = world.take_death_saves();
-        let (traded, moved) = world.take_link_capture_triggers();
         #[cfg(feature = "quic")]
         if self.link.is_some() {
+            let exchanges = world.take_exchanges();
             use d2_link::streams::SaveReason;
             let audit = world.take_audit_events();
             if !audit.is_empty() {
@@ -3452,16 +3571,21 @@ impl MultiPeerApplication for RealmApplication<'_> {
             if !deaths.is_empty() {
                 self.link_event_capture(SaveReason::Death)?;
             }
-            if traded {
+            if !exchanges.traded.is_empty() {
                 self.link_event_capture(SaveReason::Trade)?;
             }
-            if moved {
+            if !exchanges.moved.is_empty() {
                 self.link_event_capture(SaveReason::ItemMove)?;
             }
             return Ok(entered);
         }
-        let _ = (traded, moved);
+        self.save_exchanges(None);
+        let world = self.live.as_mut().and_then(LiveRealm::installed).ok_or_else(|| io::Error::other("no live realm world"))?;
         for peer in deaths {
+            // The save with the partner follows, and holds the death too.
+            if self.exchanged.contains(&peer) {
+                continue;
+            }
             let character = self.attached[seat_index(peer.identity)?].as_mut().filter(|c| c.peer == peer)
                 .ok_or_else(|| io::Error::other("realm character is not attached to this connection"))?;
             character.application.capture_live(world, peer)?;
@@ -3514,6 +3638,10 @@ impl MultiPeerApplication for RealmApplication<'_> {
                 if self.character(peer)?.application.stash().is_some() {
                     self.character_mut(peer)?.application.stash_mut()?.checkpoint();
                 } else if !ordinary {
+                    continue;
+                }
+                // Not without the partner of its exchange, whose common save follows.
+                if self.exchanged.contains(&peer) {
                     continue;
                 }
                 if let Some(world) = self.live.as_mut().and_then(|live| live.world.as_mut()) {
@@ -3816,6 +3944,50 @@ impl RealmApplication<'_> {
             // consumes a periodic permit nor supersedes a pending checkpoint.
             Some(capture.capture(image, None))
         }).collect()
+    }
+
+    /// Items that moved between players are saved for all of them in one step, so a crash leaves the state of
+    /// before or after for everyone. One such save is on its way at a time; what moves meanwhile waits, and until
+    /// then those players get no other save and none of their input is read. `now`: a player who must not wait.
+    fn save_exchanges(&mut self, now: Option<Peer>) {
+        #[cfg(feature = "quic")]
+        if self.link.is_some() {
+            return; // Its saves always hold the whole game.
+        }
+        let Some(world) = self.live.as_mut().and_then(LiveRealm::installed) else { return };
+        let exchanges = world.take_exchanges();
+        for peer in exchanges.players() {
+            if !self.exchanged.contains(&peer) {
+                self.exchanged.push(peer);
+            }
+        }
+        if self.exchanged.is_empty() || !self.exchanges.is_empty() && !now.is_some_and(|peer| self.exchanged.contains(&peer)) {
+            return;
+        }
+        let mut peers = std::mem::take(&mut self.exchanged);
+        // Who left meanwhile saved with this exchange.
+        peers.retain(|&peer| self.attached.iter().flatten().any(|c| c.peer == peer));
+        let mut saves = Vec::with_capacity(peers.len());
+        for character in self.attached.iter_mut().flatten().filter(|c| peers.contains(&c.peer)) {
+            // An older image must not follow this one.
+            character.pending_death_save = None;
+            if character.application.capture_live(world, character.peer).is_ok()
+                && let Some(capture) = &character.saves
+                && let Some(image) = character.application.realm_save_image()
+            {
+                saves.push(capture.capture(image, None));
+            }
+        }
+        if saves.is_empty() {
+            return; // This realm does not write.
+        }
+        let (receipt, waiting) = sync_channel(1);
+        if saves.len() < peers.len() {
+            eprintln!("realm could not capture an exchange between players");
+        } else if let Err(error) = relay_lifecycle(&self.lifecycle, Lifecycle::Exchange(saves, receipt)) {
+            eprintln!("realm could not submit an exchange between players: {error}");
+        }
+        self.exchanges.push((peers, waiting));
     }
 
     fn finish_save(&mut self, peer: Peer, survivors: Vec<CapturedSave>) -> io::Result<()> {
@@ -5108,6 +5280,73 @@ mod tests {
     }
 
     #[test]
+    fn an_exchange_is_stored_for_every_player_or_retires_them_all() {
+        let tables = serial_admission_tables();
+        let now = Instant::now();
+        for stale in [false, true] {
+            let service = store::test_store::TestStore::start();
+            let mut direct = store::Store::new(service.address());
+            let mut control = offline_control();
+            control.backend = Box::new(RespRealmBackend::new(service.address()));
+            let fixture = SerialAdmissionFixture::new(41_001);
+            let mut app = fixture.application();
+            let mut game = HostedGame::new(41_001, 0);
+            let seats = ControlSeats { bank: &fixture.bank, lifecycle: &fixture.events, promotion: None };
+            let peers = ["Giver", "Taker"].map(|name| {
+                let peer = fixture.admit(&mut app, name, ConnectionId(u64::from(name == "Taker") + 1), now, &tables).0.peer;
+                let index = seat_index(peer.identity).unwrap();
+                let capture = app.character(peer).unwrap().saves.as_ref().unwrap();
+                let mut committed = committed_fixture(capture, baseline_fixture());
+                committed.revision = 5;
+                let RealmIdentity { account, character } = &capture.fence.identity;
+                let blob = format!("realmd:char:{account}:{character}").into_bytes();
+                let image = if stale && name == "Taker" { vec![7; 64] } else { baseline_fixture() };
+                direct.command(&[b"MSET", &blob, &image, format!("realmd:charver:{account}/{character}").as_bytes(), b"5"],
+                    |reader| reader.skip_until(b'\n').map(drop)).unwrap();
+                game.committed[index] = Some(committed);
+                (peer, blob)
+            });
+            let saves: Vec<_> = peers.iter()
+                .map(|(peer, _)| app.character(*peer).unwrap().saves.as_ref().unwrap().capture(fixture_image(true), None))
+                .collect();
+            let (receipt, waiting) = sync_channel(1);
+            app.exchanges.push((peers.iter().map(|(peer, _)| *peer).collect(), waiting));
+            game.apply_lifecycle(&mut control, &seats, Lifecycle::Exchange(saves, receipt)).unwrap();
+
+            let mut images = peers.clone().map(|(_, blob)| direct.command(&[b"GET", &blob], |reader| {
+                let store::BulkReply::Bytes(bytes) = store::read_bulk(reader, 4096)? else { panic!("no image") };
+                Ok(bytes)
+            }).unwrap());
+            let retired = app.take_disconnect_requests();
+            if stale {
+                assert_eq!(images[0], baseline_fixture(), "the giver keeps the save of before");
+                assert_eq!(retired.len(), 2);
+                assert!(game.committed.iter().all(Option::is_none), "nobody is saved alone afterwards");
+            } else {
+                assert!(retired.is_empty());
+                for (index, image) in images.iter_mut().enumerate() {
+                    assert_ne!(*image, baseline_fixture());
+                    let committed = game.committed[index].as_ref().unwrap();
+                    assert_eq!((committed.revision, &committed.stored), (6, &*image));
+                }
+            }
+            assert!(app.take_disconnect_requests().is_empty() && app.exchanges.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_exchange_that_waits_holds_back_its_players() {
+        let tables = serial_admission_tables();
+        let fixture = SerialAdmissionFixture::new(41_001);
+        let mut app = fixture.application();
+        let (taker, _) = fixture.admit(&mut app, "Taker", ConnectionId(1), Instant::now(), &tables);
+        let (other, _) = fixture.admit(&mut app, "Other", ConnectionId(2), Instant::now(), &tables);
+        app.exchanged.push(taker.peer);
+        assert_eq!(app.input_batch(taker.peer), multi_peer::InputBatch::Deferred);
+        assert_eq!(app.input_batch(other.peer), multi_peer::InputBatch::Normal);
+    }
+
+    #[test]
     fn final_drain_retires_unannounced_seat_after_lifecycle_delivery_failure() {
         let capture = capture_fixture(0, 1);
         let mut bank = SeatBank::new(2);
@@ -5812,6 +6051,8 @@ mod tests {
                 frames: AnnouncedRealmFrames::default(),
                 live: None,
                 soj: None,
+                exchanged: Vec::new(),
+                exchanges: Vec::new(),
                 #[cfg(feature = "quic")]
                 link: None,
             }

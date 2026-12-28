@@ -87,13 +87,13 @@ pub(in crate::realm_ui) struct Roots {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ForeignSave {
+pub(super) enum ForeignSave {
     Version(u32),
     SharedStash,
 }
 
 /// Classify a save belonging to another version, data profile, or shared stash, else None.
-fn foreign_save(bytes: &[u8], data: DataProfile) -> Option<ForeignSave> {
+pub(super) fn foreign_save(bytes: &[u8], data: DataProfile) -> Option<ForeignSave> {
     match SaveFormat::detect_for_profile(bytes, data) {
         Ok(fmt) if fmt != SaveFormat::D2r(crate::ruleset::save_version_for(data)) => {
             Some(ForeignSave::Version(fmt.version()))

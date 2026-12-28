@@ -664,3 +664,28 @@ fn a_shadow_master_does_not_flee() {
         assert_eq!(ran, flees, "{profile}");
     }
 }
+
+/// ESR gives the idle column of the horde to the time a corpse lies, so there it decides again on the next frame.
+#[test]
+#[ignore = "requires ESR's package"]
+fn an_undecided_horde_idles_by_its_column_in_vanilla_only() {
+    use crate::monster::{ai::AiParam, ai_act5_minions, live::{EVENT_AI_THINK, ai_view::{AiView, ai_id}}};
+    const REANIMATED_HORDE: i32 = 436;
+    for (profile, idle) in [(VANILLA, 40), (ESR, 1)] {
+        let mut area = area_of(profile);
+        let frame = area.st.frame;
+        let horde = area.with_ctx(|ctx| {
+            let horde = ctx.spawn_monster_at_room_pos(OWNER, 0, (112, 100), REANIMATED_HORDE, mode::NEUTRAL, 0, 0).unwrap();
+            let mut m = ctx.u(horde).ai.as_ref().unwrap().clone();
+            m.id = ai_id(horde);
+            // Neither roll to walk succeeds, nor one to cast.
+            m.stats = ctx.st.class_rules(horde).ai.clone();
+            let aip = &mut m.stats.aip;
+            (aip[3], aip[4], aip[5], aip[6]) = ([0; 3], [0; 3], [0; 3], [40; 3]);
+            let param = AiParam { target: Some(ai_id(OWNER)), distance: 12, engaged: false };
+            ai_act5_minions::think("ThinkReanimatedHorde").unwrap()(&mut AiView { ctx: &mut *ctx, unit: horde }, &mut m, &param);
+            horde
+        });
+        assert_eq!(area.timers.pending_frame(TimerFamily::Monster, &horde, EVENT_AI_THINK), frame as i32 + idle, "{profile}");
+    }
+}

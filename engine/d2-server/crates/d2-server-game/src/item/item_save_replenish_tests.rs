@@ -110,7 +110,7 @@ fn compact_saved(code: &[u8; 4], mode: u32) -> SavedItem {
     }
 }
 
-fn test_picker(quest_record: Vec<u16>) -> Picker {
+pub(super) fn test_picker(quest_record: Vec<u16>) -> Picker {
     Picker {
         guid: 1,
         class_id: 1,

@@ -291,6 +291,8 @@ pub struct Frontend {
     mod_warning: Option<(Modal, SelectEvent)>,
     /// Asks a guest whether to follow the host into the next game, and that game.
     follow: Option<(Modal, Cmd)>,
+    /// Names the files of heroes that could not be read.
+    unreadable: Option<Modal>,
     /// The game to start once the character select is ready for it.
     next_game: Option<Cmd>,
     /// The TCP/IP game played last.
@@ -371,6 +373,7 @@ impl Default for Frontend {
             looks: Vec::new(),
             mod_warning: None,
             follow: None,
+            unreadable: None,
             next_game: None,
             last_game: None,
             mods_accepted: Default::default(),
@@ -1581,7 +1584,10 @@ impl Frontend {
         // The key that asked must not answer in the same frame.
         self.start_next_game();
         let asked_before = self.mod_warning.is_some();
-        let covered = notice || picking || self.return_fence.returning() || self.tcpip_join.is_some() || self.mod_warning.is_some() || self.host_panel.is_some() || self.follow.is_some();
+        if self.unreadable.is_none() && self.screen == Screen::Select {
+            self.unreadable = offline_roster::unreadable_message().map(Modal::message);
+        }
+        let covered = self.unreadable.is_some() || notice || picking || self.return_fence.returning() || self.tcpip_join.is_some() || self.mod_warning.is_some() || self.host_panel.is_some() || self.follow.is_some();
         let screen_keys: &[TextKey] = if covered { &[] } else { keys };
         // Select owns the opening frame's keys. Only an already open picker can accept a shortcut.
         let difficulty_keys: &[TextKey] = if picking { keys } else { &[] };
@@ -1741,6 +1747,10 @@ impl Frontend {
         let answered = self.mod_warning.as_mut().filter(|_| asked_before).and_then(|(m, _)| m.draw(ui, &l.confirm, enter, escape));
         if let Some(play) = answered {
             self.answer_mod_warning(play);
+            return;
+        }
+        if self.unreadable.as_mut().filter(|_| !notice).is_some_and(|m| m.draw(ui, &l.confirm, enter, escape).is_some()) {
+            self.unreadable = None;
             return;
         }
         if let Some(yes) = self.follow.as_mut().filter(|_| !notice).and_then(|(m, _)| m.draw(ui, &l.confirm, enter, escape)) {

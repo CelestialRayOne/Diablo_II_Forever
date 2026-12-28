@@ -119,7 +119,11 @@ impl Loot {
     pub(crate) fn equip_corpse_items(&mut self, client: usize, picker: &Picker, other: &Wearer, corpse_guid: u32) -> bool {
         let Some(at) = self.corpses.iter().position(|c| c.guid == corpse_guid) else { return true };
         let mut corpse = self.corpses.remove(at);
+        let before = corpse.inventory.items.len();
         let pending = self.equip_corpse_inventory(client, picker, other, &mut corpse.inventory);
+        if corpse.owner_client != client && corpse.inventory.items.len() < before {
+            self.cross_player_pickups.push([corpse.owner_client, client]);
+        }
         if !corpse.inventory.items.is_empty() {
             self.corpses.insert(at, corpse);
         }

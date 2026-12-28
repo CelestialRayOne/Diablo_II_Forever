@@ -166,6 +166,15 @@ pub(super) fn access(cmd: &[Bytes]) -> Access {
     }
 }
 
+/// Whether the request stores one character, and with it its account stash.
+pub(super) fn is_save(cmd: &[Bytes]) -> bool {
+    match cmd {
+        [op, ..] if op == b"D2PAIR.SAVE1" => true,
+        [op, script, ..] => op == b"EVAL" && script == script!("save_character"),
+        _ => false,
+    }
+}
+
 /// Extract the `ARGV` slice of an `EVAL` command; non-`EVAL` commands have none.
 pub(super) fn eval_args(cmd: &[Bytes]) -> Result<&[Bytes]> {
     match cmd {

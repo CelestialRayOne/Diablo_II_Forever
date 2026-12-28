@@ -202,7 +202,9 @@ fn items_placed_beside_the_game_are_the_ones_placed_in_it() {
     let loaded = load(&save, &Tables).unwrap();
     assert_eq!(loaded.guids_needed(), 4);
 
-    let desk = Desk { data: Arc::clone(&data), first_guid: 500, runtime_profile: None, frame: 7 };
+    let desk = Desk { data: Arc::clone(&data), first_guid: 500, guids: 4, runtime_profile: None, frame: 7 };
+    let scarce = Desk { data: Arc::clone(&data), first_guid: 500, guids: 3, runtime_profile: None, frame: 7 };
+    assert!(loaded.place(&scarce, 20, 1).is_err(), "the fourth ID is another item's");
     let placed = loaded.place(&desk, 20, 1).unwrap();
     let saved = placed.arrived.items.get().unwrap().to_vec();
     beside.current_frame = 9;

@@ -472,22 +472,17 @@ impl Player {
 const DIFFICULTIES: [&str; 3] = ["normal", "nightmare", "hell"];
 
 /// A level 99 Sorceress in `difficulty` whose first `words` quests of it are done.
-fn hero(difficulty: &str, words: usize) -> Player {
-    let mut player = hero_of(SORCERESS, difficulty, words);
-    if player.difficulty > 0 {
-        // The monsters of Nightmare and Hell kill a player who only stands there: take most of the damage away.
-        let guard = [(34, 30_000), (35, 30_000), (36, 50), (37, 75), (39, 300), (41, 300), (43, 300), (45, 300), (110, 100)];
-        for (stat, value) in guard {
-            player.debug(json!({"op": "stat", "stat": stat, "set": value}));
-        }
-    }
-    player
+pub(super) fn hero(difficulty: &str, words: usize) -> Player {
+    hero_of(SORCERESS, difficulty, words)
 }
 
 fn hero_of(class: usize, difficulty: &str, words: usize) -> Player {
     let mut player = veteran_with(class, difficulty, |save| finish_quests(save, class, difficulty, words));
     player.difficulty = DIFFICULTIES.iter().position(|name| *name == difficulty).unwrap();
     player.wait(500);
+    if player.difficulty > 0 {
+        player.guard();
+    }
     player
 }
 
@@ -1066,14 +1061,13 @@ fn champion() -> Player {
 
 fn champion_of(class: usize) -> Player {
     let mut player = hero_of(class, "hell", 41);
-    player.guard();
     player.warp(109);
     player.receive("box");
     player
 }
 
 impl Player {
-    /// The monsters of the hardest maps kill a player who only stands there: takes most of the damage away.
+    /// The monsters of Nightmare, Hell and the maps kill a player who only stands there: takes most of the damage away.
     fn guard(&mut self) {
         let guard = [(34, 30_000), (35, 30_000), (36, 50), (37, 75), (39, 300), (41, 300), (43, 300), (45, 300), (110, 100)];
         for (stat, value) in guard {

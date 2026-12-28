@@ -281,6 +281,23 @@ pub(crate) fn saved_expansion_items(sections: &ItemSectionRecords) -> (Vec<Saved
 }
 
 pub use crate::character::paired_trade::AuditTrade;
+
+/// See [`LiveWorld::take_exchanges`].
+#[derive(Debug, Default)]
+pub struct Exchanges {
+    pub traded: Vec<Peer>,
+    pub moved: Vec<Peer>,
+}
+
+impl Exchanges {
+    /// Each player once.
+    pub fn players(&self) -> Vec<Peer> {
+        let mut all = self.traded.clone();
+        all.extend(self.moved.iter().filter(|peer| !self.traded.contains(peer)));
+        all
+    }
+}
+
 pub use crate::item::ground::AuditItemDrop;
 pub use crate::monster::live::AuditBossKill;
 
@@ -553,6 +570,12 @@ struct Slot {
     /// Action commands received ([`is_order`]), and the count the client last heard back (ESR's 0xA7).
     orders: u16,
     orders_settled: u16,
+    /// The host lets this player cheat until one of them leaves.
+    may_cheat: bool,
+    /// What the client last heard about that.
+    told_may_cheat: Option<bool>,
+    /// The debug drawings this player asked for, one bit for each of `DebugLines::KINDS`.
+    drawn: u8,
 }
 
 /// Frame state shared by all loaded acts.
@@ -2306,6 +2329,7 @@ pub struct LiveWorld {
     /// Encoded outbound injected D2GS packet frames waiting per peer.
     peer_injected_packets: BTreeMap<Peer, Vec<Vec<u8>>>,
     dev_chat_enabled: Option<bool>,
+    held: live_world_trials::Held,
 }
 
 impl LiveWorld {
@@ -2490,6 +2514,7 @@ impl LiveWorld {
             packet_injections: Vec::new(),
             peer_injected_packets: BTreeMap::new(),
             dev_chat_enabled: None,
+            held: Default::default(),
         })
     }
 
@@ -3008,6 +3033,9 @@ impl LiveWorld {
         self.slots.push(Some(Slot {
             peer,
             pending_sale: None,
+            may_cheat: false,
+            told_may_cheat: None,
+            drawn: 0,
             terminal_save_taken: false,
             walker: Walker {
                 path,
@@ -4539,6 +4567,13 @@ impl LiveWorld {
 
     /// Run one frame and process death requests. Return peers that entered connection state 4.
     pub fn frame(&mut self, game_frame: u32, room_output: BTreeMap<Peer, Vec<ServerMessage>>) -> io::Result<Vec<Peer>> {
+        let Some(game_frame) = self.pass_frame(game_frame) else {
+            for (peer, messages) in room_output {
+                self.queue(peer, &messages);
+            }
+            self.send_debug_lines(game_frame);
+            return Ok(Vec::new());
+        };
         if d2_mod::has_global_hooks() {
             live_world_services::offer();
             let mut outbox = std::mem::take(&mut self.mod_outbox);
@@ -4571,6 +4606,8 @@ impl LiveWorld {
 
     fn frame_inner(&mut self, game_frame: u32, room_output: BTreeMap<Peer, Vec<ServerMessage>>) -> io::Result<Vec<Peer>> {
         self.refresh_terror_zone(None)?;
+        self.tell_cheat_rights();
+        self.send_debug_lines(game_frame);
         // Room output queues before the frame. Resume travel first to approximate the timing of
         // synchronous act loading.
         let resume = crate::stall_profile::span("resume travel");
@@ -4886,11 +4923,22 @@ impl LiveWorld {
         std::mem::take(&mut self.death_saves)
     }
 
-    /// Whether a trade completed and whether a ground item moved between players since the last call, for event saves.
-    pub fn take_link_capture_triggers(&mut self) -> (bool, bool) {
-        let traded = self.trade.take_completed() > 0;
-        let moved = self.area.st.loot.as_mut().is_some_and(|loot| loot.take_cross_player_pickups() > 0);
-        (traded, moved)
+    /// The players between whom a trade, and those between whom a ground item, moved since the last call. Their
+    /// saves belong together.
+    pub fn take_exchanges(&mut self) -> Exchanges {
+        let traded = self.trade.take_completed();
+        let moved = self.area.st.loot.as_mut().map(|loot| loot.take_cross_player_pickups()).unwrap_or_default();
+        let peers = |pairs: Vec<[usize; 2]>| {
+            let mut peers: Vec<Peer> = Vec::new();
+            for seat in pairs.into_iter().flatten() {
+                // A dropper who left has saved without the item.
+                if let Some(slot) = self.slots.get(seat).and_then(Option::as_ref) && !peers.contains(&slot.peer) {
+                    peers.push(slot.peer);
+                }
+            }
+            peers
+        };
+        Exchanges { traded: peers(traded), moved: peers(moved) }
     }
 
     /// Drain command-triggered disconnects with their departure event types.
@@ -5037,6 +5085,7 @@ impl LiveWorld {
         super::native_items::Desk {
             data: Arc::clone(&loot.data),
             first_guid: self.shared_guids.set_aside(UnitType::Item, items),
+            guids: items,
             runtime_profile: loot.runtime_profile,
             frame: self.game.frame,
         }
@@ -5289,6 +5338,8 @@ pub mod live_world_debug_ops;
 mod live_world_debug;
 #[path = "live_world_console.rs"]
 mod live_world_console;
+#[path = "live_world_trials.rs"]
+mod live_world_trials;
 pub use live_world_debug::{DebugCommand, DebugReply, DebugValue};
 
 #[cfg(test)]

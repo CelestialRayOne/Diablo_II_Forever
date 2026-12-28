@@ -519,16 +519,16 @@ impl Loot {
 
     /// [`Self::take_from_ground`] for a client's pickup; a different dropper counts as a cross-player move.
     fn take_picked_from_ground(&mut self, map: &mut CollisionMap, index: usize, client: usize) -> Item {
-        if self.items[index].dropped_by.is_some_and(|dropper| dropper != client) {
-            self.cross_player_pickups += 1;
+        if let Some(dropper) = self.items[index].dropped_by.filter(|&dropper| dropper != client) {
+            self.cross_player_pickups.push([dropper, client]);
         }
         let item = self.take_from_ground(map, index);
         self.acquired(client, &item);
         item
     }
 
-    /// Drain the count of ground pickups by a client other than the dropper.
-    pub(crate) fn take_cross_player_pickups(&mut self) -> u32 {
+    /// Drain the droppers and pickers of the ground pickups by another client.
+    pub(crate) fn take_cross_player_pickups(&mut self) -> Vec<[usize; 2]> {
         std::mem::take(&mut self.cross_player_pickups)
     }
 
@@ -1097,12 +1097,12 @@ mod tests {
         loot.items.push(ground_junk(3, None));
         // The dropper takes its own item back: no move between players.
         loot.take_picked_from_ground(&mut map, 0, 0);
-        assert_eq!(loot.take_cross_player_pickups(), 0);
+        assert!(loot.take_cross_player_pickups().is_empty());
         // Another client takes a dropped item: one move; an undropped item (treasure) is not one.
         loot.take_picked_from_ground(&mut map, 0, 1);
         loot.take_picked_from_ground(&mut map, 0, 1);
-        assert_eq!(loot.take_cross_player_pickups(), 1);
-        assert_eq!(loot.take_cross_player_pickups(), 0, "the count drains");
+        assert_eq!(loot.take_cross_player_pickups(), [[0, 1]]);
+        assert!(loot.take_cross_player_pickups().is_empty(), "the list drains");
     }
 
     #[test]

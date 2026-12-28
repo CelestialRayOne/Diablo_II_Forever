@@ -460,6 +460,7 @@ impl LiveWorld {
             Respec,
             KillAll,
             Help,
+            Right(bool),
             World(Result<WorldCommand, &'static str>),
         }
         let Ok(text) = std::str::from_utf8(raw) else {
@@ -487,6 +488,8 @@ impl LiveWorld {
             DevCmd::KillAll
         } else if cmd.eq_ignore_ascii_case("/devhelp") || cmd.eq_ignore_ascii_case("/debug") {
             DevCmd::Help
+        } else if cmd.eq_ignore_ascii_case("/op") || cmd.eq_ignore_ascii_case("/deop") {
+            DevCmd::Right(cmd.eq_ignore_ascii_case("/op"))
         } else if let Some(command) = live_world_console::parse(&cmd.to_ascii_lowercase(), rest) {
             DevCmd::World(command)
         } else {
@@ -496,9 +499,8 @@ impl LiveWorld {
             self.send_system_chat(Some(index), b"Dev commands are disabled.");
             return true;
         }
-        let sender_guid = self.game.clients.get(index).map(|c| c.guid);
-        if sender_guid.is_none() || self.seated_host() != sender_guid {
-            self.send_system_chat(Some(index), b"Only the session host may use dev commands.");
+        if !self.may_cheat(index) {
+            self.send_system_chat(Some(index), b"Only the host, or a player the host allows, can do this.");
             return true;
         }
         match parsed {
@@ -511,7 +513,10 @@ impl LiveWorld {
             DevCmd::Help => {
                 self.send_system_chat(Some(index), b"Dev commands: /god, /gold [amount], /heal, /level <n>, /respec, /killall");
                 self.send_system_chat(Some(index), live_world_console::HELP.as_bytes());
+                self.send_system_chat(Some(index), live_world_console::HELP_TRIALS.as_bytes());
+                self.send_system_chat(Some(index), live_world_console::HELP_VIEW.as_bytes());
             }
+            DevCmd::Right(give) => self.right_command(index, give, rest),
             DevCmd::World(Ok(command)) => self.world_command(index, command),
             DevCmd::World(Err(usage)) => self.send_system_chat(Some(index), format!("Usage: {usage}").as_bytes()),
         }
@@ -719,6 +724,17 @@ impl LiveWorld {
         let Some(player_unit) = self.player_unit_id(index) else {
             return;
         };
+        let rooms = self.rooms_of_level(index);
+        let killed = self
+            .area
+            .with_game_ctx(Some(&mut self.game), |ctx| ctx.kill_hostile_level_monsters(rooms, player_unit));
+        self.area.sync_players_out(&mut self.game);
+        let notice = format!("Killed {killed} monsters.");
+        self.send_system_chat(Some(index), notice.as_bytes());
+    }
+
+    /// The rooms of the level the player is in.
+    pub(super) fn rooms_of_level(&self, index: usize) -> Vec<u32> {
         let Some(player_room) = self
             .slots
             .get(index)
@@ -726,11 +742,10 @@ impl LiveWorld {
             .and_then(|s| s.walker.path.room)
             .or_else(|| self.game.clients[index].room.map(|r| r as usize))
         else {
-            self.send_system_chat(Some(index), b"Killed 0 monsters.");
-            return;
+            return Vec::new();
         };
         let act = usize::from(self.client_act(index));
-        let rooms: Vec<u32> = if let Some(slot) = self.acts[act].as_ref()
+        if let Some(slot) = self.acts[act].as_ref()
             && let Some(player_level) = self.room_level(player_room)
         {
             slot.world
@@ -751,13 +766,7 @@ impl LiveWorld {
                 .collect()
         } else {
             vec![player_room as u32]
-        };
-        let killed = self
-            .area
-            .with_game_ctx(Some(&mut self.game), |ctx| ctx.kill_hostile_level_monsters(rooms, player_unit));
-        self.area.sync_players_out(&mut self.game);
-        let notice = format!("Killed {killed} monsters.");
-        self.send_system_chat(Some(index), notice.as_bytes());
+        }
     }
 
     /// Carried items are always in reach. Other targets must exist in the same act and fall within

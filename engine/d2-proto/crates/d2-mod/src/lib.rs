@@ -18,6 +18,7 @@ pub mod game_list;
 pub mod hero_models;
 pub mod hooks;
 pub mod manager;
+pub mod mods_state;
 pub mod net;
 pub mod plugin;
 pub mod tsv;
@@ -28,7 +29,7 @@ pub mod wasm_host;
 use std::sync::{Arc, OnceLock};
 
 pub use data_patch::{
-    AssetOverlayRoot, ResolvedAssetOverlay, normalize_virtual_asset_path, resolve_asset_overlays,
+    AssetOverlayRoot, ResolvedAssetOverlay, normalize_virtual_asset_path, overlay_overlaps, resolve_asset_overlays,
     validate_relative_mod_dir,
     DataPatchPlugin, JsonPatch, JsonPatchOp, LocalizationOverride, ModConfig, ModHooksConfig,
     ModManifest,

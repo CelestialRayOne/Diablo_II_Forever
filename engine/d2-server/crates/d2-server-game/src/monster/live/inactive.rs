@@ -461,6 +461,18 @@ impl super::Ctx<'_> {
         }
     }
 
+    /// Removes the dead monsters of these rooms. Returns how many.
+    pub(crate) fn remove_corpses(&mut self, rooms: &[u32]) -> usize {
+        let dead = |u: &Unit| u.kind == UNIT_MONSTER && u.mode == mode::DEAD && u.room.is_some_and(|room| rooms.contains(&room));
+        let ids: Vec<UnitId> = self.st.units.iter().filter(|u| dead(u)).map(|u| u.id).collect();
+        for &id in &ids {
+            self.alloc_drlg_delete(id);
+            self.free_unit_nodes(id);
+            self.free_server_unit(id);
+        }
+        ids.len()
+    }
+
     pub(super) fn free_server_unit(&mut self, id: UnitId) {
         for kind in 0..=u8::MAX {
             self.timers.cancel(TimerFamily::Monster, id, kind);

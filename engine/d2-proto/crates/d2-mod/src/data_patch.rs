@@ -596,6 +596,37 @@ pub fn resolve_asset_overlays<'a>(
     Ok(roots)
 }
 
+/// The files that more than one mod replaces: the path in the game, and the mods in the order they are applied, by
+/// their place in the load order. The last one counts.
+pub fn overlay_overlaps(overlays: &[ResolvedAssetOverlay]) -> Vec<(String, Vec<usize>)> {
+    fn walk(dir: &Path, path: &str, found: &mut dyn FnMut(String)) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = format!("{path}/{}", entry.file_name().to_string_lossy().to_ascii_lowercase());
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => walk(&entry.path(), &path, found),
+                // Without a prefix the path begins with the separator.
+                Ok(kind) if kind.is_file() => found(path.trim_start_matches('/').to_owned()),
+                _ => {}
+            }
+        }
+    }
+    let mods: std::collections::BTreeSet<usize> = overlays.iter().map(|overlay| overlay.mod_order).collect();
+    if mods.len() < 2 {
+        return Vec::new();
+    }
+    let mut files = BTreeMap::<String, Vec<usize>>::new();
+    for overlay in overlays {
+        walk(&overlay.dir, &overlay.virtual_prefix, &mut |path| {
+            let mods = files.entry(path).or_default();
+            if mods.last() != Some(&overlay.mod_order) {
+                mods.push(overlay.mod_order);
+            }
+        });
+    }
+    files.retain(|_, mods| mods.len() > 1);
+    files.into_iter().collect()
+}
+
 fn checked_asset_path(raw: &str) -> ModResult<String> {
     let mut path = String::new();
     for part in raw.split(['/', '\\']).filter(|part| !part.is_empty()) {
@@ -1615,5 +1646,22 @@ mod tests {
         let m = parse("wasm_server_module = 's.wasm'").unwrap();
         assert_eq!(m.wasm_module_for_side(false), None);
         assert!(m.has_server_content());
+    }
+
+    #[test]
+    fn files_that_two_mods_replace_are_named_with_both() {
+        let root = std::env::temp_dir().join(format!("d2-mod-overlaps-{}", std::process::id()));
+        for file in ["a/global/excel/Skills.txt", "a/global/one.txt", "b/excel/skills.txt", "b/two.txt"] {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let overlay = |dir: &str, prefix: &str, mod_order| ResolvedAssetOverlay {
+            dir: root.join(dir), virtual_prefix: prefix.into(), priority: 0, mod_order, declaration_order: 0,
+        };
+        let (first, second) = (overlay("a", "", 0), overlay("b", "global", 1));
+        assert_eq!(overlay_overlaps(&[first.clone(), second]), [("global/excel/skills.txt".to_owned(), vec![0, 1])]);
+        assert!(overlay_overlaps(&[first.clone(), first]).is_empty(), "one mod may replace its own files");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

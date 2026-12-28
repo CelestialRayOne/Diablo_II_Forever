@@ -1181,6 +1181,7 @@ impl SessionEvents for Reporter<'_> {
                 SaveReason::Periodic => "periodic",
                 SaveReason::Leave => "leave",
                 SaveReason::Death => "death",
+                SaveReason::Exchange => "exchange",
                 SaveReason::Quest => "quest",
                 SaveReason::End => "end",
             },

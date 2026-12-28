@@ -1223,6 +1223,15 @@ pub struct GameClock {
     /// Ticks since degree 0 (start of noon), modulo a full turn.
     pub ticks: f64,
 }
+/// The time of day a player holds, in degrees as bits; NaN: the clock shows its own.
+static HELD_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(f64::NAN.to_bits());
+
+/// Shows the middle of `slot` on every clock, or their own time again. Debug tool.
+pub fn hold_time(slot: Option<TimeOfDay>) {
+    let degrees = slot.map_or(f64::NAN, |slot| GameClock::at(slot, 0.5).ticks / TICKS_PER_DEGREE);
+    HELD_TIME.store(degrees.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 impl GameClock {
     /// The environment allocates at noon with ticks 0; the live
     /// single-player start is [`Unresolved::LiveClockStart`].
@@ -1243,6 +1252,10 @@ impl GameClock {
         (a, b)
     }
     pub fn degrees(&self) -> f64 {
+        let held = f64::from_bits(HELD_TIME.load(std::sync::atomic::Ordering::Relaxed));
+        if held.is_nan() { self.own_degrees() } else { held }
+    }
+    fn own_degrees(&self) -> f64 {
         (self.ticks / TICKS_PER_DEGREE).rem_euclid(360.)
     }
     /// Current cycle (slot index) and fraction inside it.
@@ -1259,7 +1272,8 @@ impl GameClock {
     }
     /// Advance by `seconds` of real time.
     pub fn advance(&mut self, seconds: f64) {
-        let night = self.cycle().0 == TimeOfDay::Night as usize;
+        let (dusk, dawn) = Self::span(TimeOfDay::Night as usize);
+        let night = (dusk..dawn).contains(&self.own_degrees());
         let rate = if night { 2. } else { 1. };
         self.ticks = (self.ticks + seconds * GAME_FRAMES_PER_SECOND * rate).rem_euclid(360. * TICKS_PER_DEGREE);
     }
