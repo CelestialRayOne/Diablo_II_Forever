@@ -901,6 +901,8 @@ pub(super) struct Flight {
     level: i32,
     /// The use of a skill this missile came from ([`CombatState::begin_cast`]).
     cast: i32,
+    /// Resurrected assigns it to clients that come later even without ClientSend.
+    shown_later: bool,
     /// Path flag 8 records a cell change on the last step.
     moved: bool,
     /// Total duration. Subtract the current frame to get the remaining lifetime.
@@ -973,7 +975,7 @@ pub(super) fn missile_assignment(st: &State, flight: &Flight) -> Option<s2c::Mis
     const CLIENT_SEND: u32 = 1 << 5;
     let owner = missile_owner(st, flight.owner)?;
     let row = st.combat.rules.as_ref()?.missiles.get(flight.missile)?;
-    if row.flags & CLIENT_SEND == 0 {
+    if row.flags & CLIENT_SEND == 0 && !flight.shown_later {
         return None;
     }
     let (x, y) = cell(flight.fixed);
@@ -3537,6 +3539,15 @@ impl Ctx<'_> {
 
     /// Point launch (flags 0x21) assigns a GUID and uses one game draw for the seed. Set velocity,
     /// range and activation before damage stats and pierce.
+    /// Marks a missile that newcomers are told of, whatever its row says (unit byte 0x1b4, read at exe 0x140537ca3).
+    pub(super) fn show_later(&mut self, guid: u32) {
+        if self.st.rules.uses_d2r34_rules()
+            && let Some(flight) = self.st.combat.flights.get_mut(&guid)
+        {
+            flight.shown_later = true;
+        }
+    }
+
     pub(crate) fn creating_missile(&mut self, player: UnitId, args: &MissileArgs) -> Option<u32> {
         let asked = crate::mod_hooks::ask(crate::mod_hooks::MISSILE_MADE, || {
             serde_json::json!({ "owner": [self.u(player).kind, self.u(player).guid], "missile": args.id, "skill": args.skill, "level": args.level, "x": args.aim.0, "y": args.aim.1 })
@@ -3657,6 +3668,7 @@ impl Ctx<'_> {
             skill: args.skill,
             level,
             cast: self.cast_id(player),
+            shown_later: false,
             moved: false,
             total: range,
             target_xy: (0, 0),

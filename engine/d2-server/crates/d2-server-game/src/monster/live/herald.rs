@@ -135,6 +135,7 @@ impl Ctx<'_> {
         let id = self.st.herald_spawner()?;
         // Its level tells the clients the tier.
         let guid = self.creating_missile(owner, &combat::skill_sor::missile_args(id as i32, 0, tier as i32, Some(at), at))?;
+        // Only those in sight now are told, as in the original: its row has no ClientSend for newcomers.
         self.show_bolt(guid, at);
         Some(guid)
     }
