@@ -182,7 +182,7 @@ use d2r_ui::stash_panel::{GoldTransfer, StashEvent, StashFrame, StashLayout, Sta
 
 /// Inventory and Cube feedback styling is unresolved. Stash follows its original act palette separately.
 const PLACEMENT_FEEDBACK_STYLE: Option<d2r_ui::inventory::FeedbackStyle> = None;
-pub(crate) const IN_GAME_HELP: &str = "Commands: /g <msg>, /global on|off, /fps, /nopickup, /model <name>|off, /w <name> <msg>, /r <msg>, !overhead, /help";
+pub(crate) const IN_GAME_HELP: &str = "Commands: /g <msg>, /global on|off, /fps, /nopickup, /model <name>|off, /wiki, /recipes, /w <name> <msg>, /r <msg>, !overhead, /help";
 use d2r_ui::ui::{Input, Ui};
 use d2r_ui::vendor_panel::VendorInput;
 #[cfg(test)]
@@ -1745,10 +1745,17 @@ impl UiState {
         }
         let was_held = self.mod_keys.is_held("esr", "stance-dance");
         let before = crate::ui::esr_keys::EsrKeys::held(&self.mod_keys);
+        let guides = crate::ui::esr_guide::held(&self.mod_keys);
         let features = FeatureKey::ALL.map(|key| (key, self.mod_keys.is_held(feature_keys::OWNER, key.id())));
         let consumed = self.mod_keys.on_input(d2_mod::global_hooks(), self.overlay.options.mod_bindings(), input, pressed);
         self.stance_press |= !was_held && self.mod_keys.is_held("esr", "stance-dance");
         self.esr_keys.event(before, crate::ui::esr_keys::EsrKeys::held(&self.mod_keys));
+        let now = crate::ui::esr_guide::held(&self.mod_keys).into_iter().zip(guides).map(|(is, was)| is && !was);
+        for (guide, _) in crate::ui::esr_guide::Guide::ALL.into_iter().zip(now).filter(|&(_, pressed)| pressed) {
+            if let Some(why) = guide.toggle() {
+                self.message_log.push_local(&why, 4);
+            }
+        }
         let pressed = features.into_iter().filter(|(key, held)| !held && self.mod_keys.is_held(feature_keys::OWNER, key.id()));
         self.feature_presses.extend(pressed.map(|(key, _)| key));
         consumed
@@ -17863,7 +17870,7 @@ fn non_mod_text_input_owns_keys(ui: &UiState) -> bool {
         || (ui.overlay.screen == Screen::Bestiary && ui.overlay.bestiary.search_owns_keys())
         || (ui.char_panel.is_open() && ui.stat_book.captures_keyboard())
         || (ui.stash.is_open() && ui.stash.search.captures_keyboard())
-        || crate::mods::with_reference_panels(|host| host.any_open())
+        || crate::mods::with_reference_panels(|host| host.captures_keyboard())
 }
 
 /// The mod has a console and the player wants it.
@@ -17902,7 +17909,12 @@ fn console_key(ui: &mut UiState, actions: &ActionSender, key: super::chat_box::C
         }
         Effect::Client(command) => {
             let said = run_client_command(ui, actions, command);
-            ui.console.print(&said, Voice::Answer);
+            if said.is_empty() {
+                // A guide opened, and it would lie under the console.
+                ui.console.toggle(&[]);
+            } else {
+                ui.console.print(&said, Voice::Answer);
+            }
         }
         Effect::Set { id, value } => {
             if let Ok(mut store) = ui.overlay.options.store.write() {
@@ -18126,6 +18138,10 @@ fn run_client_command(ui: &mut UiState, actions: &ActionSender, command: crate::
             IN_GAME_HELP.to_owned()
         }
         ClientCommand::HeroModel(words) => crate::mods::hero_models::command(&words),
+        ClientCommand::Guide(guide) => match guide.toggle() {
+            Some(why) => why,
+            None => return String::new(),
+        },
         ClientCommand::SetPlayers(scaling) => {
             write_store_players_scaling(&ui.overlay.options.store, scaling);
             ui.last_difficulty_scaling = Some(scaling);
@@ -18141,6 +18157,7 @@ fn run_client_command(ui: &mut UiState, actions: &ActionSender, command: crate::
 
 fn text_input_owns_keys(ui: &UiState) -> bool {
     non_mod_text_input_owns_keys(ui)
+        || crate::mods::with_reference_panels(|host| host.any_open())
         || ui.mod_overlays.as_ref().is_some_and(|overlays| overlays.captures_keyboard())
 }
 

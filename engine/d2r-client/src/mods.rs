@@ -587,6 +587,7 @@ pub fn declared_keybinds() -> Vec<ModKeybindSet> {
         .map(|(mod_id, mut decls)| {
             if mod_id == crate::ui::esr_keys::PACKAGE {
                 decls.extend(crate::ui::esr_keys::rows(&crate::native_profile::data_profile().settings()));
+                decls.extend(crate::ui::esr_guide::rows());
             }
             ModKeybindSet { enabled: package_enabled(&mod_id), mod_id, decls }
         })
@@ -893,9 +894,21 @@ fn register_reference_panels(enabled: &[(ModManifest, PathBuf)]) {
     let mut slots = crate::ui::ref_panel_host::OpenSlots::default();
     let mods = enabled
         .iter()
-        .map(|(manifest, dir)| PreparedMod { manifest: manifest.clone(), panels: crate::ui::ref_panel_host::prepare_decls(dir, &manifest.reference_panels, &mut slots, &|| false) })
+        .map(|(manifest, dir)| PreparedMod { manifest: manifest.clone(), panels: prepare_panels(manifest, dir, &mut slots, &|| false) })
         .collect();
     register_prepared_panels(mods);
+}
+
+/// Opens the reference panels a mod declares, and the guides ESR ships.
+fn prepare_panels(manifest: &ModManifest, dir: &Path, slots: &mut crate::ui::ref_panel_host::OpenSlots, cancelled: &dyn Fn() -> bool) -> Vec<crate::ui::ref_panel_host::PreparedDecl> {
+    use crate::ui::ref_panel_host::prepare_decls;
+    let mut panels = prepare_decls(dir, &manifest.reference_panels, slots, cancelled);
+    if manifest.id == crate::ui::esr_keys::PACKAGE
+        && let Some((folder, decls)) = crate::ui::esr_guide::panels(dir, &d2r_assets::casc::CascSource::locate_game())
+    {
+        panels.extend(prepare_decls(&folder, &decls, slots, cancelled));
+    }
+    panels
 }
 
 /// [`register_reference_panels`] over already opened declarations: no disk work.
@@ -1064,7 +1077,7 @@ fn prepare_info(dirs: &[(String, PathBuf)], cancelled: &dyn Fn() -> bool) -> Opt
     let mut slots = crate::ui::ref_panel_host::OpenSlots::default();
     let mut mods = Vec::with_capacity(manifests.len());
     for (manifest, dir) in manifests {
-        let panels = crate::ui::ref_panel_host::prepare_decls(&dir, &manifest.reference_panels, &mut slots, cancelled);
+        let panels = prepare_panels(&manifest, &dir, &mut slots, cancelled);
         if cancelled() {
             return None;
         }
