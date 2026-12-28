@@ -3877,7 +3877,9 @@ impl Scene {
         // Each pending upload still grows usage by about one window (headroom ~ one window).
         let (vram_now, head) = (self.vram, self.args.vram_headroom_mib << 20);
         let over = |pending: usize| budget_on && vram_now.is_some_and(|(u, b)| u + head * (1 + pending as u64) > b);
-        if over(self.uploads.pending_count()) {
+        let full = over(self.uploads.pending_count());
+        crate::world_limits::set_card_full(full);
+        if full {
             self.vram_holds += 1;
         }
         if self.uploads.owned_count() >= self.vram_cap {
@@ -4063,6 +4065,10 @@ impl Scene {
                     crate::workers::trim_abandoned_and_purge();
                 }
             });
+        }
+        // The models and clips of a burst of loads are done with their files.
+        if d2r_assets::gr2::shared_idle(std::time::Duration::from_secs(5)) {
+            let _ = crate::host_jobs::Builder::new().name("gr2-trim".into()).spawn(d2r_assets::gr2::release_shared);
         }
         { let _h = d2r_assets::hitch::span("upload pump_first"); self.uploads.pump_first(&mut budget, &first)?; } // Span
         if loading {
